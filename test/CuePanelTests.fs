@@ -124,6 +124,10 @@ let ``every kind's row says what it is, and a leaf in flight as the op it came f
     Assert.Equal("Sequence", labelOf (seqOf [ Wait 1.0; Exposit("a", Dialogue.Kind.Dialogue) ]))
     Assert.Equal("Parallel", labelOf (Parallel(Wait 1.0, Wait 2.0)))
     Assert.Equal("Fork", labelOf (Fork(Wait 1.0)))
+    Assert.Equal("Loop", labelOf (Loop(Always, Fin)))
+    Assert.Equal("Loop x3", labelOf (Loop(Times 3, Fin)))
+    Assert.Equal("Loop until: MetAiko", labelOf (Loop(Until "MetAiko", Fin)))
+    Assert.Equal("Loop until", labelOf (Loop(Until "", Fin)))
     Assert.Equal("Wait 1", labelOf (Wait 1.0))
     Assert.Equal("Exposit: hello [cue]", labelOf (Exposit("hello", Dialogue.Kind.Dialogue)))
     Assert.Equal("Zone: Island", labelOf (SetZone "Island"))
@@ -195,6 +199,35 @@ let ``a sequence inside a sequence is indented one deeper again, and a container
     Assert.Equal<string list>([ "Fork"; "Wait 1" ], List.map (fun r -> r.Label) fork)
     Assert.Equal<int list>([ 0; 1 ], List.map (fun r -> r.Depth) fork)
     Assert.Equal<int list list>([ []; [ 0 ] ], List.map (fun r -> r.Path) fork)
+
+[<Fact>]
+let ``a loop carries its condition and one body and keeps the loop when the body is removed`` () =
+    let loop = Loop(Times 3, Wait 1.0)
+    Assert.Equal("Loop(Times 3, Wait 1)", describe loop)
+    Assert.Equal<string list>([ "Loop x3"; "Wait 1" ], rows loop |> List.map (fun r -> r.Label))
+    Assert.Equal<int list>([ 0; 1 ], rows loop |> List.map (fun r -> r.Depth))
+    Assert.Equal<int list list>([ []; [ 0 ] ], rows loop |> List.map (fun r -> r.Path))
+    Assert.Equal<Cue list>([ Wait 1.0 ], children loop)
+    Assert.Equal("Loop(Times 3, Wait 2)", describe (withAt [ 0 ] (Wait 2.0) loop))
+    Assert.Equal("Loop(Times 3, Fin)", describe (withoutAt [ 0 ] loop))
+    Assert.False(canAppend [] loop)
+    Assert.False(canAppend [ 0 ] loop)
+    Assert.False(executing loop)
+    Assert.True((placeOf loop).IsNone)
+    Assert.True((textOf loop).IsNone)
+
+[<Fact>]
+let ``a new loop defaults to Always with an empty sequence body and takes children there`` () =
+    let fresh = defaultOfKind "Island" "Loop"
+    match fresh with
+    | Loop (Always, Sequence (Fin, rest)) -> Assert.True(rest.IsEmpty)
+    | other -> Assert.Fail(sprintf "expected an Always loop with an empty sequence body, got %A" other)
+
+    Assert.False(canAppend [] fresh)
+    Assert.True(canAppend [ 0 ] fresh)
+    let appended, childPath = withAppendedChild [ 0 ] (Wait 1.0) fresh
+    Assert.Equal<int list>([ 0; 1 ], childPath)
+    Assert.Equal("Seq[Fin, Wait 1]", describe appended)
 
 // ══════ the read-only rule (FR-011, SC-006) ══════
 
@@ -553,6 +586,24 @@ let ``retuning a fade's duration is one step the steppers walk`` () =
     Assert.Equal("FadeOut 3", describe state.Cue)
 
 [<Fact>]
+let ``every kind of loop edit is one SetCue step`` () =
+    let assertOne (cue: Cue) (edit: Cue -> Cue) =
+        let mutable state = newState ()
+        state.Cue <- cue
+        let before = describe state.Cue
+        do CueEditor.commit &state (edit state.Cue)
+        Assert.Equal(1, List.length state.Editor.Undo.Applied)
+        match state.Editor.Undo.Applied with
+        | [ SetCue (previous, _) ] -> Assert.Equal(before, describe previous)
+        | other -> Assert.Fail(sprintf "expected one SetCue step, got %A" other)
+
+    // condition/count, body addition, body removal, body replacement
+    assertOne (Loop(Always, Wait 1.0)) (fun _ -> Loop(Times 3, Wait 1.0))
+    assertOne (defaultOfKind "Island" "Loop") (fun cue -> fst (withAppendedChild [ 0 ] (Wait 1.0) cue))
+    assertOne (Loop(Always, Wait 1.0)) (fun cue -> withoutAt [ 0 ] cue)
+    assertOne (Loop(Always, Wait 1.0)) (fun cue -> withAt [ 0 ] (Wait 2.0) cue)
+
+[<Fact>]
 let ``a cue edit and a scene edit are undone in the reverse of the order they were made`` () =
     // SC-001: one undo covers the cue and the scene.
     let shared = sharedState ()
@@ -732,6 +783,28 @@ let ``a trigger cue edit is one TriggerSet step and undo restores the before-cue
 
     do Undo.undoHistory shared &state
     Assert.Equal(Cue.Fin, (Zone.tryTriggerAt zone ref).Value.State.Cue)
+
+[<Fact>]
+let ``a trigger loop count edit is one TriggerSet step`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let ref = Zone.spawnTrigger zone (baseEntity "area")
+    let first = Loop(Times 3, Wait 1.0)
+    let second = Loop(Times 5, Wait 1.0)
+
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = first })
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = second })
+
+    match state.Editor.Undo.Applied with
+    | TriggerSet (_, r, before, after) :: _ ->
+        Assert.Equal<EntityRef>(ref, r)
+        Assert.Equal(describe first, describe before.Cue)
+        Assert.Equal(describe second, describe after.Cue)
+    | other -> Assert.Fail(sprintf "expected a TriggerSet step, got %A" other)
+
+    do Undo.undoHistory shared &state
+    Assert.Equal(describe first, describe (Zone.tryTriggerAt zone ref).Value.State.Cue)
 
 [<Fact>]
 let ``the inline trigger editor resets when the selected trigger changes`` () =

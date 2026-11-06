@@ -1913,3 +1913,144 @@ let ``the cue chooser's source lists the sound-class assets and no music`` () =
     sh.Assets.AudioAssets.["beep"] <- audioAsset "beep" AudioAsset.Sound (AudioAsset.Resident 42n)
     sh.Assets.AudioAssets.["theme"] <- audioAsset "theme" AudioAsset.Music AudioAsset.Reference
     Assert.Equal<string list>([ "beep" ], Assets.soundAssets sh.Assets |> List.map (fun a -> a.Id))
+
+// ══════ Loop cue ops (spec 103) ══════
+
+[<Fact>]
+let ``a times loop runs its body exactly n times`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Times 3, Wait 1.0))
+    tick shared &state 0.0
+    Assert.Equal("Seq[Wait 1, Loop(Times 2, Wait 1)]", describe state.Cue)
+    tick shared &state 1.0
+    Assert.Equal("Seq[Wait 1, Loop(Times 1, Wait 1)]", describe state.Cue)
+    tick shared &state 2.0
+    Assert.Equal("Seq[Wait 1, Loop(Times 0, Wait 1)]", describe state.Cue)
+    tick shared &state 3.0
+    Assert.Equal("Fin", describe state.Cue)
+
+[<Fact>]
+let ``a times loop of zero or less finishes immediately`` () =
+    let shared = sharedState ()
+    let mutable zero = withCue (Loop(Times 0, Exposit("x", Dialogue.Kind.Dialogue)))
+    tick shared &zero 0.0
+    Assert.Equal("Fin", describe zero.Cue)
+    Assert.False zero.Dialogue.Shown
+
+    let mutable negative = withCue (Loop(Times -1, Exposit("x", Dialogue.Kind.Dialogue)))
+    tick shared &negative 0.0
+    Assert.Equal("Fin", describe negative.Cue)
+    Assert.False negative.Dialogue.Shown
+
+[<Fact>]
+let ``a times loop with an instant body completes in one advance`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Times 3, Exposit("x", Dialogue.Kind.Dialogue)))
+    tick shared &state 0.0
+    Assert.Equal("Fin", describe state.Cue)
+    Assert.True state.Dialogue.Shown
+    Assert.Empty state.Editor.Undo.Applied
+
+[<Fact>]
+let ``a 200000-iteration instant loop does not grow the stack`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Times 200000, Exposit("x", Dialogue.Kind.Dialogue)))
+    tick shared &state 0.0
+    Assert.Equal("Fin", describe state.Cue)
+
+[<Fact>]
+let ``an until loop runs until its milestone is set, and an already-set milestone runs it zero times`` () =
+    let shared = sharedState ()
+    shared.Advents <- OSet.ofSeq1 []
+    let mutable state = withCue (Loop(Until "stop", Wait 1.0))
+    tick shared &state 0.0
+    Assert.Equal("Seq[Wait 1, Loop(Until stop, Wait 1)]", describe state.Cue)
+    tick shared &state 1.0
+    Assert.Equal("Seq[Wait 1, Loop(Until stop, Wait 1)]", describe state.Cue)
+
+    shared.Advents <- OSet.add "stop" shared.Advents
+    tick shared &state 2.0
+    Assert.Equal("Fin", describe state.Cue)
+
+    let mutable already = withCue (Loop(Until "stop", Exposit("x", Dialogue.Kind.Dialogue)))
+    tick shared &already 0.0
+    Assert.Equal("Fin", describe already.Cue)
+    Assert.False already.Dialogue.Shown
+
+[<Fact>]
+let ``an until loop re-reads its milestone at each iteration boundary`` () =
+    let shared = sharedState ()
+    shared.Advents <- OSet.ofSeq1 []
+    let mutable state = withCue (Loop(Until "stop", Wait 1.0))
+    tick shared &state 0.0
+    shared.Advents <- OSet.add "stop" shared.Advents
+    shared.Advents <- OSet.remove "stop" shared.Advents
+    tick shared &state 1.0
+    Assert.NotEqual<string>("Fin", describe state.Cue)
+
+[<Fact>]
+let ``an always loop keeps starting iterations`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Always, Wait 1.0))
+    tick shared &state 0.0
+    Assert.Equal("Seq[Wait 1, Loop(Always, Wait 1)]", describe state.Cue)
+    tick shared &state 1.0
+    Assert.Equal("Seq[Wait 1, Loop(Always, Wait 1)]", describe state.Cue)
+    tick shared &state 2.0
+    Assert.NotEqual<string>("Fin", describe state.Cue)
+
+    let mutable nested = withCue (Loop(Times 2, Loop(Always, Wait 1.0)))
+    tick shared &nested 0.0
+    tick shared &nested 1.0
+    Assert.NotEqual<string>("Fin", describe nested.Cue)
+
+[<Fact>]
+let ``a loop in a sequence continues when the loop finishes`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (seqOf [ Loop(Times 2, Wait 1.0); Exposit("after", Dialogue.Kind.Dialogue) ])
+    tick shared &state 0.0
+    tick shared &state 1.0
+    tick shared &state 2.0
+    Assert.True state.Dialogue.Shown
+    Assert.Equal("after", state.Dialogue.Text)
+    Assert.Equal("Fin", describe state.Cue)
+
+[<Fact>]
+let ``a loop composes with the other cue forms`` () =
+    let shared = sharedState ()
+    shared.Advents <- OSet.ofSeq1 [ "go" ]
+
+    let mutable conditional = withCue (Loop(Times 2, If("go", Exposit("then", Dialogue.Kind.Dialogue), Exposit("else", Dialogue.Kind.Dialogue))))
+    tick shared &conditional 0.0
+    Assert.Equal("then", conditional.Dialogue.Text)
+    Assert.Equal("Fin", describe conditional.Cue)
+
+    let mutable mixed = withCue (Loop(Times 2, Sequence(Await "go", FDeque.ofList [ Exposit("x", Dialogue.Kind.Dialogue); ForkScenario "missing" ])))
+    tick shared &mixed 0.0
+    Assert.Equal("x", mixed.Dialogue.Text)
+    Assert.Equal("Fin", describe mixed.Cue)
+
+    let mutable nested = withCue (Loop(Times 2, Loop(Times 1, Wait 1.0)))
+    tick shared &nested 0.0
+    tick shared &nested 1.0
+    tick shared &nested 2.0
+    Assert.Equal("Fin", describe nested.Cue)
+
+    let mutable forked = withCue (Fork(Loop(Times 1, Exposit("f", Dialogue.Kind.Dialogue))))
+    tick shared &forked 0.0
+    Assert.Equal("f", forked.Dialogue.Text)
+    Assert.Equal("Fin", describe forked.Cue)
+
+    let mutable parallelState = withCue (Parallel(Loop(Times 1, Exposit("p", Dialogue.Kind.Dialogue)), Wait 1.0))
+    tick shared &parallelState 0.0
+    Assert.Equal("p", parallelState.Dialogue.Text)
+    Assert.Equal("Wait 1", describe parallelState.Cue)
+    tick shared &parallelState 1.0
+    Assert.Equal("Fin", describe parallelState.Cue)
+
+[<Fact>]
+let ``a waiting loop body allocates nothing per idle tick`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Until "stop", Wait 100.0))
+    tick shared &state 0.0
+    assertAllocatesNothing 50 2000 (fun () -> tick shared &state 1.0)

@@ -331,6 +331,12 @@ Cue-driven zone ops (`AddZone`/`RemoveZone`/`PreloadZone`) are `specs/062-zone-c
   plays a named sound one-shot on the voice pool `specs/089` built, authored from the cue editor's sound
   chooser. Like every cue op it is a runtime effect that never lands on the one history; it is the runtime
   counterpart of the Sounds panel's Play.
+- The **loop cue ops** (`specs/103-loop-cue-ops`): `world/Cue.fs` gains `Loop` with `Always`, `Times`, and
+  `Until` conditions and one body cue; `state/CueEngine.fs` expands a running loop into the existing sequence
+  form (no `LoopState`), so an instant finite loop stays stack-flat.
+  The cue editor offers the condition, an integer count, and the milestone chooser. An `Always` (or unset
+  `Until`) body that never delays does not yield, whatever it holds; that is an accepted authoring hazard,
+  not a case the engine detects or refuses.
 - `audio/Sound.fs` + `editor/SoundPanel.fs` — the **one-shot sound playback** (`specs/089-sound-effects`):
   a fixed pool of playback tracks reused round-robin (`Sound.Voices`) plays a resident sound once, so
   effects overlap up to a bound and the oldest is cut, and the **Sounds** panel lists the discovered

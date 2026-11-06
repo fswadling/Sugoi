@@ -171,6 +171,12 @@ extern void setNavCursorVisible(bool visible)
 [<DllImport("cimgui", EntryPoint = "igDragFloat", CallingConvention = CallingConvention.Cdecl)>]
 extern bool dragFloat(string label, float32& v, float32 speed, float32 min, float32 max, string format, int flags)
 
+// A draggable whole-number field over a caller-owned value (cimgui's igDragInt). Returns true
+// while the value is being dragged; a caller wanting one commit per drag reads
+// `isItemDeactivatedAfterEdit` straight after it.
+[<DllImport("cimgui", EntryPoint = "igDragInt", CallingConvention = CallingConvention.Cdecl)>]
+extern bool dragInt(string label, int& v, float32 speed, int min, int max, string format, int flags)
+
 // A bounded slider over a caller-owned value (cimgui's igSliderFloat). Returns true while the value is
 // being dragged; the write is in place.
 [<DllImport("cimgui", EntryPoint = "igSliderFloat", CallingConvention = CallingConvention.Cdecl)>]

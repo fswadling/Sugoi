@@ -18,7 +18,8 @@ module Cue
 // Neither names a zone, a screen, an asset or a device: this module depends on `Prime` (for
 // `FDeque`), `System.Numerics`, `Dialogue` (the closed presentation union) and `SlotMap` (its
 // `Handle`, which the actor `…State` cases carry) only, so it loads on its own. A milestone and a
-// scenario are plain strings (specs 082, 083). The engine
+// scenario are plain strings (specs 082, 083). `Loop` (spec 103) is control flow, not a leaf: a running
+// loop expands into a `Sequence`, so it has no `…State` case either. The engine
 // that walks it (`state/CueEngine.fs`) is compiled *after* `state/GameplayState.fs`, because the ops perform
 // their effects on the gameplay state where the walk reaches them (research D3).
 
@@ -27,6 +28,14 @@ open Prime
 open SlotMap
 
 // ── The cue — and therefore the run ──
+
+/// How a loop decides whether to run another iteration (spec 103). `Until` is evaluated against the
+/// milestone set where the loop is reached and stops once its milestone is present; `Times` counts
+/// iterations; `Always` has no stopping condition of its own.
+type LoopCondition =
+    | Always
+    | Times of count: int
+    | Until of advent: string
 
 /// A cue *is* its own execution state. `Fin` is the terminal and the fixed point — advancing it is
 /// itself — which is what makes "nothing left to run" a *value* rather than an absence, so begun and
@@ -159,6 +168,10 @@ type Cue =
     // case) that composes `audio/Sound.fs` as-is over the shared voice pool. Like every cue op it is a runtime
     // effect that never lands on the one history (FR-004), and a sound is global, so it names no place.
     | PlaySound of sound: string
+    // The loop control flow (spec 103): repeat one body cue forever (`Always`), a fixed number of `Times`, or
+    // until a named milestone is set (`Until`). The body is one cue; the run expands a loop into a `Sequence`,
+    // so there is no `LoopState`. A body that never blocks under `Always` is an accepted authoring hazard.
+    | Loop of condition: LoopCondition * body: Cue
 
 // ── Forking ──
 

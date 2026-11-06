@@ -279,6 +279,13 @@ let rec describe (cue: Cue) : string =
         "Seq[" + String.concat ", " parts + "]"
     | Parallel (l, r) -> sprintf "Par(%s, %s)" (describe l) (describe r)
     | Fork c -> sprintf "Fork(%s)" (describe c)
+    | Loop (condition, body) ->
+        let conditionText =
+            match condition with
+            | Always -> "Always"
+            | Times count -> sprintf "Times %d" count
+            | Until advent -> sprintf "Until %s" advent
+        sprintf "Loop(%s, %s)" conditionText (describe body)
     | Wait s | WaitState (s, _) -> sprintf "Wait %g" s
     | FadeOut d | FadeOutState (_, d, _) -> sprintf "FadeOut %g" d
     | FadeIn d | FadeInState (_, d, _) -> sprintf "FadeIn %g" d

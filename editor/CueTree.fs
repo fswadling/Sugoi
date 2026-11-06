@@ -56,7 +56,7 @@ let rec executing (cue: Cue) : bool =
     | EnablePlayer _ | DisablePlayer _ | EnableTrigger _ | DisableTrigger _
     | SetCamera _ | FlyCamera _ | AddAdvent _ | RemoveAdvent _ | Await _ | If _ | ForkScenario _
     | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed
-    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _ -> false
+    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _ | Loop _ -> false
 
 /// The name a blend shows as: `from = to` is the single-slot op, otherwise the cross-fade, and `morph` picks the
 /// morph family. One rule, so an op and its in-flight `BlendState` read the same.
@@ -82,6 +82,9 @@ let private label (cue: Cue) : string =
     | Sequence _ -> "Sequence"
     | Parallel _ -> "Parallel"
     | Fork _ -> "Fork"
+    | Loop (Always, _) -> "Loop"
+    | Loop (Times count, _) -> sprintf "Loop x%d" count
+    | Loop (Until advent, _) -> namedLabel "Loop until" advent
     | Wait seconds -> sprintf "Wait %g" seconds
     | WaitState (seconds, _) -> sprintf "Wait %g" seconds
     | FadeOut duration | FadeOutState (_, duration, _) -> sprintf "Fade out %g" duration
@@ -138,6 +141,7 @@ let children (cue: Cue) : Cue list =
     | Sequence (current, rest) -> sequenceChildren current rest
     | Parallel (left, right) -> [ left; right ]
     | Fork inner -> [ inner ]
+    | Loop (_, body) -> [ body ]
     | If (_, thenCue, elseCue) -> [ thenCue; elseCue ]
     | Fin | Wait _ | WaitState _ | FadeOut _ | FadeIn _ | FadeOutState _ | FadeInState _ | Exposit _ | ExpositWith _ | ExpositWait _ | ExpositWaitState _ | CloseExposition
     | SetZone _ | RemoveZone _ | AddActor _ | RemoveActor _ | SetCamera _
@@ -225,6 +229,10 @@ let private withChildren (cue: Cue) (items: Cue list) : Cue =
     | Parallel _, [] -> Fin
     | Fork _, [ inner ] -> Fork inner
     | Fork _, [] -> Fin
+    // A loop keeps its condition when its body is removed, unlike the other containers which collapse to
+    // `Fin`; the body becomes `Fin` and the author changes its kind to a sequence to add steps again.
+    | Loop (condition, _), [ body ] -> Loop(condition, body)
+    | Loop (condition, _), [] -> Loop(condition, Fin)
     // A conditional rebuilds with the engine's own branch rule: two children are `then`/`else` as they
     // stand; a single child left takes the `then` slot and the `else` collapses to `Fin` (spec 080, US3).
     | If (advent, _, _), [ thenCue; elseCue ] -> If(advent, thenCue, elseCue)
@@ -286,7 +294,7 @@ let canAppend (path: int list) (cue: Cue) : bool =
 /// The kinds a node can be turned into, grouped into categories for the dropdown, in the order it lists
 /// them. A separator divides each group; the group names label the grouping (they are not drawn).
 let private kinds : (string * string list) array = [|
-    "Structure", [ "Fin"; "Sequence"; "Parallel"; "Fork" ]
+    "Structure", [ "Fin"; "Sequence"; "Parallel"; "Fork"; "Loop" ]
     "Timing",    [ "Wait"; "Fade out"; "Fade in" ]
     "Dialogue",  [ "Exposit"; "Exposit (wait)"; "Close exposition" ]
     "Zones",     [ "Set zone"; "Remove zone" ]
@@ -309,6 +317,7 @@ let private kindName (cue: Cue) : string =
     | Sequence _ -> "Sequence"
     | Parallel _ -> "Parallel"
     | Fork _ -> "Fork"
+    | Loop _ -> "Loop"
     | Wait _ | WaitState _ -> "Wait"
     | FadeOut _ | FadeOutState _ -> "Fade out"
     | FadeIn _ | FadeInState _ -> "Fade in"
@@ -360,6 +369,7 @@ let defaultOfKind (place: string) (kind: string) : Cue =
     | "Sequence" -> Sequence(Fin, FDeque.ofList [])
     | "Parallel" -> Parallel(Fin, Fin)
     | "Fork" -> Fork Fin
+    | "Loop" -> Loop(Always, Sequence(Fin, FDeque.ofList []))
     | "Wait" -> Wait 1.0
     | "Fade out" -> FadeOut 1.0
     | "Fade in" -> FadeIn 1.0
@@ -511,6 +521,13 @@ let private withAdvent (advent: string) (cue: Cue) : Cue =
     | If (_, thenCue, elseCue) -> If(advent, thenCue, elseCue)
     | _ -> invalidOp (sprintf "CueTree: a %s carries no milestone" (label cue))
 
+/// The node with its loop condition replaced — the write the condition/count/milestone controls commit. Only
+/// a `Loop` carries one.
+let private withLoopCondition (condition: LoopCondition) (cue: Cue) : Cue =
+    match cue with
+    | Loop (_, body) -> Loop(condition, body)
+    | _ -> invalidOp (sprintf "CueTree: a %s carries no loop condition" (label cue))
+
 /// The node with its place replaced — the write the place chooser commits. Every entity op carries one now
 /// (specs 061, 062, 075).
 let withPlace (place: string) (cue: Cue) : Cue =
@@ -622,6 +639,13 @@ let drawTree (idPrefix: string) (selection: int list option) (focusPath: int lis
 let private dragNumber (idBase: string) (label: string) (value: float32) (onCommit: float32 -> unit) : unit =
     let mutable edited = value
     do ImGui.dragFloat(label + "##" + idBase, &edited, 0.05f, -10000.0f, 10000.0f, "%.2f", 0) |> ignore
+    if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
+
+/// One draggable whole number, committing when the gesture ends and the value actually moved — the integer
+/// counterpart of `dragNumber`. The loop count is bounded to the spec's 0..1,000,000 range.
+let private dragIntValue (idBase: string) (label: string) (value: int) (onCommit: int -> unit) : unit =
+    let mutable edited = value
+    do ImGui.dragInt(label + "##" + idBase, &edited, 0.1f, 0, 1_000_000, "%d", 0) |> ignore
     if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
 
 /// The shared ending control: the player and timeout conditions plus the timeout seconds. Returns
@@ -930,6 +954,32 @@ let drawEditor
         | EnableTrigger (_, _) | DisableTrigger (_, _) ->
             // the place is drawn above; the trigger name is the caller's field (`CueEditor`)
             ()
+
+        | Loop (condition, _) ->
+            let conditionName =
+                match condition with
+                | Always -> "Always"
+                | Times _ -> "Times"
+                | Until _ -> "Until"
+            // Re-choosing the current condition is not a change: the guard keeps a Times count and an Until
+            // milestone when the same condition is picked again (the filtered combo's Enter-top path can do so).
+            filteredCombo filter ("Condition##" + idBase) conditionName [ "Always"; "Times"; "Until" ] id conditionName (fun picked ->
+                let next =
+                    match picked, condition with
+                    | "Times", Times count -> Times count
+                    | "Times", _ -> Times 3
+                    | "Until", Until advent -> Until advent
+                    | "Until", _ -> Until ""
+                    | _ -> Always
+                if next <> condition then
+                    do commit (withAt selection (withLoopCondition next node) cue))
+            match condition with
+            | Times count ->
+                dragIntValue idBase "Count" count (fun v -> commit (withAt selection (withLoopCondition (Times v) node) cue))
+            | Until advent ->
+                filteredNameCombo filter ("Advent##" + idBase) advent advents advent (fun candidate ->
+                    do commit (withAt selection (withLoopCondition (Until(candidate.Trim())) node) cue))
+            | Always -> ()
 
         | Fin | Sequence _ | Parallel _ | Fork _ | SetCamera _ | Print _ | FlyCameraState _ | BlendState _ | MoveActorState _ | RotateActorState _ | ForkScenario _
         | ExpositWith _ | ExpositWait _ | ExpositWaitState _ | CloseExposition

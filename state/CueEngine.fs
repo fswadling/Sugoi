@@ -588,6 +588,14 @@ let private stepRotate (state: byref<GameplayState.GameplayState>) (actor: strin
 
 // ── The engine — a cue in, the cue as it now stands out ──
 
+/// The loop to run after the current iteration, or `ValueNone` when the loop is finished. `cue` is the
+/// current loop value, reused for `Always`/`Until` so those forms allocate no new loop per iteration.
+let private nextLoop (shared: SharedState.SharedState) (cue: Cue) (condition: LoopCondition) (body: Cue) : Cue voption =
+    match condition with
+    | Always -> ValueSome cue
+    | Times count -> if count <= 0 then ValueNone else ValueSome(Loop(Times(count - 1), body))
+    | Until advent -> if OSet.contains advent shared.Advents then ValueNone else ValueSome cue
+
 /// Advance a cue one tick, performing each op's effect where the walk reaches it.
 ///
 /// The answer says whether there is a cue to hand back. `ValueSome` is the cue as it now stands — which may
@@ -862,6 +870,9 @@ let rec advance
         // `Fork cue`; when it is not at a sequence front this is where that fork runs. It mirrors
         // `stepSequenceNext`'s own empty-remainder case.
         advance shared &state now inner
+    | Loop _ ->
+        // A loop is not a new in-flight case: it expands into the sequence form and the walk continues.
+        stepSequenceNext shared &state now cue (FDeque.ofList []) false
     | Parallel (left, right) -> stepParallel shared &state now left right
     | Sequence (current, rest) -> stepSequence shared &state now current rest
 
@@ -923,6 +934,24 @@ and stepSequenceNext
         // Both sides are still in flight: hand the rewritten shape back, so the next idle tick advances
         // the parallel instead of rebuilding it from the fork again (F-28).
         | ValueNone -> ValueSome rewritten
+
+    | Loop (condition, body) ->
+        match nextLoop shared current condition body with
+        | ValueNone ->
+            // the loop is over: run the rest of this sequence exactly as a finished front would
+            if rest.IsEmpty then ValueSome Fin
+            else
+                let (next, rest') = FDeque.uncons rest
+                stepSequenceNext shared &state now next rest' true
+        | ValueSome next ->
+            if rest.IsEmpty then
+                // the loop is this sequence's tail: expand in place, so a run of instant iterations
+                // stays a tail call
+                stepSequenceNext shared &state now body (FDeque.ofList [ next ]) true
+            else
+                // an outer remainder exists: isolate the iteration so the body's sequence does not
+                // absorb the remainder (which would change a body `Fork`'s meaning)
+                stepSequenceNext shared &state now (Sequence(body, FDeque.ofList [ next ])) rest true
 
     | _ ->
 

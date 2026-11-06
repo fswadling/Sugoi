@@ -208,7 +208,7 @@ parsed from s-syntax manifests, keyed by `id`.
   effect that forks the scenario's cue beside the running one. A fork is deliberately non-idempotent — duplicates
   are the author's to avoid — and refuses, with a log and no change at all, when a target zone lacks room.
 - `Cue` (`world/Cue.fs`) is **one type that is both the vocabulary and the run** —
-  the control flow (`Sequence`/`Parallel`/`Fork`), the leaves, and the terminal
+  the control flow (`Sequence`/`Parallel`/`Fork`/`Loop`), the leaves, and the terminal
   `Fin`. It is an immutable value, and advancing it returns the next value, so the
   cue on the screen shrinks as it runs, down to `Fin` — what a finished cue is, and
   where it then rolls. There is no authored cue kept beside a run, no `CueState`

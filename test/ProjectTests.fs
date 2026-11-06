@@ -180,6 +180,22 @@ let ``every dialogue ending shape round-trips, and the old exposit stays cue-man
     | other -> Assert.Fail(sprintf "the old Exposit decoded as %A" other)
 
 [<Fact>]
+let ``every loop condition and a nested loop round-trip`` () =
+    let cases =
+        [ Loop(Always, Fin)
+          Loop(Times 3, Exposit("hi", Kind.Dialogue))
+          Loop(Until "MetAiko", Sequence(Wait 1.0, FDeque.ofList [ Exposit("hi", Kind.Dialogue) ]))
+          Loop(Times 2, Loop(Until "stop", Sequence(Fin, FDeque.ofList [ Wait 0.5 ]))) ]
+
+    for cue in cases do
+        Assert.Equal(describe cue, describe (cueRoundTrip cue))
+
+[<Fact>]
+let ``a cue written before loops still round-trips`` () =
+    let cue = Sequence(Wait 1.0, FDeque.ofList [ Exposit("old", Kind.Dialogue) ])
+    Assert.Equal(describe cue, describe (cueRoundTrip cue))
+
+[<Fact>]
 let ``a captured scene round-trips`` () =
     let zones = Dictionary<string, Zone.Zone>()
     let main = Zone.create ()
