@@ -18,6 +18,7 @@ open System.Collections.Generic
 open System.Numerics
 open Prime
 open Cue
+open Clock
 
 // ── what the cue looks like ──
 
@@ -47,7 +48,7 @@ type Row =
 /// structure or an op that has not begun. A suite can therefore assert the lock with no device.
 let rec executing (cue: Cue) : bool =
     match cue with
-    | WaitState _ | FlyCameraState _ | FadeOutState _ | FadeInState _ | AwaitState _ | ExpositWaitState _ | BlendState _ | MoveActorState _ | RotateActorState _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusicState _ -> true
+    | WaitState _ | FlyCameraState _ | FadeOutState _ | FadeInState _ | AwaitState _ | ExpositWaitState _ | BlendState _ | MoveActorState _ | RotateActorState _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusicState _ | AwaitPeriodState _ | AwaitClockState _ -> true
     | Sequence (current, _) -> executing current
     | Parallel (left, right) -> executing left || executing right
     | Fork inner -> executing inner
@@ -56,7 +57,8 @@ let rec executing (cue: Cue) : bool =
     | EnablePlayer _ | DisablePlayer _ | EnableTrigger _ | DisableTrigger _
     | SetCamera _ | FlyCamera _ | AddAdvent _ | RemoveAdvent _ | Await _ | If _ | ForkScenario _
     | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed
-    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _ | Loop _ -> false
+    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _ | Loop _ | AdvancePeriod
+    | AwaitPeriod _ | AwaitClock _ -> false
 
 /// The name a blend shows as: `from = to` is the single-slot op, otherwise the cross-fade, and `morph` picks the
 /// morph family. One rule, so an op and its in-flight `BlendState` read the same.
@@ -82,9 +84,12 @@ let private label (cue: Cue) : string =
     | Sequence _ -> "Sequence"
     | Parallel _ -> "Parallel"
     | Fork _ -> "Fork"
-    | Loop (Always, _) -> "Loop"
+    | Loop (LoopCondition.Always, _) -> "Loop"
     | Loop (Times count, _) -> sprintf "Loop x%d" count
     | Loop (Until advent, _) -> namedLabel "Loop until" advent
+    | AdvancePeriod -> "Advance period"
+    | AwaitPeriod period | AwaitPeriodState period -> sprintf "Await period: %s" (Clock.periodName period)
+    | AwaitClock (day, period) | AwaitClockState (day, period) -> sprintf "Await day %d, %s" day (Clock.periodName period)
     | Wait seconds -> sprintf "Wait %g" seconds
     | WaitState (seconds, _) -> sprintf "Wait %g" seconds
     | FadeOut duration | FadeOutState (_, duration, _) -> sprintf "Fade out %g" duration
@@ -150,7 +155,8 @@ let children (cue: Cue) : Cue list =
     | Print _
     | FlyCamera _ | FlyCameraState _ | AddAdvent _ | RemoveAdvent _ | Await _ | AwaitState _ | ForkScenario _
     | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed
-    | SetMusicLevel _ | SetMusicMaster _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusic _ | CrossFadeMusicState _ | PlaySound _ -> []
+    | SetMusicLevel _ | SetMusicMaster _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusic _ | CrossFadeMusicState _ | PlaySound _ | AdvancePeriod
+    | AwaitPeriod _ | AwaitPeriodState _ | AwaitClock _ | AwaitClockState _ -> []
 
 /// Every row of the cue as the panel shows it, in display order: a row per container with its children
 /// indented beneath it, the queue behind a running op in its own order, and `Fin` its own row. An `If`'s two
@@ -300,7 +306,8 @@ let private kinds : (string * string list) array = [|
     "Zones",     [ "Set zone"; "Remove zone" ]
     "Actors",    [ "Add actor"; "Remove actor"; "Move actor"; "Rotate actor"; "Enable player"; "Disable player" ]
     "Animation", [ "Animate"; "Cross fade animation"; "Morph"; "Cross fade morph" ]
-    "Camera",    [ "Set camera"; "Fly camera" ]
+    "Camera",   [ "Set camera"; "Fly camera" ]
+    "Time",     [ "Advance period"; "Await period"; "Await clock" ]
     "Advent",    [ "Add advent"; "Remove advent"; "Await"; "If" ]
     "Triggers",  [ "Enable trigger"; "Disable trigger" ]
     "Music",     [ "Add music"; "Remove music"; "Play music"; "Stop music"; "Play bed"; "Stop bed"; "Music level"; "Music master"; "Cross fade music" ]
@@ -353,6 +360,9 @@ let private kindName (cue: Cue) : string =
     | StopMusic _ -> "Stop music"
     | PlayBed -> "Play bed"
     | StopBed -> "Stop bed"
+    | AdvancePeriod -> "Advance period"
+    | AwaitPeriod _ | AwaitPeriodState _ -> "Await period"
+    | AwaitClock _ | AwaitClockState _ -> "Await clock"
     | SetMusicLevel _ | MusicLevelState _ -> "Music level"
     | SetMusicMaster _ | MusicMasterState _ -> "Music master"
     | CrossFadeMusic _ | CrossFadeMusicState _ -> "Cross fade music"
@@ -369,7 +379,7 @@ let defaultOfKind (place: string) (kind: string) : Cue =
     | "Sequence" -> Sequence(Fin, FDeque.ofList [])
     | "Parallel" -> Parallel(Fin, Fin)
     | "Fork" -> Fork Fin
-    | "Loop" -> Loop(Always, Sequence(Fin, FDeque.ofList []))
+    | "Loop" -> Loop(LoopCondition.Always, Sequence(Fin, FDeque.ofList []))
     | "Wait" -> Wait 1.0
     | "Fade out" -> FadeOut 1.0
     | "Fade in" -> FadeIn 1.0
@@ -405,6 +415,9 @@ let defaultOfKind (place: string) (kind: string) : Cue =
     | "Stop bed" -> StopBed
     | "Music level" -> SetMusicLevel("", 1.0f, 1.0)
     | "Music master" -> SetMusicMaster(1.0f, 1.0)
+    | "Advance period" -> AdvancePeriod
+    | "Await period" -> AwaitPeriod Morning
+    | "Await clock" -> AwaitClock(1, Morning)
     | "Cross fade music" -> CrossFadeMusic("", "", 1.0)
     | "Play sound" -> PlaySound ""
     | _ -> FlyCamera(place, "", 1.0)
@@ -646,6 +659,12 @@ let private dragNumber (idBase: string) (label: string) (value: float32) (onComm
 let private dragIntValue (idBase: string) (label: string) (value: int) (onCommit: int -> unit) : unit =
     let mutable edited = value
     do ImGui.dragInt(label + "##" + idBase, &edited, 0.1f, 0, 1_000_000, "%d", 0) |> ignore
+    if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
+
+/// The day counterpart: a whole number from 1, so an `AwaitClock` target can never be day 0.
+let private dragDay (idBase: string) (label: string) (value: int) (onCommit: int -> unit) : unit =
+    let mutable edited = value
+    do ImGui.dragInt(label + "##" + idBase, &edited, 0.1f, 1, 1_000_000, "%d", 0) |> ignore
     if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
 
 /// The shared ending control: the player and timeout conditions plus the timeout seconds. Returns
@@ -958,7 +977,7 @@ let drawEditor
         | Loop (condition, _) ->
             let conditionName =
                 match condition with
-                | Always -> "Always"
+                | LoopCondition.Always -> "Always"
                 | Times _ -> "Times"
                 | Until _ -> "Until"
             // Re-choosing the current condition is not a change: the guard keeps a Times count and an Until
@@ -970,7 +989,7 @@ let drawEditor
                     | "Times", _ -> Times 3
                     | "Until", Until advent -> Until advent
                     | "Until", _ -> Until ""
-                    | _ -> Always
+                    | _ -> LoopCondition.Always
                 if next <> condition then
                     do commit (withAt selection (withLoopCondition next node) cue))
             match condition with
@@ -979,10 +998,19 @@ let drawEditor
             | Until advent ->
                 filteredNameCombo filter ("Advent##" + idBase) advent advents advent (fun candidate ->
                     do commit (withAt selection (withLoopCondition (Until(candidate.Trim())) node) cue))
-            | Always -> ()
+            | LoopCondition.Always -> ()
+
+        | AwaitPeriod period | AwaitPeriodState period ->
+            filteredCombo filter ("Period##" + idBase) (Clock.periodName period) Clock.periods Clock.periodName period (fun picked ->
+                do commit (withAt selection (AwaitPeriod picked) cue))
+
+        | AwaitClock (day, period) | AwaitClockState (day, period) ->
+            dragDay idBase "Day" day (fun picked -> commit (withAt selection (AwaitClock(picked, period)) cue))
+            filteredCombo filter ("Period##" + idBase) (Clock.periodName period) Clock.periods Clock.periodName period (fun picked ->
+                do commit (withAt selection (AwaitClock(day, picked)) cue))
 
         | Fin | Sequence _ | Parallel _ | Fork _ | SetCamera _ | Print _ | FlyCameraState _ | BlendState _ | MoveActorState _ | RotateActorState _ | ForkScenario _
-        | ExpositWith _ | ExpositWait _ | ExpositWaitState _ | CloseExposition
+        | ExpositWith _ | ExpositWait _ | ExpositWaitState _ | CloseExposition | AdvancePeriod
         | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed | PlaySound _ ->
             // no numbers of their own. `SetCamera` and `Print` carry text (the caller's field edits it) and a
             // `FlyCamera` carries its path and speed above; a place-carrying op's place is chosen above; a

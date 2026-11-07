@@ -125,6 +125,18 @@ let updateActorPhysicsRef (shared: SharedState.SharedState) (state: byref<Gamepl
     let cmd = ActorPhysicsSet (state.ActiveZone, ref, before, after)
     do Undo.commit shared &state cmd
 
+// Set an actor placement's availability window as one undoable step (spec 104). No-op when the ref no
+// longer resolves or the value is unchanged, so a control that is merely drawn records nothing.
+let updateActorAvailabilityRef (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (availability: Clock.Availability) : unit =
+    let zone = GameplayState.activeZone state
+    if ref.Kind <> EntityKind.Actor || not (Zone.isAlive zone ref) then () else
+
+    let before = (Zone.captureActor zone ref).Availability
+    if availability = before then () else
+
+    let cmd = ActorAvailabilitySet (state.ActiveZone, ref, before, availability)
+    do Undo.commit shared &state cmd
+
 // Apply `change` to the active zone's light as one undoable step (spec 043, FR-006). `before` is
 // the zone's light as it still stands — a control holds its edit in a local until the commit — so
 // one drag is one step; a commit that changes nothing records nothing, exactly as `updateTriggerRef`

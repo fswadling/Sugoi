@@ -20,7 +20,7 @@ let private zoneWithPlayer (position: Vector3) : Zone.Zone =
             { Base = { entity "hero" with Transform = { transformIdentity with Position = position } }
               AssetId = "character"
               ShowCollider = false
-              Physics = dynamicPhysics }
+              Physics = dynamicPhysics; Availability = Clock.Always }
           Physics = None
           Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
     zone.Player <- ValueSome (zone.Actors.Add hero)
@@ -46,14 +46,14 @@ let private add (zone: Zone.Zone) (position: Vector3) (radius: float32) (height:
 let private tracked (zone: Zone.Zone) : EntityRef voption =
     let mutable closest = ValueNone
     let mutable cue = Fin
-    do updateTriggers zone &closest &cue
+    do updateTriggers Clock.start zone &closest &cue
     closest
 
 // Whether the trigger reports the player inside, after an update.
 let private inside (zone: Zone.Zone) (ref: EntityRef) : bool =
     let mutable closest = ValueNone
     let mutable cue = Fin
-    do updateTriggers zone &closest &cue
+    do updateTriggers Clock.start zone &closest &cue
     (Zone.tryTriggerAt zone ref).Value.Triggered
 
 // Move the designated player to `position`, writing through the slot as the play-mode body sync does.
@@ -197,7 +197,7 @@ let ``leaving clears the inside state and the tracked trigger`` () =
 let private step (zone: Zone.Zone) (cue: Cue) : Cue * EntityRef voption =
     let mutable c = cue
     let mutable closest = ValueNone
-    do updateTriggers zone &closest &c
+    do updateTriggers Clock.start zone &closest &c
     c, closest
 
 [<Fact>]

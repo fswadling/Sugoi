@@ -24,6 +24,7 @@ open System.Numerics
 open Prime
 open Command
 open Cue
+open Clock
 open CueTree
 open EditorState
 open CueEditor
@@ -65,7 +66,7 @@ let private placedActor (name: string) : Actor =
           Selectable = true
           Draggable = true }
 
-    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics }
+    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always }
       Physics = None
       Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
 
@@ -124,7 +125,7 @@ let ``every kind's row says what it is, and a leaf in flight as the op it came f
     Assert.Equal("Sequence", labelOf (seqOf [ Wait 1.0; Exposit("a", Dialogue.Kind.Dialogue) ]))
     Assert.Equal("Parallel", labelOf (Parallel(Wait 1.0, Wait 2.0)))
     Assert.Equal("Fork", labelOf (Fork(Wait 1.0)))
-    Assert.Equal("Loop", labelOf (Loop(Always, Fin)))
+    Assert.Equal("Loop", labelOf (Loop(LoopCondition.Always, Fin)))
     Assert.Equal("Loop x3", labelOf (Loop(Times 3, Fin)))
     Assert.Equal("Loop until: MetAiko", labelOf (Loop(Until "MetAiko", Fin)))
     Assert.Equal("Loop until", labelOf (Loop(Until "", Fin)))
@@ -220,7 +221,7 @@ let ``a loop carries its condition and one body and keeps the loop when the body
 let ``a new loop defaults to Always with an empty sequence body and takes children there`` () =
     let fresh = defaultOfKind "Island" "Loop"
     match fresh with
-    | Loop (Always, Sequence (Fin, rest)) -> Assert.True(rest.IsEmpty)
+    | Loop (LoopCondition.Always, Sequence (Fin, rest)) -> Assert.True(rest.IsEmpty)
     | other -> Assert.Fail(sprintf "expected an Always loop with an empty sequence body, got %A" other)
 
     Assert.False(canAppend [] fresh)
@@ -598,10 +599,10 @@ let ``every kind of loop edit is one SetCue step`` () =
         | other -> Assert.Fail(sprintf "expected one SetCue step, got %A" other)
 
     // condition/count, body addition, body removal, body replacement
-    assertOne (Loop(Always, Wait 1.0)) (fun _ -> Loop(Times 3, Wait 1.0))
+    assertOne (Loop(LoopCondition.Always, Wait 1.0)) (fun _ -> Loop(Times 3, Wait 1.0))
     assertOne (defaultOfKind "Island" "Loop") (fun cue -> fst (withAppendedChild [ 0 ] (Wait 1.0) cue))
-    assertOne (Loop(Always, Wait 1.0)) (fun cue -> withoutAt [ 0 ] cue)
-    assertOne (Loop(Always, Wait 1.0)) (fun cue -> withAt [ 0 ] (Wait 2.0) cue)
+    assertOne (Loop(LoopCondition.Always, Wait 1.0)) (fun cue -> withoutAt [ 0 ] cue)
+    assertOne (Loop(LoopCondition.Always, Wait 1.0)) (fun cue -> withAt [ 0 ] (Wait 2.0) cue)
 
 [<Fact>]
 let ``a cue edit and a scene edit are undone in the reverse of the order they were made`` () =
@@ -910,6 +911,37 @@ let ``the combo filter matches case-insensitive substrings, and an empty filter 
     Assert.True(matches "OG" "Jog")     // case-insensitive
     Assert.True(matches "Jog" "Jog")    // the whole name
     Assert.False(matches "xyz" "Jog")   // no match
+
+[<Fact>]
+let ``time ops have readable labels and defaults`` () =
+    Assert.Equal("Advance period", (List.head (rows AdvancePeriod)).Label)
+    Assert.Equal("Await period: Morning", (List.head (rows (AwaitPeriod Morning))).Label)
+    Assert.Equal("Await day 2, Afternoon", (List.head (rows (AwaitClock(2, Afternoon)))).Label)
+    Assert.Equal("AwaitPeriod(Morning)", describe (defaultOfKind "start" "Await period"))
+    Assert.Equal("AwaitClock(1,Morning)", describe (defaultOfKind "start" "Await clock"))
+    Assert.Equal("AdvancePeriod", describe (defaultOfKind "start" "Advance period"))
+
+[<Fact>]
+let ``a time wait is executing only in its state form`` () =
+    Assert.False (executing (AwaitPeriod Morning))
+    Assert.True (executing (AwaitPeriodState Morning))
+    Assert.False (executing (AwaitClock(2, Afternoon)))
+    Assert.True (executing (AwaitClockState(2, Afternoon)))
+    Assert.Equal<Cue list>([], children (AwaitClock(2, Afternoon)))
+
+[<Fact>]
+let ``a time-op edit is one SetCue step and undo restores the before value`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    state.Cue <- seqOf [ AwaitPeriod Morning; AwaitClock(1, Morning) ]
+    let before = describe state.Cue
+    do CueEditor.commit &state (withAt [ 0 ] (AwaitPeriod Lunch) state.Cue)
+    Assert.Equal(1, List.length state.Editor.Undo.Applied)
+    match state.Editor.Undo.Applied with
+    | [ SetCue (previous, _) ] -> Assert.Equal(before, describe previous)
+    | other -> Assert.Fail (sprintf "expected one SetCue step, got %A" other)
+    do Undo.undoHistory shared &state
+    Assert.Equal(before, describe state.Cue)
 
 [<Fact>]
 let ``a chosen kind defaults its place to the given default place`` () =

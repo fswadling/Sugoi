@@ -30,11 +30,20 @@ module LegacyDtos =
           ShowCollider : bool }
 
     [<SymbolicExpansion>]
+    type TriggerDto =
+        { Base : Project.EntityDto
+          Radius : float32
+          Height : float32
+          Interactable : bool
+          Prompt : string
+          Cue : Cue.Cue }
+
+    [<SymbolicExpansion>]
     type ZoneDto =
         { Staging : Project.StagingDto
           Actors : ActorDto array
           Waypoints : Project.WaypointDto array
-          Triggers : Project.TriggerDto array }
+          Triggers : TriggerDto array }
 
     [<SymbolicExpansion>]
     type ContentsDto =
@@ -61,9 +70,9 @@ let private authoredZone () : ScenarioZone =
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Enabled = true; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f) }
           Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 } |] }
-      Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
+      Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
-      Triggers = [| { Base = entity "area"; Radius = 1.5f; Height = 2.0f; Interactable = true; Prompt = "Look"; Cue = Exposit("hi", Kind.Dialogue) } |] }
+      Triggers = [| { Base = entity "area"; Radius = 1.5f; Height = 2.0f; Interactable = true; Prompt = "Look"; Cue = Exposit("hi", Kind.Dialogue); Availability = Clock.Always } |] }
 
 /// A library with a registered scenario (two zones, a cue) and a named-but-unregistered one.
 let private library () : Registry =
@@ -75,7 +84,7 @@ let private library () : Registry =
 /// A zone whose one trigger carries `cue`, so a cue alone can be put through the file.
 let private zoneWithCue (cue: Cue) : ScenarioZone =
     { authoredZone () with
-        Triggers = [| { Base = entity "area"; Radius = 1.0f; Height = 1.0f; Interactable = true; Prompt = ""; Cue = cue } |] }
+        Triggers = [| { Base = entity "area"; Radius = 1.0f; Height = 1.0f; Interactable = true; Prompt = ""; Cue = cue; Availability = Clock.Always } |] }
 
 /// Encode and decode `cue` as a registered scenario's trigger cue.
 let private cueRoundTrip (cue: Cue) : Cue =
@@ -111,7 +120,7 @@ let ``a library round-trips through encode and decode, equal scenario for scenar
 [<Fact>]
 let ``the physics setting round-trips through the project file`` () =
     let physics = { dynamicPhysics with Mass = 123.0f; Friction = 1.5f; Restitution = 0.8f; GravityFactor = 2.0f }
-    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = physics } |] }
+    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = physics; Availability = Clock.Always } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
     let text = Project.encode registry
@@ -138,7 +147,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
         { Staging = staging
           Actors = [| { Base = entityDto; AssetId = "aiko"; ShowCollider = false } |]
           Waypoints = [||]
-          Triggers = [||] }
+          Triggers = [| { Base = entityDto; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Fin } |] }
     let legacy : LegacyDtos.Project =
         { Version = 1
           Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
@@ -146,12 +155,44 @@ let ``an actor record without a physics field decodes as dynamic`` () =
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
     let reloaded = Project.decode text
     let actor = (Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones).Actors.[0]
+    let trigger = (Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones).Triggers.[0]
     Assert.Equal(Dynamic, actor.Physics.Mobility)
     Assert.Equal(dynamicPhysics, actor.Physics)
+    Assert.Equal(Clock.Always, actor.Availability)
+    Assert.Equal(Clock.Always, trigger.Availability)
+
+[<Fact>]
+let ``an availability window round-trips for actors and triggers`` () =
+    let window = Clock.Only(Set.singleton Clock.Tuesday, Set.singleton Clock.Afternoon)
+    let authored = authoredZone ()
+    let zone =
+        { authored with
+            Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Availability = window } |]
+            Triggers = [| { authored.Triggers.[0] with Availability = window } |] }
+    let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
+    let registry = setContents "Intro" (Some contents) (create ())
+
+    let text = Project.encode registry
+    Assert.Contains("Availability", text)
+    let reloaded = Map.find "start" (Option.get (tryContents "Intro" (Project.decode text))).Zones
+    Assert.Equal(window, reloaded.Actors.[0].Availability)
+    Assert.Equal(window, reloaded.Triggers.[0].Availability)
+
+[<Fact>]
+let ``the time cue ops round-trip through the project file`` () =
+    let cases =
+        [ AdvancePeriod
+          AwaitPeriod Clock.Lunch
+          AwaitPeriodState Clock.Lunch
+          AwaitClock(3, Clock.Evening)
+          AwaitClockState(2, Clock.Morning) ]
+
+    for cue in cases do
+        Assert.Equal(cue, cueRoundTrip cue)
 
 [<Fact>]
 let ``an out-of-range physics value is rejected on decode`` () =
-    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = { dynamicPhysics with Mass = 1000.0f } } |] }
+    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = { dynamicPhysics with Mass = 1000.0f }; Availability = Clock.Always } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
     Assert.Throws<ArgumentException>(fun () -> Project.decode (Project.encode registry) |> ignore) |> ignore

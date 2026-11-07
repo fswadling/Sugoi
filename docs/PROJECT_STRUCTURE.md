@@ -62,6 +62,8 @@ The `.fsproj` compile list is ordered like this (abridged):
   <!-- Sound is below Music (its track handles) and above world/ (state/ holds the pool) (spec 089) -->
   <Compile Include="audio/Sound.fs" />
   <!-- world (the game domain: entities, zones, assets) -->
+  <!-- Clock is below Dialogue and above Actor/Entity: ActorState/TriggerState and the cue carry its vocabulary (spec 104) -->
+  <Compile Include="world/Clock.fs" />
   <!-- the cue is listed before Entity.fs: a trigger owns a cue (spec 058) -->
   <Compile Include="world/Cue.fs" />
   <Compile Include="world/Entity.fs" />
@@ -157,6 +159,7 @@ Sugoi/
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
+│   ├── Clock.fs                #   the narrative clock: Day + Period, the derived weekday, availability windows (spec 104)
 │   ├── Actor.fs                #   IQM model + morphs
 │   ├── Sway.fs                 #   bone-chain sway: a Verlet rope anchored to the animated pose (spec 091)
 │   ├── ActorAsset.fs           #   actor asset record
@@ -169,7 +172,7 @@ Sugoi/
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
-│   ├── Systems.fs              #   named play-mode systems
+│   ├── Systems.fs              #   named play-mode systems (player presence, triggers, dialogue)
 │   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`) at the launch working directory (spec 095)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
@@ -197,7 +200,7 @@ Sugoi/
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)
 │   ├── AdventPanel.fs          #   the milestone list editor (spec 055/082), docked right: a name + Add, and a Remove per row; one Advent step each
-│   ├── MiscPanel.fs            #   the Miscellaneous panel (spec 059), docked right: game-wide runtime tuning (the fade level)
+│   ├── MiscPanel.fs            #   the Miscellaneous panel (spec 059), docked right: game-wide runtime tuning (the fade level, the clock day/period selectors + advance) (spec 104)
 │   ├── SongPanel.fs            #   the Songs panel (spec 087), docked bottom: add music assets to a global mix, a row each with transport/scrub/weight/loop over one master; a SetMix step each
 │   ├── SoundPanel.fs           #   the Sounds panel (spec 089), docked bottom: the discovered sounds, a Play/Stop row each + Stop all; a runtime audition surface (no history)
 │   ├── CueEditor.fs            #   the cue panel (spec 047) + the inline trigger-cue editor (spec 058); a SetCue/TriggerSet step on the one history

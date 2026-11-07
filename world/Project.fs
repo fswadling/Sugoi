@@ -57,13 +57,13 @@ type ActorPhysicsDto =
       GravityFactor : float32 }
 
 [<SymbolicExpansion>]
-type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option }
+type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option; Availability : Clock.Availability option }
 
 [<SymbolicExpansion>]
 type PropDto = { Base : EntityDto; AssetId : string option; SubmeshIndex : int; SubmeshCount : int }
 
 [<SymbolicExpansion>]
-type TriggerDto = { Base : EntityDto; Radius : float32; Height : float32; Interactable : bool; Prompt : string; Cue : Cue.Cue }
+type TriggerDto = { Base : EntityDto; Radius : float32; Height : float32; Interactable : bool; Prompt : string; Cue : Cue.Cue; Availability : Clock.Availability option }
 
 [<SymbolicExpansion>]
 type WaypointDto = { Base : EntityDto; Next : int option }
@@ -197,7 +197,8 @@ let private toActorDto (a: ActorState) : ActorDto =
                        Mass = a.Physics.Mass
                        Friction = a.Physics.Friction
                        Restitution = a.Physics.Restitution
-                       GravityFactor = a.Physics.GravityFactor } }
+                       GravityFactor = a.Physics.GravityFactor }
+      Availability = Some a.Availability }
 
 let private ofActorDto (a: ActorDto) : ActorState =
     let physics =
@@ -209,7 +210,7 @@ let private ofActorDto (a: ActorDto) : ActorState =
             if not (p.Restitution >= minRestitution && p.Restitution <= maxRestitution) then invalidArg "Physics.Restitution" (sprintf "%g is outside [%g, %g]" p.Restitution minRestitution maxRestitution)
             if not (p.GravityFactor >= minGravityFactor && p.GravityFactor <= maxGravityFactor) then invalidArg "Physics.GravityFactor" (sprintf "%g is outside [%g, %g]" p.GravityFactor minGravityFactor maxGravityFactor)
             { Mobility = p.Mobility; Mass = p.Mass; Friction = p.Friction; Restitution = p.Restitution; GravityFactor = p.GravityFactor }
-    { Base = ofEntityDto a.Base; AssetId = a.AssetId; ShowCollider = a.ShowCollider; Physics = physics }
+    { Base = ofEntityDto a.Base; AssetId = a.AssetId; ShowCollider = a.ShowCollider; Physics = physics; Availability = defaultArg a.Availability Clock.Always }
 
 let private toWaypointDto (w: ScenarioWaypoint) : WaypointDto =
     { Base = toEntityDto w.Base; Next = w.Next }
@@ -218,10 +219,10 @@ let private ofWaypointDto (w: WaypointDto) : ScenarioWaypoint =
     { Base = ofEntityDto w.Base; Next = w.Next }
 
 let private toTriggerDto (t: TriggerState) : TriggerDto =
-    { Base = toEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue }
+    { Base = toEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue; Availability = Some t.Availability }
 
 let private ofTriggerDto (t: TriggerDto) : TriggerState =
-    { Base = ofEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue }
+    { Base = ofEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue; Availability = defaultArg t.Availability Clock.Always }
 
 let private toZoneDto (z: ScenarioZone) : ZoneDto =
     { Staging = toStagingDto z.Staging

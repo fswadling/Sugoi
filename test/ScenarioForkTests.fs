@@ -28,12 +28,12 @@ let private newState () : GameplayState.GameplayState =
     headlessState ()
 
 let private triggerState (name: string) : TriggerState =
-    { Base = entity name; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin }
+    { Base = entity name; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin; Availability = Clock.Always }
 
 /// A scenario zone with an actor, a chained waypoint pair and a trigger.
 let private fullZone () : ScenarioZone =
     { Staging = ZoneTemplate.empty
-      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
+      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always } |]
       Waypoints =
         [| { Base = entity "wp-a"; Next = Some 1 }
            { Base = entity "wp-b"; Next = None } |]
@@ -137,6 +137,27 @@ let ``the cue op creates an absent place without entering it, and detaches its a
         | Some ph -> Assert.False(Physics.isAdded state.Physics ph.Body) // built into an inactive place
         | None -> Assert.Fail "expected a physics body"
     | None -> Assert.Fail "expected the forked actor"
+
+[<Fact>]
+let ``a forked scenario carries its actor and trigger availability windows`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    let window = Clock.Only(Set.singleton Clock.Wednesday, Set.singleton Clock.Evening)
+    let authored = fullZone ()
+    let scheduled =
+        { authored with
+            Actors = [| { authored.Actors.[0] with Availability = window } |]
+            Triggers = [| { triggerState "area" with Availability = window } |] }
+    do register shared &state (contents [ GameplayState.startZone, scheduled ] Cue.Fin)
+
+    state.Cue <- Sequence(ForkScenario "Intro", FDeque.ofList [])
+    do CueEngine.tick shared &state 0.0
+
+    let start = GameplayState.activeZone state
+    let pupil = (Zone.tryActorByName start "pupil").Value
+    let area = (Zone.tryTriggerByName start "area").Value
+    Assert.Equal(window, (Zone.captureActor start pupil).Availability)
+    Assert.Equal(window, (Zone.captureTrigger start area).Availability)
 
 [<Fact>]
 let ``an unregistered scenario is a diagnostic no-op`` () =
@@ -304,7 +325,7 @@ let ``a fork restages a present zone and leaves its player alone`` () =
     let mutable state = newState ()
     let start = GameplayState.activeZone state
     start.Light <- { start.Light with Pitch = 77.0f }
-    let player = ValueSome (start.Actors.Add({ State = { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }))
+    let player = ValueSome (start.Actors.Add({ State = { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }))
     start.Player <- player
 
     do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
@@ -433,7 +454,7 @@ let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone'
     let shared = sharedState ()
     let mutable state = newState ()
     do GameplayState.addZone shared &state "Hall" // present and active
-    do ignore (Zone.spawnActor state.Zones.["Hall"] state.Physics shared.Assets { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics })
+    do ignore (Zone.spawnActor state.Zones.["Hall"] state.Physics shared.Assets { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Availability = Clock.Always })
     do GameplayState.switchZone shared &state GameplayState.startZone // Hall is now inactive
 
     let previous = ScenarioZone.captureStaging state.Zones.["Hall"]

@@ -84,9 +84,9 @@ let ``systems are inert with no player designated`` () =
     let frame = input (Input.Key.mask Input.Key.W)
     let mutable follow = createFollow ()
     let mutable camera = Camera.create Vector3.Zero Vector3.Zero
-    do playerInput world zone frame 0.016f
-    do cameraFollow zone &follow &camera
-    do animate zone frame
+    do playerInput Clock.start world zone frame 0.016f
+    do cameraFollow Clock.start zone &follow &camera
+    do animate Clock.start zone frame
     Assert.Equal(Vector3.Zero, camera.Position)
 
 [<Fact>]
@@ -98,9 +98,52 @@ let ``systems are inert with a stale designation`` () =
     let frame = input (Input.Key.mask Input.Key.W)
     let mutable follow = createFollow ()
     let mutable camera = Camera.create (Vector3(1.0f, 1.0f, 1.0f)) Vector3.Zero
-    do playerInput world zone frame 0.016f
-    do cameraFollow zone &follow &camera
-    do animate zone frame
+    do playerInput Clock.start world zone frame 0.016f
+    do cameraFollow Clock.start zone &follow &camera
+    do animate Clock.start zone frame
+    Assert.Equal(Vector3(1.0f, 1.0f, 1.0f), camera.Position)
+
+[<Fact>]
+let ``playerPresent follows the player's availability window`` () =
+    let zone = Zone.create ()
+    let hero = actor "player"
+    let scheduled =
+        { hero with State = { hero.State with Availability = Clock.Only(Set.singleton Clock.Monday, Set.singleton Clock.Morning) } }
+    zone.Player <- ValueSome (zone.Actors.Add scheduled)
+
+    Assert.True(playerPresent { Day = 1; Period = Clock.Morning } zone)
+    Assert.False(playerPresent { Day = 1; Period = Clock.Lunch } zone)
+
+    // The editor's structural check still sees her: only play systems consult the timetable.
+    Assert.True(isPlayerLive zone)
+
+[<Fact>]
+let ``a scheduled-out player drives no camera and resumes when she returns`` () =
+    let zone = Zone.create ()
+    let hero = actor "player"
+    let scheduled =
+        { hero with State = { hero.State with Availability = Clock.Only(Set.singleton Clock.Monday, Set.singleton Clock.Morning) } }
+    zone.Player <- ValueSome (zone.Actors.Add scheduled)
+    let mutable follow = createFollow ()
+    let mutable camera = Camera.create (Vector3(1.0f, 1.0f, 1.0f)) Vector3.Zero
+
+    do cameraFollow { Day = 1; Period = Clock.Lunch } zone &follow &camera
+    Assert.Equal(Vector3(1.0f, 1.0f, 1.0f), camera.Position)
+
+    do cameraFollow { Day = 1; Period = Clock.Morning } zone &follow &camera
+    Assert.NotEqual(Vector3(1.0f, 1.0f, 1.0f), camera.Position)
+
+[<Fact>]
+let ``a disabled player is absent to the play systems`` () =
+    let zone = Zone.create ()
+    let hero = actor "player"
+    let disabled = { hero with State = { hero.State with Base = { hero.State.Base with Enabled = false } } }
+    zone.Player <- ValueSome (zone.Actors.Add disabled)
+
+    Assert.False(playerPresent Clock.start zone)
+    let mutable follow = createFollow ()
+    let mutable camera = Camera.create (Vector3(1.0f, 1.0f, 1.0f)) Vector3.Zero
+    do cameraFollow Clock.start zone &follow &camera
     Assert.Equal(Vector3(1.0f, 1.0f, 1.0f), camera.Position)
 
 // Every actor's body is written back, not just a bound player's. A dynamic actor that

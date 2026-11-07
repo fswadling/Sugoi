@@ -13,6 +13,7 @@ open System.Collections.Generic
 open System.Numerics
 open Prime
 open Cue
+open Clock
 open CueEngine
 open Entity
 open TestSupport
@@ -66,6 +67,97 @@ let rec private liveCount (cue: Cue) : int =
     | Parallel (l, r) -> 1 + liveCount l + liveCount r
     | Fork c -> 1 + liveCount c
     | _ -> 1
+
+// ══════ The narrative clock (spec 104) ══════
+
+[<Fact>]
+let ``advance period moves the clock one period and records no history`` () =
+    let shared = sharedState ()
+    let mutable state = withCue AdvancePeriod
+    let before = List.length state.Editor.Undo.Applied
+
+    tick shared &state 0.0
+
+    Assert.Equal("Fin", describe state.Cue)
+    Assert.Equal((1, Lunch), (state.Clock.Day, state.Clock.Period))
+    Assert.Equal(before, List.length state.Editor.Undo.Applied)
+
+[<Fact>]
+let ``four advances roll to the next day and leave play time alone`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (seqOf [ AdvancePeriod; AdvancePeriod; AdvancePeriod; AdvancePeriod ])
+    state.PlayTime <- 42.0
+
+    tick shared &state 0.0
+
+    Assert.Equal("Fin", describe state.Cue)
+    Assert.Equal((2, Morning), (state.Clock.Day, state.Clock.Period))
+    Assert.Equal(42.0, state.PlayTime)
+
+[<Fact>]
+let ``await period blocks until the clock reaches it`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitPeriod Lunch)
+    tick shared &state 0.0
+    Assert.Equal("AwaitPeriod(Lunch)", describe state.Cue)
+    state.Clock <- { Day = 1; Period = Lunch }
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+
+[<Fact>]
+let ``an already-matching wait completes in the same advance`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitPeriod Morning)
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+
+[<Fact>]
+let ``await clock blocks until the exact period on the named day or later`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitClock(2, Afternoon))
+    tick shared &state 0.0
+    Assert.Equal("AwaitClock(2,Afternoon)", describe state.Cue)
+    state.Clock <- { Day = 2; Period = Morning }
+    tick shared &state 0.0
+    Assert.Equal("AwaitClock(2,Afternoon)", describe state.Cue)
+    state.Clock <- { Day = 2; Period = Afternoon }
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+
+[<Fact>]
+let ``await clock waits for the next occurrence when the period has passed`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitClock(2, Afternoon))
+    state.Clock <- { Day = 3; Period = Morning }
+    tick shared &state 0.0
+    Assert.Equal("AwaitClock(2,Afternoon)", describe state.Cue)
+    state.Clock <- { Day = 3; Period = Afternoon }
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+
+[<Fact>]
+let ``a skipped period does not satisfy a wait`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (seqOf [ AdvancePeriod; AdvancePeriod; AwaitPeriod Lunch ])
+    tick shared &state 0.0
+    Assert.Equal(Afternoon, state.Clock.Period)
+    Assert.False state.Cue.IsFin
+
+[<Fact>]
+let ``a loop over an already-current await period consumes both iterations`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (Loop(Times 2, AwaitPeriod Morning))
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+
+[<Fact>]
+let ``await clock rejects a day below one`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitClock(0, Morning))
+    let before = state.Clock
+    tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+    Assert.Equal(before, state.Clock)
 
 // ══════ Story 1 — a cue runs as written, and shrinks to Fin ══════
 
@@ -337,6 +429,16 @@ let ``a timed non-waiting line still clears after the cue is Fin`` () =
 let ``an idle waiting exposit allocates nothing per tick`` () =
     let shared = sharedState ()
     let mutable state = withCue (ExpositWait("hi", Dialogue.Kind.Dialogue, Set.singleton Dialogue.ByPlayer, ValueNone))
+    tick shared &state 0.0
+    for _ in 1 .. 50 do tick shared &state 0.5
+
+    assertAllocatesNothing 50 2000 (fun () -> tick shared &state 0.5)
+
+[<Fact>]
+let ``a cue awaiting a period allocates nothing per tick`` () =
+    let shared = sharedState ()
+    let mutable state = withCue (AwaitPeriod Lunch)
+    state.Clock <- { Day = 1; Period = Morning }
     tick shared &state 0.0
     for _ in 1 .. 50 do tick shared &state 0.5
 
@@ -1040,7 +1142,7 @@ let ``an add op performs nothing when the place is at capacity`` () =
     let zone = GameplayState.activeZone state
     do ignore (waypointIn zone "door" Vector3.Zero Quaternion.Identity)
     while zone.Actors.Count < zone.Actors.Capacity do
-        do ignore (Zone.spawnActor zone state.Physics shared.Assets { Base = Entity.baseEntity "filler" transformIdentity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics })
+        do ignore (Zone.spawnActor zone state.Physics shared.Assets { Base = Entity.baseEntity "filler" transformIdentity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Availability = Clock.Always })
 
     state.Cue <- AddActor(mainPlace, "Late", "aiko", "door")
     tick shared &state 0.0
@@ -1626,7 +1728,7 @@ let ``an in-flight move ends when its actor leaves, and does not follow a same-n
     do Zone.removeActor zone state.Physics ref
     let entity : Entity =
         { Name = "Aiko"; Transform = transformIdentity; Enabled = true; Visible = true; Selectable = true; Draggable = true }
-    let newcomer = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics }
+    let newcomer = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Availability = Clock.Always }
     let before = (zone.Actors.Get(handleOf newcomer)).State.Base.Transform.Position
 
     tick shared &state 0.5
@@ -1991,7 +2093,7 @@ let ``an until loop re-reads its milestone at each iteration boundary`` () =
 [<Fact>]
 let ``an always loop keeps starting iterations`` () =
     let shared = sharedState ()
-    let mutable state = withCue (Loop(Always, Wait 1.0))
+    let mutable state = withCue (Loop(LoopCondition.Always, Wait 1.0))
     tick shared &state 0.0
     Assert.Equal("Seq[Wait 1, Loop(Always, Wait 1)]", describe state.Cue)
     tick shared &state 1.0
@@ -1999,7 +2101,7 @@ let ``an always loop keeps starting iterations`` () =
     tick shared &state 2.0
     Assert.NotEqual<string>("Fin", describe state.Cue)
 
-    let mutable nested = withCue (Loop(Times 2, Loop(Always, Wait 1.0)))
+    let mutable nested = withCue (Loop(Times 2, Loop(LoopCondition.Always, Wait 1.0)))
     tick shared &nested 0.0
     tick shared &nested 1.0
     Assert.NotEqual<string>("Fin", describe nested.Cue)

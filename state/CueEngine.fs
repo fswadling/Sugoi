@@ -284,8 +284,13 @@ let private tryActorIn (state: byref<GameplayState.GameplayState>) (place: strin
     | false, _ -> None
     | true, zone ->
 
-    Zone.tryActorByName zone actor
-    |> Option.map (fun ref -> zone, ref)
+    match Zone.tryActorByName zone actor with
+    | None -> None
+    | Some ref ->
+    // An absent placement is one that is disabled or outside her window, so a cue op addressing her by
+    // name does not resolve (spec 104).
+    if not (Systems.actorPresent state.Clock (Zone.captureActor zone ref)) then None
+    else Some (zone, ref)
 
 
 /// Bring an actor named `actor` into `place`, placed at `transform` and drawn from the discovered actor asset
@@ -308,7 +313,7 @@ let private addActor
     else
 
     let entity = baseEntity actor transform
-    let actorState = { Base = entity; AssetId = asset; ShowCollider = false; Physics = kinematicPhysics }
+    let actorState = { Base = entity; AssetId = asset; ShowCollider = false; Physics = kinematicPhysics; Availability = Clock.Always }
     let ref = Zone.spawnActor zone state.Physics shared.Assets actorState
     do detachIfInactive state.Physics place state.ActiveZone zone ref
 
@@ -352,6 +357,7 @@ let private tryLiveZone (state: byref<GameplayState.GameplayState>) (name: strin
 
     let live = &zone.Actors.Get handle
     if live.State.Base.Name <> name then ValueNone
+    elif not (Systems.actorPresent state.Clock live.State) then ValueNone
     else ValueSome zone
 
 /// The facing an actor takes to look where a waypoint's arrow points. An actor's forward is its local `+Z`
@@ -845,6 +851,32 @@ let rec advance
         let t = progress duration endsAt now
         do setCamera &state (evalSpline points t) (evalRotation rotations t)
         ValueNone
+
+    | AdvancePeriod ->
+        state.Clock <- Clock.advance state.Clock
+        ValueSome Fin // no progress of its own: performed here and gone
+
+    | AwaitPeriod period ->
+        if state.Clock.Period = period then ValueSome Fin
+        else ValueSome (AwaitPeriodState period)
+
+    | AwaitPeriodState period ->
+        if state.Clock.Period = period then ValueSome Fin
+        else ValueNone
+
+    | AwaitClock (day, period) ->
+        if not (Clock.isValidDay day) then
+            do noOp "AwaitClock" (sprintf "day %d" day) "the day must be at least 1"
+            ValueSome Fin
+        else if Clock.reached day period state.Clock then ValueSome Fin
+        else ValueSome (AwaitClockState (day, period))
+
+    | AwaitClockState (day, period) ->
+        if not (Clock.isValidDay day) then
+            do noOp "AwaitClock" (sprintf "day %d" day) "the day must be at least 1"
+            ValueSome Fin
+        else if Clock.reached day period state.Clock then ValueSome Fin
+        else ValueNone
 
     | AddAdvent advent ->
         shared.Advents <- OSet.add advent shared.Advents

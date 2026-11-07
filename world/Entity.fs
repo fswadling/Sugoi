@@ -188,12 +188,17 @@ let dynamicPhysics =
 let kinematicPhysics =
     { dynamicPhysics with Mobility = Kinematic }
 
+// `Availability` (spec 104) decides whether this placement is present at the current narrative time, and
+// `Base.Enabled` is the author's kill-switch for it: a placement that is disabled or outside its window is
+// absent from play. A character in two places is two placements with disjoint windows, not one actor that
+// moves.
 [<Struct>]
 type ActorState =
     { Base : Entity
       AssetId : string
       ShowCollider : bool
-      Physics : ActorPhysics }
+      Physics : ActorPhysics
+      Availability : Clock.Availability }
 
 // An actor is its authored state plus the resources derived from it. They are different
 // types, so nothing recorded can hold a body or a renderer, and which half a site is
@@ -268,6 +273,8 @@ type Waypoint =
 // collider, or asset binding. `Base.Enabled` is the trigger's disabled flag. `Cue` is
 // the cue forked into the screen's running cue when the trigger fires (spec 058):
 // authored state like the rest of the record, `Fin` when the trigger does nothing.
+// `Availability` is the timetable it may fire on (spec 104): independent of `Enabled`,
+// and both must allow.
 [<Struct>]
 type TriggerState =
     { Base : Entity
@@ -275,7 +282,8 @@ type TriggerState =
       Height : float32
       Interactable : bool
       Prompt : string
-      Cue : Cue.Cue }
+      Cue : Cue.Cue
+      Availability : Clock.Availability }
 
 // A trigger is its authored shape plus its runtime flag, which is neither authored nor
 // derived: it is recomputed in place by the trigger system and never recorded.

@@ -57,6 +57,9 @@ type GameplayState =
       // chain, so an edit freezes it and Play resumes a cue rather than leaping it forward (FR-002).
       mutable Cue : Cue.Cue
       mutable PlayTime : float
+      // The narrative clock (spec 104): the day, the period and the day of week derived from the day.
+      // Runtime only — never authored, persisted, captured by a scenario or placed on the undo history.
+      mutable Clock : Clock.Clock
       // The screen's fade level (0 = the game view untouched, 1 = fully black). Screen-scoped and
       // runtime-only: a zone switch does not touch it, and it is never authored, persisted, or a step
       // on the undo history. The cue ops FadeOut/FadeIn will drive it when they arrive.
@@ -85,6 +88,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       InteractableTrigger = ValueNone
       Cue = Cue.Fin
       PlayTime = 0.0
+      Clock = Clock.start
       Fade = 0.0f }
 
 // The active zone (one dictionary lookup).

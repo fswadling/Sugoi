@@ -34,6 +34,62 @@ let private transformLines (t: Transform) : string * string * string =
     transformCache <- ValueSome t
     transformText
 
+// ── Availability (spec 104) ──
+
+// The entity whose availability the author has switched from "always" to a schedule. Transient, like
+// `transformCache` above: a restriction with every box checked is stored as `Always`, so without this
+// the moment the author opts into a schedule the stored value is already full and the control would
+// fold straight back to "Always available" before they can narrow it. Cleared by any other selection.
+let mutable private scheduledRef : EntityRef option = None
+
+let private fullAvailability (availability: Clock.Availability) : bool =
+    match availability with
+    | Clock.Always -> true
+    | Clock.Only (days, periods) -> days.Count = 7 && periods.Count = 4
+
+// The shared actor/trigger availability control: an "Always available" toggle and, when scheduled, a
+// period row and a weekday row of checkboxes. Returns the one accepted change, if any; the caller
+// commits it (a byref `GameplayState` cannot be captured here), and an unchanged value records nothing.
+let private drawAvailability (ref: EntityRef) (availability: Clock.Availability) : Clock.Availability voption =
+    if scheduledRef <> Some ref then scheduledRef <- None
+    let mutable change = ValueNone
+    let mutable always = not (scheduledRef = Some ref) && fullAvailability availability
+    if ImGui.checkbox("Always available", &always) then
+        if always then
+            scheduledRef <- None
+            change <- ValueSome Clock.Always
+        else
+            scheduledRef <- Some ref
+            change <- ValueSome (Clock.Only(Set.ofList Clock.weekdays, Set.ofList Clock.periods))
+    if not always then
+        let days, periods =
+            match availability with
+            | Clock.Only (days, periods) -> days, periods
+            | Clock.Always -> Set.empty, Set.empty
+
+        // A full schedule is stored as `Always` again, which is the same timetable without the noise.
+        let commitSchedule (days: Set<Clock.Weekday>) (periods: Set<Clock.Period>) : unit =
+            if days.Count = 7 && periods.Count = 4 then
+                scheduledRef <- None
+                change <- ValueSome Clock.Always
+            else
+                change <- ValueSome (Clock.Only(days, periods))
+
+        let mutable currentDays = days
+        for weekday in Clock.weekdays do
+            let mutable on = currentDays.Contains weekday
+            if ImGui.checkbox(Clock.weekdayName weekday, &on) then
+                currentDays <- (if on then currentDays.Add weekday else currentDays.Remove weekday)
+                do commitSchedule currentDays periods
+
+        let mutable currentPeriods = periods
+        for period in Clock.periods do
+            let mutable on = currentPeriods.Contains period
+            if ImGui.checkbox(Clock.periodName period, &on) then
+                currentPeriods <- (if on then currentPeriods.Add period else currentPeriods.Remove period)
+                do commitSchedule days currentPeriods
+    change
+
 // One committed text field: re-seeded, and re-pointed at `ref`, only while it is not live; committed once the
 // widget is submitted or left. Returns the owner the text belongs to, the commit (if any), and liveness.
 let private committedText
@@ -364,6 +420,12 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 if ImGui.checkbox("Enabled", &enabled) then
                     Selection.updateTriggerRef shared &state ref (fun t -> { t with Base = { t.Base with Enabled = enabled } })
 
+                // The timetable it may fire on, independent of `Enabled` (spec 104).
+                let availability = drawAvailability ref trigger.State.Availability
+                match availability with
+                | ValueSome value -> Selection.updateTriggerRef shared &state ref (fun t -> { t with Availability = value })
+                | ValueNone -> ()
+
                 // The trigger's authored cue (spec 058), edited inline through the shared control. Every
                 // accepted edit is one `TriggerSet` step via `Selection.updateTriggerRef`.
                 do ImGui.text("Cue")
@@ -378,6 +440,13 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 let mutable show = actor.ShowCollider
                 if ImGui.checkbox("Show Collider", &show) then
                     do Zone.setShowCollider zone ref show
+
+                // The timetable this placement is present for (spec 104). Independent of any trigger's own
+                // window; a character in two places is two placements with their own schedules.
+                let availability = drawAvailability ref actor.Availability
+                match availability with
+                | ValueSome value -> Selection.updateActorAvailabilityRef shared &state ref value
+                | ValueNone -> ()
 
                 // Physics mode: the player is always dynamic, so the combo is not offered for her.
                 let isPlayer = zone.Player = ValueSome (Systems.playerHandleOf ref)
