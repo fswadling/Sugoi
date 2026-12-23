@@ -5,6 +5,7 @@ module Inspector
 // is shown read-only, and actors additionally expose a toggle to visualize their
 // capsule collider.
 
+open System
 open System.Numerics
 open Entity
 
@@ -186,13 +187,29 @@ let private drawAnimations (zone: Zone.Zone) (ref: EntityRef) : unit =
     if addable = 0 then
         do ImGui.text("(all clips added)")
 
-// The actor's morph slots: the morphs it is weighing, each with a weight, and the controls
-// to add and remove them (spec 037, FR-009 to FR-011). A direct write to the runtime renderer
-// — no command, nothing persisted — through the same `ActorRender.setMorphWeight` a gameplay
-// caller uses. Only called for an actor, so no other kind of selection shows the section.
-let private drawMorphs (zone: Zone.Zone) (ref: EntityRef) : unit =
+// Pure morph-row predicate shared by the Inspector and its tests (spec 107 FR-004).
+let morphMatches (search: string) (ownership: EditorState.MorphOwnership) (activeOnly: bool) (name: string) (isAutomatic: bool) (effectiveWeight: float32) : bool =
+    let ownershipMatches =
+        match ownership with
+        | EditorState.AllControls -> true
+        | EditorState.ManualControls -> not isAutomatic
+        | EditorState.AutomaticControls -> isAutomatic
+    let searchMatches =
+        String.IsNullOrEmpty search || name.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0
+    ownershipMatches && searchMatches && (not activeOnly || effectiveWeight > 0.0f)
+
+let private ownershipName = function
+    | EditorState.AllControls -> "All"
+    | EditorState.ManualControls -> "Manual"
+    | EditorState.AutomaticControls -> "Automatic"
+
+// The actor's morph controls (spec 037; filtering added by spec 107): every control is shown by
+// name, automatic rows are read-only, manual rows are editable when held and addable when not.
+// Filtering changes only visibility, so hidden edits survive; the reused filter state lives in
+// `EditorState`. A direct write to the runtime renderer through the same `ActorRender` calls a
+// gameplay caller uses.
+let private drawMorphs (editor: byref<EditorState.EditorState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
     let actor = &zone.Actors.Get(handleOf ref)
-    let span = actor.Renderer.MorphSlots.Slots
 
     if not (ImGui.collapsingHeader("Morphs", 0)) then () else
 
@@ -200,47 +217,58 @@ let private drawMorphs (zone: Zone.Zone) (ref: EntityRef) : unit =
     | None -> do ImGui.text("(asset has no morphs)")
     | Some morphs ->
 
+    do ImGui.inputText("Search", editor.MorphFilterBuffer, unativeint editor.MorphFilterBuffer.Length, 0, IntPtr.Zero, IntPtr.Zero) |> ignore
+    if ImGui.beginCombo("Ownership", ownershipName editor.MorphOwnership, 0) then
+        for choice in [ EditorState.AllControls; EditorState.ManualControls; EditorState.AutomaticControls ] do
+            if ImGui.selectable (ownershipName choice) (editor.MorphOwnership = choice) then
+                editor <- { editor with MorphOwnership = choice }
+        do ImGui.endCombo()
+    let mutable activeOnly = editor.MorphActiveOnly
+    if ImGui.checkbox("Active", &activeOnly) then
+        editor <- { editor with MorphActiveOnly = activeOnly }
+
+    let search = ImGui.bufferText editor.MorphFilterBuffer
+    let ownership = editor.MorphOwnership
+    let activeOnly = editor.MorphActiveOnly
+    let span = actor.Renderer.MorphSlots.Slots
+    let mutable shown = 0
+    // ── automatic controls (read-only) ──
     for i in 0 .. morphs.AutomaticCount - 1 do
-        ImGui.text(sprintf "%s (clip) %.6f" morphs.Names.[i] actor.Renderer.AutomaticWeights.[i])
-    // ── held morphs: a row each, with a weight drag and a remove ──
-    let mutable held = 0
-    for i in 0 .. span.Length - 1 do
-        let slot = span.[i]
-        if slot.Alive then
-            held <- held + 1
-            let name = morphs.Names.[slot.Value.MorphIndex]
+        let weight = if i < actor.Renderer.AutomaticWeights.Length then actor.Renderer.AutomaticWeights.[i] else 0.0f
+        if morphMatches search ownership activeOnly morphs.Names.[i] true weight then
+            shown <- shown + 1
+            ImGui.text(sprintf "%s (clip) %.6f" morphs.Names.[i] weight)
+
+    // ── manual controls: held rows are editable, unheld names are still shown ──
+    for m in morphs.AutomaticCount .. morphs.Count - 1 do
+        let name = morphs.Names.[m]
+        let mutable slotIndex = -1
+        for i in 0 .. span.Length - 1 do
+            let slot = span.[i]
+            if slot.Alive && slot.Value.MorphIndex = m then slotIndex <- i
+        let weight = if slotIndex >= 0 then span.[slotIndex].Value.Weight else 0.0f
+        if morphMatches search ownership activeOnly name false weight then
+            shown <- shown + 1
             do ImGui.pushId name
             do ImGui.textUnformatted name
             do ImGui.sameLine(0.0f, 8.0f)
-            let mutable weight = slot.Value.Weight
-            if ImGui.dragFloat("Weight", &weight, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
-                do ActorRender.setMorphWeight &actor.Renderer name weight
-            do ImGui.sameLine(0.0f, 8.0f)
-            if ImGui.smallButton "Remove" then
-                do ActorRender.removeMorph &actor.Renderer name
+            if slotIndex >= 0 then
+                let mutable w = weight
+                if ImGui.dragFloat("Weight", &w, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
+                    do ActorRender.setMorphWeight &actor.Renderer name w
+                do ImGui.sameLine(0.0f, 8.0f)
+                if ImGui.smallButton "Remove" then
+                    do ActorRender.removeMorph &actor.Renderer name
+            else
+                if ImGui.smallButton "Add" then
+                    do ActorRender.setMorphWeight &actor.Renderer name 0.0f
             do ImGui.popId()
 
-    if held = 0 then
-        do ImGui.text("(holds no manual morphs)")
-
-    if held >= morphs.Count - morphs.AutomaticCount then
-        do ImGui.text("(no remaining manual controls)")
-    else
-
-    // ── add: a button per morph the asset carries and the actor does not hold ──
-    let mutable addable = 0
-    for m in morphs.AutomaticCount .. morphs.Count - 1 do
-        let mutable already = false
-        for i in 0 .. span.Length - 1 do
-            let slot = span.[i]
-            if slot.Alive && slot.Value.MorphIndex = m then already <- true
-        if not already then
-            addable <- addable + 1
-            if ImGui.smallButton morphs.Names.[m] then
-                do ActorRender.setMorphWeight &actor.Renderer morphs.Names.[m] 0.0f
-
-    if addable = 0 then
-        do ImGui.text("(all morphs added)")
+    if shown = 0 then
+        do ImGui.text("(no matches)")
+        if ImGui.button("Clear filters", ImGui.ImVec2(0.0f, 0.0f)) then
+            Array.Clear(editor.MorphFilterBuffer, 0, editor.MorphFilterBuffer.Length)
+            editor <- { editor with MorphOwnership = EditorState.AllControls; MorphActiveOnly = false }
 
 // The active zone's environment (a zone has at most one): its name, read-only, shown above the
 // zone's lighting. Both are the zone's own settings and the Inspector draws them together when
@@ -511,7 +539,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                     do Selection.setPlayer shared &state ref
 
                 do drawAnimations zone ref
-                do drawMorphs zone ref
+                do drawMorphs &state.Editor zone ref
         | None ->
             // No entity selected: the Inspector falls back to the active zone, whose environment and
             // lighting are the zone-level settings it edits (spec 043, FR-003).

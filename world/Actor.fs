@@ -429,21 +429,32 @@ let removeMorph (slots: SlotMap<MorphSlot>) (morphIndex: int) : unit =
         let slot = slots.Slots.[index]
         slots.Free { Index = uint32 index; Generation = slot.Generation }
 
-// Pack an actor's morph weights into the pushed vertex-uniform payload: the weight of each
-// morph by index (0 for a morph not held), then the morph count at float index `capacity`.
-// Indexing by morph index — not by slot order — is what makes the sum order-independent
-// (FR-005). Reuses `bytes`, so the per-frame path allocates nothing (FR-012).
-let packMorphWeights (slots: Span<Slot<MorphSlot>>) (morphCount: int) (capacity: int) (bytes: byte array) : unit =
+// Pack an actor's combined morph payload (spec 107): 128 physical weight lanes (512 bytes)
+// followed by uvec4 metadata at byte 512 — count, activity (any final weight > 0), the
+// sparse entry base B in words and zero. Indexing weights by morph index makes the sum
+// order-independent (FR-005). Reuses `bytes`, so the per-frame path allocates nothing (FR-012).
+let packCombinedWeights (slots: Span<Slot<MorphSlot>>) (morphCount: int) (capacity: int) (entryBase: uint32) (bytes: byte array) (automatic: float32 array) : unit =
+    if capacity > Gpu.MorphsMax then invalidArg "capacity" (sprintf "morph capacity %d exceeds %d" capacity Gpu.MorphsMax)
+    if bytes.Length < Gpu.MorphPayloadBytes then invalidArg "bytes" (sprintf "morph payload is %d bytes, expected %d" bytes.Length Gpu.MorphPayloadBytes)
     Array.Clear(bytes, 0, bytes.Length)
     let floats = MemoryMarshal.Cast<byte, float32>(bytes.AsSpan())
     for i in 0 .. slots.Length - 1 do
         let slot = slots.[i]
-        if slot.Alive && slot.Value.MorphIndex >= 0 && slot.Value.MorphIndex < morphCount then
-            floats.[slot.Value.MorphIndex] <- slot.Value.Weight
-    floats.[capacity] <- float32 morphCount
-
-// Both vertex passes consume this same payload. Manual slots cannot shadow the clip prefix.
-let packCombinedWeights (slots: Span<Slot<MorphSlot>>) count capacity bytes (automatic: float32 array) =
-    packMorphWeights slots count capacity bytes
+        let index = slot.Value.MorphIndex
+        if slot.Alive && index >= 0 && index < morphCount && index < capacity then
+            floats.[index] <- slot.Value.Weight
     if automatic.Length > 0 then
-        Buffer.BlockCopy(automatic, 0, bytes, 0, automatic.Length * 4)
+        Buffer.BlockCopy(automatic, 0, bytes, 0, min automatic.Length capacity * 4)
+    let mutable active = 0u
+    for i in 0 .. min morphCount capacity - 1 do
+        if floats.[i] > 0.0f then active <- 1u
+    let words = MemoryMarshal.Cast<byte, uint32>(bytes.AsSpan())
+    let metadataWord = Gpu.MorphsMax
+    words.[metadataWord] <- uint32 morphCount
+    words.[metadataWord + 1] <- active
+    words.[metadataWord + 2] <- entryBase
+    words.[metadataWord + 3] <- 0u
+
+// Manual-only packing, used where there is no automatic prefix (tests and direct callers).
+let packMorphWeights (slots: Span<Slot<MorphSlot>>) (morphCount: int) (capacity: int) (entryBase: uint32) (bytes: byte array) : unit =
+    packCombinedWeights slots morphCount capacity entryBase bytes Array.empty

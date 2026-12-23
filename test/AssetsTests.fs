@@ -216,4 +216,73 @@ let ``existing manual assets still resolve without playback`` (name: string) =
     let bytes = File.ReadAllBytes(Path.Combine(root,manifest.Data))
     let data = Array.init (bytes.Length/4) (fun i -> BitConverter.ToSingle(bytes,i*4))
     let usable = ActorAsset.usableMorphs manifest
-    Assert.NotEmpty(ActorAsset.buildMorphDeltas usable data (model.Positions.Length/3))
+    let packed, _ = ActorAsset.buildMorphGeometry usable data (model.Positions.Length/3)
+    Assert.NotEmpty packed
+
+[<Fact>]
+let ``legacy morph validation filters empty targets and enforces the declared cap before filtering`` () =
+    let empty = { ActorAsset.Name = "Empty"; ActorAsset.Targets = [||] }
+    let target = { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 1; ActorAsset.HasNormalDeltas = false; ActorAsset.PositionOffset = 0; ActorAsset.NormalOffset = 0 }
+    let valid = Array.init 129 (fun i -> if i = 0 then empty else { ActorAsset.Name = sprintf "M%d" i; ActorAsset.Targets = [| target |] })
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.validateMorphLibrary valid |> ignore) |> ignore
+    let ok = valid.[0 .. 127]
+    ActorAsset.validateMorphLibrary ok
+    let manifest = { ActorAsset.Version = 1; ActorAsset.Data = "m.bin"; ActorAsset.Morphs = ok }
+    Assert.Equal(127, (ActorAsset.usableMorphs manifest).Length)
+    let packed, _ = ActorAsset.buildMorphGeometry (ActorAsset.usableMorphs manifest) [| 1f; 0f; 0f |] 1
+    Assert.NotEmpty packed
+
+[<Fact>]
+let ``v1 loader rejects an invalid range before graphics with asset path version and cause`` () =
+    withTempDir (fun root ->
+        let dir = Path.Combine(root, "actors")
+        Directory.CreateDirectory dir |> ignore
+        File.Copy(findCheckedIn "assets/actors/Akane/Akane.iqm", Path.Combine(root, "actor.iqm"))
+        let text = "[[Version 1] [Data \"bad.bin\"] [Morphs [[[Name \"Bad\"] [Targets [[[FirstVertex 9999999] [VertexCount 1] [HasNormalDeltas false] [PositionOffset 0] [NormalOffset 0]]]]]]]]"
+        File.WriteAllText(Path.Combine(root, "rangebad.morphs"), text)
+        File.WriteAllBytes(Path.Combine(root, "bad.bin"), Array.zeroCreate 12)
+        File.WriteAllText(Path.Combine(dir, "rangebad.manifest"), "[[Id \"rangebad\"] [Name \"RangeBad\"] [Model \"actor.iqm\"] [Morphs \"rangebad.morphs\"]]")
+        let before = Diagnostics.errorCount ()
+        let assets = Assets.scan root 0n Audio.unavailable
+        Assert.Empty assets.Actors
+        Assert.True(Diagnostics.errorCount () >= before + 1)
+        let report = Diagnostics.recent () |> List.find (fun r -> r.Message.Contains("'rangebad'"))
+        Assert.Contains("rangebad.morphs", report.Message)
+        Assert.Contains("version 1", report.Message)
+        Assert.Contains("outside", report.Message)
+    )
+
+[<Fact>]
+let ``v2 validation rejects more than 128 declared controls and missing identities`` () =
+    let text, iqm, bytes = correctivePair ()
+    let _, animated = ActorAsset.readCompanion text
+    let doc = Option.get animated
+    let load d b = ActorAsset.resolvePlayback d iqm correctiveClips 1 b
+    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = Array.init (Gpu.MorphsMax + 1) (fun _ -> doc.Morphs.[0]) } bytes |> ignore) |> ignore
+    Assert.ThrowsAny<Exception>(fun () -> load { doc with IqmSha256 = "" } bytes |> ignore) |> ignore
+    Assert.ThrowsAny<Exception>(fun () -> load { doc with DataSha256 = "" } bytes |> ignore) |> ignore
+    let badRange = { doc.Morphs.[0] with Targets = [| { doc.Morphs.[0].Targets.[0] with FirstVertex = 5 } |] }
+    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = [| badRange |] } bytes |> ignore) |> ignore
+    let overlap = { doc.Morphs.[0] with Targets = Array.append doc.Morphs.[0].Targets doc.Morphs.[0].Targets }
+    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = [| overlap |] } bytes |> ignore) |> ignore
+
+[<Fact>]
+let ``two instances share one morph upload and keep independent state`` () =
+    let baseAsset = mixedAsset ()
+    let morphs = { Option.get baseAsset.Morphs with Buffer = nativeint 42 }
+    let asset = { baseAsset with Morphs = Some morphs }
+    let mutable a = ActorRender.create 0n asset
+    let mutable b = ActorRender.create 0n asset
+    Assert.Equal(nativeint 42, a.MorphStorageBuffers.[0])
+    Assert.Equal(nativeint 42, b.MorphStorageBuffers.[0])
+    ActorRender.setMorphWeight &a "Smile" 1f
+    Assert.Equal(Some 1f, ActorRender.tryMorphWeight &a "Smile")
+    Assert.Equal(Some 0f, ActorRender.tryMorphWeight &b "Smile")
+
+[<Fact>]
+let ``an actor without morphs binds the dummy and holds zero morph capacity`` () =
+    let mutable r = ActorRender.create 0n (actorAsset "aiko")
+    Assert.Equal(r.BoneBuffer, r.MorphStorageBuffers.[0])
+    Assert.Equal(0u, r.MorphSlots.Capacity)
+    Assert.Equal(0, r.AutomaticWeights.Length)
+    Assert.Equal(Gpu.MorphPayloadBytes, r.MorphWeightBytes.Length)

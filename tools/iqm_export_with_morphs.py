@@ -55,6 +55,7 @@ IQM_VERTEXARRAY = struct.Struct("<5I")
 IQM_BOUNDS = struct.Struct("<8f")
 
 MAXVCACHE = 32
+MAX_MORPHS = 128
 
 
 class Vertex:
@@ -1358,55 +1359,107 @@ def morph_key_blocks_for_mesh(mesh):
     return [key for key in key_blocks if key.name != "Basis"]
 
 
-def exportMorphSidecars(filename, meshes):
-    morphs_by_name = {}
-    packed = []
+STABLE_MANUAL_MODIFIERS = {
+    'ARMATURE', 'SOLIDIFY', 'SUBSURF', 'MASK', 'MIRROR',
+    'WEIGHTED_NORMAL', 'SMOOTH', 'CORRECTIVE_SMOOTH',
+}
 
-    for mesh_index, mesh in enumerate(meshes):
-        key_blocks = morph_key_blocks_for_mesh(mesh)
-        if not key_blocks:
-            continue
-        if mesh.coordmatrix is None:
-            continue
 
-        for key in key_blocks:
-            deltas = []
-            has_delta = False
-            for v in mesh.verts:
-                target_co = mesh.coordmatrix @ key.data[v.source_vertex_index].co
-                delta = target_co - v.coord
-                if (
-                    abs(delta.x) > 1.0e-8
-                    or abs(delta.y) > 1.0e-8
-                    or abs(delta.z) > 1.0e-8
-                ):
-                    has_delta = True
-                deltas.extend((delta.x, delta.y, delta.z))
+def exportMorphSidecars(context, filename, meshes, copies=None, mods=True):
+    import numpy as np
+    copies = copies or {}
+    print(f"0 required automatic controls, {MAX_MORPHS} manual slots available")
 
-            if not has_delta:
-                continue
+    # Inventory every source manual name before pruning zero targets.
+    inventory = []
+    locations = {}
+    for mesh in meshes:
+        for key in morph_key_blocks_for_mesh(mesh):
+            if key.name not in inventory:
+                inventory.append(key.name)
+            obj = mesh.source_obj
+            if obj is not None and obj in copies:
+                pair = (obj, key.name)
+                locations.setdefault(key.name, [])
+                if pair not in locations[key.name]:
+                    locations[key.name].append(pair)
 
-            position_offset_f32 = len(packed)
-            packed.extend(deltas)
-
-            morph = morphs_by_name.setdefault(
-                key.name, {"name": key.name, "targets": []}
-            )
-            morph["targets"].append(
-                {
-                    "mesh_index": mesh_index,
-                    "source_mesh_name": mesh.name,
-                    "source_primitive_index": 0,
-                    "vertex_count": len(mesh.verts),
-                    "has_normal_deltas": False,
-                    "position_offset_f32": position_offset_f32,
-                    "normal_offset_f32": 0,
-                }
-            )
-
-    if not morphs_by_name:
+    if not inventory:
         print("No morph targets found; no morph sidecar files generated")
         return
+
+    # Cache neutral evaluated geometry and projected vertex/corner maps.
+    neutral = {}
+    projected = {}
+    for i, m in enumerate(meshes):
+        if m.source_obj not in copies or m.coordmatrix is None:
+            continue
+        obj = copies[m.source_obj]
+        if obj not in neutral:
+            neutral[obj] = snapshot(context, obj, mods)
+        pos, norm, _ = neutral[obj]
+        v = np.array([x.source_vertex_index for x in m.verts])
+        c = np.array([x.corner for x in m.verts])
+        matrix = np.array(m.coordmatrix)
+        base = pos[v] @ matrix[:3, :3].T + matrix[:3, 3]
+        if not np.allclose(base, np.array([tuple(x.coord) for x in m.verts]), rtol=0, atol=.0001):
+            raise ValueError(f"{obj.name}: neutral geometry mismatch")
+        duplicates = [(x.corner, other) for x in m.verts
+                      for other in getattr(x, "corners", ())[1:]]
+        projected[i] = v, c, matrix, np.asarray(duplicates, dtype=np.int32).reshape(-1, 2)
+
+    morphs_by_name = {}
+    packed = []
+    for name in sorted(inventory):
+        control = {"name": name, "targets": []}
+        morphs_by_name[name] = control
+        for original, key_name in sorted(locations.get(name, [])):
+            obj = copies.get(original)
+            if obj is None or obj not in neutral:
+                continue
+            key = obj.data.shape_keys.key_blocks[key_name]
+            key.value = 1
+            unit_mesh = snapshot(context, obj, mods)
+            stable = all(m.type in STABLE_MANUAL_MODIFIERS
+                         for m in obj.modifiers if m.show_viewport)
+            pos, norm = align_geometry(original.name, neutral[obj], unit_mesh, stable)
+            key.value = 0
+            base, bn, _ = neutral[obj]
+            for i, m in enumerate(meshes):
+                if m.source_obj != original or m.coordmatrix is None or i not in projected:
+                    continue
+                v, c, matrix, duplicates = projected[i]
+                if len(duplicates) and not np.allclose(norm[duplicates[:, 0]], norm[duplicates[:, 1]],
+                                                      atol=1e-6, rtol=0):
+                    raise ValueError(f"{original.name} {name} mesh {i}: divergent corner normals, mark the seam sharp")
+                delta = ((pos[v] - base[v]) @ matrix[:3, :3].T).astype('<f4')
+                nm = np.linalg.inv(matrix[:3, :3])
+
+                def unit(a):
+                    b = a[c] @ nm
+                    return b / np.maximum(np.linalg.norm(b, axis=1, keepdims=True), 1e-20)
+
+                dn = (unit(norm) - unit(bn)).astype('<f4')
+                if not np.isfinite(delta).all() or not np.isfinite(dn).all():
+                    raise ValueError(f"{original.name} {name}: nonfinite geometry")
+                has_position = bool((delta != 0).any())
+                has_normal = bool((dn != 0).any())
+                if not has_position and not has_normal:
+                    continue
+                target = {
+                    "mesh_index": i,
+                    "source_mesh_name": m.name,
+                    "source_primitive_index": 0,
+                    "vertex_count": len(m.verts),
+                    "has_normal_deltas": has_normal,
+                    "position_offset_f32": len(packed),
+                    "normal_offset_f32": 0,
+                }
+                packed.extend(float(x) for x in delta.flat)
+                if has_normal:
+                    target["normal_offset_f32"] = len(packed)
+                    packed.extend(float(x) for x in dn.flat)
+                control["targets"].append(target)
 
     output_dir = os.path.dirname(filename)
     json_path = os.path.join(output_dir, "morphs.json")
@@ -1432,6 +1485,9 @@ def exportMorphSidecars(filename, meshes):
         "Exported %d logical morphs across %d mesh targets"
         % (len(morphs), target_count)
     )
+    empty = [morph["name"] for morph in morphs if not morph["targets"]]
+    if empty:
+        print("Empty manual keys:", ", ".join(empty))
 
 
 def exportIQE(file, meshes, bones, anims):
@@ -1585,9 +1641,27 @@ def linked_groups(required, roots, samples):
                 break
         else:
             groups.append([pair])
-    if len(groups) > 8:
-        raise ValueError(f"More than eight automatic controls: {groups}")
+    if len(groups) > MAX_MORPHS:
+        labels = [g[0][1] if isinstance(g[0], tuple) else g[0] for g in groups]
+        raise ValueError(
+            f"More than {MAX_MORPHS} automatic controls ({len(groups)}): "
+            + ", ".join(map(str, labels)))
     return groups
+
+
+class ManualCapture:
+    """Shape-key state used only to clone meshes with provenance for manual export."""
+
+    def __init__(self, objects):
+        self.owners = {o.name: o.data.shape_keys for o in objects
+                       if o.type == 'MESH' and o.data.shape_keys}
+        self.keys = {(o, k.name): k for o, owner in self.owners.items()
+                     for k in list(owner.key_blocks)[1:]}
+        self.bindings = {}
+        self.required = set()
+        self.samples = {}
+        self.clips = []
+        self.roots = {}
 
 
 class Capture:
@@ -1733,7 +1807,8 @@ def isolated(context, capture, rig):
                 clone = obj.copy()
                 clone.data = obj.data.copy()
                 copies[obj] = clone
-                clone.data.shape_keys.animation_data_clear()
+                if clone.data.shape_keys.animation_data:
+                    clone.data.shape_keys.animation_data_clear()
                 from array import array
                 for domain in ('POINT','CORNER'):
                     attr = clone.data.attributes.new('sugoi_'+domain,'INT',domain)
@@ -1837,8 +1912,10 @@ def animated_sidecars(context, path, meshes, anims, cap, copies, mods, rig):
     poseArmature(context,rig,'REST')
     groups = linked_groups(cap.required,cap.roots,cap.samples)
     automatic = len(groups)
+    print(f"{automatic} required automatic controls, {MAX_MORPHS-automatic} manual slots available")
+    # Keep every optional manual candidate, including empty ones, for selection
+    # downstream; excess never prunes the source inventory.
     groups.extend([p] for p in sorted(cap.keys.keys()-cap.required))
-    print(f"{automatic} automatic controls, {8-automatic} manual slots available")
     labels = [g[0][1] for g in groups]
     controls, packed, names = [], [], set()
     neutral = {}
@@ -1902,21 +1979,24 @@ def animated_sidecars(context, path, meshes, anims, cap, copies, mods, rig):
                 dn = (unit(norm)-unit(bn)).astype('<f4')
                 if not np.isfinite(delta).all() or not np.isfinite(dn).all():
                     raise ValueError(f"{o} {label}: nonfinite geometry")
-                if delta.any() or dn.any():
+                has_position = bool((delta != 0).any())
+                has_normal = bool((dn != 0).any())
+                if has_position or has_normal:
                     coverage = dict(object=o,mesh_index=i,vertex_count=len(v))
                     # Hash evaluated little-endian blocks before assigning any packed offsets.
                     evidence = dict(coverage, position_sha256=hashlib.sha256(delta.tobytes()).hexdigest())
-                    if dn.any():
+                    if has_normal:
                         evidence["normal_sha256"] = hashlib.sha256(dn.tobytes()).hexdigest()
                     control['geometry_coverage'].append(evidence)
                     affected.append((coverage,delta,dn))
             if not affected and gi<automatic:
                 raise ValueError(f"{label}: missing geometry for {o}")
             for coverage,delta,dn in affected:
-                target = dict(coverage,position_offset_f32=len(packed),has_normal_deltas=bool(dn.any()),
+                has_normal = bool((dn != 0).any())
+                target = dict(coverage,position_offset_f32=len(packed),has_normal_deltas=has_normal,
                               normal_offset_f32=0,source_mesh_name=meshes[coverage['mesh_index']].name)
                 packed.extend(float(x) for x in delta.flat)
-                if dn.any():
+                if has_normal:
                     target['normal_offset_f32'] = len(packed)
                     packed.extend(float(x) for x in dn.flat)
                 control['targets'].append(target)
@@ -1945,16 +2025,20 @@ def exportIQM(context, filename, usemesh=True, usemods=False, useskel=True,
               namedmaterialmeshes=False, exportmorphs=True):
     dest = Path(filename)
     capture = None
+    manual = None
     rig = findArmature(context)
     if usemesh and exportmorphs and dest.suffix.lower()=='.iqm':
         capture = Capture(context.selected_objects,animspecs)
-        if not capture.required:
+        if capture.required:
+            if not rig or not useskel or not animspecs:
+                raise ValueError("Select an armature and skeletal clips for animated morphs")
+        else:
+            manual = ManualCapture(context.selected_objects)
             capture = None
-        elif not rig or not useskel or not animspecs:
-            raise ValueError("Select an armature and skeletal clips for animated morphs")
+    state = capture or manual
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         stage = Path(temp)/dest.name
-        with (isolated(context,capture,rig) if capture else nullcontext({})) as copies:
+        with (isolated(context,state,rig) if state and state.owners else nullcontext({})) as copies:
             if not usemods:
                 for clone in copies.values():
                     clone.modifiers.clear()
@@ -2099,7 +2183,7 @@ def _export(
             if capture:
                 animated_sidecars(context,Path(filename),meshes,anims,capture,copies,usemods,armature)
             else:
-                exportMorphSidecars(filename, meshes)
+                exportMorphSidecars(context, Path(filename), meshes, copies, usemods)
     else:
         print("No %s file was generated" % (filetype))
 

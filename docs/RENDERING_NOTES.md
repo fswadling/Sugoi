@@ -359,6 +359,31 @@ unchanged.
 (FR-010).
 - **Deferred (not this spec):** FXAA/TAA and variable sample counts.
 
+## 17. Larger morph libraries (spec 107)
+
+Actors now support 0–128 logical controls. The vertex shader (`shaders/mesh.vert`) reads
+a sparse per-vertex layout in storage set 0 binding 1: V+1 offsets counting entries
+relative to B, padded to `B = 4 * ceil((V+1)/4)` words, then 8-word records (control
+index, three position float bits, three normal float bits, zero padding) at `B + 8i`.
+A record is stored only for a nonzero vertex/control pair; normal-only and subnormal
+changes are retained, and exact-zero pairs are omitted. The packed bytes scale with
+vertex count plus affected pairs rather than vertex count times control count, and the
+shared buffer is uploaded once per asset and reused by every instance.
+
+Vertex uniform slot 1 is now 528 bytes: 128 float weight lanes in 32 `vec4` groups
+(512 bytes) followed by `uvec4 metadata` at byte 512 — count, activity (any final
+weight positive), entry base B in words and zero. Unused lanes are cleared every draw;
+a dummy binding clears all metadata. When activity is zero the shader skips every
+storage read and the vertex remains its undeformed base, so actors with no morphs or
+all-zero weights follow the same no-morph path while retaining the existing binding
+count. Both the cel and outline draws push the same payload and accumulate position,
+authored normal and smooth normal before skinning.
+
+Rebuild `shaders/mesh.vert.spv` with `glslc` after editing `shaders/mesh.vert`;
+`Sugoi.fsproj` copies the compiled binary. The packed asset base B is carried on
+`ActorMorphs.EntryBase`; loader diagnostics include the asset id, companion path and
+version, affected control/group and cause.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

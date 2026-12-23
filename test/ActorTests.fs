@@ -529,6 +529,95 @@ let ``blendPose of two clips at equal weight is the rotation midpoint`` () =
     let expected = Matrix4x4.CreateScale(Vector3.One) * Matrix4x4.CreateFromQuaternion(expectedRotation)
     Assert.Equal(expected, pose.Local.[0])
 
+// ── Sparse morph geometry decoder (spec 107) ──
+
+let private sparseEntries (bytes: byte array) (entryBase: uint32) (vertexCount: int) =
+    let words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint32>(bytes.AsSpan()).ToArray()
+    let b = int entryBase
+    let offsets = Array.init (vertexCount + 1) (fun i -> int words.[i])
+    Array.init vertexCount (fun v ->
+        Array.init (offsets.[v + 1] - offsets.[v]) (fun k ->
+            let entry = offsets.[v] + k
+            let w = b + 8 * entry
+            let control = int words.[w]
+            let pos = Vector3(BitConverter.UInt32BitsToSingle words.[w + 1], BitConverter.UInt32BitsToSingle words.[w + 2], BitConverter.UInt32BitsToSingle words.[w + 3])
+            let normal = Vector3(BitConverter.UInt32BitsToSingle words.[w + 4], BitConverter.UInt32BitsToSingle words.[w + 5], BitConverter.UInt32BitsToSingle words.[w + 6])
+            Assert.Equal(0u, words.[w + 7])
+            control, pos, normal))
+
+// ── 128-control overlap fixture (spec 107 SC-003/T023) ──
+
+[<Fact>]
+let ``128 overlap controls agree with independent source sums and reset to zero`` () =
+    let vertexCount = 2
+    let controls = 128
+    let data =
+        Array.init (controls * 12) (fun index ->
+            let control = index / 12
+            let slot = index % 12
+            if slot < 6 then float32 (control + 1) + float32 (slot / 3)
+            else float32 (control + 1) * 0.25f + float32 ((slot - 6) / 3 + 1))
+    let morphs =
+        Array.init controls (fun c ->
+            { ActorAsset.Name = sprintf "C%d" c
+              ActorAsset.Targets = [| { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 2; ActorAsset.HasNormalDeltas = true; ActorAsset.PositionOffset = c * 12; ActorAsset.NormalOffset = c * 12 + 6 } |] })
+    let bytes, baseWord = ActorAsset.buildMorphGeometry morphs data vertexCount
+    let slots = SlotMap<MorphSlot>(127u)
+    for i in 1 .. 127 do do Actor.setMorphWeight slots controls i 0.5f
+    let automatic = [| 1.0f |]
+    let payload = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
+    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax baseWord payload automatic
+    let entries = sparseEntries bytes baseWord vertexCount
+    let weightOf c = if c = 0 then 1.0f else 0.5f
+    for v in 0 .. vertexCount - 1 do
+        let mutable pos = Vector3.Zero
+        let mutable normal = Vector3.Zero
+        for (control, dp, dn) in entries.[v] do
+            let w = weightOf control
+            pos <- pos + dp * w
+            normal <- normal + dn * w
+        let mutable expectedPos = Vector3.Zero
+        let mutable expectedNormal = Vector3.Zero
+        for c in 0 .. controls - 1 do
+            let w = weightOf c
+            let p = data.[c * 12 + v * 3 .. c * 12 + v * 3 + 2]
+            let n = data.[c * 12 + 6 + v * 3 .. c * 12 + 6 + v * 3 + 2]
+            expectedPos <- expectedPos + Vector3(p.[0], p.[1], p.[2]) * w
+            expectedNormal <- expectedNormal + Vector3(n.[0], n.[1], n.[2]) * w
+        Assert.InRange((pos - expectedPos).Length(), 0f, 0.0001f)
+        Assert.InRange((normal - expectedNormal).Length(), 0f, 0.0001f)
+        let outlineDir = if normal.LengthSquared() > 0f then Vector3.Normalize normal else Vector3.Zero
+        Assert.InRange((outlineDir * 0.001f - Vector3.Normalize expectedNormal * 0.001f).Length(), 0f, 0.0001f)
+    // Reset: zeroing all weights makes the payload inactive; the packed records remain readable.
+    for i in 1 .. 127 do do Actor.setMorphWeight slots controls i 0f
+    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax baseWord payload [| 0f |]
+    Assert.Equal(0u, BitConverter.ToUInt32(payload, 516))
+    let resetEntries = sparseEntries bytes baseWord vertexCount
+    Assert.Equal(controls, resetEntries.[1].Length)
+
+[<Fact>]
+let ``ActivePose and NeutralPose switch with identical bones and clearing manual weights deactivates`` () =
+    let clip name first = { Name = name; FirstFrame = first; NumFrames = 1; FrameRate = 24f; Loop = false }
+    let m = createModel (model [| 0f; 0f; 0f |] None [||] [||] [| clip "ActivePose" 0; clip "NeutralPose" 1 |])
+    let track = Some { AutomaticCount = 1; Samples = [| [| 1f |]; [| 0f |] |] }
+    let out = [| 0f |]
+    let slots = SlotMap<AnimationSlot>(1u)
+    slots.Add({ createSlot m.Model 0 false with Weight = 1f }) |> ignore
+    let pose = createPoseFrame m.Model
+    blendWithMorphs m slots.Slots pose track out
+    Assert.Equal(1f, out.[0])
+    slots.Slots.[0].Value <- { slots.Slots.[0].Value with AnimIndex = 1 }
+    blendWithMorphs m slots.Slots pose track out
+    Assert.Equal(0f, out.[0])
+    let manual = SlotMap<MorphSlot>(127u)
+    for i in 1 .. 127 do do Actor.setMorphWeight manual 128 i 0.5f
+    let payload = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
+    do Actor.packCombinedWeights manual.Slots 128 Gpu.MorphsMax 8u payload [| 0f |]
+    Assert.Equal(1u, BitConverter.ToUInt32(payload, 516))
+    for i in 1 .. 127 do do Actor.setMorphWeight manual 128 i 0f
+    do Actor.packCombinedWeights manual.Slots 128 Gpu.MorphsMax 8u payload [| 0f |]
+    Assert.Equal(0u, BitConverter.ToUInt32(payload, 516))
+
 // ── Morph loader (spec 037, US1) ──
 
 // A two-morph manifest over a six-vertex mesh. "Raise" covers vertices 1..2 and carries no
@@ -575,46 +664,69 @@ let ``usableMorphs drops a morph that describes no targets`` () =
     Assert.Equal("Raise", usable.[0].Name)
 
 [<Fact>]
-let ``buildMorphDeltas places each target's offsets in the dense per-vertex layout`` () =
+let ``sparse geometry packs offsets, records and padded entry base`` () =
     let manifest = ActorAsset.parseMorphManifest morphManifestText
-    let deltas = ActorAsset.buildMorphDeltas manifest.Morphs morphData 6
-    // six vertices x two morphs x (a vec4 position + a vec4 normal).
-    Assert.Equal(6 * 2 * 8, deltas.Length)
-    // "Raise" (morph 0) covers vertices 1..2: positions from data[0..5] at (v * 2 + 0) * 8,
-    // and the normal sample is zero because it carries none.
-    Assert.Equal(0.0f, deltas.[(1 * 2 + 0) * 8 + 0])
-    Assert.Equal(1.0f, deltas.[(1 * 2 + 0) * 8 + 1])
-    Assert.Equal(2.0f, deltas.[(1 * 2 + 0) * 8 + 2])
-    Assert.Equal(0.0f, deltas.[(1 * 2 + 0) * 8 + 4])
-    Assert.Equal(3.0f, deltas.[(2 * 2 + 0) * 8 + 0])
-    // "Nod" (morph 1) covers vertices 3..5: positions from data[6..14], normals from data[15..23].
-    Assert.Equal(6.0f, deltas.[(3 * 2 + 1) * 8 + 0])
-    Assert.Equal(15.0f, deltas.[(3 * 2 + 1) * 8 + 4])
-    Assert.Equal(9.0f, deltas.[(4 * 2 + 1) * 8 + 0])
-    Assert.Equal(12.0f, deltas.[(5 * 2 + 1) * 8 + 0])
+    let bytes, baseWord = ActorAsset.buildMorphGeometry manifest.Morphs morphData 6
+    Assert.Equal(8u, baseWord) // V=6: V+1=7 offsets padded to 8 words
+    Assert.Equal(4 * 8 + 32 * 5, bytes.Length)
+    let words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint32>(bytes.AsSpan()).ToArray()
+    // terminal offset and untouched vertex 0
+    Assert.Equal([| 0; 0; 1; 2; 3; 4; 5 |], Array.init 7 (fun i -> int words.[i]))
+    let entries = sparseEntries bytes baseWord 6
+    Assert.Empty entries.[0]
+    let c1, p1, n1 = entries.[1].[0]
+    Assert.Equal(0, c1)
+    Assert.Equal(Vector3(0f, 1f, 2f), p1)
+    Assert.Equal(Vector3.Zero, n1)
+    let c2, _, _ = entries.[2].[0]
+    Assert.Equal(0, c2)
+    let c3, p3, n3 = entries.[3].[0]
+    Assert.Equal(1, c3)
+    Assert.Equal(Vector3(6f, 7f, 8f), p3)
+    Assert.Equal(Vector3(15f, 16f, 17f), n3)
 
 [<Fact>]
-let ``buildMorphDeltas leaves every sample a target does not cover at zero`` () =
-    let manifest = ActorAsset.parseMorphManifest morphManifestText
-    let deltas = ActorAsset.buildMorphDeltas manifest.Morphs morphData 6
-    // vertex 0 is covered by neither morph; vertex 1 is covered by "Raise" alone.
-    for i in 0 .. 7 do Assert.Equal(0.0f, deltas.[(0 * 2 + 0) * 8 + i])
-    for i in 0 .. 7 do Assert.Equal(0.0f, deltas.[(0 * 2 + 1) * 8 + i])
-    for i in 0 .. 7 do Assert.Equal(0.0f, deltas.[(1 * 2 + 1) * 8 + i])
+let ``sparse entry base pads on both sides of a boundary`` () =
+    for v, expected in [3, 4u; 4, 8u] do
+        let bytes, baseWord = ActorAsset.buildMorphGeometry [||] (Array.zeroCreate 1) v
+        Assert.Equal(expected, baseWord)
+        Assert.Equal(4 * int expected, bytes.Length)
+        let pay = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
+        let slots = SlotMap<MorphSlot>(uint Gpu.MorphsMax)
+        do Actor.packCombinedWeights slots.Slots 0 Gpu.MorphsMax baseWord pay Array.empty
+        Assert.Equal(expected, BitConverter.ToUInt32(pay, 520))
 
 [<Fact>]
-let ``buildMorphDeltas raises for a target that runs past the vertex count`` () =
-    let manifest = ActorAsset.parseMorphManifest morphManifestText
-    Assert.Throws<System.Exception>(fun () -> ActorAsset.buildMorphDeltas manifest.Morphs morphData 5 |> ignore) |> ignore
+let ``zero pairs are omitted while normal-only pairs survive`` () =
+    let target : ActorAsset.MorphTarget =
+        { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 2; ActorAsset.HasNormalDeltas = true; ActorAsset.PositionOffset = 0; ActorAsset.NormalOffset = 6 }
+    let morphs = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target |] } |]
+    let data = [| 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 1f; 0f |]
+    let bytes, baseWord = ActorAsset.buildMorphGeometry morphs data 2
+    let entries = sparseEntries bytes baseWord 2
+    Assert.Empty entries.[0]
+    Assert.Equal(1, entries.[1].Length)
+    let (control, pos, normal) = entries.[1].[0]
+    Assert.Equal(0, control)
+    Assert.Equal(Vector3.Zero, pos)
+    Assert.Equal(Vector3(0f, 1f, 0f), normal)
 
 [<Fact>]
-let ``buildMorphDeltas raises for a data file too short for the offsets named`` () =
-    let manifest = ActorAsset.parseMorphManifest morphManifestText
-    // sixteen floats carry every position, but "Nod"'s normals run to float 17.
-    Assert.Throws<System.Exception>(fun () -> ActorAsset.buildMorphDeltas manifest.Morphs (Array.zeroCreate 16) 6 |> ignore) |> ignore
+let ``sparse geometry rejects overlaps invalid ranges nonfinite data and overflow`` () =
+    let target first count pos normal =
+        { ActorAsset.FirstVertex = first; ActorAsset.VertexCount = count; ActorAsset.HasNormalDeltas = normal <> 0; ActorAsset.PositionOffset = pos; ActorAsset.NormalOffset = normal }
+    let overlap = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 2 0 0; target 1 1 6 0 |] } |]
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry overlap (Array.zeroCreate 12) 2 |> ignore) |> ignore
+    let badRange = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 1 2 0 0 |] } |]
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry badRange (Array.zeroCreate 9) 2 |> ignore) |> ignore
+    let badOffset = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 1 2 0 |] } |]
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry badOffset (Array.zeroCreate 3) 1 |> ignore) |> ignore
+    let nonfinite = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 1 0 0 |] } |]
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry nonfinite [| Single.NaN; 0f; 0f |] 1 |> ignore) |> ignore
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry [||] [||] Int32.MaxValue |> ignore) |> ignore
 
 [<Fact>]
-let ``buildMorphDeltas raises for more morphs than the vertex stage can weigh`` () =
+let ``sparse geometry rejects more morphs than the vertex stage can weigh`` () =
     let target : ActorAsset.MorphTarget =
         { ActorAsset.FirstVertex = 0
           ActorAsset.VertexCount = 1
@@ -625,9 +737,24 @@ let ``buildMorphDeltas raises for more morphs than the vertex stage can weigh`` 
         Array.init (Gpu.MorphsMax + 1) (fun i ->
             { ActorAsset.Name = sprintf "m%d" i
               ActorAsset.Targets = [| target |] })
-    Assert.Throws<System.Exception>(fun () -> ActorAsset.buildMorphDeltas morphs (Array.zeroCreate 3) 1 |> ignore) |> ignore
+    Assert.Throws<System.Exception>(fun () -> ActorAsset.buildMorphGeometry morphs (Array.zeroCreate 3) 1 |> ignore) |> ignore
+    let atLimit = morphs.[0 .. Gpu.MorphsMax - 1]
+    let packed, _ = ActorAsset.buildMorphGeometry atLimit (Array.zeroCreate 3) 1
+    Assert.NotEmpty packed
 
-// ── Morph weight algebra (spec 037, US2) ──
+// ── Morph row filter (spec 107 FR-004) ──
+
+[<Fact>]
+let ``morph filter combines case-insensitive search ownership and positive activity`` () =
+    Assert.True(Inspector.morphMatches "joy" EditorState.AllControls false "Fcl_JOY" true 0.5f)
+    Assert.True(Inspector.morphMatches "" EditorState.ManualControls false "Smile" false 0f)
+    Assert.False(Inspector.morphMatches "" EditorState.ManualControls false "Fit" true 1f)
+    Assert.True(Inspector.morphMatches "FIT" EditorState.AutomaticControls false "Fit" true 0f)
+    Assert.False(Inspector.morphMatches "" EditorState.AutomaticControls true "Fit" true 0f)
+    Assert.True(Inspector.morphMatches "" EditorState.ManualControls true "Smile" false 0.01f)
+    Assert.False(Inspector.morphMatches "joy" EditorState.AllControls false "Smile" false 1f)
+
+// ── Morph weight algebra (spec 037, US2; capacity extended by spec 107) ──
 
 let private morphSlots () = SlotMap<MorphSlot>(uint Gpu.MorphsMax)
 
@@ -672,27 +799,103 @@ let ``setMorphWeight raises when the set is full`` () =
     Assert.True(raised)
 
 [<Fact>]
-let ``packMorphWeights with no morphs held pushes zeros and a zero count`` () =
-    let bytes = Array.zeroCreate<byte> 48
-    let slots = morphSlots ()
-    do Actor.packMorphWeights slots.Slots 0 Gpu.MorphsMax bytes
-    let floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float32>(bytes.AsSpan())
-    for i in 0 .. floats.Length - 1 do Assert.Equal(0.0f, floats.[i])
+let ``morph slots keep one slot per name handle zero and high index and stay independent`` () =
+    let a = morphSlots ()
+    let b = morphSlots ()
+    do Actor.setMorphWeight a Gpu.MorphsMax 127 0.0f
+    Assert.Equal(1u, a.Count)                         // Add at zero holds a slot
+    do Actor.setMorphWeight a Gpu.MorphsMax 127 2.0f
+    Assert.Equal(1.0f, a.Slots.[0].Value.Weight)      // clamp, update in place
+    do Actor.removeMorph a 127
+    Assert.Equal(0u, a.Count)
+    do Actor.removeMorph a 127                        // no-op
+    do Actor.setMorphWeight a Gpu.MorphsMax 127 0.5f  // re-add
+    Assert.Equal(1u, a.Count)
+    do Actor.setMorphWeight b Gpu.MorphsMax 127 0.25f
+    Assert.Equal(0.5f, a.Slots.[0].Value.Weight)
+    Assert.Equal(0.25f, b.Slots.[0].Value.Weight)
+    Assert.Equal(127, a.Slots.[0].Value.MorphIndex)
+    Assert.ThrowsAny<Exception>(fun () -> Actor.setMorphWeight a Gpu.MorphsMax Gpu.MorphsMax 1.0f) |> ignore
 
 [<Fact>]
-let ``packMorphWeights places each weight at its morph index and the count after them`` () =
-    let bytes = Array.zeroCreate<byte> 48
+let ``packMorphWeights with no morphs held pushes zeros and zero metadata`` () =
+    let bytes = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
+    let slots = morphSlots ()
+    do Actor.packMorphWeights slots.Slots 0 Gpu.MorphsMax 0u bytes
+    let floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float32>(bytes.AsSpan())
+    for i in 0 .. 127 do Assert.Equal(0.0f, floats.[i])
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 512))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 516))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 520))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 524))
+
+[<Fact>]
+let ``packMorphWeights places weights by index and writes count activity and entry base`` () =
+    let bytes = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
     let slots = morphSlots ()
     // Held out of index order, so a payload built in slot order would misplace them.
     do Actor.setMorphWeight slots 4 2 0.5f
     do Actor.setMorphWeight slots 4 0 1.0f
-    do Actor.packMorphWeights slots.Slots 4 Gpu.MorphsMax bytes
+    do Actor.packMorphWeights slots.Slots 4 Gpu.MorphsMax 12u bytes
     let floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float32>(bytes.AsSpan())
     Assert.Equal(1.0f, floats.[0])
     Assert.Equal(0.0f, floats.[1])
     Assert.Equal(0.5f, floats.[2])
     Assert.Equal(0.0f, floats.[3])
-    Assert.Equal(4.0f, floats.[Gpu.MorphsMax])
+    Assert.Equal(4u, BitConverter.ToUInt32(bytes, 512))
+    Assert.Equal(1u, BitConverter.ToUInt32(bytes, 516))
+    Assert.Equal(12u, BitConverter.ToUInt32(bytes, 520))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 524))
+
+[<Fact>]
+let ``packCombinedWeights clears unused lanes and computes activity after combining`` () =
+    let bytes = Array.create<byte> Gpu.MorphPayloadBytes 0xFFuy
+    let slots = morphSlots ()
+    do Actor.setMorphWeight slots 128 127 0.25f
+    do Actor.packCombinedWeights slots.Slots 128 Gpu.MorphsMax 40u bytes [| 0f |]
+    let floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float32>(bytes.AsSpan())
+    Assert.Equal(0.25f, floats.[127])
+    Assert.Equal(0.0f, floats.[100])
+    Assert.Equal(128u, BitConverter.ToUInt32(bytes, 512))
+    Assert.Equal(1u, BitConverter.ToUInt32(bytes, 516))
+    Assert.Equal(40u, BitConverter.ToUInt32(bytes, 520))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 524))
+    do Actor.packCombinedWeights slots.Slots 0 Gpu.MorphsMax 0u bytes Array.empty
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 512))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 516))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 520))
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, 524))
+
+[<Fact>]
+let ``warm full-capacity packing and playback allocate nothing`` () =
+    let slots = morphSlots ()
+    for i in 1 .. 127 do
+        do Actor.setMorphWeight slots 128 i 0.5f
+    let automatic = [| 0.5f |]
+    let bytes = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
+    let pack () = packCombinedWeights slots.Slots 128 Gpu.MorphsMax 8u bytes automatic
+    assertAllocatesNothing 100 1000 pack
+    let clip = { Name = "Idle"; FirstFrame = 0; NumFrames = 1; FrameRate = 24f; Loop = true }
+    let model = createModel (model [| 0f; 0f; 0f |] None [||] [||] [| clip |])
+    let track = Some { AutomaticCount = 128; Samples = [| Array.create 128 0.25f |] }
+    let output = Array.zeroCreate 128
+    let pose = createPoseFrame model.Model
+    let animSlots = SlotMap<AnimationSlot>(1u)
+    animSlots.Add({ createSlot model.Model 0 true with Weight = 1.0f }) |> ignore
+    let playback () = blendWithMorphs model animSlots.Slots pose track output
+    assertAllocatesNothing 100 1000 playback
+    Assert.Equal(0.25f, output.[127])
+
+[<Fact>]
+let ``Akane packed morph data is smaller than the dense eight-control baseline`` () =
+    let root = IO.Path.Combine(__SOURCE_DIRECTORY__, "../assets/actors/Akane")
+    let manifest, _ = ActorAsset.readCompanion (IO.File.ReadAllText(IO.Path.Combine(root, "akane.morphs")))
+    let dataBytes = IO.File.ReadAllBytes(IO.Path.Combine(root, manifest.Data))
+    let data = Array.init (dataBytes.Length / 4) (fun i -> BitConverter.ToSingle(dataBytes, i * 4))
+    let model = Iqm.decode (IO.File.ReadAllBytes(IO.Path.Combine(root, "Akane.iqm")))
+    let usable = ActorAsset.usableMorphs manifest
+    let packed, _ = ActorAsset.buildMorphGeometry usable data (model.Positions.Length / 3)
+    Assert.True(packed.Length < 5121280, sprintf "packed %d bytes should beat 5,121,280" packed.Length)
 
 // ── playClip fallback (spec 080, US1) ──
 
@@ -808,6 +1011,7 @@ let ``v2 resolves complete local blocks and rejects stale or invalid companions`
     reject {doc with Clips = Array.rev doc.Clips} bytes
     reject {doc with Clips = [|doc.Clips.[0]; {doc.Clips.[1] with SampleOffset = 3}|]} bytes
     reject {doc with Morphs = Array.append doc.Morphs doc.Morphs} bytes
+    reject {doc with Morphs = Array.init (Gpu.MorphsMax + 1) (fun _ -> doc.Morphs.[0])} bytes
     for value in [Single.NaN; Single.PositiveInfinity; -1f; 1.1f] do
         let bad = Array.copy bytes
         BitConverter.GetBytes(value).CopyTo(bad,20)
@@ -871,6 +1075,30 @@ let ``cast fixtures reproduce seated reference using real IQM playback when requ
         Assert.Equal(338,seen.Count)
 
 [<Fact>]
+let ``renderers size manual slots and automatic weights by their library`` () =
+    let manual = { actorAsset "manual" with Morphs = Some { Names = Array.init 128 (sprintf "M%d"); Count = 128; Playback = None; EntryBase = 4u; Buffer = Unchecked.defaultof<_> } }
+    let auto = { actorAsset "auto" with Morphs = Some { Names = [| "Fit" |]; Count = 1; Playback = Some { AutomaticCount = 1; Samples = [||] }; EntryBase = 4u; Buffer = Unchecked.defaultof<_> } }
+    let none = actorAsset "none"
+    let mutable m = ActorRender.create 0n manual
+    Assert.Equal(128u, m.MorphSlots.Capacity)
+    Assert.Equal(0, m.AutomaticWeights.Length)
+    let mutable a = ActorRender.create 0n auto
+    Assert.Equal(0u, a.MorphSlots.Capacity)
+    Assert.Equal(1, a.AutomaticWeights.Length)
+    let mutable autoRejected = false
+    try ActorRender.setMorphWeight &a "Fit" 1f with _ -> autoRejected <- true
+    Assert.True(autoRejected)
+    let mutable n = ActorRender.create 0n none
+    Assert.Equal(0u, n.MorphSlots.Capacity)
+    Assert.Equal(0, n.AutomaticWeights.Length)
+    Assert.Equal(n.BoneBuffer, n.MorphStorageBuffers.[0])
+    Assert.Equal(Gpu.MorphPayloadBytes, m.MorphWeightBytes.Length)
+    ActorRender.setMorphWeight &m "M0" 1f
+    Assert.Equal(Some 1f, ActorRender.tryMorphWeight &m "M0")
+    let mutable rebuilt = ActorRender.create 0n manual
+    Assert.Equal(Some 0f, ActorRender.tryMorphWeight &rebuilt "M0")
+
+[<Fact>]
 let ``renderers isolate corrections and reserve the automatic prefix`` () =
     let asset = mixedAsset ()
     let mutable a = ActorRender.create 0n asset
@@ -893,12 +1121,12 @@ let ``mixed simulation and packing reuse the original payload across paused and 
     ActorRender.setMorphWeight &r "Smile" 0.7f
     let simulate () =
         ActorRender.simulate &r 0f false Matrix4x4.Identity Quaternion.Identity
-        packCombinedWeights r.MorphSlots.Slots 2 Gpu.MorphsMax r.MorphWeightBytes r.AutomaticWeights
+        packCombinedWeights r.MorphSlots.Slots 2 Gpu.MorphsMax 0u r.MorphWeightBytes r.AutomaticWeights
     assertAllocatesNothing 100 1000 simulate
-    Assert.Equal(48,r.MorphWeightBytes.Length)
+    Assert.Equal(Gpu.MorphPayloadBytes,r.MorphWeightBytes.Length)
     Assert.Equal(0.4f,BitConverter.ToSingle(r.MorphWeightBytes,0))
     Assert.Equal(0.7f,BitConverter.ToSingle(r.MorphWeightBytes,4))
-    Assert.Equal(2f,BitConverter.ToSingle(r.MorphWeightBytes,32))
+    Assert.Equal(2u,BitConverter.ToUInt32(r.MorphWeightBytes,512))
     setSlotWeight r.Asset.Model r.AnimationSlots 0 0f
     setSlotWeight r.Asset.Model r.AnimationSlots 1 0f
     ActorRender.simulate &r (0.5f / 24f) true Matrix4x4.Identity Quaternion.Identity

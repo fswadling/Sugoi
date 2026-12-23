@@ -1062,7 +1062,7 @@ let private actorShared () : SharedState.SharedState =
         { Name = name; FirstFrame = 0; NumFrames = 2; FrameRate = 24.0f; Loop = true }
     let model = { emptyModel () with Anims = [| anim "Idle"; anim "Jog" |] }
     let morphs : ActorAsset.ActorMorphs =
-        { Names = [| "Smile" |]; Count = 1; Playback = None; Buffer = Unchecked.defaultof<Gpu.Buffer> }
+        { Names = [| "Smile" |]; Count = 1; Playback = None; EntryBase = 0u; Buffer = Unchecked.defaultof<Gpu.Buffer> }
     let asset =
         { actorAsset "aiko" with
             Bounds = { Min = Vector3.Zero; Max = Vector3.One }
@@ -2176,6 +2176,29 @@ let ``automatic endpoints make the entire morph cue a no-op`` () =
             Assert.Equal(Some 0.6f,morphWeight zone ref "Smile")
 
 [<Fact>]
+let ``high-index manual morph cues address the last control`` () =
+    let baseAsset = mixedAsset ()
+    let names = Array.init 128 (sprintf "M%d")
+    let morphs = { Option.get baseAsset.Morphs with Names = names; Count = 128; Playback = None }
+    let asset = { baseAsset with Morphs = Some morphs }
+    let shared = headlessSharedWith (managerWith ["aiko", asset] [] [])
+    let mutable state = newState ()
+    let ref = placeAiko shared &state
+    let zone = GameplayState.activeZone state
+    state.Cue <- Morph(mainPlace,"Aiko","M127",1f,0.0)
+    tick shared &state 0.0
+    Assert.Equal(Some 1f, morphWeight zone ref "M127")
+    state.Cue <- Morph(mainPlace,"Aiko","M127",0f,0.0)
+    tick shared &state 1.0
+    Assert.Equal(Some 0f, morphWeight zone ref "M127")
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko","M127","M0",1f,2.0)
+    tick shared &state 2.0
+    Assert.Equal(Some 0f, morphWeight zone ref "M127")
+    Assert.Equal(Some 0f, morphWeight zone ref "M0")
+    tick shared &state 4.0
+    Assert.Equal(Some 1f, morphWeight zone ref "M0")
+
+[<Fact>]
 let ``manual crossfade stays independent across sitting pause and interruption`` () =
     let baseAsset = mixedAsset ()
     let clips = [| for i,name in Array.indexed [|"SitDown";"SitIdle";"StandUp"|] ->
@@ -2223,7 +2246,7 @@ let ``mixed Akane export keeps corrections through paused and interrupted cues w
     let tracks = ActorAsset.resolvePlayback doc iqm model.Anims (model.Positions.Length/3) (IO.File.ReadAllBytes(path doc.Data))
     let names = doc.Morphs |> Array.map (fun m -> m.Name)
     let morphs : ActorAsset.ActorMorphs =
-        { Names = names; Count = names.Length; Playback = Some tracks; Buffer = Unchecked.defaultof<_> }
+        { Names = names; Count = names.Length; Playback = Some tracks; EntryBase = 0u; Buffer = Unchecked.defaultof<_> }
     let asset = {mixedAsset () with Model = Actor.createModel model; Morphs = Some morphs}
     let shared = headlessSharedWith (managerWith ["aiko",asset] [] [])
     let mutable state = newState ()

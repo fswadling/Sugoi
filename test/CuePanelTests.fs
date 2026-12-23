@@ -959,6 +959,22 @@ let ``a chosen kind defaults its place to the given default place`` () =
     Assert.Equal(ValueNone, placeOf (defaultOfKind "Island" "Rotate actor"))
 
 [<Fact>]
+let ``morph choosers include all high-index manual names and exclude automatic controls`` () =
+    let asset = TestSupport.mixedAsset ()
+    let m = Option.get asset.Morphs
+    let prefix = { m with Names = Array.append [| "Fit" |] (Array.init 127 (sprintf "M%d")); Count = 128 }
+    let assets = TestSupport.managerWith ["aiko", { asset with Morphs = Some prefix }] [] []
+    let _, names = CueEditor.assetNamesOfAsset assets "aiko"
+    Assert.Equal(127, names.Length)
+    Assert.Equal("M126", List.last names)
+    Assert.DoesNotContain("Fit", names)
+    let manualOnly = { m with Names = Array.init 128 (sprintf "M%d"); Count = 128; Playback = None }
+    let assets2 = TestSupport.managerWith ["aiko", { asset with Morphs = Some manualOnly }] [] []
+    let _, names2 = CueEditor.assetNamesOfAsset assets2 "aiko"
+    Assert.Equal(128, names2.Length)
+    Assert.Equal("M127", List.last names2)
+
+[<Fact>]
 let ``both morph choosers offer only manual controls and preserve clips`` () =
     let asset = TestSupport.mixedAsset ()
     let m = Option.get asset.Morphs

@@ -249,22 +249,28 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         if String.IsNullOrEmpty manifest.Morphs then None else
 
         let manifestPath = Path.Combine(root, manifest.Morphs)
-        let morphManifest, animated = File.ReadAllText manifestPath |> ActorAsset.readCompanion
-        let dataPath = Path.Combine(Path.GetDirectoryName manifestPath, morphManifest.Data)
-        let bytes = File.ReadAllBytes dataPath
-        if bytes.Length % 4 <> 0 then
-            failwithf "morph data '%s' is not a multiple of four bytes" dataPath
-        else
+        let versionText = File.ReadAllText manifestPath
+        let morphManifest, animated = versionText |> ActorAsset.readCompanion
+        let version = if animated.IsSome then 2 else morphManifest.Version
+        let withContext (cause: string) =
+            failwithf "asset '%s' morph companion '%s' (version %d): %s" id manifestPath version cause
+        try
 
-        let data = Array.init (bytes.Length / 4) (fun i -> BitConverter.ToSingle(bytes, i * 4))
-        let playback = animated |> Option.map (fun doc -> ActorAsset.resolvePlayback doc iqmBytes model.Anims vertexCount bytes)
-        let usable = ActorAsset.usableMorphs morphManifest
-        if usable.Length = 0 then None else
+            let dataPath = Path.Combine(Path.GetDirectoryName manifestPath, morphManifest.Data)
+            let bytes = File.ReadAllBytes dataPath
+            if bytes.Length % 4 <> 0 then
+                withContext (sprintf "morph data '%s' is not a multiple of four bytes" dataPath)
 
-        let deltas = ActorAsset.buildMorphDeltas usable data vertexCount
-        let deltaBytes = Array.zeroCreate<byte> (deltas.Length * 4)
-        do Buffer.BlockCopy(deltas, 0, deltaBytes, 0, deltaBytes.Length)
-        Some (usable, playback, deltaBytes)
+            let data = Array.init (bytes.Length / 4) (fun i -> BitConverter.ToSingle(bytes, i * 4))
+            let playback = animated |> Option.map (fun doc -> ActorAsset.resolvePlayback doc iqmBytes model.Anims vertexCount bytes)
+            // Validate the declared count and names before legacy no-target filtering.
+            ActorAsset.validateMorphLibrary morphManifest.Morphs
+            let usable = ActorAsset.usableMorphs morphManifest
+            if usable.Length = 0 then None else
+
+            let deltaBytes, entryBase = ActorAsset.buildMorphGeometry usable data vertexCount
+            Some (usable, playback, entryBase, deltaBytes)
+        with ex -> withContext ex.Message
 
     let loader' = loader.Value
     let actorDir = Path.GetDirectoryName(Path.Combine(root, manifest.Model))
@@ -332,13 +338,14 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     let morphs =
         match preparedMorphs with
         | None -> None
-        | Some (usable, playback, deltaBytes) ->
+        | Some (usable, playback, entryBase, deltaBytes) ->
         let buffer = Gpu.createStorageBuffer loader'.Device deltaBytes None
         createdMorphBuffer <- Some buffer
         let actorMorphs : ActorAsset.ActorMorphs =
             { Names = usable |> Array.map (fun m -> m.Name)
               Count = usable.Length
               Playback = playback
+              EntryBase = entryBase
               Buffer = buffer }
         Some actorMorphs
 

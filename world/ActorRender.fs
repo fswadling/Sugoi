@@ -86,7 +86,12 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
     | None -> ()
 
     // An actor holds no morphs until one is set, so a rebuilt renderer is the default state.
-    let morphSlots = SlotMap<Actor.MorphSlot>(uint Gpu.MorphsMax)
+    // Manual slots are sized by the asset's available manual names; zero capacity is valid.
+    let manualCapacity =
+        match asset.Morphs with
+        | Some morphs -> max 0 (morphs.Count - morphs.AutomaticCount)
+        | None -> 0
+    let morphSlots = SlotMap<Actor.MorphSlot>(uint manualCapacity)
 
     let boneBuffer =
         let mutable info = SDL.GPUBufferCreateInfo()
@@ -109,7 +114,7 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
       BoneStorageBuffers = [| boneBuffer |]
       MorphStorageBuffers = [| (match asset.Morphs with Some morphs -> morphs.Buffer | None -> boneBuffer) |]
       BoneTransfer = Gpu.createTransferBuffer device (uint32 (Gpu.BonesMax * 64))
-      MorphWeightBytes = Array.zeroCreate<byte> 48
+      MorphWeightBytes = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
       Sway = Sway.createState asset.SwayChains
       PosedModel = upAxisFix
       NormalMatrix = Gpu.normalMatrix upAxisFix
@@ -302,16 +307,17 @@ let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) 
     // Morphs: bind the asset's offset buffer at storage slot 1 (or the bone buffer when the
     // asset has none, so the binding is always satisfied and never read at a count of 0), and
     // push this actor's weights at uniform slot 1.
-    let morphCount =
+    let morphCount, entryBase =
         match r.Asset.Morphs with
-        | Some morphs -> morphs.Count
-        | None -> 0
+        | Some morphs -> morphs.Count, morphs.EntryBase
+        | None -> 0, 0u
     do SDL.BindGPUVertexStorageBuffers(renderPass, 1u, r.MorphStorageBuffers, 1u)
-    do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax r.MorphWeightBytes r.AutomaticWeights
-    do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, 48u)
+    do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax entryBase r.MorphWeightBytes r.AutomaticWeights
 
     let posedModel = r.PosedModel
+    do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
     do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
+    do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
     do Mesh.draw r.Asset.Mesh renderPass cmd pipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
 
 // Free this instance's GPU buffers (bone storage + upload transfer). Called when

@@ -31,8 +31,12 @@ let BonesMax = 205
 
 // Maximum morph count for the vertex-stage morph weights. Mirrored as MORPHS_MAX in
 // shaders/mesh.vert; it is the length of the pushed weights array and the loop's ceiling,
-// and an asset exceeding it fails at load (spec 037).
-let MorphsMax = 8
+// and an asset exceeding it fails at load (spec 037, extended by spec 107).
+let MorphsMax = 128
+
+// Physical weight lanes (128 floats = 512 bytes) plus the four-word uvec4 metadata
+// (count, activity, entry base B in words, zero), pushed as 528 bytes (spec 107).
+let MorphPayloadBytes = 528
 
 // The scene is rendered at this many samples per pixel (spec 042): the multisampled colour and depth
 // targets and every scene-pass pipeline share it. The editor overlay draws in its own pass over the

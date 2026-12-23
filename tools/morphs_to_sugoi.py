@@ -18,8 +18,10 @@ script maps each target through its IQM mesh's `first_vertex`, repacks every
 target's deltas sequentially, and writes the manifest.
 
 Version 2 also contains frame-major samples after the deltas. Automatic
-controls occupy the first slots. Pass --morphs to order manual controls
-or --automatic-only to keep corrections alone. The combined limit is eight.
+controls occupy the first slots. Manual controls default to every usable
+manual key; pass --morphs to choose an ordered subset or --automatic-only to
+keep corrections alone. Exact-empty manual keys are skipped and reported. The
+combined limit is 128.
 
 Examples:
 
@@ -27,7 +29,7 @@ Examples:
     python3 tools/morphs_to_sugoi.py assets/actors/Akane/morphs.json \
         assets/actors/Akane/Akane.iqm --list-morphs
 
-    # Convert eight chosen morphs, in the order they should appear
+    # Convert chosen morphs, in the order they should appear
     python3 tools/morphs_to_sugoi.py assets/actors/Akane/morphs.json \
         assets/actors/Akane/Akane.iqm \
         --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
@@ -45,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 # Mirrors Gpu.MorphsMax in render/Gpu.fs; a morph index is a shader weight slot.
-MAX_MORPHS = 8
+MAX_MORPHS = 128
 
 IQM_MAGIC = b"INTERQUAKEMODEL\x00"
 IQM_VERSION = 2
@@ -79,8 +81,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--morphs",
         help=(
-            "Comma-separated morph names to include, in manifest order. "
-            "Required when the JSON holds more than 8."
+            "Comma-separated manual morph names to include, in manifest order. "
+            "Defaults to every usable manual morph."
         ),
     )
     parser.add_argument(
@@ -151,27 +153,18 @@ def read_iqm_meshes(path: Path) -> tuple[int, list[tuple[int, int]]]:
 
 def choose_morphs(available: list[str], requested: str | None) -> list[str]:
     if requested is None:
-        chosen = available
-    else:
-        chosen = [name.strip() for name in requested.split(",") if name.strip()]
-        if not chosen:
-            raise ConversionError("--morphs named no morphs")
-        missing = [name for name in chosen if name not in available]
-        if missing:
-            raise ConversionError(
-                "unknown morph(s): %s\navailable:\n  %s"
-                % (", ".join(missing), "\n  ".join(available))
-            )
-        if len(set(chosen)) != len(chosen):
-            raise ConversionError("--morphs names a morph more than once")
-
-    if len(chosen) == 0:
-        raise ConversionError("the morphs JSON contains no morphs")
-    if len(chosen) > MAX_MORPHS:
+        return list(available)
+    chosen = [name.strip() for name in requested.split(",") if name.strip()]
+    missing = [name for name in chosen if name not in available]
+    if missing:
         raise ConversionError(
-            "%d morphs selected but Sugoi supports at most %d; "
-            "choose up to %d with --morphs (see --list-morphs)"
-            % (len(chosen), MAX_MORPHS, MAX_MORPHS)
+            "unknown morph(s): %s\navailable:\n  %s"
+            % (", ".join(missing), "\n  ".join(available))
+        )
+    duplicates = sorted({name for name in chosen if chosen.count(name) > 1})
+    if duplicates:
+        raise ConversionError(
+            "--morphs names duplicate morph(s) more than once: %s" % ", ".join(duplicates)
         )
     return chosen
 
@@ -193,13 +186,108 @@ def validate_legacy(doc):
     if type(doc.get("version")) is not int or doc["version"] != 1:
         raise ConversionError("expected a v1 manual morph document")
     if ("required_members" in doc or "clips" in doc or
-            any(m.get("owner") == "Clip" for m in doc.get("morphs", []))):
+            any(isinstance(m, dict) and m.get("owner") == "Clip"
+                for m in doc.get("morphs", []))):
         raise ConversionError("v1 cannot contain animated controls or tracks. Re-export as v2.")
+
+
+def inspect_source(doc, data, meshes, num_vertexes, version, context=""):
+    """Validate every declared control's targets before selection or eligibility.
+
+    Returns (names in source order, names whose stored changes are all exactly
+    zero across every target). Nonfinite data, malformed offsets, invalid mesh
+    coverage and overlapping ranges inside one control fail loudly.
+    """
+    prefix = f"{context}: " if context else ""
+    morphs = doc.get("morphs")
+    require(isinstance(morphs, list), f"{prefix}version {version}: morphs must be a list")
+    names: list[str] = []
+    empty: list[str] = []
+    for index, morph in enumerate(morphs):
+        require(isinstance(morph, dict),
+                f"{prefix}version {version}: control {index} is not an object")
+        name = morph.get("name")
+        require(isinstance(name, str) and name.strip(),
+                f"{prefix}version {version}: control {index}: invalid name")
+        require(name not in names, f"{prefix}version {version}: duplicate control {name}")
+        targets = morph.get("targets")
+        require(isinstance(targets, list), f"{prefix}version {version}: {name}: missing targets")
+        ranges: list[tuple[int, int]] = []
+        nonzero = False
+        for target in targets:
+            require(isinstance(target, dict), f"{prefix}version {version}: {name}: invalid target")
+            mesh_index = target.get("mesh_index")
+            vertex_count = target.get("vertex_count")
+            require(type(mesh_index) is int and 0 <= mesh_index < len(meshes),
+                    f"{prefix}version {version}: {name}: invalid mesh {mesh_index}")
+            first_vertex, mesh_count = meshes[mesh_index]
+            require(type(vertex_count) is int and vertex_count == mesh_count and vertex_count > 0,
+                    f"{prefix}version {version}: {name}: invalid vertex count {vertex_count} "
+                    f"for mesh {mesh_index}")
+            require(first_vertex + vertex_count <= num_vertexes and
+                    all(first_vertex >= b or first_vertex + vertex_count <= a for a, b in ranges),
+                    f"{prefix}version {version}: {name}: overlapping or invalid mesh {mesh_index}")
+            ranges.append((first_vertex, first_vertex + vertex_count))
+            normals = target.get("has_normal_deltas")
+            require(type(normals) is bool,
+                    f"{prefix}version {version}: {name}: invalid normal metadata")
+            normal_offset = target.get("normal_offset_f32", 0)
+            require(type(normal_offset) is int,
+                    f"{prefix}version {version}: {name}: invalid normal offset")
+            channels = [("position", target.get("position_offset_f32"))]
+            if normals:
+                channels.append(("normal", normal_offset))
+            for channel, offset in channels:
+                require(type(offset) is int,
+                        f"{prefix}version {version}: {name}: invalid {channel} offset")
+                label = f"{prefix}version {version}: morph '{name}' mesh {mesh_index} {channel}"
+                values = read_deltas(data, offset, vertex_count, label)
+                require(all(map(math.isfinite, values)),
+                        f"{prefix}version {version}: {name}: nonfinite {channel} data "
+                        f"on mesh {mesh_index}")
+                nonzero = nonzero or any(values)
+        names.append(name)
+        if not nonzero:
+            empty.append(name)
+    return names, empty
+
+
+def select_manual(names, empty, explicit, automatic_only):
+    """Return (usable selected names, skipped empty selected names)."""
+    if automatic_only:
+        return [], []
+    empty_set = set(empty)
+    requested = list(names) if explicit is None else explicit
+    usable = [name for name in requested if name not in empty_set]
+    skipped = [name for name in requested if name in empty_set]
+    return usable, skipped
+
+
+def report_counts(required, selected, skipped, remaining, excess):
+    print("Skipped empty manual keys:", ", ".join(skipped) or "(none)")
+    print("Required controls:", required)
+    print("Selected manual controls:", selected)
+    print("Remaining manual allowance:", remaining)
+    if excess:
+        print("Excess controls:", excess)
 
 
 def convert(doc, data, meshes, num_vertexes, chosen):
     validate_legacy(doc)
-    return pack_geometry(doc, data, meshes, num_vertexes, chosen)
+    context = "version 1"
+    names, empty = inspect_source(doc, data, meshes, num_vertexes, 1)
+    require(len(set(chosen)) == len(chosen), f"{context}: duplicate selection")
+    unknown = [name for name in chosen if name not in names]
+    require(not unknown, f"{context}: unknown control(s): {', '.join(unknown)}")
+    usable, _ = select_manual(names, empty, chosen, False)
+    if len(usable) > MAX_MORPHS:
+        excess = len(usable) - MAX_MORPHS
+        raise ConversionError(
+            f"{context}: required 0, selected {len(usable)}, remaining "
+            f"{MAX_MORPHS - len(usable)}, excess {excess}; "
+            f"{len(usable)} manual controls exceed {MAX_MORPHS}: {', '.join(usable)}"
+        )
+    return pack_geometry(doc, data, meshes, num_vertexes, usable)
 
 
 def pack_geometry(
@@ -246,26 +334,28 @@ def pack_geometry(
                 )
 
             position_offset = len(packed)
-            packed.extend(
-                read_deltas(
-                    data,
-                    target["position_offset_f32"],
-                    vertex_count,
-                    "morph '%s' position" % name,
-                )
+            positions = read_deltas(
+                data,
+                target["position_offset_f32"],
+                vertex_count,
+                "morph '%s' position" % name,
             )
+            require(all(map(math.isfinite, positions)),
+                    "morph '%s': nonfinite position data" % name)
+            packed.extend(positions)
 
             normal_offset = 0
             if target["has_normal_deltas"]:
                 normal_offset = len(packed)
-                packed.extend(
-                    read_deltas(
-                        data,
-                        target["normal_offset_f32"],
-                        vertex_count,
-                        "morph '%s' normal" % name,
-                    )
+                normals = read_deltas(
+                    data,
+                    target["normal_offset_f32"],
+                    vertex_count,
+                    "morph '%s' normal" % name,
                 )
+                require(all(map(math.isfinite, normals)),
+                        "morph '%s': nonfinite normal data" % name)
+                packed.extend(normals)
 
             target_records.append(
                 "[[FirstVertex %d] [VertexCount %d] [HasNormalDeltas %s] "
@@ -297,6 +387,7 @@ def write_outputs(
     packed: list[float],
     morphs_body: str,
     force: bool,
+    verify=None,
 ) -> None:
     for output in (manifest_path, bin_path):
         if output.exists() and not force:
@@ -318,7 +409,7 @@ def write_outputs(
         morphs_body,
     )
     binary = struct.pack(f"<{len(packed)}f", *packed)
-    publish([(bin_path,binary),(manifest_path,manifest.encode())],force)
+    publish([(bin_path,binary),(manifest_path,manifest.encode())],force,verify)
 
 
 def require(ok, reason):
@@ -375,132 +466,186 @@ def identity(member):
     return pair
 
 
+def source_context(doc, args, version):
+    asset = doc.get("source") or getattr(args, "json_path", None) or getattr(args, "data_name", "<morphs>")
+    pieces = [f"version {version}", f"asset {asset}"]
+    iqm = getattr(args, "iqm_path", None)
+    if iqm is not None:
+        pieces.append(f"IQM {iqm}")
+    binary = getattr(args, "data_path", None) or getattr(args, "data_name", None)
+    if binary is not None:
+        pieces.append(f"binary {binary}")
+    return ", ".join(pieces)
+
+
 def convert_animated(doc, raw, data, meshes, vertices, args):
-    require(doc["iqm_sha256"] == hashlib.sha256(raw).hexdigest() and
-            doc["data_sha256"] == hashlib.sha256(data).hexdigest(), "stale IQM or morph binary")
-    require(type(doc["vertex_count"]) is int and vertices == doc["vertex_count"] and vertices > 0 and len(data) % 4 == 0, "invalid size")
+    context = source_context(doc, args, 2)
+    iqm_label = getattr(args, "iqm_path", None) or getattr(args, "data_name", "<IQM>")
+    data_label = getattr(args, "data_path", None) or getattr(args, "data_name", "<binary>")
+
+    def need(ok, reason):
+        if not ok:
+            raise ConversionError(f"{context}: {reason}")
+
+    need(isinstance(doc.get("iqm_sha256"), str) and doc.get("iqm_sha256") and
+         isinstance(doc.get("data_sha256"), str) and doc.get("data_sha256"),
+         "missing IQM or morph binary identity")
+    need(doc["iqm_sha256"] == hashlib.sha256(raw).hexdigest(),
+         f"stale IQM identity for {iqm_label}")
+    need(doc["data_sha256"] == hashlib.sha256(data).hexdigest(),
+         f"stale morph binary identity for {data_label}")
+    need(type(doc.get("vertex_count")) is int and vertices == doc["vertex_count"]
+         and vertices > 0 and len(data) % 4 == 0, "invalid size")
     clips = clip_table(raw)
-    require(clips and len(clips) == len(doc["clips"]), "clip count mismatch")
+    need(bool(clips) and len(clips) == len(doc.get("clips", [])), "clip count mismatch")
     blocks = []
 
     def read(offset, length, label):
-        require(type(offset) is int and 0 <= offset and length > 0 and
-                (offset + length)*4 <= len(data), f"{label}: invalid range")
+        need(type(offset) is int and 0 <= offset and length > 0 and
+             (offset + length)*4 <= len(data), f"{label}: invalid range")
         blocks.append((offset, offset + length))
         return struct.unpack_from(f"<{length}f", data, offset*4)
 
+    need(isinstance(doc.get("morphs"), list), "missing morph list")
+    need(isinstance(doc.get("required_members"), list), "missing required members")
+    need(isinstance(doc.get("clips"), list), "missing clips")
     required = list(map(identity, doc["required_members"]))
-    auto, manual, names, members, representatives = [], [], set(), set(), {}
+    auto, manual, all_manual, empty_manual = [], [], [], []
+    names, members, representatives = set(), set(), {}
+    listing = []
     for morph in doc["morphs"]:
-        name = morph["name"]
-        require(name.strip() and name not in names, f"duplicate or empty control {name}")
+        name = morph.get("name")
+        need(isinstance(name, str) and name.strip() and name not in names,
+             f"duplicate or empty control {name}")
         names.add(name)
         group = list(map(identity, morph["members"]))
-        require(group and group == sorted(set(group)) and not members.intersection(group),
-                f"{name}: duplicate or unordered members")
+        need(group and group == sorted(set(group)) and not members.intersection(group),
+             f"{name}: duplicate or unordered members")
         members.update(group)
-        automatic = morph["owner"] == "Clip"
+        automatic = morph.get("owner") == "Clip"
         expected = {}
         if automatic:
             auto.append(name)
             representatives[name] = group
             for entry in morph["geometry_coverage"]:
                 i = entry["mesh_index"]
-                require(type(i) is int and type(entry["vertex_count"]) is int and i not in expected,
-                        f"{name}: invalid or duplicate coverage")
+                need(type(i) is int and type(entry["vertex_count"]) is int and i not in expected,
+                     f"{name}: invalid or duplicate coverage")
                 expected[i] = entry
-            require({entry["object"] for entry in expected.values()} == {o for o, _ in group},
-                    f"{name}: missing object coverage")
+            need({entry["object"] for entry in expected.values()} == {o for o, _ in group},
+                 f"{name}: missing object coverage")
         else:
-            require(morph["owner"] == "Manual" and len(group) == 1, f"{name}: invalid ownership")
-            if morph["targets"]:
-                manual.append(name)
+            need(morph.get("owner") == "Manual" and len(group) == 1,
+                 f"{name}: invalid ownership")
+            all_manual.append(name)
         ranges = []
+        nonzero = False
         for target in morph["targets"]:
-            i, count = target["mesh_index"], target["vertex_count"]
-            require(type(i) is int and 0 <= i < len(meshes) and type(count) is int
-                    and count == meshes[i][1] and count > 0, f"{name}: bad mesh {i}")
+            i, count = target.get("mesh_index"), target.get("vertex_count")
+            need(type(i) is int and 0 <= i < len(meshes) and type(count) is int
+                 and count == meshes[i][1] and count > 0, f"{name}: bad mesh {i}")
             first = meshes[i][0]
-            require(first + count <= vertices and all(first >= b or first+count <= a for a,b in ranges),
-                    f"{name}: overlapping or invalid mesh {i}")
+            need(first + count <= vertices and all(first >= b or first+count <= a for a,b in ranges),
+                 f"{name}: overlapping or invalid mesh {i}")
             ranges.append((first, first + count))
             if automatic:
                 evidence = expected.pop(i, None)
-                require(evidence and (evidence["object"], evidence["vertex_count"]) == (target["object"], count),
-                        f"{name}: misdirected mesh {i}")
+                need(evidence and (evidence["object"], evidence["vertex_count"]) == (target["object"], count),
+                     f"{name}: misdirected mesh {i}")
             label = f"{name} {target.get('object','')} mesh {i}"
-            normals = target["has_normal_deltas"]
-            require(type(normals) is bool and type(target.get("normal_offset_f32",0)) is int,
-                    f"{label}: invalid normal metadata")
+            normals = target.get("has_normal_deltas")
+            need(type(normals) is bool and type(target.get("normal_offset_f32",0)) is int,
+                 f"{label}: invalid normal metadata")
             if automatic:
-                require(normals == ("normal_sha256" in evidence), f"{label}: normal coverage mismatch")
+                need(normals == ("normal_sha256" in evidence), f"{label}: normal coverage mismatch")
             values = ()
             for channel in (("position","normal") if normals else ("position",)):
-                offset = target[channel+"_offset_f32"]
+                offset = target.get(channel+"_offset_f32")
+                need(type(offset) is int, f"{label}: invalid {channel} offset")
                 values += read(offset, count*3, label)
                 if automatic:
                     payload = memoryview(data)[offset*4:offset*4+count*12]
-                    require(hashlib.sha256(payload).hexdigest() == evidence.get(channel+"_sha256"),
-                            f"{label}: {channel} payload mismatch or missing evidence, re-export the asset")
-            require(any(values) and all(map(math.isfinite,values)), f"{name}: invalid or empty target {i}")
-        require(not expected, f"{name}: missing meshes {expected}")
-        if args.list_morphs:
-            print(morph["owner"], name, group, "" if ranges else "(empty)")
-    require(sorted(required) == sorted(x for g in representatives.values() for x in g),
-            "incomplete automatic inventory")
-    require(0 < len(auto) <= MAX_MORPHS and auto == sorted(auto, key=representatives.get),
-            f"invalid automatic ordering or capacity ({len(auto)} of 8)")
-    allowance = MAX_MORPHS - len(auto)
+                    need(hashlib.sha256(payload).hexdigest() == evidence.get(channel+"_sha256"),
+                         f"{label}: {channel} payload mismatch or missing evidence, re-export the asset")
+            need(all(map(math.isfinite, values)), f"{label}: nonfinite data")
+            if automatic:
+                need(any(values), f"{name}: empty or invalid target {i}")
+            else:
+                nonzero = nonzero or any(values)
+        need(not expected, f"{name}: missing meshes {expected}")
+        if automatic:
+            pass
+        elif nonzero:
+            manual.append(name)
+        else:
+            empty_manual.append(name)
+        listing.append((morph.get("owner"), name, group,
+                        not ranges or (not automatic and not nonzero)))
+    need(sorted(required) == sorted(x for g in representatives.values() for x in g),
+         "incomplete automatic inventory")
+    need(len(auto) <= MAX_MORPHS,
+         f"automatic controls exceed capacity: {len(auto)} required, "
+         f"{MAX_MORPHS} allowed: {', '.join(auto)}")
+    need(auto == sorted(auto, key=representatives.get), "invalid automatic ordering")
+    required_count = len(auto)
+    explicit = choose_morphs(all_manual, args.morphs) if args.morphs is not None else None
+    selected_usable, skipped_selected = select_manual(
+        all_manual, empty_manual, explicit, args.automatic_only)
+    selected = len(selected_usable)
+    remaining = MAX_MORPHS - required_count - selected
+    excess = max(0, required_count + selected - MAX_MORPHS)
     if args.list_morphs:
-        print("Remaining manual allowance:", allowance)
-    requested = [] if args.automatic_only or args.list_morphs else (
-        manual if args.morphs is None else [x.strip() for x in args.morphs.split(",")])
-    require(len(requested) <= allowance, f"remaining manual allowance: {allowance}")
-    if requested:
-        choose_morphs(manual, ",".join(requested))
-        require(all(x in manual for x in requested), "invalid manual selection")
-    packed, body, _, _ = pack_geometry(doc, data, meshes, vertices, auto+requested)
+        for owner, name, group, is_empty in listing:
+            print(owner, name, group, "(empty)" if is_empty else "")
+        report_counts(required_count, selected, empty_manual, remaining, excess)
+        return b"", ""
+    report_counts(required_count, selected, skipped_selected, remaining, excess)
+    if excess:
+        raise ConversionError(
+            f"{context}: {required_count} required + {selected} selected manual controls exceed "
+            f"{MAX_MORPHS} (remaining {remaining}, excess {excess}): {', '.join(selected_usable)}")
+    packed, body, _, _ = pack_geometry(doc, data, meshes, vertices, auto+selected_usable)
     records = []
     for i, (name, first, count, fps) in enumerate(clips):
         clip = doc["clips"][i]
-        require(all(type(clip[k]) is int for k in ("index","first_frame","frame_count"))
-                and type(clip["fps"]) in (int,float), f"{name}: invalid clip field type")
-        require((i,name,first,count,fps) == tuple(clip[k] for k in
+        need(all(type(clip[k]) is int for k in ("index","first_frame","frame_count"))
+             and type(clip["fps"]) in (int,float), f"{name}: invalid clip field type")
+        need((i,name,first,count,fps) == tuple(clip[k] for k in
                 ("index","name","first_frame","frame_count","fps")), f"{name}: stale clip metadata")
         tracks = {}
         for track in clip["tracks"]:
             key = identity(track["member"])
-            require(type(track["count"]) is int and key not in tracks and track["count"] == count, f"{name}: bad track {key}")
+            need(type(track["count"]) is int and key not in tracks and track["count"] == count,
+                 f"{name}: bad track {key}")
             samples = read(track["offset_f32"],count,f"{name} {key}")
-            require(all(0 <= w <= 1 for w in samples), f"{name}: invalid weights {key}")
+            need(all(0 <= w <= 1 for w in samples), f"{name}: invalid weights {key}")
             tracks[key] = samples
-        require(sorted(tracks) == sorted(required), f"{name}: missing tracks")
+        need(sorted(tracks) == sorted(required), f"{name}: missing tracks")
         offset = len(packed)
         for frame in range(count):
             for control, group in representatives.items():
                 values = [tracks[k][frame] for k in group]
-                require(max(values)-min(values) <= .0001, f"{name}: divergent {control} at {frame}")
+                need(max(values)-min(values) <= .0001, f"{name}: divergent {control} at {frame}")
                 packed.append(values[0])
         records.append("[[Index %d] [Name %s] [FirstFrame %d] [FrameCount %d] [Fps %s] "
                        "[SampleOffset %d] [SampleCount %d]]" %
                        (i,json.dumps(name,ensure_ascii=False),first,count,fps,offset,len(packed)-offset))
     end = 0
     for start,limit in sorted(blocks):
-        require(start == end, "binary overlap or gap")
+        need(start == end, "binary overlap or gap")
         end = limit
-    require(end*4 == len(data), "unclaimed data")
+    need(end*4 == len(data), "unclaimed data")
     binary = struct.pack(f"<{len(packed)}f", *packed)
     return binary, ('[[Version 2] [Data %s] [IqmSha256 "%s"] [DataSha256 "%s"] '
                     '[VertexCount %d] [AutomaticCount %d] [Morphs [%s]] [Clips [%s]]]\n' %
-                    (json.dumps(args.data_name),doc["iqm_sha256"],hashlib.sha256(binary).hexdigest(),
-                     vertices,len(auto),body," ".join(records)))
+                    (json.dumps(getattr(args,"data_name","morphs.bin")),doc["iqm_sha256"],
+                     hashlib.sha256(binary).hexdigest(), vertices,len(auto),body," ".join(records)))
 
 
-def verify_staged(doc, source, meshes, manifest, binary):
-    """Read back the serialized ranges independently of the packing cursor."""
+def parse_manifest(text):
     import re
     stack = [[]]
-    for token in re.findall(r'"(?:[^"\\]|\\.)*"|\[|\]|[^\s\[\]"]+',manifest.read_text(encoding='utf8')):
+    for token in re.findall(r'"(?:[^"\\]|\\.)*"|\[|\]|[^\s\[\]"]+', text):
         if token == '[':
             stack.append([])
         elif token == ']':
@@ -508,15 +653,22 @@ def verify_staged(doc, source, meshes, manifest, binary):
             stack[-1].append(item)
         else:
             stack[-1].append(json.loads(token) if token.startswith('"') else token)
-    require(len(stack)==1 and len(stack[0])==1,"malformed staged manifest")
-    final = dict(stack[0][0])
+    require(len(stack) == 1 and len(stack[0]) == 1, "malformed manifest")
+    return stack[0][0]
+
+
+def verify_staged(doc, source, meshes, manifest, binary):
+    """Read back the serialized ranges independently of the packing cursor."""
+    final = dict(parse_manifest(manifest.read_text(encoding='utf8')))
     payload = binary.read_bytes()
     require(hashlib.sha256(payload).hexdigest()==final['DataSha256'] and
             final['IqmSha256']==doc['iqm_sha256'], "stale staged pair")
     automatic = [m for m in doc['morphs'] if m['owner']=='Clip']
     require(int(final['AutomaticCount'])==len(automatic),"wrong automatic prefix")
+    require(len(final['Morphs']) <= MAX_MORPHS, "staged library exceeds capacity")
     for i,group in enumerate(automatic):
         name = group['name']
+        require(i < len(final['Morphs']), f"{name}: missing automatic control")
         dst = dict(final['Morphs'][i])
         require(dst['Name']==name, f"{name}: missing automatic control")
         targets = {int(dict(t)['FirstVertex']):dict(t) for t in dst['Targets']}
@@ -531,6 +683,36 @@ def verify_staged(doc, source, meshes, manifest, binary):
                 b = int(target[field+'Offset'])*4
                 require(b>=0 and source[a:a+num*12]==payload[b:b+num*12], label+" "+field)
         require(not targets and len(dst['Targets'])==len(group['targets']),f"{name}: extra targets")
+    manual_by_name = {m['name']: m for m in doc['morphs'] if m['owner'] == 'Manual'}
+    seen = set()
+    for record in final['Morphs'][len(automatic):]:
+        dst = dict(record)
+        name = dst.get('Name')
+        require(name in manual_by_name, f"{name}: unexpected staged control")
+        require(name not in seen, f"{name}: duplicate staged control")
+        seen.add(name)
+        morph = manual_by_name[name]
+        require(bool(morph['targets']), f"{name}: staged empty manual control")
+        target_records = [dict(t) for t in dst.get('Targets', [])]
+        require(len(target_records) == len(morph['targets']),
+                f"{name}: extra or missing targets")
+        targets = {int(t['FirstVertex']): t for t in target_records}
+        require(len(targets) == len(target_records), f"{name}: duplicate staged targets")
+        has_data = False
+        for t in morph['targets']:
+            first, num = meshes[t['mesh_index']]
+            label = f"{name}: {t.get('object','')} mesh {t['mesh_index']}"
+            target = targets.pop(first, None)
+            require(target and int(target['VertexCount']) == num and
+                    target['HasNormalDeltas'] == str(t['has_normal_deltas']).lower(),
+                    label + " missing or changed")
+            for field in (['Position', 'Normal'] if t['has_normal_deltas'] else ['Position']):
+                a = t[field.lower()+'_offset_f32']*4
+                b = int(target[field+'Offset'])*4
+                require(b >= 0 and source[a:a+num*12] == payload[b:b+num*12], label + " " + field)
+                has_data = has_data or any(source[a:a+num*12])
+        require(not targets, f"{name}: extra targets")
+        require(has_data, f"{name}: staged empty manual control")
     require(len(final['Clips'])==len(doc['clips']),"missing staged clip")
     for src,record in zip(doc['clips'],final['Clips']):
         clip = dict(record)
@@ -542,6 +724,42 @@ def verify_staged(doc, source, meshes, manifest, binary):
             for f in range(src['frame_count']):
                 a,b = (offset+f)*4,(int(clip['SampleOffset'])+f*len(automatic)+i)*4
                 require(b>=0 and source[a:a+4]==payload[b:b+4], f"{src['name']} frame {f}: sample mismatch")
+
+
+def verify_v1_staged(doc, source, meshes, chosen, manifest, binary):
+    """Independently check a staged v1 manifest and binary against its source."""
+    final = dict(parse_manifest(manifest.read_text(encoding='utf8')))
+    require(final.get('Version') == '1', "staged manifest is not version 1")
+    payload = binary.read_bytes()
+    records = final.get('Morphs')
+    require(isinstance(records, list) and len(records) == len(chosen),
+            "staged manual control count mismatch")
+    by_name = {morph['name']: morph for morph in doc.get('morphs', [])}
+    used = 0
+    for name, record in zip(chosen, records):
+        dst = dict(record)
+        require(dst.get('Name') == name, f"{name}: staged control order changed")
+        morph = by_name.get(name)
+        require(morph is not None, f"{name}: unknown staged control")
+        raw_targets = dst.get('Targets', [])
+        target_records = [dict(t) for t in raw_targets]
+        targets = {int(t['FirstVertex']): t for t in target_records}
+        require(len(targets) == len(target_records) == len(morph.get('targets', [])),
+                f"{name}: duplicate or wrong target count")
+        for t in morph.get('targets', []):
+            first, num = meshes[t['mesh_index']]
+            label = f"{name} mesh {t['mesh_index']}"
+            target = targets.pop(first, None)
+            require(target and int(target['VertexCount']) == num and
+                    target['HasNormalDeltas'] == str(t['has_normal_deltas']).lower(),
+                    label + " missing or changed")
+            for field in (['Position', 'Normal'] if t['has_normal_deltas'] else ['Position']):
+                a = t[field.lower()+'_offset_f32'] * 4
+                b = int(target[field+'Offset']) * 4
+                require(b >= 0 and source[a:a+num*12] == payload[b:b+num*12], label + " " + field)
+            used += (6 if t['has_normal_deltas'] else 3) * num * 4
+        require(not targets, f"{name}: extra targets")
+    require(len(payload) == used, "staged binary length mismatch")
 
 
 def publish(outputs, force, verify=None):
@@ -575,17 +793,26 @@ def main() -> int:
     args = parse_args()
     json_path = Path(args.morphs_json)
     iqm_path = Path(args.iqm)
+    version = None
+    companion = iqm_path
 
     try:
         doc = load_json(json_path)
         require(type(doc.get("version")) is int, "invalid version")
-        if doc.get("version") == 2:
+        version = doc["version"]
+        source_name = doc.get("binary", "morphs.bin")
+        require(isinstance(source_name, str) and source_name, "invalid binary path")
+        companion = json_path.parent / source_name
+        if version == 2:
             manifest = Path(args.out) if args.out else iqm_path.with_suffix(".morphs")
             binary = Path(args.bin_out or (str(manifest)+".bin"))
-            source = json_path.parent / doc["binary"]
+            source = companion
             require(len({p.resolve() for p in (manifest,binary,source,iqm_path,json_path)}) == 5,
                     "output paths must be distinct from inputs")
             args.data_name = os.path.relpath(binary,manifest.parent).replace(os.sep,"/")
+            args.json_path = json_path
+            args.iqm_path = iqm_path
+            args.data_path = source
             vertices, meshes = read_iqm_meshes(iqm_path)
             data = source.read_bytes()
             raw = iqm_path.read_bytes()
@@ -596,16 +823,8 @@ def main() -> int:
                         lambda paths: verify_staged(doc,data,meshes,paths[manifest],paths[binary]))
                 print("wrote",manifest,binary)
             return 0
-        require(doc.get("version") == 1 and not args.automatic_only, "expected v1 or animated v2 input")
+        require(version == 1, "expected v1 or animated v2 input")
         validate_legacy(doc)
-        available = [morph["name"] for morph in doc.get("morphs", [])]
-
-        if args.list_morphs:
-            for name in available:
-                print(name)
-            return 0
-
-        chosen = choose_morphs(available, args.morphs)
 
         manifest_path = (
             Path(args.out)
@@ -617,9 +836,7 @@ def main() -> int:
             if args.bin_out
             else Path(str(manifest_path) + ".bin")
         )
-
-        source_name = doc.get("binary", "morphs.bin")
-        source_bin_path = json_path.parent / source_name
+        source_bin_path = companion
         try:
             data = source_bin_path.read_bytes()
         except FileNotFoundError as exc:
@@ -630,12 +847,35 @@ def main() -> int:
             )
 
         num_vertexes, meshes = read_iqm_meshes(iqm_path)
+        source_text = f"asset {json_path}, IQM {iqm_path}, binary {source_bin_path}"
+        names, empty = inspect_source(doc, data, meshes, num_vertexes, 1, source_text)
+        explicit = choose_morphs(names, args.morphs) if args.morphs is not None else None
+        usable, skipped = select_manual(names, empty, explicit, args.automatic_only)
+        selected = len(usable)
+        remaining = MAX_MORPHS - selected
+        excess = max(0, selected - MAX_MORPHS)
+        if args.list_morphs:
+            empty_set = set(empty)
+            for name in names:
+                print(name + (" (empty)" if name in empty_set else ""))
+            report_counts(0, selected, empty, remaining, excess)
+            return 0
+        report_counts(0, selected, skipped, remaining, excess)
+        if excess:
+            raise ConversionError(
+                f"{source_text}: required 0, selected {selected}, remaining {remaining}, "
+                f"excess {excess}; {selected} manual controls exceed {MAX_MORPHS}: "
+                f"{', '.join(usable)}")
         packed, morphs_body, morph_count, target_count = convert(
-            doc, data, meshes, num_vertexes, chosen
+            doc, data, meshes, num_vertexes, usable
         )
-        write_outputs(manifest_path, bin_path, packed, morphs_body, args.force)
+        write_outputs(
+            manifest_path, bin_path, packed, morphs_body, args.force,
+            lambda paths: verify_v1_staged(
+                doc, data, meshes, usable, paths[manifest_path], paths[bin_path]))
     except (ConversionError, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, struct.error) as exc:
-        print(f"morphs_to_sugoi: {json_path}: {exc}", file=sys.stderr)
+        print(f"morphs_to_sugoi: {json_path} (version {version}, IQM {iqm_path}, "
+              f"companion {companion}): {exc}", file=sys.stderr)
         return 1
 
     print(

@@ -54,6 +54,12 @@ type Tool =
     | Rotate
     | Scale
 
+// The Inspector's morph ownership filter (spec 107 FR-004).
+type MorphOwnership =
+    | AllControls
+    | ManualControls
+    | AutomaticControls
+
 // Which gizmo axis a drag is operating on.
 type GizmoAxis =
     | XAxis
@@ -158,6 +164,11 @@ type EditorState =
       // The Songs panel's picker (spec 087): the music asset chosen in the dropdown but not yet added to the
       // mix. Transient UI scaffolding for the widget; the mix it edits is a `SetMix` step on `Undo` above.
       SongPick : string
+      // The Inspector's morph filter (spec 107): a reused search buffer, ownership choice and
+      // independent Active toggle. Transient UI state; filtering only affects row visibility.
+      MorphFilterBuffer : byte[]
+      MorphOwnership : MorphOwnership
+      MorphActiveOnly : bool
       // The Inspector's transform readout, formatted only when the transform changes: a selection that is not
       // being moved reuses the three strings instead of rebuilding them every frame.
       mutable TransformCache : Transform voption
@@ -217,6 +228,9 @@ let create () : EditorState =
       TriggerCueTextPath2 = None
       TriggerCueTextEditing2 = false
       SongPick = ""
+      MorphFilterBuffer = Array.zeroCreate entityNameBufferSize
+      MorphOwnership = AllControls
+      MorphActiveOnly = false
       TransformCache = ValueNone
       TransformText = ("", "", "")
       ScheduledRef = None

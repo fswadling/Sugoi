@@ -2,7 +2,7 @@
 
 const int BONES_MAX = 205;
 const int BONES_INFLUENCE_MAX = 4;
-const int MORPHS_MAX = 8;
+const int MORPHS_MAX = 128;
 
 layout(location = 0) in vec3  aPosition;
 layout(location = 1) in vec3  aNormal;
@@ -24,10 +24,11 @@ layout(set = 1, binding = 0) uniform PerDraw {
     mat4 normalMatrix;
 } perDraw;
 
-// Vertex-stage uniform slot 1: the actor's morph weights, pushed per actor.
+// Vertex-stage uniform slot 1 (spec 107): 128 physical weight lanes followed by uvec4 metadata
+// (count, activity, sparse entry base B in words, zero) — 528 bytes total.
 layout(set = 1, binding = 1) uniform MorphWeights {
-    vec4 weights[2];  // up to MORPHS_MAX weights, indexed weights[m / 4][m % 4]
-    vec4 info;        // info.x = the asset's morph count
+    vec4 weights[32];
+    uvec4 metadata;
 } morphWeights;
 
 // Vertex-stage uniform slot 2 (set = 1 in SDL_gpu's convention): the outline extrusion, pushed per
@@ -41,25 +42,39 @@ layout(set = 0, binding = 0) readonly buffer Bones {
     mat4 bones[];
 } bone;
 
-// Vertex-stage storage buffer slot 1: one morph target set's offsets, two vec4 per
-// (vertex, morph) — a position offset and a normal offset — indexed
-// (gl_VertexIndex * morphCount + m) * 2.
+// Vertex-stage storage buffer slot 1 (spec 107): V+1 offsets counting entries relative to B,
+// padded to B = 4 * ceil((V+1)/4) words, then 8-word records (control index, three position
+// float bits, three normal float bits, zero padding). Record i is at B + 8i.
 layout(set = 0, binding = 1) readonly buffer Morphs {
-    vec4 morphData[];
+    uint morphData[];
 } morph;
 
 void main() {
-    // Displace by the morph targets this actor weighs, before the bones pose the vertex.
+    // Displace by this vertex's sparse morph records before the bones pose it.
     vec3 position = aPosition;
     vec3 normal = aNormal;
     vec3 smoothNormal = aSmoothNormal;
-    int morphCount = min(int(morphWeights.info.x), MORPHS_MAX);
-    for (int m = 0; m < morphCount; ++m) {
-        int sampleIndex = (gl_VertexIndex * morphCount + m) * 2;
-        float weight = morphWeights.weights[m / 4][m % 4];
-        position += morph.morphData[sampleIndex].xyz * weight;
-        normal += morph.morphData[sampleIndex + 1].xyz * weight;
-        smoothNormal += morph.morphData[sampleIndex + 1].xyz * weight;
+    uint count = min(morphWeights.metadata.x, uint(MORPHS_MAX));
+    uint activity = morphWeights.metadata.y;
+    uint base = morphWeights.metadata.z;
+    if (activity != 0u && count > 0u) {
+        uint v = uint(gl_VertexIndex);
+        uint start = morph.morphData[v];
+        uint finish = morph.morphData[v + 1u];
+        for (uint i = start; i < finish; ++i) {
+            uint w = base + 8u * i;
+            uint control = morph.morphData[w];
+            float weight = morphWeights.weights[control / 4u][control % 4u];
+            vec3 dp = vec3(uintBitsToFloat(morph.morphData[w + 1u]),
+                           uintBitsToFloat(morph.morphData[w + 2u]),
+                           uintBitsToFloat(morph.morphData[w + 3u]));
+            vec3 dn = vec3(uintBitsToFloat(morph.morphData[w + 4u]),
+                           uintBitsToFloat(morph.morphData[w + 5u]),
+                           uintBitsToFloat(morph.morphData[w + 6u]));
+            position += dp * weight;
+            normal += dn * weight;
+            smoothNormal += dn * weight;
+        }
     }
 
     mat4 boneBlended = mat4(0.0);

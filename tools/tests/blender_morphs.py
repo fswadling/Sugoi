@@ -1,9 +1,12 @@
 """Run with Blender --background --factory-startup --disable-autoexec --python-exit-code 1."""
-import bpy, sys, tempfile
+import bpy, sys, struct, tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import iqm_export_with_morphs as exporter
 import morphs_to_sugoi as convert
+
+SMALLEST_NORMAL = struct.unpack('<f', struct.pack('<I', 0x00800000))[0]
+SMALLEST_SUBNORMAL = struct.unpack('<f', struct.pack('<I', 0x00000001))[0]
 
 
 def fixture(root):
@@ -191,10 +194,26 @@ def fixture(root):
     for suffix in (':2:', '::2', ':::30'):
         timing,_=export(action.name+suffix)
         assert timing['clips'][0]['frame_count']==(3 if suffix==':::30' else 2)
-    independent={i:i for i in range(9)}
-    samples={i:[0] for i in independent}
-    assert len(exporter.linked_groups(range(8),independent,samples))==8
-    reject(lambda: exporter.linked_groups(range(9),independent,samples),'eight')
+    def pairs(count):
+        return [(f'Part{i:03d}','Fit') for i in range(count)]
+    for count in (8,9,128):
+        required=pairs(count)
+        roots={pair:pair for pair in required}
+        samples={pair:[0.0] for pair in required}
+        assert len(exporter.linked_groups(required,roots,samples))==count
+    linked_pairs=pairs(4)
+    linked_roots={pair:'root' for pair in linked_pairs}
+    linked_samples={pair:[0.0,0.25] for pair in linked_pairs}
+    assert exporter.linked_groups(linked_pairs,linked_roots,linked_samples)==[linked_pairs]
+    too_many=pairs(129)
+    roots={pair:pair for pair in too_many}
+    samples={pair:[0.0] for pair in too_many}
+    try:
+        exporter.linked_groups(too_many,roots,samples)
+        raise AssertionError('129 automatic controls accepted')
+    except ValueError as exc:
+        message=str(exc)
+        assert 'More than 128' in message and 'Part000' in message and 'Part128' in message, message
     assert len(exporter.linked_groups([0,1],{0:1,1:1},{0:[0,0],1:[0,.001]}))==2
     # Independently keyed owners remain distinct even when their values agree.
     manual = objects[1].shape_key_add(name='Direct')
@@ -298,6 +317,210 @@ def cast(source, root, names):
         assert convert.main()==0
 
 
+def build_scene(automatic=0, linked=0, manual=()):
+    context=bpy.context
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.object.armature_add()
+    rig=context.object
+    hip=rig.pose.bones[0]
+    for frame,x in [(1,0.0),(2,.5),(3,1.0)]:
+        hip.location.x=x
+        hip.keyframe_insert('location',frame=frame)
+    action=rig.animation_data.action
+    action.name='Cap | Idle'
+    action.use_fake_user=True
+    mesh=bpy.data.meshes.new('Body')
+    mesh.from_pydata([(0,0,0),(1,0,0),(0,1,0)],[],[(0,1,2)])
+    mesh.update()
+    obj=bpy.data.objects.new('Body',mesh)
+    context.scene.collection.objects.link(obj)
+    mesh.materials.append(bpy.data.materials.new('Body'))
+    obj.vertex_groups.new(name=hip.name).add([0,1,2],1.0,'REPLACE')
+    obj.shape_key_add(name='Basis')
+    for i in range(automatic):
+        key=obj.shape_key_add(name=f'Auto{i:03d}',from_mix=False)
+        key.data[1].co.x=1.0+0.001*(i+1)
+        driver=key.driver_add('value').driver
+        driver.type='SCRIPTED'
+        driver.expression='0.25'
+    for i in range(linked):
+        key=obj.shape_key_add(name=f'Linked{i:03d}',from_mix=False)
+        key.data[1].co.x=1.0+0.01*(i+1)
+        driver=key.driver_add('value').driver
+        driver.type='AVERAGE'
+        var=driver.variables.new()
+        var.type='SINGLE_PROP'
+        target=var.targets[0]
+        target.id=rig
+        target.data_path=hip.path_from_id('location')+'[0]'
+    for name,mode in manual:
+        key=obj.shape_key_add(name=name,from_mix=False)
+        if mode=='empty':
+            continue
+        if mode=='tiny_normal':
+            key.data[0].co.x=SMALLEST_NORMAL
+        elif mode=='tiny_subnormal':
+            key.data[0].co.x=SMALLEST_SUBNORMAL
+        else:
+            key.data[2].co.y=1.125
+    for item in (obj,rig):
+        item.select_set(True)
+    context.scene.frame_set(1)
+    return context,rig,action,obj
+
+
+def library_fixture(root):
+    import contextlib, io, json
+    from unittest.mock import patch
+    assert struct.unpack('<f',struct.pack('<I',0x00800000))[0]==SMALLEST_NORMAL
+    assert struct.unpack('<f',struct.pack('<I',0x00000001))[0]==SMALLEST_SUBNORMAL
+
+    def export_scene(context,path,animspecs=None,useskel=True):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            exporter.exportIQM(context,str(path),usemods=True,usebbox=False,
+                               useskel=useskel,animspecs=animspecs)
+        doc=json.loads((path.parent/'morphs.json').read_text())
+        data=(path.parent/'morphs.bin').read_bytes()
+        return doc,data,out.getvalue()
+
+    def convert_export(directory,iqm,options,output):
+        argv=['convert',str(directory/'morphs.json'),str(iqm),*options,
+              '-o',str(output),'--force']
+        out,err=io.StringIO(),io.StringIO()
+        with patch.object(sys,'argv',argv), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code=convert.main()
+        return code,out.getvalue(),err.getvalue()
+
+    optional=[('OptNormal','normal'),('OptEmpty','empty'),('OptTiny','tiny_normal')]
+    for automatic in (8,9,128):
+        context,rig,action,obj=build_scene(automatic=automatic,manual=optional)
+        dest=root/f'capacity-{automatic}'
+        doc,data,text=export_scene(context,dest/'cap.iqm',animspecs=action.name)
+        auto=[m for m in doc['morphs'] if m['owner']=='Clip']
+        assert len(auto)==automatic,(len(auto),automatic)
+        line=f'{automatic} required automatic controls, {128-automatic} manual slots available'
+        assert line in text,text
+        assert text.index(line)<text.index('(empty)'),text
+        manual={m['name']:m for m in doc['morphs'] if m['owner']=='Manual'}
+        assert set(manual)=={'OptNormal','OptEmpty','OptTiny'},manual.keys()
+        assert manual['OptEmpty']['targets']==[]
+        assert manual['OptNormal']['targets'] and manual['OptTiny']['targets']
+        if automatic==128:
+            code,out,err=convert_export(dest,dest/'cap.iqm',['--list-morphs'],dest/'cap.morphs')
+            assert code==0,err
+            assert 'Required controls: 128' in out
+            assert 'Selected manual controls: 2' in out
+            assert 'Remaining manual allowance: -2' in out
+            assert 'Excess controls: 2' in out
+            assert 'Skipped empty manual keys: OptEmpty' in out
+            code,out,err=convert_export(dest,dest/'cap.iqm',['--automatic-only'],dest/'cap.morphs')
+            assert code==0,err
+            final=dict(convert.parse_manifest((dest/'cap.morphs').read_text()))
+            assert len(final['Morphs'])==128 and int(final['AutomaticCount'])==128
+
+    context,rig,action,obj=build_scene(linked=2)
+    doc,data,text=export_scene(context,root/'linked'/'cap.iqm',animspecs=action.name)
+    auto=[m for m in doc['morphs'] if m['owner']=='Clip']
+    assert len(auto)==1 and len(auto[0]['members'])==2,auto
+    assert '1 required automatic controls, 127 manual slots available' in text,text
+
+    context,rig,action,obj=build_scene(automatic=129)
+    dest=root/'too-many'
+    dest.mkdir(parents=True,exist_ok=True)
+    iqm_path=dest/'cap.iqm'
+    previous={dest/'morphs.json':b'previous json',dest/'morphs.bin':b'previous bin',
+              iqm_path:b'previous iqm'}
+    for path,payload in previous.items():
+        path.write_bytes(payload)
+    frame=context.scene.frame_current
+    try:
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):
+            exporter.exportIQM(context,str(iqm_path),usemods=True,usebbox=False,
+                               animspecs=action.name)
+        raise AssertionError('129 automatic controls accepted')
+    except ValueError as exc:
+        message=str(exc)
+        assert 'More than 128' in message and '129' in message,message
+        assert 'Auto000' in message and 'Auto128' in message,message
+    assert all(path.read_bytes()==payload for path,payload in previous.items())
+    assert context.scene.frame_current==frame
+
+    manual=[(f'M{i:03d}','normal') for i in range(126)]
+    manual += [('M126','tiny_normal'),('M127','tiny_subnormal'),('M128','empty')]
+    context,rig,action,obj=build_scene(manual=manual)
+    dest=root/'manual-trial'
+    dest.mkdir(parents=True,exist_ok=True)
+    doc,data,text=export_scene(context,dest/'trial.iqm',animspecs=None,useskel=False)
+    assert '0 required automatic controls, 128 manual slots available' in text,text
+    assert text.index('0 required automatic controls, 128 manual slots available') < text.index('Empty manual keys'),text
+    assert doc['version']==1 and len(doc['morphs'])==129
+    by_name={m['name']:m for m in doc['morphs']}
+    assert set(by_name)=={name for name,_ in manual}
+    assert by_name['M128']['targets']==[]
+    for name,bits in [('M126',0x00800000),('M127',0x00000001)]:
+        target=by_name[name]['targets'][0]
+        start=target['position_offset_f32']*4
+        words=struct.unpack_from(f'<{target["vertex_count"]*3}I',data,start)
+        assert bits in words,(name,words)
+    output=dest/'trial.morphs'
+    code,out,err=convert_export(dest,dest/'trial.iqm',
+        ['--morphs',','.join(name for name,_ in manual)],output)
+    assert code==0,err
+    assert 'M128' in out and 'Skipped empty manual keys' in out,out
+    final=dict(convert.parse_manifest(output.read_text()))
+    names=[dict(record)['Name'] for record in final['Morphs']]
+    assert len(names)==128 and 'M128' not in names and names[0]=='M000',names
+    output_bytes=(dest/'trial.morphs.bin').read_bytes()
+    words={struct.unpack_from('<I',output_bytes,i)[0]
+           for i in range(0,len(output_bytes),4)}
+    assert 0x00800000 in words and 0x00000001 in words
+
+    mixed=[(f'M{i:03d}','normal') for i in range(125)]
+    mixed += [('M125','tiny_normal'),('M126','tiny_subnormal'),('M127','empty')]
+    context,rig,action,obj=build_scene(linked=2,manual=mixed)
+    dest=root/'mixed-trial'
+    dest.mkdir(parents=True,exist_ok=True)
+    doc,data,text=export_scene(context,dest/'mixed.iqm',animspecs=action.name)
+    assert doc['version']==2
+    auto=[m for m in doc['morphs'] if m['owner']=='Clip']
+    manual_controls=[m for m in doc['morphs'] if m['owner']=='Manual']
+    assert len(auto)==1 and len(auto[0]['members'])==2,auto
+    assert len(manual_controls)==128,len(manual_controls)
+    assert '1 required automatic controls, 127 manual slots available' in text,text
+    output=dest/'mixed.morphs'
+    code,out,err=convert_export(dest,dest/'mixed.iqm',
+        ['--morphs',','.join(name for name,_ in mixed)],output)
+    assert code==0,err
+    assert 'M127' in out and 'Skipped empty manual keys' in out,out
+    final=dict(convert.parse_manifest(output.read_text()))
+    assert int(final['AutomaticCount'])==1
+    names=[dict(record)['Name'] for record in final['Morphs']]
+    assert len(names)==128 and 'M127' not in names and names[0]==auto[0]['name'],names
+    output_bytes=(dest/'mixed.morphs.bin').read_bytes()
+    words={struct.unpack_from('<I',output_bytes,i)[0]
+           for i in range(0,len(output_bytes),4)}
+    assert 0x00800000 in words and 0x00000001 in words
+
+    context,rig,action,obj=build_scene(manual=[('Empty0','empty'),('Empty1','empty')])
+    dest=root/'empty-trial'
+    dest.mkdir(parents=True,exist_ok=True)
+    doc,data,text=export_scene(context,dest/'empty.iqm',animspecs=None,useskel=False)
+    assert doc['version']==1 and len(doc['morphs'])==2
+    assert {m['name'] for m in doc['morphs']}=={'Empty0','Empty1'}
+    assert all(m['targets']==[] for m in doc['morphs'])
+    assert data==b''
+    output=dest/'empty.morphs'
+    code,out,err=convert_export(dest,dest/'empty.iqm',[],output)
+    assert code==0,err
+    assert 'Empty0' in out and 'Empty1' in out,out
+    final=dict(convert.parse_manifest(output.read_text()))
+    assert final['Morphs']==[],final
+
+
 if __name__=='__main__':
     exporter.register()
     try:
@@ -308,5 +531,6 @@ if __name__=='__main__':
                 cast(Path(args[0]),Path(args[1]),args[2:] or ['Akane','Rei','Mari','Natsuki'])
             else:
                 fixture(Path(tmp))
+                library_fixture(Path(tmp))
     finally:
         exporter.unregister()

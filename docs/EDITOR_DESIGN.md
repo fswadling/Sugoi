@@ -446,6 +446,33 @@ Bind **just enough** ImGui for the editor's needs — docking plus core widgets
 `InputText`, `Checkbox`, `ColorEdit`) — not the full surface. `render/ImGui.fs`
 already provides the minimal `ig*` layer; grow it per milestone.
 
+## Morph selection and filtering (spec 107)
+
+The Inspector's Morphs section exposes every control in the actor's library by name.
+Automatic controls (the automatic prefix produced by spec 106) are read-only and show
+their current effective weight; manual controls show an editable weight when held and
+an Add control when unheld. A reused search field filters by case-insensitive control
+name, an ownership selector narrows to All, Manual or Automatic, and an independent
+Active toggle keeps only controls whose current effective weight is greater than
+zero. Filtering changes only row visibility, so hidden edits remain intact; when no
+rows match the section offers Clear filters.
+
+The Inspector's filter predicate (`Inspector.morphMatches`) is pure and shared with the
+tests. Manual cue pickers continue to read the actor asset's manual names directly, so
+Inspector filters never affect authored cue choices.
+
+Selection and conversion happen outside the editor. The Blender exporter reports the
+required automatic count and a manual allowance of `128 - required` before manual-key
+eligibility, retaining every optional candidate. The converter (`--list-morphs` and
+conversion) validates every source first, skips and reports exact-empty manual keys,
+and reports required, selected and remaining counts (with any excess) even when an
+oversized default is requested. `--morphs` selects an ordered subset; `--automatic-only`
+excludes all manual names, including on manual-only exports; an explicitly selected
+empty manual key is reported and skipped. Failed conversion preserves prior outputs,
+and the default selection keeps all usable manual controls. Trial imports use separate
+output directories and manifest paths; playback and preview show the combined automatic
+and manual weights through the same renderer path.
+
 ## Phasing (mapped to `docs/ROADMAP.md`)
 
 - **Phase 2b** — workspace shell (docking, viewport, Outliner, Inspector, Asset

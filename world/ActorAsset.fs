@@ -5,6 +5,7 @@ module ActorAsset
 // odin-game's `Actor_Asset`. Split out of `Assets` (the manager) so `ActorRender`
 // can depend on this type without a cycle back into the manager.
 
+open System
 open Prime
 
 // ── morph data (spec 037) ──
@@ -36,6 +37,7 @@ type ActorMorphs =
     { Names : string array
       Count : int
       Playback : Actor.MorphPlayback option
+      EntryBase : uint32            // B in 32-bit words: the sparse entry table base (spec 107)
       Buffer : Gpu.Buffer }
     member this.AutomaticCount =
         match this.Playback with Some p -> p.AutomaticCount | None -> 0
@@ -151,41 +153,121 @@ let parseMorphManifest (text: string) : MorphManifest =
 let usableMorphs (manifest: MorphManifest) : MorphDefinition array =
     manifest.Morphs |> Array.filter (fun m -> m.Targets.Length > 0)
 
-// Resolve a morph set against its data file into the dense per-vertex layout the vertex shader
-// reads: for each morph m and vertex v, two vec4 samples — a position offset and a normal offset —
-// at float index (v * morphCount + m) * 8. A target with no normal offsets packs a zero normal.
-// Raises on a range outside the mesh, a data file too short for the offsets named, or more morphs
-// than the vertex stage can weigh (Gpu.MorphsMax).
-let buildMorphDeltas (morphs: MorphDefinition array) (data: float32 array) (vertexCount: int) : float32 array =
-    let morphCount = morphs.Length
-    if morphCount > Gpu.MorphsMax then
-        failwithf "morph manifest: %d morphs exceeds the maximum of %d" morphCount Gpu.MorphsMax
+// Validate a declared morph set before any legacy no-target filtering. Rejects more than the
+// supported control count and duplicate/blank names (spec 107 FR-002, FR-003).
+let validateMorphLibrary (morphs: MorphDefinition array) : unit =
+    if morphs.Length > Gpu.MorphsMax then
+        failwithf "morph manifest: %d controls exceeds the maximum of %d" morphs.Length Gpu.MorphsMax
+    let names = System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
+    for morph in morphs do
+        if System.String.IsNullOrWhiteSpace morph.Name || not (names.Add morph.Name) then
+            failwithf "morph manifest: duplicate or empty control name '%s'" morph.Name
 
-    let deltas = Array.zeroCreate (vertexCount * morphCount * 8)
+// Pack a morph set into the sparse per-vertex layout the vertex shader reads (spec 107):
+// for V vertices, B = 4 * ceil((V + 1) / 4) words of offsets (entry counts relative to B),
+// followed by P 8-word records (control index, position bits, normal bits, padding) in
+// ascending control order within each vertex. Returns the packed bytes and B in words.
+// Exact-zero pairs are omitted; normal-only and subnormal changes are retained.
+let buildMorphGeometry (morphs: MorphDefinition array) (data: float32 array) (vertexCount: int) : byte array * uint32 =
+    if vertexCount < 0 then failwithf "morph manifest: invalid vertex count %d" vertexCount
+    validateMorphLibrary morphs
+
+    let bLong = ((int64 vertexCount + 1L + 3L) / 4L) * 4L
+    if bLong > int64 System.UInt32.MaxValue then
+        failwithf "morph manifest: offset table base %d words exceeds uint32" bLong
+    if bLong * 4L > int64 System.Array.MaxLength then
+        failwithf "morph manifest: offset table exceeds the array limit"
+    let entryBase = uint32 bLong
+
+    let morphCount = morphs.Length
+    let counts = Array.zeroCreate<int> vertexCount
+
+    let readTarget (morph: MorphDefinition) (target: MorphTarget) =
+        if target.FirstVertex < 0 || target.VertexCount <= 0 || int64 target.FirstVertex + int64 target.VertexCount > int64 vertexCount then
+            failwithf "morph manifest: morph '%s' has a target range [%d, %d) outside the mesh's %d vertices" morph.Name target.FirstVertex (target.FirstVertex + target.VertexCount) vertexCount
+        let posStart = int64 target.PositionOffset
+        let normalStart = int64 target.NormalOffset
+        let count = int64 target.VertexCount * 3L
+        if posStart < 0L || posStart + count > int64 data.Length then
+            failwithf "morph manifest: morph '%s' position offsets run past the data file (%d floats)" morph.Name data.Length
+        if target.HasNormalDeltas && (normalStart < 0L || normalStart + count > int64 data.Length) then
+            failwithf "morph manifest: morph '%s' normal offsets run past the data file (%d floats)" morph.Name data.Length
+        let posBase = int posStart
+        let normalBase = int normalStart
+        let check p = if not (System.Single.IsFinite data.[p]) then failwithf "morph manifest: morph '%s' has non-finite data" morph.Name
+        for i in 0 .. target.VertexCount - 1 do
+            let p = posBase + i * 3
+            check p; check (p + 1); check (p + 2)
+            if target.HasNormalDeltas then
+                let n = normalBase + i * 3
+                check n; check (n + 1); check (n + 2)
+
+    // First pass: validate topology/overlaps/ranges and count nonzero vertex/control pairs.
+    for m in 0 .. morphCount - 1 do
+        let morph = morphs.[m]
+        let sorted = morph.Targets |> Array.sortBy (fun t -> t.FirstVertex)
+        let mutable lastEnd = 0
+        for target in sorted do
+            readTarget morph target
+            if target.FirstVertex < lastEnd then
+                failwithf "morph manifest: morph '%s' has overlapping target ranges" morph.Name
+            lastEnd <- target.FirstVertex + target.VertexCount
+            for i in 0 .. target.VertexCount - 1 do
+                let v = target.FirstVertex + i
+                let p = target.PositionOffset + i * 3
+                let mutable nonzero = data.[p] <> 0.0f || data.[p + 1] <> 0.0f || data.[p + 2] <> 0.0f
+                if not nonzero && target.HasNormalDeltas then
+                    let n = target.NormalOffset + i * 3
+                    nonzero <- data.[n] <> 0.0f || data.[n + 1] <> 0.0f || data.[n + 2] <> 0.0f
+                if nonzero then counts.[v] <- counts.[v] + 1
+
+    let offsets = Array.zeroCreate<int> (vertexCount + 1)
+    let mutable total = 0L
+    for v in 0 .. vertexCount - 1 do
+        offsets.[v] <- int total
+        let next = total + int64 counts.[v]
+        if next > int64 System.Int32.MaxValue then
+            failwithf "morph manifest: packed morph entry count exceeds int32"
+        total <- next
+    offsets.[vertexCount] <- int total
+    let pairCount = total
+
+    if pairCount > (int64 System.Array.MaxLength - bLong * 4L) / 32L then
+        failwithf "morph manifest: packed morph storage exceeds the array limit"
+    let byteLength = bLong * 4L + pairCount * 32L
+
+    let bytes = Array.zeroCreate<byte> (int byteLength)
+    let words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint32>(bytes.AsSpan())
+    for v in 0 .. vertexCount do
+        words.[v] <- uint32 offsets.[v]
+
+    // Second pass: fill records in ascending control order within each vertex.
+    let cursors = Array.init vertexCount (fun v -> offsets.[v])
+    let baseWord = int entryBase
     for m in 0 .. morphCount - 1 do
         let morph = morphs.[m]
         for target in morph.Targets do
-            if target.FirstVertex < 0 || target.VertexCount < 0 || target.FirstVertex + target.VertexCount > vertexCount then
-                failwithf "morph manifest: morph '%s' has a target range [%d, %d) outside the mesh's %d vertices" morph.Name target.FirstVertex (target.FirstVertex + target.VertexCount) vertexCount
-
             for i in 0 .. target.VertexCount - 1 do
-                let floatBase = ((target.FirstVertex + i) * morphCount + m) * 8
                 let p = target.PositionOffset + i * 3
-                if p < 0 || p + 2 >= data.Length then
-                    failwithf "morph manifest: morph '%s' position offsets run past the data file (%d floats)" morph.Name data.Length
-                deltas.[floatBase] <- data.[p]
-                deltas.[floatBase + 1] <- data.[p + 1]
-                deltas.[floatBase + 2] <- data.[p + 2]
+                let n = target.NormalOffset + i * 3
+                let hasNormal = target.HasNormalDeltas
+                let p0, p1, p2 = data.[p], data.[p + 1], data.[p + 2]
+                let n0, n1, n2 = if hasNormal then data.[n], data.[n + 1], data.[n + 2] else 0.0f, 0.0f, 0.0f
+                if p0 <> 0.0f || p1 <> 0.0f || p2 <> 0.0f || n0 <> 0.0f || n1 <> 0.0f || n2 <> 0.0f then
+                    let v = target.FirstVertex + i
+                    let entry = cursors.[v]
+                    cursors.[v] <- entry + 1
+                    let w = baseWord + 8 * entry
+                    words.[w] <- uint32 m
+                    words.[w + 1] <- System.BitConverter.SingleToUInt32Bits p0
+                    words.[w + 2] <- System.BitConverter.SingleToUInt32Bits p1
+                    words.[w + 3] <- System.BitConverter.SingleToUInt32Bits p2
+                    words.[w + 4] <- System.BitConverter.SingleToUInt32Bits n0
+                    words.[w + 5] <- System.BitConverter.SingleToUInt32Bits n1
+                    words.[w + 6] <- System.BitConverter.SingleToUInt32Bits n2
+                    words.[w + 7] <- 0u
 
-                if target.HasNormalDeltas then
-                    let n = target.NormalOffset + i * 3
-                    if n < 0 || n + 2 >= data.Length then
-                        failwithf "morph manifest: morph '%s' normal offsets run past the data file (%d floats)" morph.Name data.Length
-                    deltas.[floatBase + 4] <- data.[n]
-                    deltas.[floatBase + 5] <- data.[n + 1]
-                    deltas.[floatBase + 6] <- data.[n + 2]
-
-    deltas
+    bytes, entryBase
 
 /// The five portrait fields, paired with their names, so a gap can be named in the failure.
 let portraitValues (p: PortraitPaths) : (string * string) list =

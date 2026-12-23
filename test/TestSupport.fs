@@ -357,7 +357,7 @@ let correctivePair () =
 let mixedAsset () =
     let playback : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [| [|0.4f|]; [|0f;1f|] |] }
     let morphs : ActorAsset.ActorMorphs =
-        { Names = [|"Fit"; "Smile"|]; Count = 2; Playback = Some playback; Buffer = Unchecked.defaultof<_> }
+        { Names = [|"Fit"; "Smile"|]; Count = 2; Playback = Some playback; EntryBase = 0u; Buffer = Unchecked.defaultof<_> }
     { actorAsset "aiko" with
         Model = Actor.createModel {emptyModel () with Anims = correctiveClips}
         Bounds = {Min = Vector3.Zero; Max = Vector3.One}
