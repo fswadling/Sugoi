@@ -776,3 +776,220 @@ let ``simulate caches the posed model and its normal matrix for draw to reuse`` 
     Assert.Equal(2.0f, r.PosedModel.M42)
     Assert.Equal(3.0f, r.PosedModel.M43)
     Assert.Equal(Gpu.normalMatrix r.PosedModel, r.NormalMatrix)
+
+[<Fact>]
+let ``automatic morphs share the skeletal window and normalize with silent clips`` () =
+    let m = createModel (model [||] None [||] [||] correctiveClips)
+    let slots = SlotMap<AnimationSlot>(8u)
+    slots.Add({ createSlot m.Model 0 true with Weight = 0.75f }) |> ignore
+    slots.Add({ createSlot m.Model 1 false with Frame = 0.5f; Weight = 0.25f }) |> ignore
+    let tracks = Some { AutomaticCount = 2; Samples = [| [|0f;0f|]; [|0f;1f;1f;1f|] |] }
+    let output = Array.zeroCreate 2
+    let pose = createPoseFrame m.Model
+    let sample () = blendWithMorphs m slots.Slots pose tracks output
+    sample ()
+    Assert.Equal(0.125f,output.[0])
+    Assert.Equal(0.25f,output.[1])
+    assertAllocatesNothing 100 1000 sample
+    removeSlot slots 1
+    sample ()
+    Assert.Equal(0f,output.[1])
+
+[<Fact>]
+let ``v2 resolves complete local blocks and rejects stale or invalid companions`` () =
+    let text, iqm, bytes = correctivePair ()
+    let _, animated = ActorAsset.readCompanion text
+    let doc = Option.get animated
+    let load d b = ActorAsset.resolvePlayback d iqm correctiveClips 1 b
+    Assert.Equal<float32>([|0f;1f|],(load doc bytes).Samples.[1])
+    let reject d b = Assert.ThrowsAny<Exception>(fun () -> load d b |> ignore) |> ignore
+    reject {doc with AutomaticCount = 0} bytes
+    reject {doc with IqmSha256 = ""} bytes
+    reject {doc with Clips = Array.rev doc.Clips} bytes
+    reject {doc with Clips = [|doc.Clips.[0]; {doc.Clips.[1] with SampleOffset = 3}|]} bytes
+    reject {doc with Morphs = Array.append doc.Morphs doc.Morphs} bytes
+    for value in [Single.NaN; Single.PositiveInfinity; -1f; 1.1f] do
+        let bad = Array.copy bytes
+        BitConverter.GetBytes(value).CopyTo(bad,20)
+        reject doc bad
+        reject {doc with DataSha256 = ActorAsset.digest bad} bad
+
+[<Fact>]
+let ``correction frames wrap clamp and reactivate in full and cropped clips`` () =
+    for offset in [0;19] do
+        let clip = { correctiveClips.[1] with NumFrames = 72 - offset }
+        let m = createModel (model [||] None [||] [||] [|clip|])
+        let slots = SlotMap<AnimationSlot>(8u)
+        slots.Add(createSlot m.Model 0 false) |> ignore
+        let data = Array.zeroCreate clip.NumFrames
+        data.[26-offset] <- 0.513381f
+        data.[clip.NumFrames-1] <- 1f
+        let tracks = Some { AutomaticCount = 1; Samples = [|data|] }
+        let output = [|0f|]
+        let pose = createPoseFrame m.Model
+        let check frame enabled loop expected =
+            let span = slots.Slots
+            span.[0].Value <- { span.[0].Value with Frame = frame; Enabled = enabled; Loop = loop }
+            blendWithMorphs m span pose tracks output
+            Assert.Equal<float32>(expected,output.[0])
+        check 99f true false 1f
+        check (float32 clip.NumFrames - 0.5f) true true 0.5f
+        check 0f false false 0f
+        check (float32 (26-offset)) true false 0.513381f
+
+[<Fact>]
+let ``cast fixtures reproduce seated reference using real IQM playback when requested`` () =
+    match Environment.GetEnvironmentVariable "SUGOI_MORPH_FIXTURES" with
+    | null | "" -> ()
+    | root ->
+    let reference = IO.Path.Combine(__SOURCE_DIRECTORY__, "../specs/106-animated-morph-targets/seated-reference.csv")
+    let rows = IO.File.ReadAllLines reference |> Array.skip 1 |> Array.map (fun line -> line.Split ',')
+    Assert.Equal(1352, rows.Length)
+    for actor in ["Akane"; "Rei"; "Mari"; "Natsuki"] do
+        let path name = IO.Path.Combine(root,actor,name)
+        let iqm = path (actor + ".iqm")
+        let m = Iqm.load iqm
+        let _, companion = ActorAsset.readCompanion (IO.File.ReadAllText(path (actor.ToLowerInvariant()+".morphs")))
+        let doc = Option.get companion
+        let playback = ActorAsset.resolvePlayback doc (IO.File.ReadAllBytes iqm) m.Anims (m.Positions.Length/3) (IO.File.ReadAllBytes(path doc.Data))
+        let output = Array.zeroCreate playback.AutomaticCount
+        let model = createModel m
+        let pose = createPoseFrame m
+        let seen = Collections.Generic.HashSet<string * int>()
+        for row in rows do
+            if row.[0] = actor then
+                let name = actor + " | " + row.[1]
+                let index = m.Anims |> Array.findIndex (fun a -> a.Name = name)
+                let frame = int row.[3]
+                Assert.InRange(frame,0,m.Anims.[index].NumFrames-1)
+                Assert.True(seen.Add((name,frame)))
+                let slots = SlotMap<AnimationSlot>(8u)
+                slots.Add({createSlot m index false with Frame = float32 frame}) |> ignore
+                blendWithMorphs model slots.Slots pose (Some playback) output
+                for weight in output do
+                    Assert.InRange(abs(weight - Single.Parse(row.[4],Globalization.CultureInfo.InvariantCulture)),0f,0.0001f)
+        Assert.Equal(338,seen.Count)
+
+[<Fact>]
+let ``renderers isolate corrections and reserve the automatic prefix`` () =
+    let asset = mixedAsset ()
+    let mutable a = ActorRender.create 0n asset
+    let mutable b = ActorRender.create 0n asset
+    Assert.Equal(0.4f,a.AutomaticWeights.[0])
+    a.AnimationSlots.Slots.[0].Value.Weight <- 0f
+    ActorRender.simulate &a 0f false Matrix4x4.Identity Quaternion.Identity
+    Assert.Equal(0f,a.AutomaticWeights.[0])
+    Assert.Equal(0.4f,b.AutomaticWeights.[0])
+    ActorRender.setMorphWeight &b "Smile" 2f
+    Assert.Equal(Some 1f,ActorRender.tryMorphWeight &b "Smile")
+    ActorRender.removeMorph &b "Smile"
+    Assert.Equal(Some 0f,ActorRender.tryMorphWeight &b "Smile")
+    Assert.ThrowsAny<Exception>(fun () -> ActorRender.setMorphWeight &b "Fit" 0f) |> ignore
+    Assert.ThrowsAny<Exception>(fun () -> ActorRender.removeMorph &b "Fit") |> ignore
+
+[<Fact>]
+let ``mixed simulation and packing reuse the original payload across paused and live frames`` () =
+    let mutable r = ActorRender.create 0n (mixedAsset ())
+    ActorRender.setMorphWeight &r "Smile" 0.7f
+    let simulate () =
+        ActorRender.simulate &r 0f false Matrix4x4.Identity Quaternion.Identity
+        packCombinedWeights r.MorphSlots.Slots 2 Gpu.MorphsMax r.MorphWeightBytes r.AutomaticWeights
+    assertAllocatesNothing 100 1000 simulate
+    Assert.Equal(48,r.MorphWeightBytes.Length)
+    Assert.Equal(0.4f,BitConverter.ToSingle(r.MorphWeightBytes,0))
+    Assert.Equal(0.7f,BitConverter.ToSingle(r.MorphWeightBytes,4))
+    Assert.Equal(2f,BitConverter.ToSingle(r.MorphWeightBytes,32))
+    setSlotWeight r.Asset.Model r.AnimationSlots 0 0f
+    setSlotWeight r.Asset.Model r.AnimationSlots 1 0f
+    ActorRender.simulate &r (0.5f / 24f) true Matrix4x4.Identity Quaternion.Identity
+    Assert.Equal(0f,r.AutomaticWeights.[0])
+    setSlotWeight r.Asset.Model r.AnimationSlots 1 1f
+    simulate ()
+    Assert.Equal(0.5f,r.AutomaticWeights.[0])
+
+[<Fact>]
+let ``automatic corrections follow the whole seated sequence and normalized slot order`` () =
+    let clips =
+        [| for i,name in Array.indexed [|"Idle";"SitDown";"SitIdle";"StandUp"|] ->
+               {correctiveClips.[1] with Name = name; FirstFrame = 3*i; NumFrames = 3} |]
+    let m = createModel (model [||] None [||] [||] clips)
+    let tracks = Some {AutomaticCount = 1; Samples = [|[|0f;0f;0f|];[|0f;0.4f;1f|];[|1f;1f;1f|];[|1f;0.6f;0f|]|]}
+    let out = [|0f|]
+    let pose = createPoseFrame m.Model
+    let sample input expected =
+        let slots = slotMap input
+        blendWithMorphs m slots.Slots pose tracks out
+        Assert.Equal<float32>(expected,out.[0])
+    for i,f,w in [(1,0f,0f);(1,0.5f,0.2f);(1,1f,0.4f);(1,2f,1f);(2,2.75f,1f);(3,2f,0f)] do
+        sample [slotOf i f 1f 24f] w
+    let slots = [slotOf 0 0f 3f 24f; slotOf 2 1f 1f 24f]
+    sample slots 0.25f
+    sample (List.rev slots) 0.25f
+    sample [] 0f
+
+[<Fact>]
+let ``changing only the animated version cannot turn corrections into manual controls`` () =
+    let text,_,_ = correctivePair ()
+    let downgraded = text.Replace("[Version 2]", "[Version 1]")
+    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion downgraded |> ignore)
+    Assert.Contains("v1", error.Message)
+    Assert.Contains("v2", error.Message)
+    Assert.Contains("IqmSha256", error.Message)
+
+[<Theory>]
+[<InlineData("AutomaticCount")>]
+[<InlineData("Clips")>]
+[<InlineData("IqmSha256")>]
+[<InlineData("DataSha256")>]
+[<InlineData("VertexCount")>]
+let ``v2 fields are reserved only at the manifest root`` (field: string) =
+    let valid = morphManifestText.Replace("Raise",field)
+    let header, playback = ActorAsset.readCompanion valid
+    Assert.True(playback.IsNone)
+    Assert.Equal(field, header.Morphs.[0].Name)
+    let invalid = valid.Insert(valid.Length-1, sprintf " [%s 0]" field)
+    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion invalid |> ignore)
+    Assert.Contains(field,error.Message)
+    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.parseMorphManifest invalid |> ignore) |> ignore
+
+[<Theory>]
+[<InlineData("Index 0")>]
+[<InlineData("FirstFrame 0")>]
+[<InlineData("PositionOffset 0")>]
+[<InlineData("FirstVertex 0")>]
+[<InlineData("HasNormalDeltas false")>]
+[<InlineData("Name \"Fit\"")>]
+[<InlineData("Data \"m.bin\"")>]
+[<InlineData("Version 2")>]
+let ``animated fields cannot silently default when absent`` (entry: string) =
+    let text,_,_ = correctivePair ()
+    let bad = text.Replace("[" + entry + "]","")
+    Assert.NotEqual<string>(text,bad)
+    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
+    Assert.Contains("missing",error.Message)
+    Assert.Contains(entry.Split(' ').[0],error.Message)
+
+[<Theory>]
+[<InlineData("Version", "2", "99")>]
+[<InlineData("Index", "0", "1")>]
+[<InlineData("PositionOffset", "0", "3")>]
+[<InlineData("Name", "\"Fit\"", "\"Other\"")>]
+let ``duplicate fields fail in either order within a record`` (field: string) (value: string) (other: string) =
+    let text,_,_ = correctivePair ()
+    let entry = sprintf "[%s %s]" field
+    let original, conflict = entry value, entry other
+    for replacement in [original + conflict; conflict + original; original + original] do
+        let bad = text.Replace(original,replacement)
+        let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
+        Assert.Contains("duplicate",error.Message)
+        Assert.Contains(field,error.Message)
+
+[<Fact>]
+let ``a target needs its normal offset only when normals are present`` () =
+    let text,_,_ = correctivePair ()
+    let noOffset = text.Replace("[NormalOffset 0]","")
+    let _, playback = ActorAsset.readCompanion noOffset
+    Assert.True(playback.IsSome)
+    let bad = noOffset.Replace("HasNormalDeltas false","HasNormalDeltas true")
+    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
+    Assert.Contains("NormalOffset",error.Message)

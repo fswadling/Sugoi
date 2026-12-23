@@ -27,6 +27,8 @@ open SlotMap
 type ActorRender =
     { Asset : ActorAsset.ActorAsset
       AnimationSlots : SlotMap<Actor.AnimationSlot>
+      AutomaticWeights : float32 array
+      Playback : Actor.MorphPlayback option
       MorphSlots : SlotMap<Actor.MorphSlot>
       Pose : Actor.PoseFrame
       BoneBuffer : Gpu.Buffer       // GraphicsStorageRead, BonesMax * 64
@@ -93,10 +95,16 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
         info.Props <- 0u
         SDL.CreateGPUBuffer(device, &info)
 
+    let playback = asset.Morphs |> Option.bind (fun m -> m.Playback)
+    let weights = Array.zeroCreate (match playback with Some p -> p.AutomaticCount | None -> 0)
+    let pose = Actor.createPoseFrame model.Model
+    Actor.blendWithMorphs model slots.Slots pose playback weights
     { Asset = asset
+      Playback = playback
+      AutomaticWeights = weights
       AnimationSlots = slots
       MorphSlots = morphSlots
-      Pose = Actor.createPoseFrame model.Model
+      Pose = pose
       BoneBuffer = boneBuffer
       BoneStorageBuffers = [| boneBuffer |]
       MorphStorageBuffers = [| (match asset.Morphs with Some morphs -> morphs.Buffer | None -> boneBuffer) |]
@@ -123,7 +131,7 @@ let simulate (r: byref<ActorRender>) (dt: float32) (playing: bool) (model: Matri
     if playing then
         do Actor.advanceSlotsInPlace r.Asset.Model r.AnimationSlots.Slots dt
 
-    do Actor.blendPose r.Asset.Model r.AnimationSlots.Slots r.Pose
+    do Actor.blendWithMorphs r.Asset.Model r.AnimationSlots.Slots r.Pose r.Playback r.AutomaticWeights
 
     // The posed model and its normal matrix are draw inputs, so compute them once here and let
     // `draw` reuse them (F-22).
@@ -163,7 +171,7 @@ let removeClip (r: byref<ActorRender>) (name: string) : unit =
 let private tryMorphIndex (morphs: ActorAsset.ActorMorphs) (name: string) : int voption =
     let names = morphs.Names
     let mutable found = ValueNone
-    let mutable i = 0
+    let mutable i = morphs.AutomaticCount
     while found.IsNone && i < names.Length do
         if names.[i] = name then found <- ValueSome i
         i <- i + 1
@@ -299,7 +307,7 @@ let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) 
         | Some morphs -> morphs.Count
         | None -> 0
     do SDL.BindGPUVertexStorageBuffers(renderPass, 1u, r.MorphStorageBuffers, 1u)
-    do Actor.packMorphWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax r.MorphWeightBytes
+    do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax r.MorphWeightBytes r.AutomaticWeights
     do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, 48u)
 
     let posedModel = r.PosedModel

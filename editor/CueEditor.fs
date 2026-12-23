@@ -30,12 +30,12 @@ open SlotMap
 
 /// The animation-clip and morph names an actor asset defines, for the panel's clip/morph choosers (spec 073
 /// FR-006). Pure: an id that names no loaded asset yields nothing, and the field falls back to typing.
-let private assetNamesOfAsset (assets: Assets.AssetManager) (assetId: string) : string list * string list =
+let assetNamesOfAsset (assets: Assets.AssetManager) (assetId: string) : string list * string list =
     match assets.Actors.TryGetValue assetId with
     | false, _ -> [], []
     | true, a ->
     let clips = a.Model.Model.Anims |> Array.map (fun anim -> anim.Name) |> Array.toList
-    let morphs = match a.Morphs with Some m -> Array.toList m.Names | None -> []
+    let morphs = match a.Morphs with Some m -> m.Names |> Array.skip m.AutomaticCount |> Array.toList | None -> []
     clips, morphs
 
 // ── the write path (the screen's cue) ──

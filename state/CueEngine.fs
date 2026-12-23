@@ -407,8 +407,8 @@ let private beginBlend (state: byref<GameplayState.GameplayState>) (place: strin
         if morph then ActorRender.tryMorphWeight &live.Renderer toName
         else ActorRender.tryClipWeight &live.Renderer toName
     match initialFrom, initialTo with
-    | None, _ -> no (sprintf "her asset has no %s '%s'" (if morph then "morph" else "clip") fromName)
-    | _, None -> no (sprintf "her asset has no %s '%s'" (if morph then "morph" else "clip") toName)
+    | None, _ -> no (sprintf "her asset has no %s '%s'" (if morph then "manual morph" else "clip") fromName)
+    | _, None -> no (sprintf "her asset has no %s '%s'" (if morph then "manual morph" else "clip") toName)
     | Some from, Some to' ->
     let endsAt = now + duration
     if now >= endsAt then

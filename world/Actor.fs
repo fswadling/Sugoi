@@ -265,6 +265,10 @@ type private SlotWindow =
       Blend : float32
       Weight : float32 }
 
+type MorphPlayback =
+    { AutomaticCount : int
+      Samples : float32 array array }
+
 // The weighted average of every contributing clip, composed into `pose` (FR-003).
 // Per joint: translations and scales are summed by weight and divided by the total,
 // and rotations use an incremental slerp running average — the four components of two
@@ -274,7 +278,7 @@ type private SlotWindow =
 // Accumulates in per-joint locals, so it allocates nothing (FR-012). Takes the slot map's
 // span (a `Span`, as `Slots` yields) and only reads it. Each slot's frame window is
 // precomputed once here, in a pooled scratch, rather than per joint (F-23).
-let blendPose (m: ActorModel) (slots: Span<Slot<AnimationSlot>>) (pose: PoseFrame) : unit =
+let blendWithMorphs (m: ActorModel) (slots: Span<Slot<AnimationSlot>>) (pose: PoseFrame) (tracks: MorphPlayback option) (output: float32 array) : unit =
     let model = m.Model
 
     // ── each contributing slot's frame window, once per blend ──
@@ -292,6 +296,23 @@ let blendPose (m: ActorModel) (slots: Span<Slot<AnimationSlot>>) (pose: PoseFram
                     let struct (f0, f1, blend) = frameWindow anim.NumFrames s.Frame s.Loop
                     windows.[windowCount] <- { AnimIndex = s.AnimIndex; F0 = f0; F1 = f1; Blend = blend; Weight = s.Weight }
                     windowCount <- windowCount + 1
+
+    // Silent clips still contribute to the skeletal denominator.
+    match tracks with
+    | None -> ()
+    | Some playback ->
+        let n = playback.AutomaticCount
+        for i in 0 .. n - 1 do
+            let mutable sum = 0.0
+            let mutable total = 0.0
+            for k in 0 .. windowCount - 1 do
+                let w = windows.[k]
+                let block = playback.Samples.[w.AnimIndex]
+                let a = block.[w.F0 * n + i]
+                let b = block.[w.F1 * n + i]
+                sum <- sum + float w.Weight * float (a + w.Blend * (b - a))
+                total <- total + float w.Weight
+            output.[i] <- if total > 0.0 then Math.Clamp(float32 (sum / total), 0f, 1f) else 0f
 
     for j in 0 .. model.Joints.Length - 1 do
         let mutable translationSum = Vector3.Zero
@@ -325,6 +346,9 @@ let blendPose (m: ActorModel) (slots: Span<Slot<AnimationSlot>>) (pose: PoseFram
 
     finally
         ArrayPool<SlotWindow>.Shared.Return windows
+
+let blendPose m (slots: Span<Slot<AnimationSlot>>) pose =
+    blendWithMorphs m slots pose None Array.empty
 
 // ── slot set algebra ──
 
@@ -417,3 +441,9 @@ let packMorphWeights (slots: Span<Slot<MorphSlot>>) (morphCount: int) (capacity:
         if slot.Alive && slot.Value.MorphIndex >= 0 && slot.Value.MorphIndex < morphCount then
             floats.[slot.Value.MorphIndex] <- slot.Value.Weight
     floats.[capacity] <- float32 morphCount
+
+// Both vertex passes consume this same payload. Manual slots cannot shadow the clip prefix.
+let packCombinedWeights (slots: Span<Slot<MorphSlot>>) count capacity bytes (automatic: float32 array) =
+    packMorphWeights slots count capacity bytes
+    if automatic.Length > 0 then
+        Buffer.BlockCopy(automatic, 0, bytes, 0, automatic.Length * 4)

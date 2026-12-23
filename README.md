@@ -168,20 +168,33 @@ exporter needs installing:
    **Export Inter-Quake Model + Morph Sidecars**.
 2. Export with **File → Export → Inter-Quake Model + Morphs**. This writes the
    `.iqm`, and `morphs.json` + `morphs.bin` when the model has shape keys.
-3. Convert the morph sidecars to Sugoi's format, choosing up to eight morphs in
-   the order they should appear:
+3. Convert the sidecars. Animated corrections reserve slots first. Select manual
+   controls in the order you want, up to eight controls total.
 
    ```sh
    python3 tools/morphs_to_sugoi.py \
        assets/actors/Akane/morphs.json \
        assets/actors/Akane/Akane.iqm \
-       --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
+       --morphs Fcl_ALL_Joy,Fcl_EYE_Close \
        -o assets/actors/Akane/akane.morphs
    ```
 
 `--list-morphs` shows the names the exporter produced. A model without morphs
 needs only the `.iqm`. See `tools/README.md` for the full conversion reference
 and `assets/README.md` for the actor manifest fields.
+
+Bake permanent fits in Blender before exporting. For driven clothing or keyed
+corrections, export the rig, meshes and named actions together with modifiers
+and morphs enabled. Use `--automatic-only` for corrections alone. Install the IQM,
+`.morphs` and `.morphs.bin` together. The existing actor `Morphs` field points to
+the manifest. Manual v1 actors continue to load without re-export.
+
+The Inspector shows clip weights for corrections read-only. The game samples them
+at the same local frames as the bones, including fractional frames, pauses and loop
+wrap. Blends use the relative weights of all contributing clips, including silent
+clips. No contributors means zero correction. A zero-weight enabled clip keeps
+its clock. Manual expressions remain per instance and editable through the
+Inspector and cues. This feature adds no restart or one-shot playback controls.
 
 ## Persistence and live reload
 

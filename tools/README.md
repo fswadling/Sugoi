@@ -48,6 +48,45 @@ python3 tools/morphs_to_sugoi.py assets/actors/Shinji/morphs.json \
 A Blender export and this conversion produce the same shape of IQM; choose one
 authoring path per model.
 
+## Animated Blender corrections
+
+Bake permanent fits into the base yourself before export. Use a dedicated directory
+for each actor. Select the rig and all participating meshes, enable modifiers and
+morph sidecars, and specify full action names, for example
+`Akane | Idle,Akane | SitDown,Akane | SitIdle,Akane | StandUp`. A crop such as
+`Akane | SitDown:20:45` starts at local frame zero. Omitted crop bounds use the corresponding
+action endpoints. For example, `Akane | SitDown:20::30` runs from frame 20
+through the end at 30 fps. Invalid explicit bounds and rates stop animated
+export. Keep Desk prefixes distinct.
+The player still needs exact `Idle` and `Jog` clips.
+
+Drivers are evaluated on every exported skeletal frame. For direct keys, use a
+KEY slot assigned to the shape-key datablock or matching its exact name. Another
+option is a companion named `<action> | Keys | <object>` with one compatible
+slot or legacy key curves. A slot assigned to a different owner is rejected
+even when both objects have identically named keys. Use one binding per owner per clip. Unbound direct
+channels contribute zero. Ambiguous associations, invalid drivers, changed
+topology or missing pieces stop export. Inspect the named object, action and
+modifier stack before retrying. Keep a copy of the last matched asset set.
+
+Automatic groups require the same driving sources and agreement to 0.0001 on
+every stored frame. The first member in object/key order provides the samples.
+Independent controls stay separate even if their samples match. With one linked
+group there are seven manual slots left. More than eight automatic groups requires
+reworking the source controls. Use `--list-morphs` to inspect membership, empty
+targets and available capacity. With v2, `--morphs` names only manual controls.
+Omit it to request all usable manual controls, or use `--automatic-only` for none.
+An unknown, repeated, empty or automatic manual selection fails.
+
+The converter rejects animated tracks or clip ownership declared as v1, even in listing mode. Earlier animated intermediates without per-target position and normal hashes require a fresh Blender export. The converter checks these hashes before repacking, so swapped offsets cannot silently redirect an automatic correction.
+
+Deploy the new IQM and both converted files together. Regenerate both sidecars
+after any IQM change. Version 2 verifies the exact file hashes and clip table.
+The glTF workflow and manual v1 assets keep their existing format. Run
+`python3 -m unittest discover -s tools/tests` and see
+[feature validation](../specs/106-animated-morph-targets/quickstart.md) for
+background Blender and runtime checks.
+
 ## Convert morph sidecars for Sugoi
 
 Sugoi reads an s-expression morph manifest plus its packed data file, with
@@ -58,14 +97,14 @@ needs converting:
 python3 tools/morphs_to_sugoi.py \
     assets/actors/Akane/morphs.json \
     assets/actors/Akane/Akane.iqm \
-    --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
+    --morphs Fcl_ALL_Joy,Fcl_EYE_Close \
     -o assets/actors/Akane/akane.morphs
 ```
 
 - `--list-morphs` shows what the exporter produced.
-- Without `--morphs`, every morph is used; this fails if there are more than
+- In v1, without `--morphs`, every morph is used; this fails if there are more than
   eight, because the shader has eight weight slots.
-- The order passed to `--morphs` is the order in the manifest (and therefore the
+- The order passed to `--morphs` is the manual order in the manifest (and therefore the
   morph indices the Inspector and cues use).
 - Models without morphs need only the `.iqm`.
 

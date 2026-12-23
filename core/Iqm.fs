@@ -144,8 +144,7 @@ let private formatOfInt f =
 
 // ── load ──
 
-let load (path: string) : Model =
-    let b = File.ReadAllBytes(path)
+let decode (b: byte array) : Model =
 
     if b.Length < 124 then failwith "iqm: file too short"
     if u32 b 0 <> magic then failwith "iqm: not an IQM file"
@@ -273,3 +272,5 @@ let load (path: string) : Model =
       FrameChannels = frameChannels
       NumFrameChannels = numFrameChannels
       PoseChannelOffsets = poseChannelOffsets }
+
+let load (path: string) : Model = File.ReadAllBytes(path) |> decode

@@ -3,7 +3,7 @@
 bl_info = {
     "name": "Export Inter-Quake Model + Morph Sidecars (.iqm/.iqe)",
     "author": "Lee Salzman",
-    "version": (2025, 7, 24),
+    "version": (2026, 12, 23),
     "blender": (4, 1, 0),
     "location": "File > Export > Inter-Quake Model",
     "description": "Export to Inter-Quake Model format and optional morph sidecar files",
@@ -13,7 +13,9 @@ bl_info = {
     "category": "Import-Export",
 }
 
-import json
+import json, hashlib, tempfile
+from pathlib import Path
+from contextlib import contextmanager, nullcontext
 import math
 import os
 import struct
@@ -1014,7 +1016,7 @@ def collectBones(context, armature, scale):
 
 
 def collectAnim(
-    context, armature, scale, bones, action, startframe=None, endframe=None
+    context, armature, scale, bones, action, startframe=None, endframe=None, capture=None
 ):
     if startframe is None or endframe is None:
         startframe, endframe = action.frame_range
@@ -1023,10 +1025,28 @@ def collectAnim(
     print('Exporting action "%s" frames %d-%d' % (action.name, startframe, endframe))
     scene = context.scene
     worldmatrix = armature.matrix_world
-    armature.animation_data.action = action
+    if capture:
+        # A partial action must not inherit unkeyed transforms from the previous pose.
+        armature.animation_data_create().action = None
+        armature.animation_data.use_nla = False
+        armature.data.pose_position = 'POSE'
+        for bone in armature.pose.bones:
+            bone.matrix_basis = mathutils.Matrix.Identity(4)
+    armature.animation_data_create().action = action
+    if capture:
+        slots = [s for s in getattr(action,'slots',[]) if s.target_id_type=='OBJECT']
+        if len(slots)>1:
+            slots = compatible(action,armature,'OBJECT')
+        if len(slots)==1:
+            armature.animation_data.action_slot = slots[0]
+        elif getattr(action,'slots',[]):
+            raise ValueError(f"{action.name}: ambiguous armature binding")
+        capture.begin(action)
     outdata = []
     for time in range(startframe, endframe + 1):
         scene.frame_set(time)
+        if capture:
+            capture.sample(context)
         pose = armature.pose
         outframe = []
         for bone in bones:
@@ -1053,7 +1073,9 @@ def collectAnim(
     return outdata
 
 
-def collectAnims(context, armature, scale, bones, animspecs):
+def collectAnims(context, armature, scale, bones, animspecs, capture=None):
+    if capture:
+        armature.animation_data_create()
     if not armature.animation_data:
         print("Armature has no animation data")
         return []
@@ -1069,24 +1091,39 @@ def collectAnims(context, armature, scale, bones, animspecs):
         if animname not in actions:
             print('Action "%s" not found in current armature' % animname)
             continue
-        try:
-            startframe = int(animspec[1])
-        except:
-            startframe = None
-        try:
-            endframe = int(animspec[2])
-        except:
-            endframe = None
-        try:
-            fps = float(animspec[3])
-        except:
-            fps = float(scene.render.fps)
+        def option(index, parse, default, label):
+            if index >= len(animspec) or not animspec[index]:
+                return default
+            try:
+                return parse(animspec[index])
+            except ValueError as exc:
+                if capture:
+                    raise ValueError(f"{animname}: invalid {label} {animspec[index]!r}") from exc
+                return default
+
+        startframe = option(1, int, None, "start frame")
+        endframe = option(2, int, None, "end frame")
+        fps = option(3, float, float(scene.render.fps), "fps")
+        if capture:
+            first, last = actions[animname].frame_range
+            if startframe is None:
+                startframe = int(first)
+            if endframe is None:
+                endframe = int(last)
+            bounds = scene.bl_rna.functions['frame_set'].parameters['frame']
+            if not bounds.hard_min <= startframe <= endframe <= bounds.hard_max:
+                raise ValueError(f"{animname}: invalid or reversed frame range {startframe}..{endframe}")
+            # IQM stores a single-precision rate. Reject underflow and overflow before sampling.
+            if not 0 < fps <= 3.4028234663852886e38 or struct.unpack('<f',struct.pack('<f',fps))[0] == 0:
+                raise ValueError(f"{animname}: invalid fps {fps}")
+            if any(a.name == animname for a in anims):
+                raise ValueError(f"{animname}: duplicate clip")
         try:
             flags = int(animspec[4])
         except:
             flags = 0
         framedata = collectAnim(
-            context, armature, scale, bones, actions[animname], startframe, endframe
+            context, armature, scale, bones, actions[animname], startframe, endframe, capture
         )
         anims.append(Animation(animname, framedata, fps, flags))
     armature.animation_data.action = oldaction
@@ -1103,20 +1140,21 @@ def collectMeshes(
     usecol=False,
     usemods=False,
     filetype="IQM",
-    namedmaterialmeshes=False,
+    namedmaterialmeshes=False, copies=None,
 ):
     vertwarn = []
-    objs = context.selected_objects  # context.scene.objects
+    objs = [o for o in context.selected_objects if not copies or o not in copies.values()]
     meshes = []
     for obj in objs:
         if obj.type == "MESH":
             dg = context.evaluated_depsgraph_get()
+            source = copies.get(obj,obj) if copies else obj
             data = (
-                obj.evaluated_get(dg).to_mesh(
+                source.evaluated_get(dg).to_mesh(
                     preserve_all_data_layers=True, depsgraph=dg
                 )
                 if usemods
-                else obj.original.to_mesh(preserve_all_data_layers=True, depsgraph=dg)
+                else source.original.to_mesh(preserve_all_data_layers=True, depsgraph=dg)
             )
             if not data.polygons:
                 continue
@@ -1127,7 +1165,12 @@ def collectMeshes(
             materials = {}
             matnames = {}
             groups = obj.vertex_groups
-            uvlayer = data.uv_layers.active and data.uv_layers.active.data
+            # Avoid a per-corner RNA lookup over the entire UV attribute.
+            uv_values = None
+            if data.uv_layers.active:
+                from array import array
+                uv_values = array('f',[0]) * (2*len(data.loops))
+                data.uv_layers.active.data.foreach_get("uv",uv_values)
             colors = None
             alpha = None
             if usecol:
@@ -1155,6 +1198,10 @@ def collectMeshes(
                                 matimage = os.path.basename(n.image.filepath)
                                 break
                     matnames[idx] = matfun(matprefix, matimage)
+            # Coplanar faces may acquire distinct normals across a sharp edge at unit weight.
+            sharp_vertices = set()
+            if copies and obj in copies:
+                sharp_vertices = {v for edge in data.edges if edge.use_edge_sharp for v in edge.vertices}
             for face in data.polygons:
                 if len(face.vertices) < 3:
                     continue
@@ -1195,9 +1242,8 @@ def collectMeshes(
                     vertno.normalize()
 
                     # flip V axis of texture space
-                    if uvlayer:
-                        uv = uvlayer[loopidx].uv
-                        vertuv = mathutils.Vector((uv[0], 1.0 - uv[1]))
+                    if uv_values is not None:
+                        vertuv = mathutils.Vector((uv_values[loopidx*2], 1.0 - uv_values[loopidx*2+1]))
                     else:
                         vertuv = mathutils.Vector((0.0, 0.0))
 
@@ -1250,6 +1296,7 @@ def collectMeshes(
                             vertweights,
                             vertcol,
                         )
+                        vertkey.corner = loopidx
                         if filetype == "IQM":
                             vertkey.normalizeWeights()
                         mesh.verts.append(vertkey)
@@ -1259,16 +1306,23 @@ def collectMeshes(
                     vertkey = Vertex(
                         v.index, v.index, vertco, vertno, vertuv, vertweights, vertcol
                     )
+                    vertkey.corner = loopidx
                     if filetype == "IQM":
                         vertkey.normalizeWeights()
-                    if not verts[v.index]:
+                    vertkey.corners = [loopidx]
+                    if v.index in sharp_vertices:
+                        verts.append(vertkey)
+                        faceverts.append(vertkey)
+                    elif not verts[v.index]:
                         verts[v.index] = vertkey
                         faceverts.append(vertkey)
                     elif verts[v.index] == vertkey:
+                        verts[v.index].corners.append(loopidx)
                         faceverts.append(verts[v.index])
                     else:
                         try:
                             vertindex = vertmap[vertkey]
+                            verts[vertindex].corners.append(loopidx)
                             faceverts.append(verts[vertindex])
                         except:
                             vertindex = len(verts)
@@ -1492,7 +1546,439 @@ def exportIQE(file, meshes, bones, anims):
     file.write("\n")
 
 
-def exportIQM(
+def member(pair):
+    return dict(object=pair[0], key=pair[1])
+
+
+def slot_curves(action, slot):
+    if slot is None:
+        return list(action.fcurves)
+    return [f for layer in action.layers for strip in layer.strips
+            if hasattr(strip, "channelbag") and (bag := strip.channelbag(slot))
+            for f in bag.fcurves]
+
+
+def assign(owner, action, slot):
+    data = owner.animation_data_create()
+    data.action = action
+    # Blender can auto-select a slot when assigning the action, even if none was bound.
+    if hasattr(data, "action_slot") and data.action_slot != slot:
+        data.action_slot = slot
+
+
+def compatible(action, owner, kind):
+    slots = [s for s in getattr(action, "slots", []) if s.target_id_type == kind]
+    assigned = getattr(owner.animation_data, "action_slot", None)
+    return [s for s in slots if s == assigned or s.name_display == owner.name
+            or (hasattr(s,"users") and owner in s.users())]
+
+
+def linked_groups(required, roots, samples):
+    groups = []
+    for pair in sorted(required):
+        for group in groups:
+            if roots[group[0]] != roots[pair]:
+                continue
+            if all(max(row)-min(row) <= .0001 for row in
+                   zip(*(samples[k] for k in group+[pair]))):
+                group.append(pair)
+                break
+        else:
+            groups.append([pair])
+    if len(groups) > 8:
+        raise ValueError(f"More than eight automatic controls: {groups}")
+    return groups
+
+
+class Capture:
+    def __init__(self, objects, specs):
+        self.owners = {o.name:o.data.shape_keys for o in objects
+                       if o.type == 'MESH' and o.data.shape_keys}
+        self.keys = {(o,k.name):k for o,owner in self.owners.items()
+                     for k in list(owner.key_blocks)[1:]}
+        self.paths = {(self.owners[o], k.path_from_id("value")):(o,name)
+                      for (o,name),k in self.keys.items()}
+        if len(self.paths) != len(self.keys):
+            raise ValueError("Shared shape-key datablocks require single-user copies before export")
+        self.drivers = {}
+        self.bindings = {}
+        self.required = set()
+        self.clips = []
+        for o,owner in self.owners.items():
+            if owner.animation_data:
+                for curve in owner.animation_data.drivers:
+                    if (owner,curve.data_path) in self.paths:
+                        pair = self.paths[owner,curve.data_path]
+                        self.drivers[pair] = curve
+                        self.required.add(pair)
+                    elif curve.data_path.startswith('key_blocks[') and curve.data_path.endswith('.value'):
+                        raise ValueError(f"{o}: unknown driver {curve.data_path}")
+        for spec in (specs or "").split(","):
+            name = spec.split(":")[0].strip()
+            if not name:
+                continue
+            action = bpy.data.actions.get(name)
+            if not action:
+                raise ValueError(f"Missing action {name}")
+            unused = {s for s in getattr(action,'slots',[]) if s.target_id_type == 'KEY'}
+            prefix = name + ' | Keys | '
+            for companion in bpy.data.actions:
+                if companion.name.startswith(prefix) and companion.name[len(prefix):] not in self.owners:
+                    raise ValueError(f"{name}: missing owner for {companion.name}")
+            for o,owner in self.owners.items():
+                candidates = [(action,s) for s in compatible(action,owner,'KEY')]
+                if any(slot not in unused for _,slot in candidates):
+                    raise ValueError(f"{name} {o}: slot belongs to multiple owners {candidates}")
+                unused.difference_update(s for _,s in candidates)
+                other = bpy.data.actions.get(f"{name} | Keys | {o}")
+                if other:
+                    slots = list(getattr(other,'slots',[]))
+                    matches = [s for s in slots if s.target_id_type == 'KEY']
+                    if slots and len(matches) != 1:
+                        raise ValueError(f"{name} {o}: incompatible companion {other.name} {matches}")
+                    slot = matches[0] if matches else None
+                    if slot is not None:
+                        users = set(slot.users()) if hasattr(slot, "users") else set()
+                        users.update(key for key in bpy.data.shape_keys
+                                     if getattr(key.animation_data, "action_slot", None) == slot)
+                        conflicts = sorted(key.name for key in users if key != owner)
+                        if conflicts:
+                            raise ValueError(f"{name} {o}: companion {other.name} slot "
+                                             f"{slot.identifier} assigned to {conflicts}")
+                    candidates.append((other,slot))
+                if len(candidates) > 1:
+                    raise ValueError(f"{name} {o}: conflicting key actions {candidates}")
+                if candidates:
+                    curves = slot_curves(*candidates[0])
+                    if not curves:
+                        raise ValueError(f"{name} {o}: empty binding {candidates}")
+                    for f in curves:
+                        pair = self.paths.get((owner,f.data_path))
+                        if not pair or f.array_index or pair in self.drivers:
+                            raise ValueError(f"{name} {o}: invalid binding {f.data_path}")
+                        self.required.add(pair)
+                    self.bindings[name,o] = candidates[0]
+            if unused:
+                raise ValueError(f"{name}: unattached KEY slots {unused}")
+        if self.required and not specs:
+            raise ValueError(f"Select skeletal clips for {sorted(self.required)}")
+        for p in self.required:
+            if self.keys[p].mute or not self.owners[p[0]].use_relative:
+                raise ValueError(f"{p}: enable the required relative key before export")
+        self.samples = {p:[] for p in self.required}
+        self.roots = {p:self.root(p,set()) for p in self.required}
+
+    def root(self, pair, seen):
+        if pair in seen:
+            raise ValueError(f"Driver cycle at {pair}")
+        roots = set()
+        curve = self.drivers.get(pair)
+        if curve:
+            for var in curve.driver.variables:
+                for t in var.targets:
+                    if t.id is None:
+                        raise ValueError(f"{pair}: missing driver input")
+                    child = self.paths.get((t.id,t.data_path))
+                    if child:
+                        roots.update(self.root(child,seen|{pair}))
+                    else:
+                        if t.data_path:
+                            t.id.path_resolve(t.data_path)
+                        if t.bone_target and t.bone_target not in t.id.pose.bones:
+                            raise ValueError(f"{pair}: unknown bone {t.bone_target}")
+                        roots.add((var.type,t.id,t.data_path,t.bone_target,t.transform_type,
+                                   t.transform_space,t.rotation_mode))
+        return frozenset(roots or {pair})
+
+    def begin(self, action):
+        self.clips.append(len(next(iter(self.samples.values()))))
+        for o,owner in self.owners.items():
+            if owner.animation_data:
+                owner.animation_data.use_nla = False
+                owner.animation_data.action = None
+            for pair,key in self.keys.items():
+                if pair[0] == o and pair not in self.drivers:
+                    key.value = 0
+            if (action.name,o) in self.bindings:
+                assign(owner,*self.bindings[action.name,o])
+
+    def sample(self, context):
+        dg = context.evaluated_depsgraph_get()
+        for pair in self.required:
+            curve = self.drivers.get(pair)
+            if curve and (curve.mute or not curve.is_valid or not curve.driver.is_valid):
+                raise ValueError(f"Invalid driver {pair}")
+            value = self.owners[pair[0]].evaluated_get(dg).key_blocks[pair[1]].value
+            if not 0 <= value <= 1:
+                raise ValueError(f"{pair}: invalid sample {value}")
+            self.samples[pair].append(struct.unpack("<f",struct.pack("<f",value))[0])
+
+
+@contextmanager
+def isolated(context, capture, rig):
+    scene = context.scene
+    frame = scene.frame_current, scene.frame_subframe
+    state = []
+    copies = {}
+    values = [(k,k.value) for k in capture.keys.values()]
+    pose = rig.data.pose_position if rig else None
+    transforms = [(b,attr,tuple(getattr(b,attr))) for b in rig.pose.bones
+                  for attr in ("location","scale","rotation_euler","rotation_quaternion","rotation_axis_angle")] if rig else []
+    for owner in list(capture.owners.values()) + ([rig] if rig else []):
+        ad = owner.animation_data
+        state.append((owner, None if not ad else (ad.action,getattr(ad,'action_slot',None),ad.use_nla)))
+    try:
+        for obj in context.selected_objects:
+            if obj.name in capture.owners:
+                clone = obj.copy()
+                clone.data = obj.data.copy()
+                copies[obj] = clone
+                clone.data.shape_keys.animation_data_clear()
+                from array import array
+                for domain in ('POINT','CORNER'):
+                    attr = clone.data.attributes.new('sugoi_'+domain,'INT',domain)
+                    attr.data.foreach_set('value',array('i',range(1,len(attr.data)+1)))
+                clone.show_only_shape_key = False
+                for k in list(clone.data.shape_keys.key_blocks)[1:]:
+                    k.value = 0
+                context.scene.collection.objects.link(clone)
+                clone.select_set(False)
+        yield copies
+    finally:
+        for clone in copies.values():
+            data = clone.data
+            bpy.data.objects.remove(clone,do_unlink=True)
+            bpy.data.meshes.remove(data)
+        for owner,old in state:
+            if old is None:
+                owner.animation_data_clear()
+            else:
+                assign(owner,old[0],old[1])
+                owner.animation_data.use_nla = old[2]
+        for bone,attr,value in transforms:
+            setattr(bone,attr,value)
+        for k,v in values:
+            k.value = v
+        if rig:
+            rig.data.pose_position = pose
+        scene.frame_set(frame[0],subframe=frame[1])
+
+
+def snapshot(context, obj, mods):
+    import numpy as np
+    context.view_layer.update()
+    evaluated = obj.evaluated_get(context.evaluated_depsgraph_get())
+    data = evaluated.data if mods else evaluated.to_mesh() if not obj.modifiers else None
+    if data is None:
+        raise ValueError(f"{obj.name}: enable modifiers for animated export")
+    coords = np.empty((len(data.vertices),3),dtype=np.float32)
+    normals = np.empty((len(data.loops),3),dtype=np.float32)
+    indices = np.empty(len(data.loops),dtype=np.int32)
+    materials = np.empty(len(data.polygons),dtype=np.int32)
+    data.vertices.foreach_get('co',coords.ravel())
+    data.loops.foreach_get('normal',normals.ravel())
+    data.loops.foreach_get('vertex_index',indices)
+    data.polygons.foreach_get('material_index',materials)
+    ids = []
+    for domain in ('POINT','CORNER'):
+        attr = data.attributes.get('sugoi_'+domain)
+        if not attr:
+            raise ValueError(f"{obj.name}: missing {domain} provenance")
+        identity = np.empty(len(attr.data),dtype=np.int32)
+        attr.data.foreach_get('value',identity)
+        ids.append(identity)
+    # A stable vertex count cannot prove corner winding, UV or skin correspondence.
+    starts = np.empty(len(data.polygons),dtype=np.int32)
+    data.polygons.foreach_get("loop_start",starts)
+    successor = np.arange(1,len(indices)+1)
+    successor[starts-1] = np.roll(starts,1)
+    faces = np.repeat(materials,np.diff(np.append(starts,len(indices))))
+    uv = np.zeros((len(indices),2),dtype=np.float32)
+    if data.uv_layers.active:
+        data.uv_layers.active.data.foreach_get("uv",uv.ravel())
+    weights = [tuple((g.group,g.weight) for g in vertex.groups) for vertex in data.vertices]
+    if not mods:
+        evaluated.to_mesh_clear()
+    return coords,normals,(indices,materials,*ids,successor,faces,uv,weights)
+
+
+def align_geometry(name, base, unit, stable):
+    import numpy as np
+    pos,norm,(indices,materials,points,corners,*extra) = unit
+    bpos,bnorm,(bi,bm,bp,bc,*reference) = base
+    if bpos.shape!=pos.shape or bnorm.shape!=norm.shape or not np.array_equal(materials,bm):
+        raise ValueError(f"{name}: changed evaluated topology")
+
+    def permutation(a,b):
+        if stable and np.array_equal(a,b):
+            return np.arange(len(a))
+        order = np.argsort(b)
+        if len(np.unique(b))!=len(b) or not np.array_equal(b[order],np.sort(a)):
+            raise ValueError(f"{name}: ambiguous generated identities")
+        return order[np.argsort(np.argsort(a))]
+
+    v,c = permutation(bp,points),permutation(bc,corners)
+    if not np.array_equal(v[bi],indices[c]):
+        raise ValueError(f"{name}: lost corner correspondence")
+    if reference:
+        successor,faces,uv,weights = extra
+        bs,bf,bu,bw = reference
+        if not np.array_equal(c[bs],successor[c]) or not np.array_equal(bf,faces[c]):
+            raise ValueError(f"{name}: changed winding or material split")
+        if not np.array_equal(bu,uv[c]) or any(bw[i]!=weights[j] for i,j in enumerate(v)):
+            raise ValueError(f"{name}: changed UV seam or bone assignments")
+    return pos[v],norm[c]
+
+
+def animated_sidecars(context, path, meshes, anims, cap, copies, mods, rig):
+    import numpy as np
+    if not anims:
+        raise ValueError("Animated morphs require skeletal clips")
+    poseArmature(context,rig,'REST')
+    groups = linked_groups(cap.required,cap.roots,cap.samples)
+    automatic = len(groups)
+    groups.extend([p] for p in sorted(cap.keys.keys()-cap.required))
+    print(f"{automatic} automatic controls, {8-automatic} manual slots available")
+    labels = [g[0][1] for g in groups]
+    controls, packed, names = [], [], set()
+    neutral = {}
+    projected = {}
+    for i,m in enumerate(meshes):
+        if m.source_obj not in copies:
+            continue
+        obj = copies[m.source_obj]
+        if obj not in neutral:
+            neutral[obj] = snapshot(context,obj,mods)
+        pos,norm,_ = neutral[obj]
+        v = np.array([x.source_vertex_index for x in m.verts])
+        c = np.array([x.corner for x in m.verts])
+        matrix = np.array(m.coordmatrix)
+        base = pos[v] @ matrix[:3,:3].T + matrix[:3,3]
+        if not np.allclose(base,np.array([tuple(x.coord) for x in m.verts]),rtol=0,atol=.0001):
+            raise ValueError(f"{obj.name}: neutral geometry mismatch")
+        duplicates = [(x.corner, other) for x in m.verts
+                      for other in getattr(x, "corners", ())[1:]]
+        projected[i] = v,c,matrix,np.asarray(duplicates,dtype=np.int32).reshape(-1,2)
+    for gi, group in enumerate(groups):
+        label = group[0][1]
+        if labels.count(label)>1:
+            label = " | ".join(group[0])
+        if label in names:
+            raise ValueError(f"Ambiguous control {label}")
+        names.add(label)
+        control = dict(name=label,members=list(map(member,group)),targets=[],
+                       owner='Clip' if gi<automatic else 'Manual',geometry_coverage=[])
+        controls.append(control)
+        for o in sorted({p[0] for p in group}):
+            original = bpy.data.objects[o]
+            obj = copies[original]
+            if obj not in neutral:
+                if gi < automatic:
+                    raise ValueError(f"{label}: no exported geometry for {o}")
+                continue
+            keys = [obj.data.shape_keys.key_blocks[k] for name,k in group if name==o]
+            for key in keys:
+                key.value = 1
+            unit_mesh = snapshot(context,obj,mods)
+            stable = all(m.type in {'ARMATURE','SOLIDIFY','SUBSURF','MASK','MIRROR','WEIGHTED_NORMAL','SMOOTH','CORRECTIVE_SMOOTH'} for m in obj.modifiers if m.show_viewport)
+            pos,norm = align_geometry(o,neutral[obj],unit_mesh,stable)
+            for key in keys:
+                key.value = 0
+            base,bn,bt = neutral[obj]
+
+            affected = []
+            for i,m in enumerate(meshes):
+                if m.source_obj != original:
+                    continue
+                v,c,matrix,duplicates = projected[i]
+                if len(duplicates) and not np.allclose(norm[duplicates[:,0]], norm[duplicates[:,1]],
+                                                      atol=1e-6, rtol=0):
+                    raise ValueError(f"{o} {label} mesh {i}: divergent corner normals, mark the seam sharp")
+                delta = ((pos[v]-base[v]) @ matrix[:3,:3].T).astype('<f4')
+                nm = np.linalg.inv(matrix[:3,:3])
+                def unit(a):
+                    b = a[c] @ nm
+                    return b/np.maximum(np.linalg.norm(b,axis=1,keepdims=True),1e-20)
+                dn = (unit(norm)-unit(bn)).astype('<f4')
+                if not np.isfinite(delta).all() or not np.isfinite(dn).all():
+                    raise ValueError(f"{o} {label}: nonfinite geometry")
+                if delta.any() or dn.any():
+                    coverage = dict(object=o,mesh_index=i,vertex_count=len(v))
+                    # Hash evaluated little-endian blocks before assigning any packed offsets.
+                    evidence = dict(coverage, position_sha256=hashlib.sha256(delta.tobytes()).hexdigest())
+                    if dn.any():
+                        evidence["normal_sha256"] = hashlib.sha256(dn.tobytes()).hexdigest()
+                    control['geometry_coverage'].append(evidence)
+                    affected.append((coverage,delta,dn))
+            if not affected and gi<automatic:
+                raise ValueError(f"{label}: missing geometry for {o}")
+            for coverage,delta,dn in affected:
+                target = dict(coverage,position_offset_f32=len(packed),has_normal_deltas=bool(dn.any()),
+                              normal_offset_f32=0,source_mesh_name=meshes[coverage['mesh_index']].name)
+                packed.extend(float(x) for x in delta.flat)
+                if dn.any():
+                    target['normal_offset_f32'] = len(packed)
+                    packed.extend(float(x) for x in dn.flat)
+                control['targets'].append(target)
+        print(control['owner'],label,group,"" if control['targets'] else "(empty)")
+    clips = []
+    for index,a in enumerate(anims):
+        count = len(a.frames)
+        tracks = []
+        for pair in sorted(cap.required):
+            tracks.append(dict(member=member(pair),offset_f32=len(packed),count=count))
+            start = cap.clips[index]
+            packed.extend(cap.samples[pair][start:start+count])
+        clips.append(dict(index=index,name=a.name,first_frame=a.firstframe,frame_count=count,
+                          fps=struct.unpack('<f',struct.pack('<f',a.fps))[0],tracks=tracks))
+    binary = struct.pack(f"<{len(packed)}f",*packed)
+    doc = dict(version=2,source=path.name,binary="morphs.bin",morphs=controls,clips=clips,
+               vertex_count=sum(len(m.verts) for m in meshes),required_members=list(map(member,sorted(cap.required))),
+               iqm_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),data_sha256=hashlib.sha256(binary).hexdigest())
+    path.with_name('morphs.bin').write_bytes(binary)
+    path.with_name('morphs.json').write_text(json.dumps(doc,indent=2),encoding='utf8')
+
+
+def exportIQM(context, filename, usemesh=True, usemods=False, useskel=True,
+              usebbox=True, usecol=False, scale=1.0, animspecs=None,
+              matfun=lambda prefix,image:image, derigify=False, boneorder=None,
+              namedmaterialmeshes=False, exportmorphs=True):
+    dest = Path(filename)
+    capture = None
+    rig = findArmature(context)
+    if usemesh and exportmorphs and dest.suffix.lower()=='.iqm':
+        capture = Capture(context.selected_objects,animspecs)
+        if not capture.required:
+            capture = None
+        elif not rig or not useskel or not animspecs:
+            raise ValueError("Select an armature and skeletal clips for animated morphs")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
+        stage = Path(temp)/dest.name
+        with (isolated(context,capture,rig) if capture else nullcontext({})) as copies:
+            if not usemods:
+                for clone in copies.values():
+                    clone.modifiers.clear()
+            _export(context,str(stage),usemesh,usemods,useskel,usebbox,usecol,scale,
+                    animspecs,matfun,derigify,boneorder,namedmaterialmeshes,exportmorphs,capture,copies)
+        if not stage.exists():
+            raise ValueError(f"{dest}: export failed")
+        previous = {}
+        try:
+            for source in [stage,stage.with_name('morphs.bin'),stage.with_name('morphs.json')]:
+                if source.exists():
+                    output = dest.parent/source.name
+                    previous[output] = output.read_bytes() if output.exists() else None
+                    os.replace(source,output)
+        except BaseException:
+            for path,old in previous.items():
+                if old is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(old)
+            raise
+
+
+def _export(
     context,
     filename,
     usemesh=True,
@@ -1506,7 +1992,7 @@ def exportIQM(
     derigify=False,
     boneorder=None,
     namedmaterialmeshes=False,
-    exportmorphs=True,
+    exportmorphs=True, capture=None, copies=None,
 ):
     armature = findArmature(context)
     if useskel and not armature:
@@ -1573,7 +2059,7 @@ def exportIQM(
             usecol,
             usemods,
             filetype,
-            namedmaterialmeshes,
+            namedmaterialmeshes, copies,
         )
     else:
         meshes = []
@@ -1582,7 +2068,7 @@ def exportIQM(
         poseArmature(context, armature, oldpose)
 
     if useskel and animspecs:
-        anims = collectAnims(context, armature, scale, bonelist, animspecs)
+        anims = collectAnims(context, armature, scale, bonelist, animspecs, capture)
     else:
         anims = []
 
@@ -1610,7 +2096,10 @@ def exportIQM(
         file.close()
         print("Saved %s file to %s" % (filetype, filename))
         if filetype == "IQM" and exportmorphs:
-            exportMorphSidecars(filename, meshes)
+            if capture:
+                animated_sidecars(context,Path(filename),meshes,anims,capture,copies,usemods,armature)
+            else:
+                exportMorphSidecars(filename, meshes)
     else:
         print("No %s file was generated" % (filetype))
 
@@ -1687,22 +2176,26 @@ class ExportIQM(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
             matfun = lambda prefix, image: prefix
         else:
             matfun = lambda prefix, image: image
-        exportIQM(
-            context,
-            self.properties.filepath,
-            self.properties.usemesh,
-            self.properties.usemods,
-            self.properties.useskel,
-            self.properties.usebbox,
-            self.properties.usecol,
-            self.properties.usescale,
-            self.properties.animspec,
-            matfun,
-            self.properties.derigify,
-            self.properties.boneorder,
-            self.properties.namedmaterialmeshes,
-            self.properties.exportmorphs,
-        )
+        try:
+            exportIQM(
+                context,
+                self.properties.filepath,
+                self.properties.usemesh,
+                self.properties.usemods,
+                self.properties.useskel,
+                self.properties.usebbox,
+                self.properties.usecol,
+                self.properties.usescale,
+                self.properties.animspec,
+                matfun,
+                self.properties.derigify,
+                self.properties.boneorder,
+                self.properties.namedmaterialmeshes,
+                self.properties.exportmorphs,
+            )
+        except Exception as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
         return {"FINISHED"}
 
     def check(self, context):

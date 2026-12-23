@@ -338,3 +338,27 @@ let rec describe (cue: Cue) : string =
     | AdvancePeriod -> "AdvancePeriod"
     | AwaitPeriod period | AwaitPeriodState period -> sprintf "AwaitPeriod(%s)" (Clock.periodName period)
     | AwaitClock (day, period) | AwaitClockState (day, period) -> sprintf "AwaitClock(%d,%s)" day (Clock.periodName period)
+
+// Two contiguous clips, including a nonzero IQM first frame (106).
+let correctiveClips : Iqm.Anim array =
+    [| { Name = "Idle"; FirstFrame = 0; NumFrames = 1; FrameRate = 24f; Loop = true }
+       { Name = "Sit"; FirstFrame = 1; NumFrames = 2; FrameRate = 24f; Loop = false } |]
+
+let correctivePair () =
+    let iqm = Array.zeroCreate<byte> 148
+    for i,v in [36,1;40,124;48,1;136,1] do BitConverter.GetBytes(v).CopyTo(iqm,i)
+    let bytes = [|1f;0f;0f;0f;0f;1f|] |> Array.collect BitConverter.GetBytes
+    let text = sprintf """[[Version 2] [Data "m.bin"] [IqmSha256 "%s"] [DataSha256 "%s"] [VertexCount 1] [AutomaticCount 1]
+        [Morphs [[[Name "Fit"] [Targets [[[FirstVertex 0] [VertexCount 1] [HasNormalDeltas false] [PositionOffset 0] [NormalOffset 0]]]]]]]
+        [Clips [[[Index 0] [Name "Idle"] [FirstFrame 0] [FrameCount 1] [Fps 24] [SampleOffset 3] [SampleCount 1]]
+                [[Index 1] [Name "Sit"] [FirstFrame 1] [FrameCount 2] [Fps 24] [SampleOffset 4] [SampleCount 2]]]]]""" (ActorAsset.digest iqm) (ActorAsset.digest bytes)
+    text, iqm, bytes
+
+let mixedAsset () =
+    let playback : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [| [|0.4f|]; [|0f;1f|] |] }
+    let morphs : ActorAsset.ActorMorphs =
+        { Names = [|"Fit"; "Smile"|]; Count = 2; Playback = Some playback; Buffer = Unchecked.defaultof<_> }
+    { actorAsset "aiko" with
+        Model = Actor.createModel {emptyModel () with Anims = correctiveClips}
+        Bounds = {Min = Vector3.Zero; Max = Vector3.One}
+        Morphs = Some morphs }

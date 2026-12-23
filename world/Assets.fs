@@ -239,6 +239,33 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     if String.IsNullOrEmpty manifest.Model then
         failwithf "asset manager: actor asset '%s' has no model path" id
 
+    // Validate the same bytes we decode before acquiring textures or GPU resources.
+    let iqmBytes = File.ReadAllBytes(Path.Combine(root, manifest.Model))
+    let model = Iqm.decode iqmBytes
+    if model.Joints.Length > Gpu.BonesMax then
+        failwithf "iqm: model has %d joints, exceeding BonesMax %d" model.Joints.Length Gpu.BonesMax
+    let vertexCount = model.Positions.Length / 3
+    let preparedMorphs =
+        if String.IsNullOrEmpty manifest.Morphs then None else
+
+        let manifestPath = Path.Combine(root, manifest.Morphs)
+        let morphManifest, animated = File.ReadAllText manifestPath |> ActorAsset.readCompanion
+        let dataPath = Path.Combine(Path.GetDirectoryName manifestPath, morphManifest.Data)
+        let bytes = File.ReadAllBytes dataPath
+        if bytes.Length % 4 <> 0 then
+            failwithf "morph data '%s' is not a multiple of four bytes" dataPath
+        else
+
+        let data = Array.init (bytes.Length / 4) (fun i -> BitConverter.ToSingle(bytes, i * 4))
+        let playback = animated |> Option.map (fun doc -> ActorAsset.resolvePlayback doc iqmBytes model.Anims vertexCount bytes)
+        let usable = ActorAsset.usableMorphs morphManifest
+        if usable.Length = 0 then None else
+
+        let deltas = ActorAsset.buildMorphDeltas usable data vertexCount
+        let deltaBytes = Array.zeroCreate<byte> (deltas.Length * 4)
+        do Buffer.BlockCopy(deltas, 0, deltaBytes, 0, deltaBytes.Length)
+        Some (usable, playback, deltaBytes)
+
     let loader' = loader.Value
     let actorDir = Path.GetDirectoryName(Path.Combine(root, manifest.Model))
     // A declared texture root is root-relative, like the model and portrait paths; an absent one keeps
@@ -248,12 +275,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         else Path.Combine(root, manifest.Textures)
     let textureDir = ActorAsset.textureDirectory actorDir declaredTextures
     let fallback = Texture.defaultMaterial loader'.White (Vector4(0.85f, 0.75f, 0.65f, 1.0f))
-    let model = Iqm.load (Path.Combine(root, manifest.Model))
-    if model.Joints.Length > Gpu.BonesMax then
-        failwithf "iqm: model has %d joints, exceeding BonesMax %d" model.Joints.Length Gpu.BonesMax
-
     let actorModel = Actor.createModel model
-    let vertexCount = model.Positions.Length / 3
     let normals = Option.defaultWith (fun () -> Array.zeroCreate<float32> (vertexCount * 3)) model.Normals
     let uvs = Option.defaultWith (fun () -> Array.zeroCreate<float32> (vertexCount * 2)) model.Uvs
     let boneIds = Option.defaultWith (fun () -> Array.zeroCreate<byte> (vertexCount * 4)) model.BlendIndices
@@ -308,28 +330,15 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     // data file, and pack the offsets into the dense per-vertex layout the vertex shader
     // reads. Uploaded once and shared by every instance of the asset.
     let morphs =
-        if String.IsNullOrEmpty manifest.Morphs then None else
-
-        let manifestPath = Path.Combine(root, manifest.Morphs)
-        let morphManifest = File.ReadAllText manifestPath |> ActorAsset.parseMorphManifest
-        let dataPath = Path.Combine(Path.GetDirectoryName manifestPath, morphManifest.Data)
-        let bytes = File.ReadAllBytes dataPath
-        if bytes.Length % 4 <> 0 then
-            failwithf "morph data '%s' is not a multiple of four bytes" dataPath
-        else
-
-        let data = Array.init (bytes.Length / 4) (fun i -> BitConverter.ToSingle(bytes, i * 4))
-        let usable = ActorAsset.usableMorphs morphManifest
-        if usable.Length = 0 then None else
-
-        let deltas = ActorAsset.buildMorphDeltas usable data vertexCount
-        let deltaBytes = Array.zeroCreate<byte> (deltas.Length * 4)
-        do Buffer.BlockCopy(deltas, 0, deltaBytes, 0, deltaBytes.Length)
+        match preparedMorphs with
+        | None -> None
+        | Some (usable, playback, deltaBytes) ->
         let buffer = Gpu.createStorageBuffer loader'.Device deltaBytes None
         createdMorphBuffer <- Some buffer
         let actorMorphs : ActorAsset.ActorMorphs =
             { Names = usable |> Array.map (fun m -> m.Name)
               Count = usable.Length
+              Playback = playback
               Buffer = buffer }
         Some actorMorphs
 

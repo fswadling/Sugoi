@@ -117,6 +117,13 @@ let private colourPicker (label: string) (buffer: float32[]) (live: bool) (colou
     do ImGui.colorEdit3(label, buffer, 0) |> ignore
     ImGui.isItemDeactivatedAfterEdit(), ImGui.isItemActive()
 
+#if SUGOI_MORPH_VALIDATION
+// A display-only drag must preserve the actual fractional playback time.
+let validationFrame (current: float32) frameCount edited requested =
+    if edited && frameCount > 0 then float32 (max 0 (min requested (frameCount - 1)))
+    else current
+#endif
+
 // The actor's animation slots: the clips it is blending, each with a weight, and the
 // controls to add and remove them (spec 036, FR-014 to FR-020). A direct write to the
 // runtime renderer — no command, nothing persisted (FR-019) — through the same
@@ -143,6 +150,12 @@ let private drawAnimations (zone: Zone.Zone) (ref: EntityRef) : unit =
             do ImGui.pushId anim.Name
             do ImGui.textUnformatted anim.Name
             do ImGui.sameLine(0.0f, 8.0f)
+#if SUGOI_MORPH_VALIDATION
+            let mutable localFrame = int slot.Value.Frame
+            let edited = anim.NumFrames > 0 && ImGui.dragInt("Local IQM frame", &localFrame, 1f, 0, anim.NumFrames - 1, "%d", 0)
+            if edited then
+                span.[i].Value.Frame <- validationFrame slot.Value.Frame anim.NumFrames edited localFrame
+#endif
             let mutable weight = slot.Value.Weight
             if ImGui.dragFloat("Weight", &weight, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
                 do ActorRender.setClipWeight &actor.Renderer anim.Name weight
@@ -187,6 +200,8 @@ let private drawMorphs (zone: Zone.Zone) (ref: EntityRef) : unit =
     | None -> do ImGui.text("(asset has no morphs)")
     | Some morphs ->
 
+    for i in 0 .. morphs.AutomaticCount - 1 do
+        ImGui.text(sprintf "%s (clip) %.6f" morphs.Names.[i] actor.Renderer.AutomaticWeights.[i])
     // ── held morphs: a row each, with a weight drag and a remove ──
     let mutable held = 0
     for i in 0 .. span.Length - 1 do
@@ -206,15 +221,15 @@ let private drawMorphs (zone: Zone.Zone) (ref: EntityRef) : unit =
             do ImGui.popId()
 
     if held = 0 then
-        do ImGui.text("(holds no morphs)")
+        do ImGui.text("(holds no manual morphs)")
 
-    if held >= Gpu.MorphsMax then
-        do ImGui.text("(maximum 8 morphs)")
+    if held >= morphs.Count - morphs.AutomaticCount then
+        do ImGui.text("(no remaining manual controls)")
     else
 
     // ── add: a button per morph the asset carries and the actor does not hold ──
     let mutable addable = 0
-    for m in 0 .. morphs.Count - 1 do
+    for m in morphs.AutomaticCount .. morphs.Count - 1 do
         let mutable already = false
         for i in 0 .. span.Length - 1 do
             let slot = span.[i]

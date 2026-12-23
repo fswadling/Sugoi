@@ -176,3 +176,44 @@ let ``release drops every name cache`` () =
     Assert.True(manager.ActorNamesCache.IsNone)
     Assert.True(manager.MusicNamesCache.IsNone)
     Assert.True(manager.SoundAssetsCache.IsNone)
+
+[<Fact>]
+let ``invalid animated companions are isolated before any graphics acquisition`` () =
+    withTempDir (fun root ->
+        let dir = Path.Combine(root,"actors")
+        Directory.CreateDirectory dir |> ignore
+        let text,_,data = correctivePair ()
+        File.Copy(findCheckedIn "assets/actors/Akane/Akane.iqm",Path.Combine(root,"actor.iqm"))
+        File.WriteAllText(Path.Combine(root,"stale.morphs"),text)
+        File.WriteAllBytes(Path.Combine(root,"m.bin"),data)
+        File.WriteAllText(Path.Combine(root,"downgraded.morphs"),text.Replace("[Version 2]","[Version 1]"))
+        File.WriteAllText(Path.Combine(root,"missing.morphs"),text.Replace("[Index 0]",""))
+        File.WriteAllText(Path.Combine(root,"duplicate.morphs"),text.Replace("[Version 2]","[Version 99] [Version 2]"))
+        let failures =
+            [ "stale", "file identity"; "downgraded", "IqmSha256"
+              "missing", "missing field 'Index'"; "duplicate", "duplicate field 'Version'" ]
+        for id, _ in failures do
+            let manifest = sprintf """[[Id "%s"] [Name "%s"] [Model "actor.iqm"] [Morphs "%s.morphs"]]""" id id id
+            File.WriteAllText(Path.Combine(dir,id+".manifest"),manifest)
+        let before = Diagnostics.errorCount ()
+        let assets = Assets.scan root 0n Audio.unavailable
+        Assert.Empty assets.Actors
+        Assert.True(Diagnostics.errorCount () >= before + failures.Length)
+        let reports = Diagnostics.recent ()
+        for id, reason in failures do
+            Assert.True(reports |> List.exists (fun report ->
+                report.Message.Contains("'" + id + "'") && report.Message.Contains(reason))))
+
+[<Theory>]
+[<InlineData("Akane")>]
+[<InlineData("Shinji")>]
+let ``existing manual assets still resolve without playback`` (name: string) =
+    let iqm = findCheckedIn (Path.Combine("assets","actors",name,name+".iqm"))
+    let model = Iqm.load iqm
+    let root = Path.GetDirectoryName iqm
+    let manifest, animated = ActorAsset.readCompanion (File.ReadAllText(Path.Combine(root,name.ToLowerInvariant()+".morphs")))
+    Assert.True(animated.IsNone)
+    let bytes = File.ReadAllBytes(Path.Combine(root,manifest.Data))
+    let data = Array.init (bytes.Length/4) (fun i -> BitConverter.ToSingle(bytes,i*4))
+    let usable = ActorAsset.usableMorphs manifest
+    Assert.NotEmpty(ActorAsset.buildMorphDeltas usable data (model.Positions.Length/3))

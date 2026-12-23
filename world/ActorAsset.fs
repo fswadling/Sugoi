@@ -35,7 +35,10 @@ type MorphManifest =
 type ActorMorphs =
     { Names : string array
       Count : int
+      Playback : Actor.MorphPlayback option
       Buffer : Gpu.Buffer }
+    member this.AutomaticCount =
+        match this.Playback with Some p -> p.AutomaticCount | None -> 0
 
 // ── portraits (spec 038) ──
 
@@ -87,9 +90,58 @@ let MorphManifestVersion = 1
 let textureDirectory (modelDirectory: string) (declared: string) : string =
     if System.String.IsNullOrEmpty declared then modelDirectory else declared
 
-// Parse a morph manifest's text. Raises on a malformed document or an unknown version.
+// Prime can default absent fields and collapse duplicates. Validate the original
+// symbols before projecting them into records, with one namespace per record.
+let private items path = function
+    | Symbols (values, _) -> values
+    | _ -> failwithf "morph manifest: expected a list at %s" path
+
+let private recordFields path required document =
+    let fields = System.Collections.Generic.Dictionary<string, Symbol>(System.StringComparer.Ordinal)
+    for field in items path document do
+        match field with
+        | Symbols ([(Atom (name, _) | Text (name, _)); value], _) ->
+            if not (fields.TryAdd(name, value)) then
+                failwithf "morph manifest: duplicate field '%s' at %s" name path
+        | _ -> failwithf "morph manifest: malformed field at %s" path
+    for name in required do
+        if not (fields.ContainsKey name) then
+            failwithf "morph manifest: missing field '%s' at %s" name path
+    fields
+
+let private animatedFields = ["VertexCount"; "AutomaticCount"; "IqmSha256"; "DataSha256"; "Clips"]
+
+let private validateAnimatedFields (root: System.Collections.Generic.Dictionary<string, Symbol>) =
+    for name in ["Data"; "Morphs"] @ animatedFields do
+        if not (root.ContainsKey name) then
+            failwithf "morph manifest: missing field '%s' at root" name
+    for i, morph in items "Morphs" root.["Morphs"] |> List.indexed do
+        let path = sprintf "Morphs[%d]" i
+        let fields = recordFields path ["Name"; "Targets"] morph
+        for j, target in items (path + ".Targets") fields.["Targets"] |> List.indexed do
+            let targetPath = sprintf "%s.Targets[%d]" path j
+            let values = recordFields targetPath ["FirstVertex"; "VertexCount"; "PositionOffset"; "HasNormalDeltas"] target
+            if symbolToValue<bool> values.["HasNormalDeltas"] && not (values.ContainsKey "NormalOffset") then
+                failwithf "morph manifest: missing field 'NormalOffset' at %s" targetPath
+    let clipFields = ["Index"; "Name"; "FirstFrame"; "FrameCount"; "Fps"; "SampleOffset"; "SampleCount"]
+    for i, clip in items "Clips" root.["Clips"] |> List.indexed do
+        recordFields (sprintf "Clips[%d]" i) clipFields clip |> ignore
+
+let private readMorphHeader (text: string) =
+    let document = scvalue<Symbol> text
+    let root = recordFields "root" ["Version"] document
+    match symbolToValue<int> root.["Version"] with
+    | MorphManifestVersion ->
+        for name in root.Keys do
+            if List.contains name animatedFields then
+                failwithf "morph manifest: v1 contains v2 field '%s'. Reconvert the matching IQM and sidecar." name
+    | 2 -> validateAnimatedFields root
+    | v -> failwithf "unsupported morph version %d" v
+    symbolToValue<MorphManifest> document, document
+
+// Legacy manual-only entry point.
 let parseMorphManifest (text: string) : MorphManifest =
-    let manifest = scvalue<MorphManifest> text
+    let manifest, _ = readMorphHeader text
     if manifest.Version <> MorphManifestVersion then
         failwithf "morph manifest: unsupported version %d (expected %d)" manifest.Version MorphManifestVersion
     manifest
@@ -153,3 +205,81 @@ let requireComplete (p: PortraitPaths) : unit =
     if empty.Length > 0 && empty.Length < values.Length then
         let missing = empty |> List.map fst |> String.concat ", "
         failwithf "actor portraits: the declared set is missing %s" missing
+
+[<SymbolicExpansion>]
+type ClipBlock =
+    { Index : int
+      Name : string
+      FirstFrame : int
+      FrameCount : int
+      Fps : float32
+      SampleOffset : int
+      SampleCount : int }
+
+[<SymbolicExpansion>]
+type AnimatedManifest =
+    { Version : int
+      Data : string
+      Morphs : MorphDefinition array
+      VertexCount : int
+      AutomaticCount : int
+      IqmSha256 : string
+      DataSha256 : string
+      Clips : ClipBlock array }
+
+let readCompanion text =
+    let header, document = readMorphHeader text
+    match header.Version with
+    | 1 -> header, None
+    | 2 -> header, Some (symbolToValue<AnimatedManifest> document)
+    | v -> failwithf "unsupported morph version %d" v
+
+let digest (bytes: byte array) =
+    System.Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData bytes)
+
+// Validate against the original table. The decoded draw meshes omit absolute vertex ranges.
+let resolvePlayback (doc: AnimatedManifest) (iqm: byte array) (anims: Iqm.Anim array) vertexCount (bytes: byte array) : Actor.MorphPlayback =
+    let require ok label = if not ok then failwithf "invalid morph companion: %s" label
+    require (doc.Version = 2 && doc.IqmSha256 = digest iqm && doc.DataSha256 = digest bytes) "file identity"
+    let n = doc.AutomaticCount
+    let count = doc.Morphs.Length
+    require (n > 0 && n <= count && count <= Gpu.MorphsMax) "automatic count"
+    require (vertexCount > 0 && doc.VertexCount = vertexCount && int64 vertexCount * int64 count * 32L <= int64 System.Array.MaxLength) "vertex count"
+    require (anims.Length > 0 && doc.Clips.Length = anims.Length) "clip table"
+    let field i = System.BitConverter.ToInt32(iqm,i)
+    let start = field 40
+    require (field 48 = vertexCount && start >= 0 && field 36 > 0 && int64 start + 24L * int64 (field 36) <= int64 iqm.Length) "IQM mesh table"
+    let meshes = Set.ofSeq (seq { for i in 0 .. field 36 - 1 -> field (start+i*24+8), field (start+i*24+12) })
+    require (bytes.Length % 4 = 0) "alignment"
+    let data = Array.init (bytes.Length / 4) (fun i -> System.BitConverter.ToSingle(bytes, i*4))
+    require (Array.forall System.Single.IsFinite data) "non-finite data"
+    let blocks = ResizeArray<int * int>()
+    let claim name offset size =
+        require (offset >= 0 && size > 0L && int64 offset + size <= int64 data.Length) name
+        blocks.Add(offset, offset + int size)
+    let names = System.Collections.Generic.HashSet<string>()
+    for morph in doc.Morphs do
+        require (not (System.String.IsNullOrWhiteSpace morph.Name) && names.Add morph.Name && morph.Targets.Length > 0) "control name or targets"
+        let mutable last = 0
+        for t in Array.sortBy (fun (t: MorphTarget) -> t.FirstVertex) morph.Targets do
+            require (t.FirstVertex >= last && t.VertexCount > 0 && t.FirstVertex <= vertexCount - t.VertexCount && meshes.Contains(t.FirstVertex,t.VertexCount)) morph.Name
+            last <- t.FirstVertex + t.VertexCount
+            claim morph.Name t.PositionOffset (3L * int64 t.VertexCount)
+            if t.HasNormalDeltas then claim morph.Name t.NormalOffset (3L * int64 t.VertexCount)
+    names.Clear()
+    for i in 0 .. anims.Length - 1 do
+        let clip, anim = doc.Clips.[i], anims.[i]
+        require (clip.Index = i && clip.Name = anim.Name && names.Add clip.Name && not (System.String.IsNullOrWhiteSpace clip.Name)
+                 && clip.FirstFrame = anim.FirstFrame && clip.FirstFrame >= 0 && clip.FrameCount = anim.NumFrames
+                 && clip.FrameCount > 0 && clip.Fps = anim.FrameRate && System.Single.IsFinite clip.Fps && clip.Fps > 0f
+                 && int64 clip.SampleCount = int64 n * int64 clip.FrameCount) clip.Name
+        claim clip.Name clip.SampleOffset (int64 clip.SampleCount)
+        for j in clip.SampleOffset .. clip.SampleOffset + clip.SampleCount - 1 do
+            require (data.[j] >= 0f && data.[j] <= 1f) clip.Name
+    let mutable cursor = 0
+    for first, limit in Seq.sort blocks do
+        require (first = cursor) "overlap or gap"
+        cursor <- limit
+    require (cursor = data.Length) "trailing data"
+    { AutomaticCount = n
+      Samples = doc.Clips |> Array.map (fun c -> Array.sub data c.SampleOffset c.SampleCount) }

@@ -366,3 +366,18 @@ let ``stepping a chain allocates nothing per frame`` () =
     let world = actorWorld Vector3.Zero 0.3f
     let bodyRot = actorBodyRot 0.3f
     TestSupport.assertAllocatesNothing 100 500 (fun () -> step am pose state world bodyRot 1)
+
+[<Fact>]
+let ``sway operates on the skeleton after the correction is sampled`` () =
+    let m = chainModel ()
+    let poses : Iqm.Pose array =
+        m.Joints |> Array.map (fun j -> { Parent = j.Parent; ChannelMask = 0; ChannelOffset = Array.zeroCreate 10; ChannelScale = Array.zeroCreate 10 })
+    let model = {m with Anims = TestSupport.correctiveClips; Poses = poses; PoseChannelOffsets = Array.zeroCreate 4}
+    let am = Actor.createModel model
+    let pose = Actor.createPoseFrame model
+    let slots = SlotMap<AnimationSlot>(8u)
+    slots.Add(Actor.createSlot model 0 true) |> ignore
+    let output = [|0f|]
+    Actor.blendWithMorphs am slots.Slots pose (Some {AutomaticCount=1; Samples=[|[|0.6f|];[|0f;1f|]|]}) output
+    Sway.apply am pose (Sway.createState [|def 0.15f|]) frame (actorWorld Vector3.Zero 0f) (actorBodyRot 0f)
+    Assert.Equal(0.6f,output.[0])

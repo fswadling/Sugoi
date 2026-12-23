@@ -957,3 +957,13 @@ let ``a chosen kind defaults its place to the given default place`` () =
     Assert.Equal(ValueNone, placeOf (defaultOfKind "Island" "Wait"))
     Assert.Equal(ValueNone, placeOf (defaultOfKind "Island" "Move actor"))
     Assert.Equal(ValueNone, placeOf (defaultOfKind "Island" "Rotate actor"))
+
+[<Fact>]
+let ``both morph choosers offer only manual controls and preserve clips`` () =
+    let asset = TestSupport.mixedAsset ()
+    let m = Option.get asset.Morphs
+    for morphs, expected in [m,["Smile"]; {m with Names = [|"Fit"|]; Count = 1},[]; {m with Playback = None},["Fit";"Smile"]] do
+        let assets = TestSupport.managerWith ["aiko",{asset with Morphs = Some morphs}] [] []
+        let clips, names = CueEditor.assetNamesOfAsset assets "aiko"
+        Assert.Equal<string list>(["Idle";"Sit"],clips)
+        Assert.Equal<string list>(expected,names)

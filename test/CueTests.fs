@@ -1062,7 +1062,7 @@ let private actorShared () : SharedState.SharedState =
         { Name = name; FirstFrame = 0; NumFrames = 2; FrameRate = 24.0f; Loop = true }
     let model = { emptyModel () with Anims = [| anim "Idle"; anim "Jog" |] }
     let morphs : ActorAsset.ActorMorphs =
-        { Names = [| "Smile" |]; Count = 1; Buffer = Unchecked.defaultof<Gpu.Buffer> }
+        { Names = [| "Smile" |]; Count = 1; Playback = None; Buffer = Unchecked.defaultof<Gpu.Buffer> }
     let asset =
         { actorAsset "aiko" with
             Bounds = { Min = Vector3.Zero; Max = Vector3.One }
@@ -2156,3 +2156,106 @@ let ``a waiting loop body allocates nothing per idle tick`` () =
     let mutable state = withCue (Loop(Until "stop", Wait 100.0))
     tick shared &state 0.0
     assertAllocatesNothing 50 2000 (fun () -> tick shared &state 1.0)
+
+[<Fact>]
+let ``automatic endpoints make the entire morph cue a no-op`` () =
+    let shared = headlessSharedWith (managerWith ["aiko",mixedAsset ()] [] [])
+    let mutable state = newState ()
+    let ref = placeAiko shared &state
+    let zone = GameplayState.activeZone state
+    state.Cue <- Morph(mainPlace,"Aiko","Smile",0.6f,0.0)
+    tick shared &state 0.0
+    for duration in [0.0; 2.0] do
+        for cue in [Morph(mainPlace,"Aiko","Fit",1f,duration)
+                    CrossFadeMorph(mainPlace,"Aiko","Smile","Fit",1f,duration)
+                    CrossFadeMorph(mainPlace,"Aiko","Fit","Smile",1f,duration)] do
+            state.Cue <- cue
+            tick shared &state 1.0
+            Assert.Equal("Fin",describe state.Cue)
+            Assert.Equal(None,morphWeight zone ref "Fit")
+            Assert.Equal(Some 0.6f,morphWeight zone ref "Smile")
+
+[<Fact>]
+let ``manual crossfade stays independent across sitting pause and interruption`` () =
+    let baseAsset = mixedAsset ()
+    let clips = [| for i,name in Array.indexed [|"SitDown";"SitIdle";"StandUp"|] ->
+                        {correctiveClips.[1] with Name = name; FirstFrame = i*2} |]
+    let tracks : Actor.MorphPlayback = {AutomaticCount = 1; Samples = [|[|0f;1f|];[|1f;1f|];[|1f;0f|]|]}
+    let morphs = {Option.get baseAsset.Morphs with Names = [|"Fit";"Smile";"Blink"|]; Count = 3; Playback = Some tracks}
+    let asset = {baseAsset with Morphs = Some morphs; Model = Actor.createModel {emptyModel () with Anims = clips}}
+    let shared = headlessSharedWith (managerWith ["aiko",asset] [] [])
+    let mutable state = newState ()
+    let ref = placeAiko shared &state
+    let zone = GameplayState.activeZone state
+    let check now clip frame smile blink fit =
+        tick shared &state now
+        let live = &zone.Actors.Get(handleOf ref)
+        let slots = live.Renderer.AnimationSlots.Slots
+        slots.[0].Value <- {Actor.createSlot asset.Model.Model clip false with Frame = frame}
+        ActorRender.simulate &live.Renderer 0f false Matrix4x4.Identity Quaternion.Identity
+        let near a b = Assert.InRange(abs(a-b),0f,0.0001f)
+        near smile (Option.get (morphWeight zone ref "Smile"))
+        near blink (Option.get (morphWeight zone ref "Blink"))
+        near fit live.Renderer.AutomaticWeights.[0]
+    state.Cue <- Morph(mainPlace,"Aiko","Smile",0.5f,0.0)
+    check 0.0 0 0f 0.5f 0f 0f
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko","Smile","Blink",1f,4.0)
+    check 0.0 0 0f 0.5f 0f 0f
+    check 1.0 0 0.5f 0.375f 0.25f 0.5f
+    check 1.0 0 0.5f 0.375f 0.25f 0.5f
+    check 2.0 1 1f 0.25f 0.5f 1f
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko","Blink","Smile",0.75f,2.0)
+    check 2.0 1 1f 0.25f 0.5f 1f
+    check 3.0 2 0.5f 0.5f 0.25f 0.5f
+    check 4.0 2 1f 0.75f 0f 0f
+    Assert.Equal("Fin",describe state.Cue)
+
+[<Fact>]
+let ``mixed Akane export keeps corrections through paused and interrupted cues when requested`` () =
+    match Environment.GetEnvironmentVariable "SUGOI_MIXED_AKANE" with
+    | null | "" -> ()
+    | root ->
+    let path name = IO.Path.Combine(root,name)
+    let iqm = IO.File.ReadAllBytes(path "Akane.iqm")
+    let model = Iqm.decode iqm
+    let _, companion = ActorAsset.readCompanion (IO.File.ReadAllText(path "akane-mixed.morphs"))
+    let doc = Option.get companion
+    let tracks = ActorAsset.resolvePlayback doc iqm model.Anims (model.Positions.Length/3) (IO.File.ReadAllBytes(path doc.Data))
+    let names = doc.Morphs |> Array.map (fun m -> m.Name)
+    let morphs : ActorAsset.ActorMorphs =
+        { Names = names; Count = names.Length; Playback = Some tracks; Buffer = Unchecked.defaultof<_> }
+    let asset = {mixedAsset () with Model = Actor.createModel model; Morphs = Some morphs}
+    let shared = headlessSharedWith (managerWith ["aiko",asset] [] [])
+    let mutable state = newState ()
+    let ref = placeAiko shared &state
+    let zone = GameplayState.activeZone state
+    let joy, eye = "Fcl_ALL_Joy", "Fcl_EYE_Close"
+    let select clip =
+        let live = &zone.Actors.Get(handleOf ref)
+        let index = model.Anims |> Array.findIndex (fun a -> a.Name = "Akane | " + clip)
+        live.Renderer.AnimationSlots.Slots.[0].Value <- Actor.createSlot model index false
+    let check now playing frames smile blink fit =
+        tick shared &state now
+        let live = &zone.Actors.Get(handleOf ref)
+        ActorRender.simulate &live.Renderer (frames/24f) playing Matrix4x4.Identity Quaternion.Identity
+        let near a b = Assert.InRange(abs(a-b),0f,0.0001f)
+        near smile (Option.get (morphWeight zone ref joy))
+        near blink (Option.get (morphWeight zone ref eye))
+        near fit live.Renderer.AutomaticWeights.[0]
+    select "SitDown"
+    state.Cue <- Morph(mainPlace,"Aiko",joy,0.5f,0.0)
+    check 0.0 true 26f 0.5f 0f 0.513381f
+    check 0.0 false 24f 0.5f 0f 0.513381f
+    select "SitIdle"
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko",joy,eye,1f,4.0)
+    check 0.0 true 0f 0.5f 0f 1f
+    check 2.0 true 48f 0.25f 0.5f 1f
+    check 2.0 false 24f 0.25f 0.5f 1f
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko",eye,joy,0.75f,2.0)
+    check 2.0 true 0f 0.25f 0.5f 1f
+    check 3.0 true 24f 0.5f 0.25f 1f
+    check 4.0 true 24f 0.75f 0f 1f
+    state.Cue <- CrossFadeMorph(mainPlace,"Aiko",joy,names.[0],1f,0.0)
+    check 4.0 false 0f 0.75f 0f 1f
+    select "StandUp"
+    check 7.0 true 71f 0.75f 0f 0f
