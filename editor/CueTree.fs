@@ -4,7 +4,7 @@ module CueTree
 // children indented beneath it — with what is executing read-only (except that any `Sequence` takes an addition,
 // whose tail is ahead of the running op) and what is still to run editable.
 //
-// It names `Cue`, `Dialogue`, `Prime` and `ImGui` and nothing else: no `GameplayState`, no `EditorState`,
+// It names `Cue`, `CueView`, `Dialogue`, `Prime` and `ImGui` and nothing else: no `GameplayState`, no `EditorState`,
 // no `Command`, no zone and no asset. That is what lets a trigger's cue (phase 10) and a scenario's cue (phase 11) draw it
 // (`FR-006`), and it is why a zone name is typed into a field rather than chosen from a list.
 //
@@ -14,29 +14,14 @@ module CueTree
 // only while editing, when the play chain is stopped, so nothing here is on the game loop's path.
 
 open System
-open System.Collections.Generic
 open System.Numerics
 open Prime
 open Cue
 open Clock
+open CueView
 
 // ── what the cue looks like ──
 
-/// One row: where the node is, how far it is indented, what it says, and whether it may be changed.
-///
-/// A path is a node's identity — a cue value carries no ids — so `[]` is the root and a child index follows
-/// the constructor's own order (`children`). Positional identity is why an edit that moves a sibling is
-/// followed by the panel moving its selection rather than trusting the path to still mean the same node.
-[<Struct>]
-type Row =
-    { Path : int list
-      Depth : int
-      Label : string
-      Locked : bool
-      // The branch a label row names (`"then"` / `"else"`) and `""` for an ordinary node row. A label row is
-      // shown above its branch to tell an `If`'s two branches apart; it carries no node, so it is never selectable
-      // and `Path` is only its branch's own path.
-      Branch : string }
 
 /// Whether this node is *executing* — an ancestor-or-self of a leaf that is in flight — which is when it is
 /// read-only (`FR-011`): a node on the running path is not retuned, replaced or removed. (An *addition* is
@@ -195,17 +180,13 @@ let rows (cue: Cue) : Row list =
 let rowId (idPrefix: string) (path: int list) : string =
     idPrefix + "/" + String.concat "." (List.map string path)
 
-// One cached model per drawing surface (`"cue"`, `"triggercue"`), so the Cue panel and a trigger's inline
-// editor never evict each other. An unchanged cue is the same value, so its equality check is a reference
-// check and the row labels are not rebuilt.
-let private rowsCache = Dictionary<string, Cue * Row list>()
 
-let private rowsFor (idPrefix: string) (cue: Cue) : Row list =
-    match rowsCache.TryGetValue idPrefix with
+let private rowsFor (cache: Cache) (idPrefix: string) (cue: Cue) : Row list =
+    match cache.TryGetValue idPrefix with
     | true, (cached, cachedRows) when cached = cue -> cachedRows
     | _ ->
         let built = rows cue
-        rowsCache.[idPrefix] <- cue, built
+        cache.[idPrefix] <- cue, built
         built
 
 // ── where a node is, and how it is written back ──
@@ -630,9 +611,9 @@ let placeOf (cue: Cue) : string voption =
 /// reading, so the author can still open a running op and see what it is. An `If`'s branch label row is drawn
 /// as plain text above its branch: it is shown (so the author reads which branch is which) but not selectable,
 /// because no node is behind it.
-let drawTree (idPrefix: string) (selection: int list option) (focusPath: int list option) (cue: Cue) : int list option =
+let drawTree (cache: Cache) (idPrefix: string) (selection: int list option) (focusPath: int list option) (cue: Cue) : int list option =
     let mutable clicked = None
-    for row in rowsFor idPrefix cue do
+    for row in rowsFor cache idPrefix cue do
         // Spaces indent the label because the binding has no `indent`.
         let indent = String.replicate (row.Depth * 2) " "
         if row.Branch <> "" then

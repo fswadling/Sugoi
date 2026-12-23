@@ -39,9 +39,6 @@ let private simulateActors (clock: Clock.Clock) (dt: float32) (playing: bool) (z
         let transform = actor.State.Base.Transform
         do ActorRender.simulate &actor.Renderer dt playing (Entity.modelMatrix transform) transform.Rotation
 
-// The active environment whose assets are pinned. Cached so an unchanged environment performs no pin-set
-// clear, refill or lock (FR-013): only an actual change reaches `Assets.setPinned`.
-let mutable private lastPinned : string voption = ValueNone
 
 // Advance non-render logic: refresh the camera aspect from the frame's window size, then hand the
 // frame's input to the editor (which owns the edit/play toggle, shortcuts, nudge, interaction, and
@@ -63,11 +60,11 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
         match (GameplayState.activeZone state).EnvironmentState with
         | Zone.Active environment | Zone.Awaiting environment -> ValueSome environment.AssetId
         | Zone.NoEnvironment -> ValueNone
-    if pinned <> lastPinned then
+    if pinned <> state.PinnedEnvironment then
         match pinned with
         | ValueSome assetId -> do Assets.setPinned shared.Assets [ assetId ]
         | ValueNone -> do Assets.setPinned shared.Assets []
-        lastPinned <- pinned
+        state.PinnedEnvironment <- pinned
     do Assets.pump shared.Assets Assets.UploadBudgetMs
     do Zone.reconcileEnvironment (GameplayState.activeZone state) state.Physics shared.Assets
 
@@ -106,12 +103,12 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     // Persist the scenario library if it changed (spec 095 FR-005): one reference comparison, so a write happens
     // only on an author action — an add, clear, register or delete, or the undo/redo of one. A failed write is
     // retried at a bounded interval rather than once per frame (spec 098 FR-003).
-    do Project.persistFrame (float frame.Dt) state.Scenarios
+    do Project.persistFrame state.Project (float frame.Dt) state.Scenarios
 
     // Pick up an external edit to the project file (spec 096): only while editing, and only when live reload is
     // on, and at most once per interval — so actual play performs no file I/O.
     if Project.pollEnabled state.Editing state.Editor.LiveReload then
-        let reloaded = Project.pollExternal (float frame.Dt)
+        let reloaded = Project.pollExternal state.Project (float frame.Dt)
         match reloaded with
         | Some registry -> state.Scenarios <- registry
         // `open Screen` brings `ScreenTransition.None` into scope, so the option's empty case is matched

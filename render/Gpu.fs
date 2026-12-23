@@ -53,13 +53,14 @@ let loadShader (device: Device) (stage: SDL.GPUShaderStage) (path: string) (unif
     info.Props <- 0u
     SDL.CreateGPUShader(device, &info, ReadOnlySpan<byte>(code), "main")
 
-// ── upload instrumentation (spec 052 FR-008/FR-010) ──
+// ── upload instrumentation (spec 052 FR-008/FR-010; spec 105) ──
 //
-// The asset loader resets this before building an asset and reads it after, so the per-load log can
-// report where the time goes: `CreateNs`/`Creates` (GPU buffer creation), `StageNs`/`StageBuffers`
-// (staging create + map/unmap), `MemcpyNs`/`Copies` (host copies into staging), and
-// `SubmitNs`/`Submissions` (command-buffer acquire, copy pass, submit). Process-global and not
-// thread-safe: only meaningful while one synchronous load runs.
+// The asset loader creates one `UploadStats` per load and passes it through the GPU creation calls,
+// so the per-load log can report where the time goes: `CreateNs`/`Creates` (GPU buffer creation),
+// `StageNs`/`StageBuffers` (staging create + map/unmap), `MemcpyNs`/`Copies` (host copies into
+// staging), and `SubmitNs`/`Submissions` (command-buffer acquire, copy pass, submit). `None` means
+// the call is not measured (creations outside an asset load); not thread-safe, as a load is
+// synchronous on the render thread.
 type UploadStats =
     { mutable CreateNs : int64
       mutable Creates : int
@@ -70,25 +71,24 @@ type UploadStats =
       mutable SubmitNs : int64
       mutable Submissions : int }
 
-let mutable private stats =
+let createUploadStats () : UploadStats =
     { CreateNs = 0L; Creates = 0; StageNs = 0L; StageBuffers = 0; MemcpyNs = 0L; Copies = 0; SubmitNs = 0L; Submissions = 0 }
 
-let resetUploadStats () : unit =
-    stats <- { CreateNs = 0L; Creates = 0; StageNs = 0L; StageBuffers = 0; MemcpyNs = 0L; Copies = 0; SubmitNs = 0L; Submissions = 0 }
-
-let uploadStats () : UploadStats = stats
 let private tstamp () : int64 = Stopwatch.GetTimestamp()
 
-let createBuffer (device: Device) (usage: SDL.GPUBufferUsageFlags) (byteSize: uint32) : Buffer =
+let createBuffer (device: Device) (usage: SDL.GPUBufferUsageFlags) (byteSize: uint32) (stats: UploadStats option) : Buffer =
     let mutable info = SDL.GPUBufferCreateInfo()
     info.Usage <- usage
     info.Size <- byteSize
     info.Props <- 0u
-    let t0 = tstamp ()
-    let buffer = SDL.CreateGPUBuffer(device, &info)
-    stats.CreateNs <- stats.CreateNs + (tstamp () - t0)
-    stats.Creates <- stats.Creates + 1
-    buffer
+    match stats with
+    | Some stats ->
+        let t0 = tstamp ()
+        let buffer = SDL.CreateGPUBuffer(device, &info)
+        stats.CreateNs <- stats.CreateNs + (tstamp () - t0)
+        stats.Creates <- stats.Creates + 1
+        buffer
+    | None -> SDL.CreateGPUBuffer(device, &info)
 
 // Release a GPU buffer, if one was created.
 let releaseBuffer (device: Device) (buffer: Buffer) : unit =
@@ -135,14 +135,16 @@ type UploadBatch =
       mutable Staging : Staging option
       Copies : ResizeArray<Copy>
       MipTextures : ResizeArray<Texture>
-      mutable StagingAllocs : int }
+      mutable StagingAllocs : int
+      Stats : UploadStats option }
 
-let beginUpload (device: Device) : UploadBatch =
+let beginUpload (device: Device) (stats: UploadStats option) : UploadBatch =
     { Device = device
       Staging = None
       Copies = ResizeArray()
       MipTextures = ResizeArray()
-      StagingAllocs = 0 }
+      StagingAllocs = 0
+      Stats = stats }
 
 // Copy offsets must be aligned to the format's texel size (4 bytes for RGBA8); pad each reservation.
 let private alignUp (n: int) : int = (n + 3) &&& ~~~3
@@ -154,11 +156,13 @@ let private releaseStaging (batch: UploadBatch) : unit =
     | None -> ()
     | Some staging ->
         batch.Staging <- None
-        let t0 = tstamp ()
+        let t0 = match batch.Stats with Some _ -> tstamp () | None -> 0L
         if staging.Mapped <> IntPtr.Zero then
             SDL.UnmapGPUTransferBuffer(batch.Device, staging.Transfer)
         SDL.ReleaseGPUTransferBuffer(batch.Device, staging.Transfer)
-        stats.StageNs <- stats.StageNs + (tstamp () - t0)
+        match batch.Stats with
+        | Some stats -> stats.StageNs <- stats.StageNs + (tstamp () - t0)
+        | None -> ()
 
 // Submit the copies recorded so far — and, on the final flush, generate mips — then release the
 // staging so the next recording starts fresh. A failure cancels the command buffer.
@@ -214,8 +218,11 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
             if hasMips then
                 for tex in batch.MipTextures do SDL.GenerateMipmapsForGPUTexture(cmd, tex)
             SDL.SubmitGPUCommandBuffer(cmd) |> ignore
-            stats.SubmitNs <- stats.SubmitNs + (tstamp () - t0)
-            stats.Submissions <- stats.Submissions + 1
+            match batch.Stats with
+            | Some stats ->
+                stats.SubmitNs <- stats.SubmitNs + (tstamp () - t0)
+                stats.Submissions <- stats.Submissions + 1
+            | None -> ()
         with _ ->
             SDL.CancelGPUCommandBuffer(cmd) |> ignore
             reraise ()
@@ -242,11 +249,14 @@ let private reserve (batch: UploadBatch) (size: int) : int =
             if need > StagingCapacity then need
             elif batch.StagingAllocs = 0 then max need InitialStaging
             else StagingCapacity
-        let t0 = tstamp ()
+        let t0 = match batch.Stats with Some _ -> tstamp () | None -> 0L
         let transfer = createTransferBuffer batch.Device (uint32 capacity)
         let mapped = SDL.MapGPUTransferBuffer(batch.Device, transfer, false)
-        stats.StageNs <- stats.StageNs + (tstamp () - t0)
-        stats.StageBuffers <- stats.StageBuffers + 1
+        match batch.Stats with
+        | Some stats ->
+            stats.StageNs <- stats.StageNs + (tstamp () - t0)
+            stats.StageBuffers <- stats.StageBuffers + 1
+        | None -> ()
         batch.StagingAllocs <- batch.StagingAllocs + 1
         batch.Staging <- Some { Transfer = transfer; Capacity = capacity; Filled = 0; Mapped = mapped }
     let staging = batch.Staging.Value
@@ -256,10 +266,13 @@ let private reserve (batch: UploadBatch) (size: int) : int =
 
 // Copy `size` bytes from `data.[dataOffset..]` into the staging at `offset`.
 let private write (batch: UploadBatch) (offset: int) (data: byte array) (dataOffset: int) (size: int) : unit =
-    let t0 = tstamp ()
+    let t0 = match batch.Stats with Some _ -> tstamp () | None -> 0L
     Marshal.Copy(data, dataOffset, IntPtr.Add(batch.Staging.Value.Mapped, offset), size)
-    stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t0)
-    stats.Copies <- stats.Copies + 1
+    match batch.Stats with
+    | Some stats ->
+        stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t0)
+        stats.Copies <- stats.Copies + 1
+    | None -> ()
 
 // Record a buffer upload, splitting data larger than the staging bound into copies.
 let recordBuffer (batch: UploadBatch) (dst: Buffer) (data: byte array) : unit =
@@ -298,22 +311,29 @@ let abortUpload (batch: UploadBatch) : unit =
     batch.MipTextures.Clear()
 
 // One-time buffer upload (static data like an index buffer): its own transfer buffer, sized to the
-// data (not to `StagingCapacity`), submitted once. A failure cancels the command buffer. Its cost
-// is attributed to the same aggregate stats as the batch (this path is not part of an asset build,
-// so it does not surface in the per-asset line).
-let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) : unit =
-    let t0 = tstamp ()
+// data (not to `StagingCapacity`), submitted once. A failure cancels the command buffer. Its cost is
+// attributed to the caller-supplied stats (`None` outside a measured load; this path is not part of
+// the measured per-asset cursor line).
+let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: UploadStats option) : unit =
+    let measure () = match stats with Some _ -> tstamp () | None -> 0L
+    let t0 = measure ()
     let transfer = createTransferBuffer device (uint32 data.Length)
     let mapped = SDL.MapGPUTransferBuffer(device, transfer, false)
-    stats.StageNs <- stats.StageNs + (tstamp () - t0)
-    stats.StageBuffers <- stats.StageBuffers + 1
-    let t1 = tstamp ()
+    match stats with
+    | Some stats ->
+        stats.StageNs <- stats.StageNs + (tstamp () - t0)
+        stats.StageBuffers <- stats.StageBuffers + 1
+    | None -> ()
+    let t1 = measure ()
     Marshal.Copy(data, 0, mapped, data.Length)
-    stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t1)
-    stats.Copies <- stats.Copies + 1
+    match stats with
+    | Some stats ->
+        stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t1)
+        stats.Copies <- stats.Copies + 1
+    | None -> ()
     SDL.UnmapGPUTransferBuffer(device, transfer)
     let cmd = SDL.AcquireGPUCommandBuffer(device)
-    let t2 = tstamp ()
+    let t2 = measure ()
     try
         let copyPass = SDL.BeginGPUCopyPass(cmd)
         let mutable loc = SDL.GPUTransferBufferLocation()
@@ -326,20 +346,25 @@ let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) : unit =
         SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
         SDL.EndGPUCopyPass(copyPass)
         SDL.SubmitGPUCommandBuffer(cmd) |> ignore
-        stats.SubmitNs <- stats.SubmitNs + (tstamp () - t2)
-        stats.Submissions <- stats.Submissions + 1
+        match stats with
+        | Some stats ->
+            stats.SubmitNs <- stats.SubmitNs + (tstamp () - t2)
+            stats.Submissions <- stats.Submissions + 1
+        | None -> ()
     with _ ->
         SDL.CancelGPUCommandBuffer(cmd) |> ignore
         reraise ()
-    let t3 = tstamp ()
+    let t3 = measure ()
     SDL.ReleaseGPUTransferBuffer(device, transfer)
-    stats.StageNs <- stats.StageNs + (tstamp () - t3)
+    match stats with
+    | Some stats -> stats.StageNs <- stats.StageNs + (tstamp () - t3)
+    | None -> ()
 
 // Create a static GraphicsStorageRead buffer and upload `data` into it once — the shape a
 // shader reads from a storage buffer (the bone palette, the morph offsets).
-let createStorageBuffer (device: Device) (data: byte array) : Buffer =
-    let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 data.Length)
-    do uploadBufferOnce device buffer data
+let createStorageBuffer (device: Device) (data: byte array) (stats: UploadStats option) : Buffer =
+    let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 data.Length) stats
+    do uploadBufferOnce device buffer data stats
     buffer
 
 // ── uniform helpers (shared by Mesh + ActorRender) ──

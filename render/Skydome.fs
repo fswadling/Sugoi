@@ -105,11 +105,11 @@ let create (device: Device) : Skydome =
     let indexBytes = Array.zeroCreate<byte> (indices.Length * 4)
     do Buffer.BlockCopy(indices, 0, indexBytes, 0, indexBytes.Length)
 
-    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length)
-    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 indexBytes.Length)
+    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length) None
+    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 indexBytes.Length) None
 
     // One batched upload for both buffers, submitted once (the loader's pattern).
-    let batch = beginUpload device
+    let batch = beginUpload device None
     do recordBuffer batch vertexBuffer vertexBytes
     do recordBuffer batch indexBuffer indexBytes
     do finishUpload batch

@@ -312,26 +312,35 @@ let loadFrom (path: string) : Registry =
 let saveTo (path: string) (registry: Registry) : unit =
     ignore (writeAtomic path (encode registry))
 
-// ── the store and the watch (spec 096) ──
+// ── the store and the watch (spec 096, spec 105) ──
 
-// The library as last written (or loaded): the reference the change comparison is against.
-let mutable private lastWritten : Registry = ScenarioRegistry.create ()
+/// The persistence/watch state for one gameplay state: the library as last written (or loaded), the
+/// last attempt, the file text, the poll/retry timers, and the failed-write flag. A reference type so
+/// copies of the gameplay state share one watch state rather than forking it.
+type Store =
+    { // The library as last written (or loaded): the reference the change comparison is against.
+      mutable LastWritten : Registry
+      // The library of the last write **attempt**, successful or not. `LastWritten` records only success,
+      // so this is what tells `persistFrame` that a failed attempt is the same edit rather than a new one.
+      mutable LastAttempted : Registry
+      // The file's text as last written or read: the reference an external change is compared against. It
+      // closes the feedback loop — the game's own saves read back identical, so they are never reloaded.
+      mutable LastText : string
+      // The frame time banked toward the next poll, so the file is read once per interval, not once per frame.
+      mutable Accumulator : float
+      // A failed write is retried, but not once per frame: the edit is still pending and `LastWritten` must
+      // not advance until it lands (FR-003, research D6).
+      mutable WriteFailed : bool
+      mutable RetryAccumulator : float }
 
-// The library of the last write **attempt**, successful or not. `lastWritten` records only success, so
-// this is what tells `persistFrame` that a failed attempt is the same edit rather than a new one.
-let mutable private lastAttempted : Registry = lastWritten
-
-// The file's text as last written or read: the reference an external change is compared against. It closes the
-// feedback loop — the game's own saves read back identical, so they are never reloaded (FR-002).
-let mutable private lastText : string = ""
-
-// The frame time banked toward the next poll, so the file is read once per interval, not once per frame.
-let mutable private accumulator : float = 0.0
-
-// A failed write is retried, but not once per frame: the edit is still pending and `lastWritten` must not
-// advance until it lands (FR-003, research D6).
-let mutable private writeFailed : bool = false
-let mutable private retryAccumulator : float = 0.0
+let createStore () : Store =
+    let empty = ScenarioRegistry.create ()
+    { LastWritten = empty
+      LastAttempted = empty
+      LastText = ""
+      Accumulator = 0.0
+      WriteFailed = false
+      RetryAccumulator = 0.0 }
 
 // The poll interval: at most one read of the file per this many seconds (FR-001).
 let private pollSeconds = 0.25
@@ -340,49 +349,49 @@ let private pollSeconds = 0.25
 let private retrySeconds = 0.5
 
 /// Load the project file once, remembering it (FR-007).
-let load () : Registry =
+let load (store: Store) : Registry =
     let text = readText projectPath
     let registry =
         match text with
         | None -> ScenarioRegistry.create ()
         | Some text -> decodeStartup projectPath text
-    match text with Some text -> lastText <- text | None -> ()
-    do lastWritten <- registry
-    do lastAttempted <- registry
-    writeFailed <- false
-    retryAccumulator <- 0.0
+    match text with Some text -> store.LastText <- text | None -> ()
+    do store.LastWritten <- registry
+    do store.LastAttempted <- registry
+    store.WriteFailed <- false
+    store.RetryAccumulator <- 0.0
     registry
 
 /// Write the project file: one immediate attempt when `registry` is not the value last written, and a
 /// retry of a previously failed attempt. The library is immutable, so every change — an add, clear,
 /// register or delete, and the undo or redo of any of them — yields a new instance, so the comparison
-/// is one reference check and an unchanged library writes nothing (FR-015). `lastWritten` and the
+/// is one reference check and an unchanged library writes nothing (FR-015). `LastWritten` and the
 /// file's text advance only when the write succeeded, so a failed write is never mistaken for the
 /// file's content (FR-006).
-let persist (registry: Registry) : unit =
-    if obj.ReferenceEquals (registry, lastWritten) && not writeFailed then () else
+let persist (store: Store) (registry: Registry) : unit =
+    if obj.ReferenceEquals (registry, store.LastWritten) && not store.WriteFailed then () else
 
     let text = encode registry
-    lastAttempted <- registry
+    store.LastAttempted <- registry
     if writeAtomic projectPath text then
-        do lastText <- text
-        do lastWritten <- registry
-        writeFailed <- false
-        retryAccumulator <- 0.0
+        do store.LastText <- text
+        do store.LastWritten <- registry
+        store.WriteFailed <- false
+        store.RetryAccumulator <- 0.0
     else
-        writeFailed <- true
+        store.WriteFailed <- true
 
 /// Persist from the frame loop (FR-003): a new edit attempts immediately, and a failed attempt is
 /// retried at most once per `retrySeconds`, so a persistent failure neither loses the edit nor writes
 /// and reports every frame.
-let persistFrame (dt: float) (registry: Registry) : unit =
-    if not (obj.ReferenceEquals (registry, lastAttempted)) then
-        do persist registry
-    elif writeFailed then
-        retryAccumulator <- retryAccumulator + dt
-        if retryAccumulator >= retrySeconds then
-            retryAccumulator <- 0.0
-            do persist registry
+let persistFrame (store: Store) (dt: float) (registry: Registry) : unit =
+    if not (obj.ReferenceEquals (registry, store.LastAttempted)) then
+        do persist store registry
+    elif store.WriteFailed then
+        store.RetryAccumulator <- store.RetryAccumulator + dt
+        if store.RetryAccumulator >= retrySeconds then
+            store.RetryAccumulator <- 0.0
+            do persist store registry
 
 /// Whether the poll may run: only while the author is **editing**, and only when live reload is **on**. A pure
 /// predicate, so the gate the frame applies is itself testable (FR-008).
@@ -392,23 +401,23 @@ let pollEnabled (editing: bool) (liveReload: bool) : bool = editing && liveReloa
 /// library. `None` means nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent,
 /// or undecodable; the last is reported and retried next interval, leaving the running library alone
 /// (FR-001–FR-005, FR-007).
-let pollExternal (dt: float) : Registry option =
-    accumulator <- accumulator + dt
-    if accumulator < pollSeconds then None else
+let pollExternal (store: Store) (dt: float) : Registry option =
+    store.Accumulator <- store.Accumulator + dt
+    if store.Accumulator < pollSeconds then None else
 
-    do accumulator <- 0.0
+    do store.Accumulator <- 0.0
     match readText projectPath with
     | None -> None
     | Some text ->
-    if text = lastText then None else
+    if text = store.LastText then None else
 
     match tryDecode text with
     | Ok registry ->
-        do lastText <- text
-        do lastWritten <- registry
-        do lastAttempted <- registry
-        writeFailed <- false
-        retryAccumulator <- 0.0
+        do store.LastText <- text
+        do store.LastWritten <- registry
+        do store.LastAttempted <- registry
+        store.WriteFailed <- false
+        store.RetryAccumulator <- 0.0
         Some registry
     | Error message ->
         do Diagnostics.reportf "project: '%s' changed but could not be read (%s); keeping the running library" projectPath message

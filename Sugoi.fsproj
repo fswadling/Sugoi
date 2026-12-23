@@ -107,6 +107,8 @@
     <Compile Include="state/Screen.fs" />
     <Compile Include="state/SharedState.fs" />
     <Compile Include="state/Command.fs" />
+    <!-- The cue tree's row model and cache, named by EditorState and by editor/CueTree (spec 105). -->
+    <Compile Include="state/CueView.fs" />
     <Compile Include="state/EditorState.fs" />
     <Compile Include="state/GameplayState.fs" />
     <!-- The one undo history (spec 048). Listed right after the gameplay state: a zone step adds,

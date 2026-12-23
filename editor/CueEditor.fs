@@ -372,7 +372,7 @@ let private drawCue
         | _ -> [], []
 
     let mutable current = selection
-    match CueTree.drawTree idPrefix current focusPath cue with
+    match CueTree.drawTree state.Editor.CueRows idPrefix current focusPath cue with
     | Some clicked -> current <- Some clicked
     | None -> ()
 

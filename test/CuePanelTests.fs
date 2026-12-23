@@ -26,6 +26,7 @@ open Command
 open Cue
 open Clock
 open CueTree
+open CueView
 open EditorState
 open CueEditor
 open Entity

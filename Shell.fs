@@ -91,6 +91,8 @@ let run () : int =
     // The shared skydome sphere (spec 092), also device-lifetime: the screen draws the active zone's
     // sky with it, but the authored value it draws lives on the zone.
     let skydome = Skydome.create device
+    // The vendored image library dependency must be preloaded before any image decode (spec 105).
+    do Texture.initNative ()
     let mutable manager = ScreenManager.init gpu debugDraw gizmoDraw ui skydome
 
     let mutable running = true
@@ -176,7 +178,7 @@ let run () : int =
             do lap 1
             do ScreenManager.draw &manager
     
-            do DebugOverlay.draw fps
+            do DebugOverlay.draw manager.Overlay fps
             do lap 2
     
             // ── Render ImGui and submit the frame ──

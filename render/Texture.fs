@@ -105,20 +105,21 @@ let private binding (t: Texture) : SDL.GPUTextureSamplerBinding =
 // support. Preload it from the app directory before the first decode: the app
 // dir is not in the dynamic linker's default search path, so this makes
 // libjbig.so.0 resolvable when SDL_image is first dlopen'd.
-let private preloadImageDep = lazy (
+/// Load the vendored image dependency from the app directory. Called once at startup, before the first
+/// image decode; a missing library is a no-op.
+let initNative () : unit =
     let path = Path.Combine(AppContext.BaseDirectory, "libjbig.so.0")
-    if File.Exists(path) then NativeLibrary.Load(path) |> ignore)
+    if File.Exists(path) then NativeLibrary.Load(path) |> ignore
 
-// ── texture instrumentation (spec 052 FR-008; spec 053 T008) ──
+// ── texture instrumentation (spec 052 FR-008; spec 053 T008; spec 105) ──
 // Creation cost only: decode happens on a worker and its timing rides `DecodedImage.DecodeNs`, so no
-// worker writes a process-global. Reset/read by the loader around an asset build (render thread).
+// worker writes shared stats. The asset loader owns one `TextureLoadStats` per measured load and passes
+// it to `createFromDecoded` (render thread).
 type TextureLoadStats =
     { mutable CreateNs : int64
       mutable Creates : int }
 
-let mutable private stats = { CreateNs = 0L; Creates = 0 }
-let resetLoadStats () : unit = stats <- { CreateNs = 0L; Creates = 0 }
-let loadStats () : TextureLoadStats = stats
+let createLoadStats () : TextureLoadStats = { CreateNs = 0L; Creates = 0 }
 
 // The CPU-side result of decoding one image: compacted RGBA8 rows and the decode cost. Produced on a
 // worker by `decode`; consumed on the render thread by `createFromDecoded`. Declared here (not in
@@ -135,7 +136,6 @@ type DecodedImage =
 // Raises on a missing/corrupt file; the worker turns that into a `LoadFailed`.
 let decode (path: string) : DecodedImage =
     let t0 = Stopwatch.GetTimestamp()
-    do preloadImageDep.Value
     let decoded = SDL3.Image.Load(path)
     if decoded = IntPtr.Zero then failwithf "texture: failed to load '%s'" path
 
@@ -158,8 +158,8 @@ let decode (path: string) : DecodedImage =
 
 // Create the GPU texture + full mip chain from decoded pixels and record the level-0 upload into
 // `batch` (spec 052). Render thread only. The `Bytes` accounting is identical to the pre-053 `load`.
-let createFromDecoded (batch: Gpu.UploadBatch) (device: Gpu.Device) (image: DecodedImage) : Texture =
-    let c0 = Stopwatch.GetTimestamp()
+let createFromDecoded (batch: Gpu.UploadBatch) (device: Gpu.Device) (image: DecodedImage) (stats: TextureLoadStats option) : Texture =
+    let c0 = match stats with Some _ -> Stopwatch.GetTimestamp() | None -> 0L
     let levels = uint32 (int (MathF.Log2(float32 (max image.Width image.Height)))) + 1u
     let mutable info = SDL.GPUTextureCreateInfo()
     info.Type <- SDL.GPUTextureType.TextureType2D
@@ -173,8 +173,11 @@ let createFromDecoded (batch: Gpu.UploadBatch) (device: Gpu.Device) (image: Deco
     let handle = SDL.CreateGPUTexture(device, &info)
     if handle = IntPtr.Zero then failwith "texture: failed to create GPU texture"
     let sampler = createSampler device SDL.GPUSamplerAddressMode.Repeat
-    stats.CreateNs <- stats.CreateNs + (Stopwatch.GetTimestamp() - c0)
-    stats.Creates <- stats.Creates + 1
+    match stats with
+    | Some stats ->
+        stats.CreateNs <- stats.CreateNs + (Stopwatch.GetTimestamp() - c0)
+        stats.Creates <- stats.Creates + 1
+    | None -> ()
 
     Gpu.recordTexture batch handle image.Pixels (uint32 image.Width) (uint32 image.Height) levels
 

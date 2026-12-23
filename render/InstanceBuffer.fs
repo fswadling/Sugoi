@@ -53,7 +53,7 @@ let ensure (device: Gpu.Device) (buf: byref<InstanceBuffer>) (instances: int) : 
     // retire a buffer on every add; the first allocation is still at least four instances.
     let capacity = max instances (max 4 (buf.Capacity * 2))
     let bytes = uint32 (capacity * stride)
-    buf.Buffer <- createBuffer device SDL.GPUBufferUsageFlags.Vertex bytes
+    buf.Buffer <- createBuffer device SDL.GPUBufferUsageFlags.Vertex bytes None
     buf.Transfer <- createTransferBuffer device bytes
     buf.Capacity <- capacity
     buf.Staging <- Array.zeroCreate<byte> (capacity * stride)

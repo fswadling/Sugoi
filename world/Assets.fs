@@ -54,6 +54,12 @@ type Loader =
       DefaultMaterial : Texture.Material
       Textures : Dictionary<TextureKey, TextureEntry> }
 
+// Per-load GPU/texture timing (spec 105): one fresh pair per measured asset cursor, so one load's
+// figures cannot leak into another. Creations outside a measured load pass `None`.
+type LoadTiming =
+    { Upload : Gpu.UploadStats
+      Texture : Texture.TextureLoadStats }
+
 // The resumable render-side build cursor for one decoded payload (one asset). The batch is created
 // lazily (only the active cursor holds one, so peak staging is one buffer — research D3), and
 // `Created`/`Keys`/the byte counters track exactly what has been made so a failure can roll it back.
@@ -61,6 +67,7 @@ type PendingUpload =
     { AssetId : AssetId
       ModelPath : ModelPath
       Payload : DecodedEnvironment
+      Timing : LoadTiming
       mutable Batch : Gpu.UploadBatch option
       Created : ResizeArray<StaticMesh.StaticMesh>
       Keys : ResizeArray<TextureKey>
@@ -152,13 +159,13 @@ let private createLoader (device: Gpu.Device) : Loader =
 // texture with the bytes newly made resident (0 when it was already resident). On a cache miss the
 // pixels come from `imageOf` — the decoded payload on the async path, or an inline decode for the
 // eager prop/actor paths.
-let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (path: TextureKey) : Texture.Texture * int64 =
+let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (path: TextureKey) (stats: Texture.TextureLoadStats option) : Texture.Texture * int64 =
     match loader.Textures.TryGetValue path with
     | true, entry ->
         entry.Refs <- entry.Refs + 1
         entry.Texture, 0L
     | false, _ ->
-    let t = Texture.createFromDecoded batch loader.Device (imageOf path)
+    let t = Texture.createFromDecoded batch loader.Device (imageOf path) stats
     loader.Textures.[path] <- { Texture = t; Refs = 1 }
     t, t.Bytes
 
@@ -177,9 +184,9 @@ let private releaseTexture (loader: Loader) (path: TextureKey) : int64 =
 // The actor path: acquire a texture (decoding inline on a cache miss) and hold it for the process
 // (actors are never evicted). It is not part of an asset build, so it runs in its own one-shot batch.
 let private loadTexture (loader: Loader) (path: TextureKey) : Texture.Texture =
-    let batch = Gpu.beginUpload loader.Device
+    let batch = Gpu.beginUpload loader.Device None
     try
-        let t, _ = acquireTexture loader batch Texture.decode path
+        let t, _ = acquireTexture loader batch Texture.decode path None
         do Gpu.finishUpload batch
         t
     with _ ->
@@ -190,7 +197,7 @@ let private loadTexture (loader: Loader) (path: TextureKey) : Texture.Texture =
 // Build a runtime PBR material from a parsed glTF material, resolving its texture URIs against
 // the glTF file's directory. Returns the material, the texture keys it acquired (in order) and
 // the bytes newly made resident, so an eviction can release exactly what a load acquired.
-let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (m: Gltf.Material) : Texture.Material * TextureKey list * int64 =
+let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (m: Gltf.Material) (stats: Texture.TextureLoadStats option) : Texture.Material * TextureKey list * int64 =
     // Track each acquire as it happens so a later failure can undo the partial work; on success the
     // keys/bytes are handed back for the caller's own rollback and eventual release (FR-018).
     let acquired = ResizeArray<TextureKey>()
@@ -201,7 +208,7 @@ let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: 
         | Some rr ->
 
         let path = Path.Combine(gltfDir, rr.Uri)
-        let t, delta = acquireTexture loader batch imageOf path
+        let t, delta = acquireTexture loader batch imageOf path stats
         do acquired.Add path
         added <- added + delta
         Some t
@@ -294,7 +301,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
 
     // The outline's averaged extrusion directions, derived once from the geometry (spec 041).
     let smoothNormals = Iqm.smoothNormals model.Positions normals
-    let mesh = Mesh.create loader'.Device model.Positions normals uvs boneIds boneWeights smoothNormals model.Triangles submeshes
+    let mesh = Mesh.create loader'.Device model.Positions normals uvs boneIds boneWeights smoothNormals model.Triangles submeshes None
     createdMesh <- Some mesh
 
     // Morph targets, when the actor manifest names a sidecar: parse the manifest, read its
@@ -318,7 +325,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         let deltas = ActorAsset.buildMorphDeltas usable data vertexCount
         let deltaBytes = Array.zeroCreate<byte> (deltas.Length * 4)
         do Buffer.BlockCopy(deltas, 0, deltaBytes, 0, deltaBytes.Length)
-        let buffer = Gpu.createStorageBuffer loader'.Device deltaBytes
+        let buffer = Gpu.createStorageBuffer loader'.Device deltaBytes None
         createdMorphBuffer <- Some buffer
         let actorMorphs : ActorAsset.ActorMorphs =
             { Names = usable |> Array.map (fun m -> m.Name)
@@ -434,13 +441,13 @@ let private imageProvider (payload: DecodedEnvironment) (path: TextureKey) : Tex
 
 // Resolve the material at `index` once per cursor (`MaterialCache`), so a material shared by several
 // submeshes is resolved — and its textures acquired — once (spec 050 FR-018).
-let private materialFor (loader: Loader) (cursor: PendingUpload) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (index: int) : Texture.Material * TextureKey list * int64 =
+let private materialFor (loader: Loader) (cursor: PendingUpload) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (index: int) (stats: Texture.TextureLoadStats option) : Texture.Material * TextureKey list * int64 =
     match cursor.MaterialCache.TryGetValue index with
     | true, (material, _, _) -> material, [], 0L
     | false, _ ->
     let material, keys, added =
         if index < 0 || index >= cursor.Payload.Model.Materials.Length then loader.DefaultMaterial, [], 0L
-        else resolveMaterial loader batch imageOf gltfDir cursor.Payload.Model.Materials.[index]
+        else resolveMaterial loader batch imageOf gltfDir cursor.Payload.Model.Materials.[index] stats
     cursor.MaterialCache.[index] <- (material, keys, added)
     material, keys, added
 
@@ -455,7 +462,7 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
         match cursor.Batch with
         | Some b -> b
         | None ->
-        let b = Gpu.beginUpload device
+        let b = Gpu.beginUpload device (Some cursor.Timing.Upload)
         cursor.Batch <- Some b
         b
     while cursor.NextSubmesh < model.Submeshes.Length && Stopwatch.GetTimestamp() < deadline do
@@ -467,7 +474,7 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
         let cpuBytes = int64 (s.Positions.Length + s.Normals.Length + s.Uvs.Length + s.Indices.Length) * 4L
         let gpuBytes = int64 (vertexCount * 32) + int64 (s.Indices.Length * 4)
         cursor.SubmeshBytes <- cursor.SubmeshBytes + cpuBytes + gpuBytes
-        let material, ks, added = materialFor loader cursor batch imageOf gltfDir s.Material
+        let material, ks, added = materialFor loader cursor batch imageOf gltfDir s.Material (Some cursor.Timing.Texture)
         cursor.TextureAdded <- cursor.TextureAdded + added
         for k in ks do cursor.Keys.Add k
         do cursor.Submeshes.Add
@@ -501,12 +508,10 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
           TextureKeys = cursor.Keys.ToArray() }
 
 let private newCursor (assetId: AssetId) (modelPath: ModelPath) (payload: DecodedEnvironment) : PendingUpload =
-    if loadTiming then
-        do Gpu.resetUploadStats()
-        do Texture.resetLoadStats()
     { AssetId = assetId
       ModelPath = modelPath
       Payload = payload
+      Timing = { Upload = Gpu.createUploadStats (); Texture = Texture.createLoadStats () }
       Batch = None
       Created = ResizeArray()
       Keys = ResizeArray()
@@ -517,14 +522,13 @@ let private newCursor (assetId: AssetId) (modelPath: ModelPath) (payload: Decode
       TextureAdded = 0L }
 
 // The per-asset load line (opt-in via `FFS_LOAD_TIMING=1`): the worker's queue-wait/parse/decode and
-// the render-side creation/staging/copy/submit. The GPU figures come from the process-global upload
-// stats reset when the cursor was created, so a concurrent per-frame upload can inflate them — a
-// diagnostic, not a benchmark.
-let private printLoad (name: string) (payload: DecodedEnvironment) : unit =
+// the render-side creation/staging/copy/submit. The GPU figures come from this cursor's own timing
+// object (spec 105), so one load's figures cannot carry into another.
+let private printLoad (timing: LoadTiming) (name: string) (payload: DecodedEnvironment) : unit =
     if loadTiming then
         let ms (t: int64) = float t / float Stopwatch.Frequency * 1000.0
-        let t = Texture.loadStats()
-        let g = Gpu.uploadStats()
+        let t = timing.Texture
+        let g = timing.Upload
         do printfn "load %-12s | queue-wait %6.1f | parse %6.1f | decode %7.1f | tex-create %6.1fms x%d | stage %6.1fms x%d | memcpy %6.1fms x%d | submit %6.1fms x%d"
             name (ms payload.QueueNs) (ms payload.ParseNs) (ms payload.DecodeNs)
             (ms t.CreateNs) t.Creates (ms g.StageNs) g.StageBuffers (ms g.MemcpyNs) g.Copies (ms g.SubmitNs) g.Submissions
@@ -553,7 +557,7 @@ let private buildSync (loader: Loader) (device: Gpu.Device) (modelPath: ModelPat
     match advanceCursor loader device cursor includeParts Int64.MaxValue with
     | None -> failwithf "asset '%s': the build did not complete" modelPath
     | Some loaded ->
-    do printLoad (Path.GetFileNameWithoutExtension modelPath) payload
+    do printLoad cursor.Timing (Path.GetFileNameWithoutExtension modelPath) payload
     loaded, cursor.TextureAdded
 
     with _ ->
@@ -731,7 +735,7 @@ let pump (manager: AssetManager) (budgetMs: float) : unit =
                         | None -> ()
                         | Some loaded ->
                         do settle manager pool assetId loaded cursor.TextureAdded
-                        do printLoad (Path.GetFileNameWithoutExtension cursor.ModelPath) cursor.Payload
+                        do printLoad cursor.Timing (Path.GetFileNameWithoutExtension cursor.ModelPath) cursor.Payload
 
                     with e ->
                         do releaseCursor manager.Loader.Value cursor

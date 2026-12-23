@@ -43,8 +43,8 @@ let private interleave (positions: float32 array) (normals: float32 array) (uvs:
 let create (batch: Gpu.UploadBatch) (device: Gpu.Device) (positions: float32 array) (normals: float32 array) (uvs: float32 array) (indices: int array) : StaticMesh =
     let vertexBytes = interleave positions normals uvs
 
-    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length)
-    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indices.Length * 4))
+    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length) batch.Stats
+    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indices.Length * 4)) batch.Stats
 
     // Record the two uploads into the caller's batch: they are submitted once for the whole asset
     // (spec 052), not one command buffer per buffer.

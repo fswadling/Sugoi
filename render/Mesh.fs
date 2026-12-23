@@ -58,17 +58,17 @@ let private interleave (positions: float32 array) (normals: float32 array) (uvs:
         do bw.Write(smoothNormals.[p]); bw.Write(smoothNormals.[p + 1]); bw.Write(smoothNormals.[p + 2])
     ms.ToArray()
 
-let create (device: Gpu.Device) (positions: float32 array) (normals: float32 array) (uvs: float32 array) (boneIds: byte array) (boneWeights: byte array) (smoothNormals: float32 array) (indices: int array) (submeshes: Submesh array) : Mesh =
+let create (device: Gpu.Device) (positions: float32 array) (normals: float32 array) (uvs: float32 array) (boneIds: byte array) (boneWeights: byte array) (smoothNormals: float32 array) (indices: int array) (submeshes: Submesh array) (stats: Gpu.UploadStats option) : Mesh =
     let vertexBytes = interleave positions normals uvs boneIds boneWeights smoothNormals
 
-    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length)
-    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indices.Length * 4))
+    let vertexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 vertexBytes.Length) stats
+    let indexBuffer = createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indices.Length * 4)) stats
 
     // Upload the static vertex + index buffers once.
-    do uploadBufferOnce device vertexBuffer vertexBytes
+    do uploadBufferOnce device vertexBuffer vertexBytes stats
     let indexBytes = Array.zeroCreate<byte> (indices.Length * 4)
     do Buffer.BlockCopy(indices, 0, indexBytes, 0, indices.Length * 4)
-    do uploadBufferOnce device indexBuffer indexBytes
+    do uploadBufferOnce device indexBuffer indexBytes stats
 
     let mutable indexBinding = SDL.GPUBufferBinding()
     indexBinding.Buffer <- indexBuffer

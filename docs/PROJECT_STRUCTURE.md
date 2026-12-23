@@ -77,6 +77,7 @@ The `.fsproj` compile list is ordered like this (abridged):
   <!-- state (app/screen state, the command model, and the engines over the gameplay state) -->
   <Compile Include="state/Screen.fs" />
   <Compile Include="state/Command.fs" />
+  <Compile Include="state/CueView.fs" />
   ...
   <Compile Include="state/GameplayState.fs" />
   <!-- Undo is listed right after the gameplay state: a zone step adds, removes or switches
@@ -125,8 +126,8 @@ Sugoi/
 ├── physics/                    # Jolt Physics (NuGet `JoltPhysicsSharp`)
 │   └── Physics.fs              #   Jolt-backed world + a thin F# adapter
 ├── render/                     # generic GPU / visual modules
-│   ├── Gpu.fs                  #   SDL_gpu device/swapchain/pass wrapper
-│   ├── Texture.fs              #   texture / material loading
+│   ├── Gpu.fs                  #   SDL_gpu device/swapchain/pass wrapper + per-load upload timing (spec 105)
+│   ├── Texture.fs              #   texture / material loading + explicit native preload (spec 105)
 │   ├── Mesh.fs                 #   GPU buffers + draw
 │   ├── StaticMesh.fs           #   unskinned geometry buffers + draw
 │   ├── InstanceBuffer.fs       #   instance-data buffer for batched draws
@@ -135,7 +136,7 @@ Sugoi/
 │   ├── Camera.fs               #   editor / follow camera
 │   ├── DebugDraw.fs            #   line-segment debug rendering
 │   ├── Ui.fs                   #   the game's own screen-space 2D layer (dialogue panel)
-│   ├── DebugOverlay.fs         #   the on-screen debug readout: fps + the error tally (spec 081)
+│   ├── DebugOverlay.fs         #   the on-screen debug readout: fps + the error tally (spec 081); its State is owned by ScreenManager
 │   ├── Scene.fs                #   per-screen 3D scene (planned)
 │   ├── Water.fs                #   (planned)
 │   ├── Ocean.fs                #   (planned)
@@ -173,13 +174,14 @@ Sugoi/
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems (player presence, triggers, dialogue)
-│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`) at the launch working directory (spec 095)
+│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`) at the launch working directory (spec 095); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
 │   ├── Command.fs              #   undoable editor commands (+ the UndoStack)
-│   ├── EditorState.fs          #   selection + transient UI state
-│   ├── GameplayState.fs        #   the gameplay world: zones + the scenario library + physics, and the screen's view
+│   ├── CueView.fs              #   the cue tree's row model and per-surface cache (spec 105)
+│   ├── EditorState.fs          #   selection + transient UI state, including the Inspector/cue-row caches
+│   ├── GameplayState.fs        #   the gameplay world: zones + scenario library + project store + physics, and the screen's view
 │   ├── Undo.fs                 #   the one undo history: apply/undo/commit + the steppers (spec 048)
 │   ├── ScenarioFork.fs         #   the scenario materialiser both entry points call (spec 078)
 │   └── CueEngine.fs            #   the cue engine: advance / tick (spec 046)

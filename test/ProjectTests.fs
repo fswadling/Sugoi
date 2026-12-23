@@ -276,31 +276,32 @@ let ``persist writes on a change and nothing when unchanged, and touches nothing
     withTempDir (fun _ ->
         // the first persist writes; the same instance again writes nothing
         let registry = library ()
-        do Project.persist registry
+        let store = Project.createStore ()
+        do Project.persist store registry
         Assert.True(File.Exists "project.manifest")
         let written = File.GetLastWriteTimeUtc "project.manifest"
-        do Project.persist registry
+        do Project.persist store registry
         Assert.Equal(written, File.GetLastWriteTimeUtc "project.manifest")
 
         // Content-based, so a write cannot hide behind an unchanged timestamp: plant a sentinel and
         // confirm an unchanged library leaves the file byte-for-byte alone (F-80).
         do File.WriteAllText("project.manifest", "sentinel")
-        do Project.persist registry
+        do Project.persist store registry
         Assert.Equal("sentinel", File.ReadAllText "project.manifest")
 
         // a change (a new instance) is written
-        do Project.persist (remove "Draft" registry)
+        do Project.persist store (remove "Draft" registry)
         Assert.DoesNotContain("Draft", File.ReadAllText "project.manifest")
 
         // an undo restores the prior instance, and the file holds the scenario again
-        do Project.persist registry
+        do Project.persist store registry
         Assert.Contains("Draft", File.ReadAllText "project.manifest")
 
         // a write and a load touch nothing but the library: the undo history and the zones are untouched
         let mutable state = headlessState ()
         let undoBefore = state.Editor.Undo
         let zonesBefore = state.Zones.Count
-        do Project.persist state.Scenarios
+        do Project.persist state.Project state.Scenarios
         state.Scenarios <- Project.loadFrom "project.manifest"
         Assert.Equal(undoBefore, state.Editor.Undo)
         Assert.Equal(zonesBefore, state.Zones.Count))
@@ -313,20 +314,21 @@ let ``a failed write is not recorded as written and is retried after the interva
     withTempDir (fun _ ->
         do Directory.CreateDirectory "project.manifest" |> ignore
         let registry = library ()
+        let store = Project.createStore ()
         let before = Diagnostics.errorCount ()
-        do Project.persist registry
+        do Project.persist store registry
         Assert.True(Diagnostics.errorCount () > before)
         do Directory.Delete("project.manifest", true)
         Assert.False(File.Exists "project.manifest")
 
         // below the 0.5 s retry interval: no attempt, so no new report and no file
         let before = Diagnostics.errorCount ()
-        do Project.persistFrame 0.2 registry
+        do Project.persistFrame store 0.2 registry
         Assert.Equal(before, Diagnostics.errorCount ())
         Assert.False(File.Exists "project.manifest")
 
         // past the interval: the pending edit is retried and lands
-        do Project.persistFrame 0.4 registry
+        do Project.persistFrame store 0.4 registry
         Assert.True(File.Exists "project.manifest")
         Assert.Equal<string list>(names registry, names (Project.loadFrom "project.manifest")))
 
@@ -394,25 +396,26 @@ let ``an external edit is picked up, a rename-over save too, and the game's own 
     withTempDir (fun _ ->
         // the game writes the library, so the file holds a baseline
         let registry = library ()
-        do Project.persist registry
-        Assert.True((Project.pollExternal 1.0).IsNone) // our own write is not a change
+        let store = Project.createStore ()
+        do Project.persist store registry
+        Assert.True((Project.pollExternal store 1.0).IsNone) // our own write is not a change
 
         // an external rewrite is picked up
         let changed = setContents "Intro" None registry
         do File.WriteAllText("project.manifest", Project.encode changed)
-        match Project.pollExternal 1.0 with
+        match Project.pollExternal store 1.0 with
         | Some reloaded -> Assert.Equal(Project.encode changed, Project.encode reloaded)
         | _ -> Assert.Fail "the external rewrite was not picked up"
 
         // a temp-file-then-rename save is picked up the same way (a content poll, not an event)
         do File.WriteAllText("project.manifest.tmp", Project.encode registry)
         do File.Move("project.manifest.tmp", "project.manifest", true)
-        match Project.pollExternal 1.0 with
+        match Project.pollExternal store 1.0 with
         | Some reloaded -> Assert.Equal(Project.encode registry, Project.encode reloaded)
         | _ -> Assert.Fail "the rename-over save was not picked up"
 
         // an identical rewrite is not a change
-        Assert.True((Project.pollExternal 1.0).IsNone)
+        Assert.True((Project.pollExternal store 1.0).IsNone)
 
         // installing a reload touches nothing but the library
         let mutable state = headlessState ()
@@ -427,23 +430,24 @@ let ``an external edit is picked up, a rename-over save too, and the game's own 
 [<Fact>]
 let ``a damaged or deleted external file leaves the running library alone`` () =
     withTempDir (fun _ ->
+        let store = Project.createStore ()
         do File.WriteAllText("project.manifest", Project.encode (library ()))
-        do ignore (Project.load ()) // establish the baseline
+        do ignore (Project.load store) // establish the baseline
 
         // a malformed write is reported and installs nothing, and the file is left alone
         do File.WriteAllText("project.manifest", "not a project")
         let before = Diagnostics.errorCount ()
-        Assert.True((Project.pollExternal 1.0).IsNone)
+        Assert.True((Project.pollExternal store 1.0).IsNone)
         Assert.True(Diagnostics.errorCount () > before)
         Assert.Equal("not a project", File.ReadAllText "project.manifest")
 
         // a later valid write is still picked up (the retry self-heals)
         do File.WriteAllText("project.manifest", Project.encode (setContents "Intro" None (library ())))
-        Assert.True((Project.pollExternal 1.0).IsSome)
+        Assert.True((Project.pollExternal store 1.0).IsSome)
 
         // a deletion installs nothing
         do File.Delete "project.manifest"
-        Assert.True((Project.pollExternal 1.0).IsNone))
+        Assert.True((Project.pollExternal store 1.0).IsNone))
 
 // ── the gate and the interval (spec 096 FR-001, FR-008, FR-011) ──
 
@@ -456,14 +460,33 @@ let ``the poll gate is pure, defaults to on, and the interval suppresses a secon
         Assert.False(Project.pollEnabled false true)
         Assert.False(Project.pollEnabled false false)
 
+        let store = Project.createStore ()
         do File.WriteAllText("project.manifest", Project.encode (library ()))
-        do ignore (Project.load ())
+        do ignore (Project.load store)
         // read once to zero the interval accumulator
         do File.WriteAllText("project.manifest", Project.encode (setContents "Intro" None (library ())))
-        do ignore (Project.pollExternal 1.0)
+        do ignore (Project.pollExternal store 1.0)
 
         // a fresh external change, just below and then past the interval
         do File.WriteAllText("project.manifest", Project.encode (library ()))
-        Assert.True((Project.pollExternal 0.1).IsNone)
-        Assert.True((Project.pollExternal 0.1).IsNone)
-        Assert.True((Project.pollExternal 0.1).IsSome))
+        Assert.True((Project.pollExternal store 0.1).IsNone)
+        Assert.True((Project.pollExternal store 0.1).IsNone)
+        Assert.True((Project.pollExternal store 0.1).IsSome))
+
+// ── per-store state and gameplay-state store sharing (spec 105) ──
+
+[<Fact>]
+let ``project stores are independent and a copied gameplay state shares its store`` () =
+    withTempDir (fun _ ->
+        let first = Project.createStore ()
+        let second = Project.createStore ()
+        let registry = library ()
+        do Project.persist first registry
+        Assert.True(obj.ReferenceEquals(first.LastWritten, registry))
+        Assert.False(obj.ReferenceEquals(second.LastWritten, registry))
+        Assert.False(obj.ReferenceEquals(first, second))
+
+        let state = headlessState ()
+        let copy = state
+        Assert.True(obj.ReferenceEquals(state.Project, copy.Project))
+        Assert.False(obj.ReferenceEquals(state.Project, second)))

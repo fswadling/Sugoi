@@ -15,7 +15,8 @@ type ScreenManager =
       mutable Transition : ScreenTransition
       Shared : SharedState.SharedState
       mutable ShouldQuit : bool
-      mutable Gameplay : GameplayState.GameplayState }
+      mutable Gameplay : GameplayState.GameplayState
+      Overlay : DebugOverlay.State }
 
 let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui: Ui.Ui) (skydome: Skydome.Skydome) : ScreenManager =
     let shared = SharedState.create gpu
@@ -23,12 +24,13 @@ let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.D
     // first frame. Not in `GameplayState.create`, which the headless fixtures call — a disk read there would make
     // the whole suite touch the filesystem.
     let mutable gameplay = GameplayState.create debugDraw gizmoDraw ui skydome
-    gameplay.Scenarios <- Project.load ()
+    gameplay.Scenarios <- Project.load gameplay.Project
     { Active = ScreenKind.MainMenu
       Transition = ScreenTransition.None
       Shared = shared
       ShouldQuit = false
-      Gameplay = gameplay }
+      Gameplay = gameplay
+      Overlay = DebugOverlay.createState () }
 
 // Advance the active screen; may set a transition. The frame carries the frame
 // time, window size, and the engine-gathered input.

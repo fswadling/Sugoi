@@ -3,10 +3,12 @@ module Diagnostics
 // A process-global tally of the app's non-fatal reports (the messages the hardening work routes through
 // here), so errors are visible in the UI and not only in a terminal — a console log is easy to miss.
 //
-// Mirrors the `Gpu`/`Texture` stats pattern: the deep layers (`world`/`state`/`editor`/`render`) report
-// here instead of writing to the console directly, and a display function reads the tally. Reports are
-// de-duplicated by their text, so one that repeats every frame (a re-fired cue, a held key) reads as a
-// single entry carrying its count rather than flooding the view.
+// This is the one deliberate process-global mutable sink (spec 105): every other piece of mutable state
+// is owned by `GameplayState`/`EditorState`/`ScreenManager` or the asset loader's per-load cursor. It
+// stays global because startup paths (before any state exists) and deep layers report here instead of
+// writing to the console directly; a display function reads the tally. Reports are de-duplicated by
+// their text, so one that repeats every frame (a re-fired cue, a held key) reads as a single entry
+// carrying its count rather than flooding the view.
 
 // Saturate well below overflow, so a runaway report loop cannot wrap the tally.
 let private maxCount = 1_000_000

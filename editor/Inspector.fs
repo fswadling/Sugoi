@@ -8,39 +8,28 @@ module Inspector
 open System.Numerics
 open Entity
 
-// The Inspector's transform readout, formatted only when the transform changes: a selection that is not being
-// moved reuses the three strings instead of rebuilding them every frame.
-let mutable private transformCache : Transform voption = ValueNone
-let mutable private transformText : string * string * string = "", "", ""
-
 let private mobilityName (m: ActorMobility) : string =
     match m with
     | Dynamic -> "Dynamic"
     | Kinematic -> "Kinematic"
     | NoPhysics -> "NoPhysics"
 
-let private transformLines (t: Transform) : string * string * string =
-    match transformCache with
-    | ValueSome cached when cached = t -> transformText
+let private transformLines (editor: byref<EditorState.EditorState>) (t: Transform) : string * string * string =
+    match editor.TransformCache with
+    | ValueSome cached when cached = t -> editor.TransformText
     | _ ->
 
     let p = t.Position
     let r = eulerDegrees t.Rotation
     let s = t.Scale
-    transformText <-
+    editor.TransformText <-
         sprintf "Position: %.2f, %.2f, %.2f" p.X p.Y p.Z,
         sprintf "Rotation: %.1f, %.1f, %.1f" r.X r.Y r.Z,
         sprintf "Scale: %.2f, %.2f, %.2f" s.X s.Y s.Z
-    transformCache <- ValueSome t
-    transformText
+    editor.TransformCache <- ValueSome t
+    editor.TransformText
 
 // ── Availability (spec 104) ──
-
-// The entity whose availability the author has switched from "always" to a schedule. Transient, like
-// `transformCache` above: a restriction with every box checked is stored as `Always`, so without this
-// the moment the author opts into a schedule the stored value is already full and the control would
-// fold straight back to "Always available" before they can narrow it. Cleared by any other selection.
-let mutable private scheduledRef : EntityRef option = None
 
 let private fullAvailability (availability: Clock.Availability) : bool =
     match availability with
@@ -48,18 +37,24 @@ let private fullAvailability (availability: Clock.Availability) : bool =
     | Clock.Only (days, periods) -> days.Count = 7 && periods.Count = 4
 
 // The shared actor/trigger availability control: an "Always available" toggle and, when scheduled, a
-// period row and a weekday row of checkboxes. Returns the one accepted change, if any; the caller
-// commits it (a byref `GameplayState` cannot be captured here), and an unchanged value records nothing.
-let private drawAvailability (ref: EntityRef) (availability: Clock.Availability) : Clock.Availability voption =
-    if scheduledRef <> Some ref then scheduledRef <- None
+// period row and a weekday row of checkboxes. Returns the one accepted change, if any, and the updated
+// marker; the caller commits the change (a byref `GameplayState` cannot be captured here), and an
+// unchanged value records nothing.
+let private drawAvailability
+    (ref: EntityRef)
+    (availability: Clock.Availability)
+    (scheduledRef: EntityRef option)
+    : Clock.Availability voption * EntityRef option =
+    let mutable scheduled = scheduledRef
+    if scheduled <> Some ref then scheduled <- None
     let mutable change = ValueNone
-    let mutable always = not (scheduledRef = Some ref) && fullAvailability availability
+    let mutable always = not (scheduled = Some ref) && fullAvailability availability
     if ImGui.checkbox("Always available", &always) then
         if always then
-            scheduledRef <- None
+            scheduled <- None
             change <- ValueSome Clock.Always
         else
-            scheduledRef <- Some ref
+            scheduled <- Some ref
             change <- ValueSome (Clock.Only(Set.ofList Clock.weekdays, Set.ofList Clock.periods))
     if not always then
         let days, periods =
@@ -70,7 +65,7 @@ let private drawAvailability (ref: EntityRef) (availability: Clock.Availability)
         // A full schedule is stored as `Always` again, which is the same timetable without the noise.
         let commitSchedule (days: Set<Clock.Weekday>) (periods: Set<Clock.Period>) : unit =
             if days.Count = 7 && periods.Count = 4 then
-                scheduledRef <- None
+                scheduled <- None
                 change <- ValueSome Clock.Always
             else
                 change <- ValueSome (Clock.Only(days, periods))
@@ -88,7 +83,7 @@ let private drawAvailability (ref: EntityRef) (availability: Clock.Availability)
             if ImGui.checkbox(Clock.periodName period, &on) then
                 currentPeriods <- (if on then currentPeriods.Add period else currentPeriods.Remove period)
                 do commitSchedule days currentPeriods
-    change
+    change, scheduled
 
 // One committed text field: re-seeded, and re-pointed at `ref`, only while it is not live; committed once the
 // widget is submitted or left. Returns the owner the text belongs to, the commit (if any), and liveness.
@@ -374,7 +369,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             | None -> ()
             state.Editor <- { state.Editor with NameEditRef = owner; NameEditing = editing }
 
-            let position, rotation, scale = transformLines e.Transform
+            let position, rotation, scale = transformLines &state.Editor e.Transform
             do ImGui.textUnformatted position
             do ImGui.textUnformatted rotation
             do ImGui.textUnformatted scale
@@ -421,7 +416,8 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                     Selection.updateTriggerRef shared &state ref (fun t -> { t with Base = { t.Base with Enabled = enabled } })
 
                 // The timetable it may fire on, independent of `Enabled` (spec 104).
-                let availability = drawAvailability ref trigger.State.Availability
+                let availability, scheduled = drawAvailability ref trigger.State.Availability state.Editor.ScheduledRef
+                state.Editor.ScheduledRef <- scheduled
                 match availability with
                 | ValueSome value -> Selection.updateTriggerRef shared &state ref (fun t -> { t with Availability = value })
                 | ValueNone -> ()
@@ -443,7 +439,8 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
                 // The timetable this placement is present for (spec 104). Independent of any trigger's own
                 // window; a character in two places is two placements with their own schedules.
-                let availability = drawAvailability ref actor.Availability
+                let availability, scheduled = drawAvailability ref actor.Availability state.Editor.ScheduledRef
+                state.Editor.ScheduledRef <- scheduled
                 match availability with
                 | ValueSome value -> Selection.updateActorAvailabilityRef shared &state ref value
                 | ValueNone -> ()

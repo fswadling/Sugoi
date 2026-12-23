@@ -168,6 +168,12 @@ archetypes.
   world their bodies attach to — beside its own runtime state: the `camera` and render buffers (view), the
   `cue` run, `dialogue`/exposition, `interactable_trigger`, `editor` and `fade`, plus the
   locomotion/`camera_follow` hot paths and `clock`. Hot/cold fields are grouped.
+- **Module-level mutable state is not used** except for the one deliberate process-global report sink,
+  `core/Diagnostics.fs`. Screen/editor caches live on `GameplayState`/`EditorState`, the debug overlay's
+  cached display state lives on `ScreenManager`, the project persistence/watch state is a reference-typed
+  `Project.Store` on `GameplayState`, asset-load timing is a fresh per-load object owned by the asset
+  loader's cursor, and the one-time image-library preload is explicit startup initialisation. Immutable
+  constants and mutable fields on owned instances are unaffected (spec 105).
 
 ## Persistence
 

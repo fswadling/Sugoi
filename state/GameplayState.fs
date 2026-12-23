@@ -36,6 +36,9 @@ type GameplayState =
       // under each scenario, keyed by its name. Only the gameplay screen and its editor read it. Mutable because
       // a change produces a new library value.
       mutable Scenarios : ScenarioRegistry.Registry
+      // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
+      // this struct share one watch state rather than forking it.
+      Project : Project.Store
       // The physics world: one Jolt world shared by every zone (a zone keeps only its body→entity
       // map), owned here beside the zones because only the gameplay screen simulates. A zone never
       // holds it — `Zone.*` receives it as a parameter, so there is one world for the whole game.
@@ -63,7 +66,10 @@ type GameplayState =
       // The screen's fade level (0 = the game view untouched, 1 = fully black). Screen-scoped and
       // runtime-only: a zone switch does not touch it, and it is never authored, persisted, or a step
       // on the undo history. The cue ops FadeOut/FadeIn will drive it when they arrive.
-      mutable Fade : float32 }
+      mutable Fade : float32
+      // The active environment whose assets are pinned. Cached so an unchanged environment performs no
+      // pin-set clear, refill or lock (FR-013): only an actual change reaches `Assets.setPinned`.
+      mutable PinnedEnvironment : string voption }
 
 /// The name of the zone the game starts in (spec 079; replaces `Place.start`). The runtime world starts
 /// with it present and empty.
@@ -80,6 +86,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Dialogue = Dialogue.empty
       Zones = zones
       Scenarios = ScenarioRegistry.create ()
+      Project = Project.createStore ()
       Physics = Physics.create ()
       ActiveZone = startZone
       Editor = EditorState.create ()
@@ -89,7 +96,8 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Cue = Cue.Fin
       PlayTime = 0.0
       Clock = Clock.start
-      Fade = 0.0f }
+      Fade = 0.0f
+      PinnedEnvironment = ValueNone }
 
 // The active zone (one dictionary lookup).
 let activeZone (state: GameplayState) : Zone.Zone =

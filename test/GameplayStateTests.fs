@@ -799,3 +799,25 @@ let ``undoing a clear restores every zone and the cue, and redo clears again`` (
     Assert.Equal(1, state.Zones.Count)
     Assert.Equal(GameplayState.startZone, state.ActiveZone)
     Assert.True(state.Cue.IsFin)
+
+// ── State-owned caches (spec 105) ──
+
+[<Fact>]
+let ``two created gameplay states own independent editor caches and pinned environment`` () =
+    let mutable first = newState ()
+    let mutable second = newState ()
+
+    Assert.False(obj.ReferenceEquals(first.Editor.CueRows, second.Editor.CueRows))
+    Assert.False(obj.ReferenceEquals(first.Project, second.Project))
+    Assert.Equal(ValueNone, first.PinnedEnvironment)
+    Assert.Equal(ValueNone, second.PinnedEnvironment)
+
+    first.Editor.CueRows.["cue"] <- (Cue.Fin, [])
+    first.Editor.TransformCache <- ValueSome transformIdentity
+    first.Editor.ScheduledRef <- Some (actorRef 0u 0u)
+    first.PinnedEnvironment <- ValueSome "room"
+
+    Assert.False(second.Editor.CueRows.ContainsKey "cue")
+    Assert.Equal(ValueNone, second.Editor.TransformCache)
+    Assert.Equal(None, second.Editor.ScheduledRef)
+    Assert.Equal(ValueNone, second.PinnedEnvironment)

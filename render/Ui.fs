@@ -206,8 +206,8 @@ let create (device: Gpu.Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFo
         failwithf "ui: failed to create the 2D pipeline: %s" (SDL.GetError())
 
     // ── the batch buffers ──
-    let vertexBuffer = Gpu.createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 (vertexCapacity * bytesPerVertex))
-    let indexBuffer = Gpu.createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indexCapacity * 4))
+    let vertexBuffer = Gpu.createBuffer device SDL.GPUBufferUsageFlags.Vertex (uint32 (vertexCapacity * bytesPerVertex)) None
+    let indexBuffer = Gpu.createBuffer device SDL.GPUBufferUsageFlags.Index (uint32 (indexCapacity * 4)) None
     let vertexTransfer = Gpu.createTransferBuffer device (uint32 (vertexCapacity * bytesPerVertex))
     let indexTransfer = Gpu.createTransferBuffer device (uint32 (indexCapacity * 4))
 
