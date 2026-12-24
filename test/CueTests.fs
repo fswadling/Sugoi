@@ -2203,7 +2203,7 @@ let ``manual crossfade stays independent across sitting pause and interruption``
     let baseAsset = mixedAsset ()
     let clips = [| for i,name in Array.indexed [|"SitDown";"SitIdle";"StandUp"|] ->
                         {correctiveClips.[1] with Name = name; FirstFrame = i*2} |]
-    let tracks : Actor.MorphPlayback = {AutomaticCount = 1; Samples = [|[|0f;1f|];[|1f;1f|];[|1f;0f|]|]}
+    let tracks : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [| 0f; 1f; 1f; 1f; 1f; 0f |]; ClipOffsets = [| 0; 2; 4 |] }
     let morphs = {Option.get baseAsset.Morphs with Names = [|"Fit";"Smile";"Blink"|]; Count = 3; Playback = Some tracks}
     let asset = {baseAsset with Morphs = Some morphs; Model = Actor.createModel {emptyModel () with Anims = clips}}
     let shared = headlessSharedWith (managerWith ["aiko",asset] [] [])
@@ -2241,12 +2241,11 @@ let ``mixed Akane export keeps corrections through paused and interrupted cues w
     let path name = IO.Path.Combine(root,name)
     let iqm = IO.File.ReadAllBytes(path "Akane.iqm")
     let model = Iqm.decode iqm
-    let _, companion = ActorAsset.readCompanion (IO.File.ReadAllText(path "akane-mixed.morphs"))
-    let doc = Option.get companion
-    let tracks = ActorAsset.resolvePlayback doc iqm model.Anims (model.Positions.Length/3) (IO.File.ReadAllBytes(path doc.Data))
-    let names = doc.Morphs |> Array.map (fun m -> m.Name)
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs iqm model)
+    let tracks = Option.get embedded.Playback
+    let names = embedded.Names
     let morphs : ActorAsset.ActorMorphs =
-        { Names = names; Count = names.Length; Playback = Some tracks; EntryBase = 0u; Buffer = Unchecked.defaultof<_> }
+        { Names = names; Count = names.Length; Playback = Some tracks; EntryBase = embedded.EntryBase; Buffer = Unchecked.defaultof<_> }
     let asset = {mixedAsset () with Model = Actor.createModel model; Morphs = Some morphs}
     let shared = headlessSharedWith (managerWith ["aiko",asset] [] [])
     let mutable state = newState ()

@@ -2,8 +2,10 @@
 import bpy, sys, struct, tempfile
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import iqm_export_with_morphs as exporter
 import morphs_to_sugoi as convert
+from test_embedded_iqm import parse_embedded
 
 SMALLEST_NORMAL = struct.unpack('<f', struct.pack('<I', 0x00800000))[0]
 SMALLEST_SUBNORMAL = struct.unpack('<f', struct.pack('<I', 0x00000001))[0]
@@ -312,9 +314,11 @@ def cast(source, root, names):
         before = (context.scene.frame_current,len(bpy.data.objects),len(bpy.data.meshes))
         exporter.exportIQM(context,str(iqm),usemods=True,usebbox=False,animspecs=actions)
         assert before == (context.scene.frame_current,len(bpy.data.objects),len(bpy.data.meshes))
-        sys.argv = ['convert',str(dest/'morphs.json'),str(iqm),'--automatic-only',
-                    '-o',str(dest/(actor.lower()+'.morphs')),'--force']
+        sys.argv = ['convert',str(dest/'morphs.json'),str(iqm),'--automatic-only']
         assert convert.main()==0
+        assert not (dest/(actor.lower()+'.morphs')).exists()
+        assert not (dest/(actor.lower()+'.morphs.bin')).exists()
+        assert parse_embedded(iqm.read_bytes())['names']
 
 
 def build_scene(automatic=0, linked=0, manual=()):
@@ -385,13 +389,15 @@ def library_fixture(root):
         data=(path.parent/'morphs.bin').read_bytes()
         return doc,data,out.getvalue()
 
-    def convert_export(directory,iqm,options,output):
-        argv=['convert',str(directory/'morphs.json'),str(iqm),*options,
-              '-o',str(output),'--force']
+    def convert_export(directory,iqm,options):
+        argv=['convert',str(directory/'morphs.json'),str(iqm),*options]
         out,err=io.StringIO(),io.StringIO()
         with patch.object(sys,'argv',argv), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code=convert.main()
+        if code==0:
+            assert not list(directory.glob('*.morphs'))
+            assert not list(directory.glob('*.morphs.bin'))
         return code,out.getvalue(),err.getvalue()
 
     optional=[('OptNormal','normal'),('OptEmpty','empty'),('OptTiny','tiny_normal')]
@@ -409,17 +415,19 @@ def library_fixture(root):
         assert manual['OptEmpty']['targets']==[]
         assert manual['OptNormal']['targets'] and manual['OptTiny']['targets']
         if automatic==128:
-            code,out,err=convert_export(dest,dest/'cap.iqm',['--list-morphs'],dest/'cap.morphs')
+            before=(dest/'cap.iqm').read_bytes()
+            code,out,err=convert_export(dest,dest/'cap.iqm',['--list-morphs'])
             assert code==0,err
+            assert (dest/'cap.iqm').read_bytes()==before
             assert 'Required controls: 128' in out
             assert 'Selected manual controls: 2' in out
             assert 'Remaining manual allowance: -2' in out
             assert 'Excess controls: 2' in out
             assert 'Skipped empty manual keys: OptEmpty' in out
-            code,out,err=convert_export(dest,dest/'cap.iqm',['--automatic-only'],dest/'cap.morphs')
+            code,out,err=convert_export(dest,dest/'cap.iqm',['--automatic-only'])
             assert code==0,err
-            final=dict(convert.parse_manifest((dest/'cap.morphs').read_text()))
-            assert len(final['Morphs'])==128 and int(final['AutomaticCount'])==128
+            final=parse_embedded((dest/'cap.iqm').read_bytes())
+            assert len(final['names'])==128 and final['automatic_count']==128
 
     context,rig,action,obj=build_scene(linked=2)
     doc,data,text=export_scene(context,root/'linked'/'cap.iqm',animspecs=action.name)
@@ -466,17 +474,15 @@ def library_fixture(root):
         start=target['position_offset_f32']*4
         words=struct.unpack_from(f'<{target["vertex_count"]*3}I',data,start)
         assert bits in words,(name,words)
-    output=dest/'trial.morphs'
     code,out,err=convert_export(dest,dest/'trial.iqm',
-        ['--morphs',','.join(name for name,_ in manual)],output)
+        ['--morphs',','.join(name for name,_ in manual)])
     assert code==0,err
     assert 'M128' in out and 'Skipped empty manual keys' in out,out
-    final=dict(convert.parse_manifest(output.read_text()))
-    names=[dict(record)['Name'] for record in final['Morphs']]
+    final=parse_embedded((dest/'trial.iqm').read_bytes())
+    names=final['names']
     assert len(names)==128 and 'M128' not in names and names[0]=='M000',names
-    output_bytes=(dest/'trial.morphs.bin').read_bytes()
-    words={struct.unpack_from('<I',output_bytes,i)[0]
-           for i in range(0,len(output_bytes),4)}
+    words={struct.unpack('<I',struct.pack('<f',v))[0]
+           for _,_,pos,normal in final['records'] for v in (*pos,*normal)}
     assert 0x00800000 in words and 0x00000001 in words
 
     mixed=[(f'M{i:03d}','normal') for i in range(125)]
@@ -491,18 +497,16 @@ def library_fixture(root):
     assert len(auto)==1 and len(auto[0]['members'])==2,auto
     assert len(manual_controls)==128,len(manual_controls)
     assert '1 required automatic controls, 127 manual slots available' in text,text
-    output=dest/'mixed.morphs'
     code,out,err=convert_export(dest,dest/'mixed.iqm',
-        ['--morphs',','.join(name for name,_ in mixed)],output)
+        ['--morphs',','.join(name for name,_ in mixed)])
     assert code==0,err
     assert 'M127' in out and 'Skipped empty manual keys' in out,out
-    final=dict(convert.parse_manifest(output.read_text()))
-    assert int(final['AutomaticCount'])==1
-    names=[dict(record)['Name'] for record in final['Morphs']]
+    final=parse_embedded((dest/'mixed.iqm').read_bytes())
+    assert final['automatic_count']==1
+    names=final['names']
     assert len(names)==128 and 'M127' not in names and names[0]==auto[0]['name'],names
-    output_bytes=(dest/'mixed.morphs.bin').read_bytes()
-    words={struct.unpack_from('<I',output_bytes,i)[0]
-           for i in range(0,len(output_bytes),4)}
+    words={struct.unpack('<I',struct.pack('<f',v))[0]
+           for _,_,pos,normal in final['records'] for v in (*pos,*normal)}
     assert 0x00800000 in words and 0x00000001 in words
 
     context,rig,action,obj=build_scene(manual=[('Empty0','empty'),('Empty1','empty')])
@@ -513,12 +517,12 @@ def library_fixture(root):
     assert {m['name'] for m in doc['morphs']}=={'Empty0','Empty1'}
     assert all(m['targets']==[] for m in doc['morphs'])
     assert data==b''
-    output=dest/'empty.morphs'
-    code,out,err=convert_export(dest,dest/'empty.iqm',[],output)
+    before=(dest/'empty.iqm').read_bytes()
+    code,out,err=convert_export(dest,dest/'empty.iqm',[])
     assert code==0,err
     assert 'Empty0' in out and 'Empty1' in out,out
-    final=dict(convert.parse_manifest(output.read_text()))
-    assert final['Morphs']==[],final
+    after=(dest/'empty.iqm').read_bytes()
+    assert after==before and convert.find_extension_payloads(after)==[]
 
 
 if __name__=='__main__':

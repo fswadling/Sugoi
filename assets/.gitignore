@@ -33,7 +33,6 @@
 *.mtl
 *.dae
 *.blend
-*.morphs
 *.bin
 
 # ── textures / images ──
@@ -68,8 +67,8 @@
 
 # ── asset metadata ──
 *.manifest
-# Intermediate morph metadata from tools/iqm_export_with_morphs.py. Convert it
-# with tools/morphs_to_sugoi.py; the engine reads <name>.morphs + <name>.morphs.bin.
+# Scratch morph metadata from tools/iqm_export_with_morphs.py and
+# tools/extract_gltf_morphs.py. tools/morphs_to_sugoi.py embeds it into the IQM.
 morphs.json
 
 # ── keep docs ──

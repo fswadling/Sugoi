@@ -112,3 +112,86 @@ let ``smoothNormals returns one unit vector per vertex on the real asset`` () =
     for v in 0 .. s.Length / 3 - 1 do
         let len = MathF.Sqrt(s.[v * 3] * s.[v * 3] + s.[v * 3 + 1] * s.[v * 3 + 1] + s.[v * 3 + 2] * s.[v * 3 + 2])
         Assert.True(abs (len - 1.0f) < 1e-3f, sprintf "vertex %d has a non-unit direction (len %f)" v len)
+
+// ── IQM extensions (spec 109) ──
+
+[<Fact>]
+let ``extensions are empty without an extension and decoding stays unchanged`` () =
+    let positions = [| 1f; 2f; 3f |]
+    let anims = [| "Idle", 2 |]
+    let bytes = iqmBytes positions anims
+    Assert.Empty(Iqm.extensions bytes)
+    let model = Iqm.decode bytes
+    Assert.Equal<float32 array>(positions, model.Positions)
+    Assert.Equal(1, model.Anims.Length)
+    Assert.Equal("Idle", model.Anims.[0].Name)
+    Assert.Equal(2, model.Anims.[0].NumFrames)
+
+[<Fact>]
+let ``extensions walk unknown and Sugoi nodes while decoding ignores them`` () =
+    let positions = [| 1f; 2f; 3f |]
+    let anims = [| "Idle", 2 |]
+    let payload = [| 1uy; 2uy; 3uy; 4uy; 5uy; 6uy; 7uy; 8uy |]
+    let withForeign = appendExtension (fourCC "OTHR") payload (iqmBytes positions anims)
+    let withBoth = appendExtension sugmFourCC payload withForeign
+    let extensions = Iqm.extensions withBoth
+    Assert.Equal(2, extensions.Length)
+    Assert.Equal(fourCC "OTHR", extensions.[0].Name)
+    Assert.Equal(sugmFourCC, extensions.[1].Name)
+    for extension in extensions do
+        Assert.Equal(payload.Length, extension.Length)
+        Assert.Equal(0, extension.Offset % 16)
+        Assert.Equal<byte array>(payload, withBoth.[extension.Offset .. extension.Offset + extension.Length - 1])
+    let model = Iqm.decode withBoth
+    Assert.Equal<float32 array>(positions, model.Positions)
+    Assert.Equal(1, model.Anims.Length)
+    Assert.Equal(2, model.Anims.[0].NumFrames)
+
+[<Fact>]
+let ``extensions reject malformed truncated cyclic and out-of-bounds nodes`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let baseBytes = iqmBytes positions [| "Idle", 1 |]
+    let payload = [| 0uy; 0uy; 0uy; 0uy |]
+    let withForeign = appendExtension (fourCC "OTHR") payload baseBytes
+    let nodeOffset = int (BitConverter.ToUInt32(withForeign, 120))
+    let payloadOffset = int (BitConverter.ToUInt32(withForeign, nodeOffset + 8))
+    let reject (label: string) (bytes: byte array) =
+        let error = Assert.ThrowsAny<Exception>(fun () -> Iqm.extensions bytes |> ignore)
+        Assert.Contains(label, error.Message)
+    let badTable = Array.copy withForeign
+    writeUInt32 badTable 116 0u
+    writeUInt32 badTable 120 (uint32 nodeOffset)
+    reject "invalid extension table" badTable
+    let beyond = Array.copy withForeign
+    writeUInt32 beyond 120 (uint32 beyond.Length)
+    reject "invalid extension node" beyond
+    let truncated = Array.copy withForeign
+    writeUInt32 truncated 120 (uint32 (truncated.Length - 8))
+    reject "invalid extension node" truncated
+    let cycle = Array.copy withForeign
+    writeUInt32 cycle 116 2u
+    writeUInt32 cycle (nodeOffset + 12) (uint32 nodeOffset)
+    reject "invalid extension node" cycle
+    let dangling = Array.copy withForeign
+    writeUInt32 dangling (nodeOffset + 12) (uint32 nodeOffset)
+    reject "invalid extension list" dangling
+    let outOfBounds = Array.copy withForeign
+    writeUInt32 outOfBounds (nodeOffset + 4) (uint32 (payload.Length + 1000))
+    reject "invalid extension data" outOfBounds
+    let unaligned = Array.copy withForeign
+    writeUInt32 unaligned (nodeOffset + 8) (uint32 (payloadOffset + 1))
+    reject "invalid extension data" unaligned
+    let fourAligned = Array.copy withForeign
+    writeUInt32 fourAligned (nodeOffset + 8) (uint32 (payloadOffset - 4))
+    reject "invalid extension data" fourAligned
+
+[<Fact>]
+let ``the shipped Akane model carries one SUGM extension and still decodes`` () =
+    let bytes = File.ReadAllBytes(findAkane ())
+    let extensions = Iqm.extensions bytes
+    Assert.Equal(1, extensions.Length)
+    Assert.Equal(sugmFourCC, extensions.[0].Name)
+    Assert.Equal(0, extensions.[0].Offset % 16)
+    let m = Iqm.decode bytes
+    Assert.Equal(20005, m.Positions.Length / 3)
+    Assert.Equal(2, m.Anims.Length)

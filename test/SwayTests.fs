@@ -378,6 +378,6 @@ let ``sway operates on the skeleton after the correction is sampled`` () =
     let slots = SlotMap<AnimationSlot>(8u)
     slots.Add(Actor.createSlot model 0 true) |> ignore
     let output = [|0f|]
-    Actor.blendWithMorphs am slots.Slots pose (Some {AutomaticCount=1; Samples=[|[|0.6f|];[|0f;1f|]|]}) output
+    Actor.blendWithMorphs am slots.Slots pose (Some { AutomaticCount = 1; Samples = [| 0.6f; 0f; 1f |]; ClipOffsets = [| 0; 1 |] }) output
     Sway.apply am pose (Sway.createState [|def 0.15f|]) frame (actorWorld Vector3.Zero 0f) (actorBodyRot 0f)
     Assert.Equal(0.6f,output.[0])

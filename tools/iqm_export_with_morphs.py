@@ -1,12 +1,12 @@
 # This script is licensed as public domain.
 
 bl_info = {
-    "name": "Export Inter-Quake Model + Morph Sidecars (.iqm/.iqe)",
+    "name": "Export Inter-Quake Model + Morph Data (.iqm/.iqe)",
     "author": "Lee Salzman",
     "version": (2026, 12, 23),
     "blender": (4, 1, 0),
     "location": "File > Export > Inter-Quake Model",
-    "description": "Export to Inter-Quake Model format and optional morph sidecar files",
+    "description": "Export to Inter-Quake Model format and optional raw morph intermediates",
     "warning": "",
     "wiki_url": "",
     "tracker_url": "",
@@ -1365,7 +1365,7 @@ STABLE_MANUAL_MODIFIERS = {
 }
 
 
-def exportMorphSidecars(context, filename, meshes, copies=None, mods=True):
+def exportMorphIntermediates(context, filename, meshes, copies=None, mods=True):
     import numpy as np
     copies = copies or {}
     print(f"0 required automatic controls, {MAX_MORPHS} manual slots available")
@@ -1385,7 +1385,7 @@ def exportMorphSidecars(context, filename, meshes, copies=None, mods=True):
                     locations[key.name].append(pair)
 
     if not inventory:
-        print("No morph targets found; no morph sidecar files generated")
+        print("No morph targets found; no raw morph files generated")
         return
 
     # Cache neutral evaluated geometry and projected vertex/corner maps.
@@ -1480,7 +1480,7 @@ def exportMorphSidecars(context, filename, meshes, copies=None, mods=True):
         file.write(struct.pack("<%df" % len(packed), *packed))
 
     target_count = sum(len(morph["targets"]) for morph in morphs)
-    print("Saved morph sidecars to %s and %s" % (json_path, bin_path))
+    print("Saved raw morph intermediates to %s and %s" % (json_path, bin_path))
     print(
         "Exported %d logical morphs across %d mesh targets"
         % (len(morphs), target_count)
@@ -1905,7 +1905,7 @@ def align_geometry(name, base, unit, stable):
     return pos[v],norm[c]
 
 
-def animated_sidecars(context, path, meshes, anims, cap, copies, mods, rig):
+def animated_intermediates(context, path, meshes, anims, cap, copies, mods, rig):
     import numpy as np
     if not anims:
         raise ValueError("Animated morphs require skeletal clips")
@@ -2181,9 +2181,9 @@ def _export(
         print("Saved %s file to %s" % (filetype, filename))
         if filetype == "IQM" and exportmorphs:
             if capture:
-                animated_sidecars(context,Path(filename),meshes,anims,capture,copies,usemods,armature)
+                animated_intermediates(context,Path(filename),meshes,anims,capture,copies,usemods,armature)
             else:
-                exportMorphSidecars(context, Path(filename), meshes, copies, usemods)
+                exportMorphIntermediates(context, Path(filename), meshes, copies, usemods)
     else:
         print("No %s file was generated" % (filetype))
 
@@ -2192,7 +2192,7 @@ class ExportIQM(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
     """Export an Inter-Quake Model IQM or IQE file"""
 
     bl_idname = "export.iqm"
-    bl_label = "Export IQM + Morphs"
+    bl_label = "Export IQM + Raw Morphs"
     filename_ext = ".iqm"
     animspec: bpy.props.StringProperty(
         name="Animations", description="Animations to export", maxlen=1024, default=""
@@ -2242,8 +2242,8 @@ class ExportIQM(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
         default=False,
     )
     exportmorphs: bpy.props.BoolProperty(
-        name="Morph sidecars",
-        description="Export morphs.json and morphs.bin next to the IQM using final IQM mesh order",
+        name="Morph intermediates",
+        description="Export scratch morphs.json and morphs.bin next to the IQM for conversion by morphs_to_sugoi.py",
         default=True,
     )
     boneorder: bpy.props.StringProperty(
@@ -2293,7 +2293,7 @@ class ExportIQM(bpy.types.Operator, bpy_extras.io_utils.ExportHelper):
 
 def menu_func(self, context):
     self.layout.operator(
-        ExportIQM.bl_idname, text="Inter-Quake Model + Morphs (.iqm, .iqe)"
+        ExportIQM.bl_idname, text="Inter-Quake Model + Raw Morphs (.iqm, .iqe)"
     )
 
 

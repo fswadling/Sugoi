@@ -11,10 +11,12 @@ than large binaries. Editors that hide gitignored files can be told to show this
 
 ## Actor manifests
 
-An actor manifest names the model and, optionally, a morph sidecar and a portrait set:
+An actor manifest names the model, its texture root, and optionally a portrait set and
+sway chains. Morph data lives inside the IQM model; a `Morphs` field is rejected.
 
 ```text
-[[Id "akane"] [Name "Akane"] [Model "actors/Akane/Akane.iqm"] [Morphs "actors/Akane/akane.morphs"]
+[[Id "akane"] [Name "Akane"] [Model "actors/Akane/Akane.iqm"]
+ [Textures "actors/Akane/akane"]
  [Portraits [[Neutral "actors/Akane/portraits/AkaneNeutral.png"]
              [Happy   "actors/Akane/portraits/AkaneHappy.png"]
              [Sad     "actors/Akane/portraits/AkaneSad.png"]
@@ -27,8 +29,9 @@ An actor manifest names the model and, optionally, a morph sidecar and a portrai
 | `Id` | The asset's id; defaults to the file stem. Used where an asset is named **directly** — the cue `AddActor` op, the Asset Browser. |
 | `Name` | The actor's name; defaults to `Id`. **This is the name a person uses**, and the name a cue and a portrait line address her by. |
 | `Model` | The IQM model path (required). |
-| `Morphs` | Optional morph sidecar path. |
+| `Textures` | Optional root-relative texture directory; defaults to the model's directory. |
 | `Portraits` | Optional — one image path per expression (`Neutral`, `Happy`, `Sad`, `Angry`, `Surprised`). |
+| `Sway` | Optional — hair/cloth sway chains resolved against the model's skeleton. |
 
 ### The portrait contract
 
@@ -53,13 +56,13 @@ Three consequences follow, and they are intentional:
 Sugoi loads IQM v2 models. The authoring tooling lives in `tools/`:
 
 - `tools/iqm_export_with_morphs.py` — a Blender 4.1+ add-on that exports an IQM
-  and, when the model has shape keys, `morphs.json` + `morphs.bin` sidecars.
+  and, when the model has shape keys, scratch `morphs.json` + `morphs.bin`.
 - `tools/gltf_to_iqm.py` — converts a skinned `.gltf` to an IQM without Blender
   (geometry, joints and animations).
-- `tools/extract_gltf_morphs.py` — extracts shape-key deltas from a `.gltf` when
-  the morph data already exists in glTF form.
-- `tools/morphs_to_sugoi.py` — converts the exporter's JSON/BIN sidecars into
-  Sugoi's s-expression `*.morphs` manifest and packed `*.morphs.bin`.
+- `tools/extract_gltf_morphs.py` — extracts scratch shape-key deltas from a
+  `.gltf` when the morph data already exists in glTF form.
+- `tools/morphs_to_sugoi.py` — embeds `morphs.json`/`morphs.bin` into the IQM as
+  a `SUGM` extension, choosing up to 128 controls and writing no sidecar.
 
 A glTF can be converted directly, without Blender:
 
@@ -77,34 +80,37 @@ python3 tools/extract_gltf_morphs.py assets/actors/Shinji/Shinji.gltf --z-up \
     --bin-out assets/actors/Shinji/morphs.bin
 python3 tools/morphs_to_sugoi.py assets/actors/Shinji/morphs.json \
     assets/actors/Shinji/Shinji.iqm \
-    --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
-    -o assets/actors/Shinji/shinji.morphs
+    --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A
 ```
 
-With the Blender exporter, convert and choose up to eight morphs, in the order
+With the Blender exporter, convert and choose up to 128 morphs, in the order
 they should appear:
 
 ```sh
 python3 tools/morphs_to_sugoi.py \
     assets/actors/Akane/morphs.json \
     assets/actors/Akane/Akane.iqm \
-    --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
-    -o assets/actors/Akane/akane.morphs
+    --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A
 ```
 
-The actor manifest names the model and, optionally, its converted morph manifest:
+The converter rewrites the IQM in place with the embedded `SUGM` extension and
+writes no `.morphs` or `.morphs.bin` deliverable. The actor manifest names only
+the model; its other fields are identity, paths, portraits, textures and sway:
 
 ```text
-[[Id "akane"] [Name "Akane"] [Model "actors/Akane/Akane.iqm"]
- [Morphs "actors/Akane/akane.morphs"]]
+[[Id "akane"] [Name "Akane"] [Model "actors/Akane/Akane.iqm"]]
 ```
 
-`--list-morphs` lists what the exporter produced. Without `--morphs`, every
-morph is used, which fails if there are more than eight (the shader's cap).
+`--list-morphs` lists what the exporter produced without writing anything.
+Without `--morphs`, every usable manual morph is used, up to 128 total controls.
 A model with no morphs needs only the `.iqm`. The exporter's `morphs.json` and
-`morphs.bin` are intermediates; `morphs.json` is ignored by git. The engine's
-`<name>.morphs.bin` is a payload too, so force-add it (`git add -f`) if you
-version the actor's model.
+`morphs.bin` are scratch intermediates; `morphs.json` is ignored by git and
+neither file needs to ship. The finished IQM is the only morph-bearing
+deliverable.
+
+The existing cast was migrated once from its legacy IQM plus sidecar pairs; see
+`specs/109-embedded-morph-data/migration-baseline.md` for the recorded comparison.
+Sidecar packs are no longer read, and a manifest declaring `Morphs` fails at load.
 
 ## Audio manifests
 

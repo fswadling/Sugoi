@@ -177,34 +177,38 @@ manifests under `assets/`. The manifest formats are documented in `assets/README
 
 ### Building actor models
 
-Actors are IQM v2 models. The authoring tooling lives in `tools/`; only the Blender
-exporter needs installing:
+Actors are IQM v2 models with their morph data embedded in the model itself. The
+authoring tooling lives in `tools/`; only the Blender exporter needs installing:
 
 1. Install `tools/iqm_export_with_morphs.py` in Blender 4.1+:
    **Edit → Preferences → Add-ons → Install…**, select the file, then enable
-   **Export Inter-Quake Model + Morph Sidecars**.
-2. Export with **File → Export → Inter-Quake Model + Morphs**. This writes the
-   `.iqm`, and `morphs.json` + `morphs.bin` when the model has shape keys.
-3. Convert the sidecars. Animated corrections reserve slots first. Select manual
-   controls in the order you want, up to eight controls total.
+   **Export Inter-Quake Model + Morph Data**.
+2. Export with **File → Export → Inter-Quake Model + Raw Morphs**. This writes the
+   `.iqm`, and scratch `morphs.json` + `morphs.bin` when the model has shape keys.
+3. Convert the scratch intermediates into the model. Animated corrections reserve
+   slots first. Select manual controls in the order you want, up to 128 controls
+   total.
 
    ```sh
    python3 tools/morphs_to_sugoi.py \
        assets/actors/Akane/morphs.json \
        assets/actors/Akane/Akane.iqm \
-       --morphs Fcl_ALL_Joy,Fcl_EYE_Close \
-       -o assets/actors/Akane/akane.morphs
+       --morphs Fcl_ALL_Joy,Fcl_EYE_Close
    ```
 
-`--list-morphs` shows the names the exporter produced. A model without morphs
-needs only the `.iqm`. See `tools/README.md` for the full conversion reference
-and `assets/README.md` for the actor manifest fields.
+The converter rewrites the IQM with an embedded `SUGM` extension and writes no
+`.morphs` sidecar. `--list-morphs` shows the names the exporter produced. A
+model without morphs needs only the `.iqm`. See `tools/README.md` for the full
+conversion reference and `assets/README.md` for the actor manifest fields.
 
 Bake permanent fits in Blender before exporting. For driven clothing or keyed
 corrections, export the rig, meshes and named actions together with modifiers
-and morphs enabled. Use `--automatic-only` for corrections alone. Install the IQM,
-`.morphs` and `.morphs.bin` together. The existing actor `Morphs` field points to
-the manifest. Manual v1 actors continue to load without re-export.
+and morphs enabled. Use `--automatic-only` for corrections alone. Install only
+the finished IQM; the actor manifest keeps `Id`, `Name`, `Model`, `Portraits`,
+`Textures` and `Sway` and rejects a legacy `Morphs` field. The current cast was
+migrated once from its sidecar pairs
+(see `specs/109-embedded-morph-data/migration-baseline.md`); old sidecar packs
+are no longer read.
 
 The Inspector shows clip weights for corrections read-only. The game samples them
 at the same local frames as the bones, including fractional frames, pauses and loop

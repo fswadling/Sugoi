@@ -1,27 +1,20 @@
 #!/usr/bin/env python3
-"""Convert odin-style morph sidecars to Sugoi's morph sidecar format.
+"""Convert raw morph intermediates into a single self-contained IQM model.
 
-`iqm_export_with_morphs.py` (and `extract_gltf_morphs.py`) emit:
+`iqm_export_with_morphs.py` (and `extract_gltf_morphs.py`) emit scratch raw data:
 
     morphs.json   metadata, with targets addressed by IQM mesh index
     morphs.bin    little-endian float32 position/normal deltas
 
-Sugoi reads a Prime s-expression manifest plus a packed float32 data file:
+This shared conversion step validates the source, packs the sparse deformation
+block and flat automatic sample block, and appends a `SUGM` extension to the
+base IQM. The result is a valid IQM v2 model with no morph sidecar. See
+specs/109-embedded-morph-data/contracts/iqm-morph-extension.md.
 
-    <name>.morphs       [Version 1] [Data "<name>.morphs.bin"] [Morphs ...]
-    <name>.morphs.bin   little-endian float32 deltas
-
-The difference is the addressing. Sugoi targets the actor's combined vertex
-buffer with absolute `FirstVertex` ranges and sequential data offsets; the
-exporter targets per-mesh ranges and leaves the source offsets sparse. This
-script maps each target through its IQM mesh's `first_vertex`, repacks every
-target's deltas sequentially, and writes the manifest.
-
-Version 2 also contains frame-major samples after the deltas. Automatic
-controls occupy the first slots. Manual controls default to every usable
-manual key; pass --morphs to choose an ordered subset or --automatic-only to
-keep corrections alone. Exact-empty manual keys are skipped and reported. The
-combined limit is 128.
+Automatic controls occupy the first slots. Manual controls default to every
+usable manual key; pass --morphs to choose an ordered subset or --automatic-only
+to keep corrections alone. Exact-empty manual keys are skipped and reported.
+The combined limit is 128.
 
 Examples:
 
@@ -29,11 +22,10 @@ Examples:
     python3 tools/morphs_to_sugoi.py assets/actors/Akane/morphs.json \
         assets/actors/Akane/Akane.iqm --list-morphs
 
-    # Convert chosen morphs, in the order they should appear
+    # Convert in place to one embedded IQM
     python3 tools/morphs_to_sugoi.py assets/actors/Akane/morphs.json \
         assets/actors/Akane/Akane.iqm \
-        --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A \
-        -o assets/actors/Akane/akane.morphs
+        --morphs Fcl_ALL_Neutral,Fcl_ALL_Joy,Fcl_ALL_Angry,Fcl_ALL_Sorrow,Fcl_ALL_Surprised,Fcl_ALL_Fun,Fcl_EYE_Close,Fcl_MTH_A
 """
 
 from __future__ import annotations
@@ -51,12 +43,21 @@ MAX_MORPHS = 128
 
 IQM_MAGIC = b"INTERQUAKEMODEL\x00"
 IQM_VERSION = 2
+IQM_HEADER_FILESIZE = 20        # filesize
 IQM_HEADER_MESHES = 36          # num_meshes
 IQM_HEADER_MESH_OFFSET = 40     # ofs_meshes
 IQM_HEADER_VERTEXES = 48        # num_vertexes
+IQM_HEADER_EXTENSIONS = 116     # num_extensions
+IQM_HEADER_EXTENSION_OFFSET = 120  # ofs_extensions
 IQM_MESH_STRUCT = struct.Struct("<6I")
 IQM_MESH_FIRST_VERTEX = 2       # field index within the mesh struct
 IQM_MESH_NUM_VERTEXES = 3
+
+EXT_FOURCC = b"SUGM"
+PAYLOAD_MAGIC = b"SUGM"
+PAYLOAD_VERSION = 1
+SUGM_HEADER = struct.Struct("<4s15I")  # 64 bytes
+EXT_NODE = struct.Struct("<4I")        # name, num_data, ofs_data, ofs_extensions
 
 
 class ConversionError(RuntimeError):
@@ -65,35 +66,31 @@ class ConversionError(RuntimeError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Convert morphs.json/morphs.bin to Sugoi's .morphs sidecars."
+        description="Convert morphs.json/morphs.bin into a single self-contained IQM."
     )
     parser.add_argument("morphs_json", help="Path to the exporter's morphs.json")
-    parser.add_argument("iqm", help="The IQM exported with that morphs.json")
+    parser.add_argument("iqm", help="The base IQM exported with that morphs.json")
     parser.add_argument(
         "-o",
         "--out",
-        help="Output manifest (default: <iqm stem>.morphs beside the IQM)",
-    )
-    parser.add_argument(
-        "--bin-out",
-        help="Output delta file (default: <manifest>.bin)",
+        help="Output IQM (default: replace the input IQM atomically)",
     )
     parser.add_argument(
         "--morphs",
         help=(
-            "Comma-separated manual morph names to include, in manifest order. "
+            "Comma-separated manual morph names to include, in control order. "
             "Defaults to every usable manual morph."
         ),
     )
     parser.add_argument(
         "--list-morphs",
         action="store_true",
-        help="List the morph names in the JSON and exit",
+        help="List the morph names in the JSON and exit without writing",
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite existing output files",
+        help="Overwrite an existing -o output path distinct from the input IQM",
     )
     parser.add_argument("--automatic-only", action="store_true")
     args = parser.parse_args()
@@ -203,6 +200,7 @@ def inspect_source(doc, data, meshes, num_vertexes, version, context=""):
     require(isinstance(morphs, list), f"{prefix}version {version}: morphs must be a list")
     names: list[str] = []
     empty: list[str] = []
+    blocks: list[tuple[int, int]] = []
     for index, morph in enumerate(morphs):
         require(isinstance(morph, dict),
                 f"{prefix}version {version}: control {index} is not an object")
@@ -245,10 +243,19 @@ def inspect_source(doc, data, meshes, num_vertexes, version, context=""):
                 require(all(map(math.isfinite, values)),
                         f"{prefix}version {version}: {name}: nonfinite {channel} data "
                         f"on mesh {mesh_index}")
+                blocks.append((offset, offset + vertex_count * 3))
                 nonzero = nonzero or any(values)
         names.append(name)
         if not nonzero:
             empty.append(name)
+    end = 0
+    for start, limit in sorted(blocks):
+        require(start == end,
+                f"{prefix}version {version}: binary coverage "
+                f"{'overlaps' if start < end else 'has a gap'} at float {end}")
+        end = limit
+    require(end * 4 == len(data),
+            f"{prefix}version {version}: binary has {len(data) // 4 - end} unclaimed trailing floats")
     return names, empty
 
 
@@ -272,48 +279,36 @@ def report_counts(required, selected, skipped, remaining, excess):
         print("Excess controls:", excess)
 
 
-def convert(doc, data, meshes, num_vertexes, chosen):
-    validate_legacy(doc)
-    context = "version 1"
-    names, empty = inspect_source(doc, data, meshes, num_vertexes, 1)
-    require(len(set(chosen)) == len(chosen), f"{context}: duplicate selection")
-    unknown = [name for name in chosen if name not in names]
-    require(not unknown, f"{context}: unknown control(s): {', '.join(unknown)}")
-    usable, _ = select_manual(names, empty, chosen, False)
-    if len(usable) > MAX_MORPHS:
-        excess = len(usable) - MAX_MORPHS
-        raise ConversionError(
-            f"{context}: required 0, selected {len(usable)}, remaining "
-            f"{MAX_MORPHS - len(usable)}, excess {excess}; "
-            f"{len(usable)} manual controls exceed {MAX_MORPHS}: {', '.join(usable)}"
-        )
-    return pack_geometry(doc, data, meshes, num_vertexes, usable)
+def align_up(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
 
 
-def pack_geometry(
+def pack_sparse_geometry(
     doc: dict[str, Any],
     data: bytes,
     meshes: list[tuple[int, int]],
     num_vertexes: int,
     chosen: list[str],
-) -> tuple[list[float], str, int, int]:
-    """Return (packed floats, manifest body, morph count, target count)."""
+) -> tuple[bytes, int, int]:
+    """Pack selected controls into the shader's sparse geometry block."""
     by_name = {morph["name"]: morph for morph in doc.get("morphs", [])}
-    packed: list[float] = []
-    morph_records: list[str] = []
+    entries: list[list[tuple[int, float, float, float, float, float, float]]] = [
+        [] for _ in range(num_vertexes)
+    ]
     target_count = 0
 
-    for name in chosen:
+    for control, name in enumerate(chosen):
         morph = by_name[name]
-        target_records: list[str] = []
-        for target in morph.get("targets", []):
+        targets = morph.get("targets", [])
+        if not targets:
+            raise ConversionError("morph '%s' has no targets" % name)
+        for target in targets:
             mesh_index = target["mesh_index"]
             if mesh_index < 0 or mesh_index >= len(meshes):
                 raise ConversionError(
                     "morph '%s': mesh_index %d is outside the IQM's %d meshes"
                     % (name, mesh_index, len(meshes))
                 )
-
             first_vertex, mesh_vertex_count = meshes[mesh_index]
             vertex_count = target["vertex_count"]
             if vertex_count != mesh_vertex_count:
@@ -332,8 +327,6 @@ def pack_geometry(
                         num_vertexes,
                     )
                 )
-
-            position_offset = len(packed)
             positions = read_deltas(
                 data,
                 target["position_offset_f32"],
@@ -342,74 +335,192 @@ def pack_geometry(
             )
             require(all(map(math.isfinite, positions)),
                     "morph '%s': nonfinite position data" % name)
-            packed.extend(positions)
-
-            normal_offset = 0
-            if target["has_normal_deltas"]:
-                normal_offset = len(packed)
-                normals = read_deltas(
+            normals = (
+                read_deltas(
                     data,
                     target["normal_offset_f32"],
                     vertex_count,
                     "morph '%s' normal" % name,
                 )
+                if target["has_normal_deltas"]
+                else None
+            )
+            if normals is not None:
                 require(all(map(math.isfinite, normals)),
                         "morph '%s': nonfinite normal data" % name)
-                packed.extend(normals)
-
-            target_records.append(
-                "[[FirstVertex %d] [VertexCount %d] [HasNormalDeltas %s] "
-                "[PositionOffset %d] [NormalOffset %d]]"
-                % (
-                    first_vertex,
-                    vertex_count,
-                    "true" if target["has_normal_deltas"] else "false",
-                    position_offset,
-                    normal_offset,
-                )
-            )
+            for i in range(vertex_count):
+                p = positions[i * 3 : i * 3 + 3]
+                n = normals[i * 3 : i * 3 + 3] if normals is not None else (0.0, 0.0, 0.0)
+                if any(p) or any(n):
+                    entries[first_vertex + i].append(
+                        (control, p[0], p[1], p[2], n[0], n[1], n[2])
+                    )
             target_count += 1
 
-        if not target_records:
-            raise ConversionError("morph '%s' has no targets" % name)
-
-        morph_records.append(
-            "[[Name %s] [Targets [%s]]]"
-            % (json.dumps(name,ensure_ascii=False), " ".join(target_records))
-        )
-
-    return packed, " ".join(morph_records), len(chosen), target_count
-
-
-def write_outputs(
-    manifest_path: Path,
-    bin_path: Path,
-    packed: list[float],
-    morphs_body: str,
-    force: bool,
-    verify=None,
-) -> None:
-    for output in (manifest_path, bin_path):
-        if output.exists() and not force:
-            raise ConversionError(
-                "%s already exists; pass --force to overwrite" % output
+    base_words = align_up(num_vertexes + 1, 4)
+    pair_count = sum(len(vertex_entries) for vertex_entries in entries)
+    output = bytearray(base_words * 4 + pair_count * 32)
+    offset = 0
+    for v in range(num_vertexes):
+        struct.pack_into("<I", output, v * 4, offset)
+        offset += len(entries[v])
+    struct.pack_into("<I", output, num_vertexes * 4, offset)
+    record = 0
+    for vertex_entries in entries:
+        for control, p0, p1, p2, n0, n1, n2 in vertex_entries:
+            struct.pack_into(
+                "<I6fI", output, base_words * 4 + record * 32,
+                control, p0, p1, p2, n0, n1, n2, 0,
             )
+            record += 1
+    return bytes(output), base_words, target_count
 
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    bin_path.parent.mkdir(parents=True, exist_ok=True)
 
-    try:
-        data_name = os.path.relpath(bin_path, manifest_path.parent)
-    except ValueError:
-        data_name = bin_path.name
-    data_name = data_name.replace(os.sep, "/")
+def convert(doc, data, meshes, num_vertexes, chosen, clip_frames):
+    validate_legacy(doc)
+    context = "version 1"
+    names, empty = inspect_source(doc, data, meshes, num_vertexes, 1)
+    require(len(set(chosen)) == len(chosen), f"{context}: duplicate selection")
+    unknown = [name for name in chosen if name not in names]
+    require(not unknown, f"{context}: unknown control(s): {', '.join(unknown)}")
+    usable, _ = select_manual(names, empty, chosen, False)
+    if len(usable) > MAX_MORPHS:
+        excess = len(usable) - MAX_MORPHS
+        raise ConversionError(
+            f"{context}: required 0, selected {len(usable)}, remaining "
+            f"{MAX_MORPHS - len(usable)}, excess {excess}; "
+            f"{len(usable)} manual controls exceed {MAX_MORPHS}: {', '.join(usable)}"
+        )
+    geometry, entry_base, _ = pack_sparse_geometry(doc, data, meshes, num_vertexes, usable)
+    frame_counts = list(clip_frames)
+    return {
+        "vertex_count": num_vertexes,
+        "names": usable,
+        "automatic_count": 0,
+        "geometry": geometry,
+        "entry_base": entry_base,
+        "frame_counts": frame_counts,
+        "clip_samples": [[] for _ in frame_counts],
+    }
 
-    manifest = '[[Version 1] [Data %s] [Morphs [%s]]]\n' % (
-        json.dumps(data_name),
-        morphs_body,
+
+def build_payload(
+    vertex_count: int,
+    result: dict[str, Any],
+) -> bytes:
+    """Build the version-1 SUGM payload for a conversion result."""
+    names = result["names"]
+    automatic_count = result["automatic_count"]
+    geometry = result["geometry"]
+    entry_base = result["entry_base"]
+    frame_counts = result["frame_counts"]
+    clip_samples = result["clip_samples"]
+    morph_count = len(names)
+    clip_count = len(frame_counts)
+    require(morph_count <= MAX_MORPHS, "morph count exceeds capacity")
+    require(0 <= automatic_count <= morph_count, "invalid automatic count")
+    require(len(clip_samples) == clip_count, "clip sample count mismatch")
+    expected_base = align_up(vertex_count + 1, 4)
+    require(entry_base == expected_base, "invalid geometry entry base")
+    require(len(geometry) >= entry_base * 4 and (len(geometry) - entry_base * 4) % 32 == 0,
+            "invalid geometry length")
+
+    name_blob = bytearray()
+    local_offsets: list[int] = []
+    seen: set[str] = set()
+    for name in names:
+        require(isinstance(name, str) and name.strip(), "invalid control name")
+        require(name not in seen, "duplicate control name %r" % name)
+        seen.add(name)
+        local_offsets.append(len(name_blob))
+        name_blob.extend(name.encode("utf-8") + b"\0")
+
+    header_size = SUGM_HEADER.size
+    name_offsets_offset = align_up(header_size, 4)
+    names_offset = align_up(name_offsets_offset + morph_count * 4, 4)
+    names_length = len(name_blob)
+    clips_offset = align_up(names_offset + names_length, 4)
+    geometry_offset = align_up(clips_offset + clip_count * 8, 16)
+    geometry_length = len(geometry)
+    samples_offset = align_up(geometry_offset + geometry_length, 16)
+
+    clip_records: list[tuple[int, int]] = []
+    sample_floats: list[float] = []
+    running = 0
+    for i, (frames, samples) in enumerate(zip(frame_counts, clip_samples)):
+        expected = frames * automatic_count
+        require(len(samples) == expected,
+                "clip %d sample count mismatch (%d, expected %d)" % (i, len(samples), expected))
+        if automatic_count == 0:
+            clip_records.append((samples_offset, 0))
+        else:
+            clip_records.append((samples_offset + running, len(samples)))
+            running += len(samples) * 4
+            sample_floats.extend(samples)
+    samples_count = len(sample_floats)
+    sample_bytes = struct.pack("<%df" % samples_count, *sample_floats) if samples_count else b""
+    byte_length = align_up(samples_offset + len(sample_bytes), 4)
+    output = bytearray(byte_length)
+
+    output[names_offset : names_offset + names_length] = name_blob
+    for i, local in enumerate(local_offsets):
+        struct.pack_into("<I", output, name_offsets_offset + i * 4, names_offset + local)
+    for i, (offset, count) in enumerate(clip_records):
+        struct.pack_into("<II", output, clips_offset + i * 8, offset, count)
+    output[geometry_offset : geometry_offset + geometry_length] = geometry
+    if sample_bytes:
+        output[samples_offset : samples_offset + len(sample_bytes)] = sample_bytes
+
+    SUGM_HEADER.pack_into(
+        output, 0, PAYLOAD_MAGIC, PAYLOAD_VERSION, byte_length,
+        vertex_count, morph_count, automatic_count,
+        name_offsets_offset, names_offset, names_length,
+        clip_count, clips_offset,
+        geometry_offset, geometry_length, entry_base,
+        samples_offset, samples_count,
     )
-    binary = struct.pack(f"<{len(packed)}f", *packed)
-    publish([(bin_path,binary),(manifest_path,manifest.encode())],force,verify)
+    return bytes(output)
+
+
+def append_iqm_extension(base: bytes, payload: bytes) -> bytes:
+    """Append a SUGM extension node and payload without disturbing base IQM bytes."""
+    require(len(base) >= 124 and base[:16] == IQM_MAGIC, "not an IQM file")
+    require(struct.unpack_from("<I", base, 16)[0] == IQM_VERSION,
+            "unsupported IQM version")
+    num_ext, ofs_ext = struct.unpack_from("<II", base, IQM_HEADER_EXTENSIONS)
+    node = ofs_ext
+    last = None
+    seen: set[int] = set()
+    if num_ext == 0:
+        require(ofs_ext == 0, "invalid IQM extension table")
+    for _ in range(num_ext):
+        require(node != 0 and node + EXT_NODE.size <= len(base),
+                "invalid IQM extension node")
+        require(node not in seen, "cyclic IQM extension list")
+        seen.add(node)
+        name = bytes(base[node : node + 4])
+        num_data, ofs_data, next_ofs = struct.unpack_from("<III", base, node + 4)
+        require(name != EXT_FOURCC, "IQM already contains a SUGM morph extension")
+        require(ofs_data + num_data <= len(base), "invalid IQM extension data")
+        last = node
+        node = next_ofs
+    require(node == 0, "invalid IQM extension list")
+
+    node_ofs = align_up(len(base), 4)
+    payload_ofs = align_up(node_ofs + EXT_NODE.size, 16)
+    output = bytearray(base)
+    output.extend(b"\0" * (node_ofs - len(output)))
+    output.extend(b"\0" * EXT_NODE.size)
+    output.extend(b"\0" * (payload_ofs - len(output)))
+    output.extend(payload)
+    struct.pack_into("<I", output, IQM_HEADER_FILESIZE, len(output))
+    struct.pack_into("<II", output, IQM_HEADER_EXTENSIONS, num_ext + 1,
+                     ofs_ext if num_ext else node_ofs)
+    if last is not None:
+        struct.pack_into("<I", output, last + 12, node_ofs)
+    output[node_ofs : node_ofs + 4] = EXT_FOURCC
+    struct.pack_into("<III", output, node_ofs + 4, len(payload), payload_ofs, 0)
+    return bytes(output)
 
 
 def require(ok, reason):
@@ -426,7 +537,7 @@ def clip_table(raw):
     names = set()
     for i in range(count):
         off, first, frames, fps, _ = struct.unpack_from("<IIIfI", raw, start + i * 20)
-        end = raw.find(b"\0", text + off, text + size)
+        end = raw.find(b"\0", text + off)
         require(end > text + off, f"invalid IQM clip name {i}")
         name = raw[text+off:end].decode()
         require(name.strip() and name not in names and frames and 0 < fps < math.inf,
@@ -446,7 +557,7 @@ def validate_tables(raw, doc, meshes, vertices):
     for i,(first,count) in enumerate(meshes):
         require(count > 0 and first+count <= vertices, f"invalid IQM mesh {i}")
         off, = struct.unpack_from("<I",raw,start+i*24)
-        end = raw.find(b"\0",text+off,text+size)
+        end = raw.find(b"\0",text+off)
         require(end >= text+off,f"invalid IQM mesh name {i}")
         names.append(raw[text+off:end].decode())
     for group in doc["morphs"]:
@@ -598,14 +709,14 @@ def convert_animated(doc, raw, data, meshes, vertices, args):
         for owner, name, group, is_empty in listing:
             print(owner, name, group, "(empty)" if is_empty else "")
         report_counts(required_count, selected, empty_manual, remaining, excess)
-        return b"", ""
+        return None
     report_counts(required_count, selected, skipped_selected, remaining, excess)
     if excess:
         raise ConversionError(
             f"{context}: {required_count} required + {selected} selected manual controls exceed "
             f"{MAX_MORPHS} (remaining {remaining}, excess {excess}): {', '.join(selected_usable)}")
-    packed, body, _, _ = pack_geometry(doc, data, meshes, vertices, auto+selected_usable)
-    records = []
+    geometry, entry_base, _ = pack_sparse_geometry(doc, data, meshes, vertices, auto+selected_usable)
+    clip_samples = []
     for i, (name, first, count, fps) in enumerate(clips):
         clip = doc["clips"][i]
         need(all(type(clip[k]) is int for k in ("index","first_frame","frame_count"))
@@ -621,154 +732,141 @@ def convert_animated(doc, raw, data, meshes, vertices, args):
             need(all(0 <= w <= 1 for w in samples), f"{name}: invalid weights {key}")
             tracks[key] = samples
         need(sorted(tracks) == sorted(required), f"{name}: missing tracks")
-        offset = len(packed)
+        block = []
         for frame in range(count):
             for control, group in representatives.items():
                 values = [tracks[k][frame] for k in group]
                 need(max(values)-min(values) <= .0001, f"{name}: divergent {control} at {frame}")
-                packed.append(values[0])
-        records.append("[[Index %d] [Name %s] [FirstFrame %d] [FrameCount %d] [Fps %s] "
-                       "[SampleOffset %d] [SampleCount %d]]" %
-                       (i,json.dumps(name,ensure_ascii=False),first,count,fps,offset,len(packed)-offset))
+                block.append(values[0])
+        clip_samples.append(block)
     end = 0
     for start,limit in sorted(blocks):
         need(start == end, "binary overlap or gap")
         end = limit
     need(end*4 == len(data), "unclaimed data")
-    binary = struct.pack(f"<{len(packed)}f", *packed)
-    return binary, ('[[Version 2] [Data %s] [IqmSha256 "%s"] [DataSha256 "%s"] '
-                    '[VertexCount %d] [AutomaticCount %d] [Morphs [%s]] [Clips [%s]]]\n' %
-                    (json.dumps(getattr(args,"data_name","morphs.bin")),doc["iqm_sha256"],
-                     hashlib.sha256(binary).hexdigest(), vertices,len(auto),body," ".join(records)))
+    return {
+        "vertex_count": vertices,
+        "names": auto + selected_usable,
+        "automatic_count": len(auto),
+        "geometry": geometry,
+        "entry_base": entry_base,
+        "frame_counts": [count for _, _, count, _ in clips],
+        "clip_samples": clip_samples,
+    }
 
 
-def parse_manifest(text):
-    import re
-    stack = [[]]
-    for token in re.findall(r'"(?:[^"\\]|\\.)*"|\[|\]|[^\s\[\]"]+', text):
-        if token == '[':
-            stack.append([])
-        elif token == ']':
-            item = stack.pop()
-            stack[-1].append(item)
+def find_extension_payloads(iqm_bytes: bytes) -> list[tuple[int, int]]:
+    """Return (data offset, data length) for every SUGM extension node."""
+    require(len(iqm_bytes) >= 124 and iqm_bytes[:16] == IQM_MAGIC, "not an IQM file")
+    require(struct.unpack_from("<I", iqm_bytes, 16)[0] == IQM_VERSION,
+            "unsupported IQM version")
+    require(struct.unpack_from("<I", iqm_bytes, IQM_HEADER_FILESIZE)[0] == len(iqm_bytes),
+            "IQM size mismatch")
+    num_ext, ofs_ext = struct.unpack_from("<II", iqm_bytes, IQM_HEADER_EXTENSIONS)
+    node = ofs_ext
+    found: list[tuple[int, int]] = []
+    seen: set[int] = set()
+    if num_ext == 0:
+        require(ofs_ext == 0, "invalid IQM extension table")
+    for _ in range(num_ext):
+        require(node != 0 and node + EXT_NODE.size <= len(iqm_bytes),
+                "invalid IQM extension node")
+        require(node not in seen, "cyclic IQM extension list")
+        seen.add(node)
+        name = bytes(iqm_bytes[node : node + 4])
+        num_data, ofs_data, next_ofs = struct.unpack_from("<III", iqm_bytes, node + 4)
+        require(ofs_data + num_data <= len(iqm_bytes), "invalid IQM extension data")
+        require(ofs_data % 16 == 0, "misaligned IQM extension data")
+        if name == PAYLOAD_MAGIC:
+            found.append((ofs_data, num_data))
+        node = next_ofs
+    require(node == 0, "invalid IQM extension list")
+    return found
+
+
+def validate_sugm_payload(raw: bytes, offset: int, length: int) -> None:
+    """Independently check the written SUGM payload's structural layout."""
+    require(length >= SUGM_HEADER.size, "truncated SUGM payload")
+    (magic, version, byte_length, vertex_count, morph_count, automatic_count,
+     name_offsets_offset, names_offset, names_length, clip_count, clips_offset,
+     geometry_offset, geometry_length, entry_base, samples_offset, samples_count) = \
+        SUGM_HEADER.unpack_from(raw, offset)
+    require(magic == PAYLOAD_MAGIC and version == PAYLOAD_VERSION and byte_length == length,
+            "invalid SUGM payload header")
+    iqm_vertices, = struct.unpack_from("<I", raw, IQM_HEADER_VERTEXES)
+    iqm_anims, = struct.unpack_from("<I", raw, 84)
+    require(vertex_count == iqm_vertices and morph_count <= MAX_MORPHS and
+            automatic_count <= morph_count and clip_count == iqm_anims,
+            "SUGM payload count mismatch")
+    sections = [
+        (name_offsets_offset, morph_count * 4, 4),
+        (names_offset, names_length, 4),
+        (clips_offset, clip_count * 8, 4),
+        (geometry_offset, geometry_length, 16),
+        (samples_offset, samples_count * 4, 16),
+    ]
+    occupied = []
+    for start, count, alignment in sections:
+        require(start >= 64 and count >= 0 and start + count <= length and
+                start % alignment == 0,
+                "SUGM payload section outside bounds or misaligned")
+        if count > 0:
+            occupied.append((start, start + count))
+    occupied.sort()
+    end = 0
+    for start, limit in occupied:
+        require(start >= end, "SUGM payload sections overlap")
+        end = limit
+    require(entry_base == align_up(vertex_count + 1, 4) and geometry_length >= entry_base * 4 and
+            (geometry_length - entry_base * 4) % 32 == 0, "SUGM geometry layout mismatch")
+    pair_count, = struct.unpack_from("<I", raw, offset + geometry_offset + vertex_count * 4)
+    require(entry_base * 4 + pair_count * 32 == geometry_length, "SUGM geometry length mismatch")
+    clips = clip_table(raw)
+    require(len(clips) == clip_count, "SUGM clip count mismatch")
+    running = samples_offset
+    for i, (_, _, frames, _) in enumerate(clips):
+        sample_offset, sample_count = struct.unpack_from("<II", raw, offset + clips_offset + i * 8)
+        require(sample_offset % 4 == 0, "SUGM clip sample offset misaligned")
+        require(sample_count == automatic_count * frames, "SUGM clip sample count mismatch")
+        if automatic_count == 0:
+            require(sample_offset == samples_offset, "SUGM zero-sample offset mismatch")
         else:
-            stack[-1].append(json.loads(token) if token.startswith('"') else token)
-    require(len(stack) == 1 and len(stack[0]) == 1, "malformed manifest")
-    return stack[0][0]
+            require(sample_offset == running, "SUGM clip sample offset mismatch")
+            running += sample_count * 4
+    if automatic_count == 0:
+        require(samples_count == 0, "SUGM zero automatic count with samples")
+    else:
+        require(running == samples_offset + samples_count * 4, "SUGM sample block coverage mismatch")
 
 
-def verify_staged(doc, source, meshes, manifest, binary):
-    """Read back the serialized ranges independently of the packing cursor."""
-    final = dict(parse_manifest(manifest.read_text(encoding='utf8')))
-    payload = binary.read_bytes()
-    require(hashlib.sha256(payload).hexdigest()==final['DataSha256'] and
-            final['IqmSha256']==doc['iqm_sha256'], "stale staged pair")
-    automatic = [m for m in doc['morphs'] if m['owner']=='Clip']
-    require(int(final['AutomaticCount'])==len(automatic),"wrong automatic prefix")
-    require(len(final['Morphs']) <= MAX_MORPHS, "staged library exceeds capacity")
-    for i,group in enumerate(automatic):
-        name = group['name']
-        require(i < len(final['Morphs']), f"{name}: missing automatic control")
-        dst = dict(final['Morphs'][i])
-        require(dst['Name']==name, f"{name}: missing automatic control")
-        targets = {int(dict(t)['FirstVertex']):dict(t) for t in dst['Targets']}
-        for t in group['targets']:
-            first,num = meshes[t['mesh_index']]
-            label = f"{name}: {t['object']} mesh {t['mesh_index']}"
-            target = targets.pop(first,None)
-            require(target and int(target['VertexCount'])==num and
-                    target['HasNormalDeltas']==str(t['has_normal_deltas']).lower(), label+" missing or changed")
-            for field in (['Position','Normal'] if t['has_normal_deltas'] else ['Position']):
-                a = t[field.lower()+'_offset_f32']*4
-                b = int(target[field+'Offset'])*4
-                require(b>=0 and source[a:a+num*12]==payload[b:b+num*12], label+" "+field)
-        require(not targets and len(dst['Targets'])==len(group['targets']),f"{name}: extra targets")
-    manual_by_name = {m['name']: m for m in doc['morphs'] if m['owner'] == 'Manual'}
-    seen = set()
-    for record in final['Morphs'][len(automatic):]:
-        dst = dict(record)
-        name = dst.get('Name')
-        require(name in manual_by_name, f"{name}: unexpected staged control")
-        require(name not in seen, f"{name}: duplicate staged control")
-        seen.add(name)
-        morph = manual_by_name[name]
-        require(bool(morph['targets']), f"{name}: staged empty manual control")
-        target_records = [dict(t) for t in dst.get('Targets', [])]
-        require(len(target_records) == len(morph['targets']),
-                f"{name}: extra or missing targets")
-        targets = {int(t['FirstVertex']): t for t in target_records}
-        require(len(targets) == len(target_records), f"{name}: duplicate staged targets")
-        has_data = False
-        for t in morph['targets']:
-            first, num = meshes[t['mesh_index']]
-            label = f"{name}: {t.get('object','')} mesh {t['mesh_index']}"
-            target = targets.pop(first, None)
-            require(target and int(target['VertexCount']) == num and
-                    target['HasNormalDeltas'] == str(t['has_normal_deltas']).lower(),
-                    label + " missing or changed")
-            for field in (['Position', 'Normal'] if t['has_normal_deltas'] else ['Position']):
-                a = t[field.lower()+'_offset_f32']*4
-                b = int(target[field+'Offset'])*4
-                require(b >= 0 and source[a:a+num*12] == payload[b:b+num*12], label + " " + field)
-                has_data = has_data or any(source[a:a+num*12])
-        require(not targets, f"{name}: extra targets")
-        require(has_data, f"{name}: staged empty manual control")
-    require(len(final['Clips'])==len(doc['clips']),"missing staged clip")
-    for src,record in zip(doc['clips'],final['Clips']):
-        clip = dict(record)
-        require(clip['Name']==src['name'] and int(clip['SampleCount'])==src['frame_count']*len(automatic),
-                f"{src['name']}: invalid sample block")
-        tracks = {identity(t['member']):t['offset_f32'] for t in src['tracks']}
-        for i,group in enumerate(automatic):
-            offset = tracks[identity(group['members'][0])]
-            for f in range(src['frame_count']):
-                a,b = (offset+f)*4,(int(clip['SampleOffset'])+f*len(automatic)+i)*4
-                require(b>=0 and source[a:a+4]==payload[b:b+4], f"{src['name']} frame {f}: sample mismatch")
+def verify_staged_iqm(path: Path, expected_payload: bytes | None) -> None:
+    raw = path.read_bytes()
+    found = find_extension_payloads(raw)
+    if expected_payload is None:
+        require(not found, f"unexpected SUGM extension in {path}")
+        return
+    require(len(found) == 1, f"{path}: expected one SUGM extension")
+    offset, length = found[0]
+    require(offset % 16 == 0, f"{path}: misaligned SUGM payload")
+    require(length >= SUGM_HEADER.size, f"{path}: truncated SUGM payload")
+    magic, version, byte_length = struct.unpack_from("<4sII", raw, offset)
+    require(magic == PAYLOAD_MAGIC and version == PAYLOAD_VERSION and
+            byte_length == length, f"{path}: invalid SUGM payload header")
+    require(raw[offset : offset + length] == expected_payload,
+            f"{path}: staged SUGM payload mismatch")
+    try:
+        validate_sugm_payload(raw, offset, length)
+    except ConversionError as exc:
+        raise ConversionError(f"{path}: {exc}") from exc
 
 
-def verify_v1_staged(doc, source, meshes, chosen, manifest, binary):
-    """Independently check a staged v1 manifest and binary against its source."""
-    final = dict(parse_manifest(manifest.read_text(encoding='utf8')))
-    require(final.get('Version') == '1', "staged manifest is not version 1")
-    payload = binary.read_bytes()
-    records = final.get('Morphs')
-    require(isinstance(records, list) and len(records) == len(chosen),
-            "staged manual control count mismatch")
-    by_name = {morph['name']: morph for morph in doc.get('morphs', [])}
-    used = 0
-    for name, record in zip(chosen, records):
-        dst = dict(record)
-        require(dst.get('Name') == name, f"{name}: staged control order changed")
-        morph = by_name.get(name)
-        require(morph is not None, f"{name}: unknown staged control")
-        raw_targets = dst.get('Targets', [])
-        target_records = [dict(t) for t in raw_targets]
-        targets = {int(t['FirstVertex']): t for t in target_records}
-        require(len(targets) == len(target_records) == len(morph.get('targets', [])),
-                f"{name}: duplicate or wrong target count")
-        for t in morph.get('targets', []):
-            first, num = meshes[t['mesh_index']]
-            label = f"{name} mesh {t['mesh_index']}"
-            target = targets.pop(first, None)
-            require(target and int(target['VertexCount']) == num and
-                    target['HasNormalDeltas'] == str(t['has_normal_deltas']).lower(),
-                    label + " missing or changed")
-            for field in (['Position', 'Normal'] if t['has_normal_deltas'] else ['Position']):
-                a = t[field.lower()+'_offset_f32'] * 4
-                b = int(target[field+'Offset']) * 4
-                require(b >= 0 and source[a:a+num*12] == payload[b:b+num*12], label + " " + field)
-            used += (6 if t['has_normal_deltas'] else 3) * num * 4
-        require(not targets, f"{name}: extra targets")
-    require(len(payload) == used, "staged binary length mismatch")
-
-
-def publish(outputs, force, verify=None):
+def publish(outputs, force, verify=None, allow_existing=False):
     require(len({p.resolve() for p,_ in outputs}) == len(outputs), "duplicate output paths")
     previous = {}
     with contextlib.ExitStack() as stack:
         staged = {}
         for path, payload in outputs:
-            require(force or not path.exists(), f"{path} exists, pass --force")
+            require(force or allow_existing or not path.exists(), f"{path} exists, pass --force")
             path.parent.mkdir(parents=True,exist_ok=True)
             tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))) / path.name
             tmp.write_bytes(payload)
@@ -789,6 +887,30 @@ def publish(outputs, force, verify=None):
             raise
 
 
+def _prepare_output(args, iqm_path: Path, json_path: Path, source_bin: Path) -> Path:
+    out_path = Path(args.out) if args.out else iqm_path
+    require(out_path.resolve() not in (json_path.resolve(), source_bin.resolve()),
+            "output IQM must be distinct from the morph JSON and binary inputs")
+    if out_path.resolve() != iqm_path.resolve() and out_path.exists() and not args.force:
+        raise ConversionError(f"{out_path} exists, pass --force to overwrite")
+    return out_path
+
+
+def _publish_iqm(out_path: Path, iqm_path: Path, base: bytes, result, args) -> None:
+    if result["names"]:
+        payload = build_payload(result["vertex_count"], result)
+        output = append_iqm_extension(base, payload)
+    else:
+        payload = None
+        output = base
+    publish(
+        [(out_path, output)],
+        args.force,
+        lambda paths: verify_staged_iqm(paths[out_path], payload),
+        allow_existing=out_path.resolve() == iqm_path.resolve(),
+    )
+
+
 def main() -> int:
     args = parse_args()
     json_path = Path(args.morphs_json)
@@ -804,39 +926,32 @@ def main() -> int:
         require(isinstance(source_name, str) and source_name, "invalid binary path")
         companion = json_path.parent / source_name
         if version == 2:
-            manifest = Path(args.out) if args.out else iqm_path.with_suffix(".morphs")
-            binary = Path(args.bin_out or (str(manifest)+".bin"))
             source = companion
-            require(len({p.resolve() for p in (manifest,binary,source,iqm_path,json_path)}) == 5,
-                    "output paths must be distinct from inputs")
-            args.data_name = os.path.relpath(binary,manifest.parent).replace(os.sep,"/")
+            if source.resolve() == iqm_path.resolve():
+                raise ConversionError("morph binary must differ from the IQM input")
+            args.data_name = source.name
             args.json_path = json_path
             args.iqm_path = iqm_path
             args.data_path = source
+            raw = iqm_path.read_bytes()
             vertices, meshes = read_iqm_meshes(iqm_path)
             data = source.read_bytes()
-            raw = iqm_path.read_bytes()
-            validate_tables(raw,doc,meshes,vertices)
-            payload, text = convert_animated(doc,raw,data,meshes,vertices,args)
-            if not args.list_morphs:
-                publish([(binary,payload),(manifest,text.encode())],args.force,
-                        lambda paths: verify_staged(doc,data,meshes,paths[manifest],paths[binary]))
-                print("wrote",manifest,binary)
+            validate_tables(raw, doc, meshes, vertices)
+            result = convert_animated(doc, raw, data, meshes, vertices, args)
+            if result is None:
+                return 0
+            out_path = _prepare_output(args, iqm_path, json_path, source)
+            _publish_iqm(out_path, iqm_path, raw, result, args)
+            print("wrote", out_path)
             return 0
+
         require(version == 1, "expected v1 or animated v2 input")
         validate_legacy(doc)
-
-        manifest_path = (
-            Path(args.out)
-            if args.out
-            else iqm_path.with_suffix(".morphs")
-        )
-        bin_path = (
-            Path(args.bin_out)
-            if args.bin_out
-            else Path(str(manifest_path) + ".bin")
-        )
         source_bin_path = companion
+        args.data_name = source_bin_path.name
+        args.json_path = json_path
+        args.iqm_path = iqm_path
+        args.data_path = source_bin_path
         try:
             data = source_bin_path.read_bytes()
         except FileNotFoundError as exc:
@@ -845,8 +960,11 @@ def main() -> int:
             raise ConversionError(
                 "%s is not a whole number of float32 values" % source_bin_path
             )
-
+        raw = iqm_path.read_bytes()
         num_vertexes, meshes = read_iqm_meshes(iqm_path)
+        validate_tables(raw, doc, meshes, num_vertexes)
+        clips = clip_table(raw)
+        frame_counts = [count for _, _, count, _ in clips]
         source_text = f"asset {json_path}, IQM {iqm_path}, binary {source_bin_path}"
         names, empty = inspect_source(doc, data, meshes, num_vertexes, 1, source_text)
         explicit = choose_morphs(names, args.morphs) if args.morphs is not None else None
@@ -866,23 +984,15 @@ def main() -> int:
                 f"{source_text}: required 0, selected {selected}, remaining {remaining}, "
                 f"excess {excess}; {selected} manual controls exceed {MAX_MORPHS}: "
                 f"{', '.join(usable)}")
-        packed, morphs_body, morph_count, target_count = convert(
-            doc, data, meshes, num_vertexes, usable
-        )
-        write_outputs(
-            manifest_path, bin_path, packed, morphs_body, args.force,
-            lambda paths: verify_v1_staged(
-                doc, data, meshes, usable, paths[manifest_path], paths[bin_path]))
+        result = convert(doc, data, meshes, num_vertexes, usable, frame_counts)
+        out_path = _prepare_output(args, iqm_path, json_path, source_bin_path)
+        _publish_iqm(out_path, iqm_path, raw, result, args)
+        print("wrote", out_path)
+        return 0
     except (ConversionError, OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, struct.error) as exc:
         print(f"morphs_to_sugoi: {json_path} (version {version}, IQM {iqm_path}, "
               f"companion {companion}): {exc}", file=sys.stderr)
         return 1
-
-    print(
-        "wrote %s and %s (%d morph(s), %d target(s), %d floats)"
-        % (manifest_path, bin_path, morph_count, target_count, len(packed))
-    )
-    return 0
 
 
 if __name__ == "__main__":

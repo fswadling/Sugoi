@@ -1,7 +1,7 @@
 [[Id "shinji"]
  [Name "Shinji"]
  [Model "actors/Shinji/Shinji.iqm"]
- [Morphs "actors/Shinji/shinji.morphs"]
+
  [Textures "actors/Shinji/textures"]
  [Portraits [[Neutral "actors/Shinji/portraits/ShinjiNeutral.png"]
              [Happy "actors/Shinji/portraits/ShinjiHappy.png"]

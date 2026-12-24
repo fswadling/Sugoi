@@ -84,7 +84,7 @@ let private anim (name: string) : Iqm.Anim =
 
 let private testAssets () : Assets.AssetManager =
     let model = { emptyModel () with Anims = [| anim "Idle"; anim "Run" |] }
-    let playback : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [||] }
+    let playback : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [||]; ClipOffsets = [||] }
     let morphs : ActorAsset.ActorMorphs option =
         Some { Names = [| "Fit"; "Smile"; "Blink" |]
                Count = 3

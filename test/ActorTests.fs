@@ -557,17 +557,22 @@ let ``128 overlap controls agree with independent source sums and reset to zero`
             let slot = index % 12
             if slot < 6 then float32 (control + 1) + float32 (slot / 3)
             else float32 (control + 1) * 0.25f + float32 ((slot - 6) / 3 + 1))
-    let morphs =
-        Array.init controls (fun c ->
-            { ActorAsset.Name = sprintf "C%d" c
-              ActorAsset.Targets = [| { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 2; ActorAsset.HasNormalDeltas = true; ActorAsset.PositionOffset = c * 12; ActorAsset.NormalOffset = c * 12 + 6 } |] })
-    let bytes, baseWord = ActorAsset.buildMorphGeometry morphs data vertexCount
+    let entries =
+        [ for control in 0 .. controls - 1 do
+            for vertex in 0 .. vertexCount - 1 do
+                let baseOffset = control * 12 + vertex * 3
+                let normalOffset = control * 12 + 6 + vertex * 3
+                let pos = Vector3(data.[baseOffset], data.[baseOffset + 1], data.[baseOffset + 2])
+                let normal = Vector3(data.[normalOffset], data.[normalOffset + 1], data.[normalOffset + 2])
+                if pos <> Vector3.Zero || normal <> Vector3.Zero then
+                    yield (vertex, control, pos, normal) ]
+    let bytes, baseWord = sugmGeometry vertexCount entries
     let slots = SlotMap<MorphSlot>(127u)
     for i in 1 .. 127 do do Actor.setMorphWeight slots controls i 0.5f
     let automatic = [| 1.0f |]
     let payload = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
-    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax baseWord payload automatic
-    let entries = sparseEntries bytes baseWord vertexCount
+    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax (uint32 baseWord) payload automatic
+    let entries = sparseEntries bytes (uint32 baseWord) vertexCount
     let weightOf c = if c = 0 then 1.0f else 0.5f
     for v in 0 .. vertexCount - 1 do
         let mutable pos = Vector3.Zero
@@ -590,16 +595,16 @@ let ``128 overlap controls agree with independent source sums and reset to zero`
         Assert.InRange((outlineDir * 0.001f - Vector3.Normalize expectedNormal * 0.001f).Length(), 0f, 0.0001f)
     // Reset: zeroing all weights makes the payload inactive; the packed records remain readable.
     for i in 1 .. 127 do do Actor.setMorphWeight slots controls i 0f
-    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax baseWord payload [| 0f |]
+    do Actor.packCombinedWeights slots.Slots controls Gpu.MorphsMax (uint32 baseWord) payload [| 0f |]
     Assert.Equal(0u, BitConverter.ToUInt32(payload, 516))
-    let resetEntries = sparseEntries bytes baseWord vertexCount
+    let resetEntries = sparseEntries bytes (uint32 baseWord) vertexCount
     Assert.Equal(controls, resetEntries.[1].Length)
 
 [<Fact>]
 let ``ActivePose and NeutralPose switch with identical bones and clearing manual weights deactivates`` () =
     let clip name first = { Name = name; FirstFrame = first; NumFrames = 1; FrameRate = 24f; Loop = false }
     let m = createModel (model [| 0f; 0f; 0f |] None [||] [||] [| clip "ActivePose" 0; clip "NeutralPose" 1 |])
-    let track = Some { AutomaticCount = 1; Samples = [| [| 1f |]; [| 0f |] |] }
+    let track = Some { AutomaticCount = 1; Samples = [| 1f; 0f |]; ClipOffsets = [| 0; 1 |] }
     let out = [| 0f |]
     let slots = SlotMap<AnimationSlot>(1u)
     slots.Add({ createSlot m.Model 0 false with Weight = 1f }) |> ignore
@@ -618,129 +623,233 @@ let ``ActivePose and NeutralPose switch with identical bones and clearing manual
     do Actor.packCombinedWeights manual.Slots 128 Gpu.MorphsMax 8u payload [| 0f |]
     Assert.Equal(0u, BitConverter.ToUInt32(payload, 516))
 
-// ── Morph loader (spec 037, US1) ──
+// ── Embedded morph parser (spec 109) ──
 
-// A two-morph manifest over a six-vertex mesh. "Raise" covers vertices 1..2 and carries no
-// normal deltas; "Nod" covers vertices 3..5 and carries them, from a separate run.
-let private morphManifestText =
-    """[[Version 1] [Data "m.bin"] [Morphs [
-        [[Name "Raise"] [Targets [[[FirstVertex 1] [VertexCount 2] [HasNormalDeltas false] [PositionOffset 0] [NormalOffset 0]]]]]
-        [[Name "Nod"] [Targets [[[FirstVertex 3] [VertexCount 3] [HasNormalDeltas true] [PositionOffset 6] [NormalOffset 15]]]]]
-    ]]]"""
+let private embeddedPayloadOffset (bytes: byte array) : int =
+    let extension = Iqm.extensions bytes |> Array.find (fun e -> e.Name = sugmFourCC)
+    extension.Offset
 
-// Twenty-four floats, one per index, so every packed sample names itself.
-let private morphData : float32 array = Array.init 24 (fun i -> float32 i)
-
-[<Fact>]
-let ``parseMorphManifest reads the version, the data file and each morph's targets`` () =
-    let manifest = ActorAsset.parseMorphManifest morphManifestText
-    Assert.Equal(1, manifest.Version)
-    Assert.Equal("m.bin", manifest.Data)
-    Assert.Equal(2, manifest.Morphs.Length)
-    Assert.Equal("Raise", manifest.Morphs.[0].Name)
-    Assert.Equal(1, manifest.Morphs.[0].Targets.Length)
-    Assert.Equal(1, manifest.Morphs.[0].Targets.[0].FirstVertex)
-    Assert.Equal(2, manifest.Morphs.[0].Targets.[0].VertexCount)
-    Assert.False(manifest.Morphs.[0].Targets.[0].HasNormalDeltas)
-    Assert.Equal("Nod", manifest.Morphs.[1].Name)
-    Assert.True(manifest.Morphs.[1].Targets.[0].HasNormalDeltas)
-    Assert.Equal(15, manifest.Morphs.[1].Targets.[0].NormalOffset)
+let private rejectEmbedded (label: string) (bytes: byte array) : unit =
+    let error = Assert.ThrowsAny<Exception>(fun () ->
+        let model = Iqm.decode bytes
+        ActorAsset.parseEmbeddedMorphs bytes model |> ignore)
+    Assert.Contains(label, error.Message)
 
 [<Fact>]
-let ``parseMorphManifest raises on an unknown version`` () =
-    let text = morphManifestText.Replace("[Version 1]", "[Version 2]")
-    Assert.Throws<System.Exception>(fun () -> ActorAsset.parseMorphManifest text |> ignore) |> ignore
+let ``parseEmbeddedMorphs reads names automatic split flat samples and geometry slice`` () =
+    let positions = [| 0f; 0f; 0f;  1f; 0f; 0f |]
+    let anims = [| "Idle", 2; "Sit", 1 |]
+    let geometry, entryBase = sugmGeometry 2 [ (1, 1, Vector3(0f, 1f, 0f), Vector3.Zero) ]
+    let bytes = embeddedIqm positions anims [| "Auto"; "Manual" |] 1 [| [| 0.25f; 0.5f |]; [| 0.75f |] |] geometry entryBase
+    let model = Iqm.decode bytes
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes model)
+    Assert.Equal<string array>([| "Auto"; "Manual" |], embedded.Names)
+    Assert.Equal(2, embedded.Count)
+    Assert.Equal(1, embedded.AutomaticCount)
+    let playback = Option.get embedded.Playback
+    Assert.Equal(1, playback.AutomaticCount)
+    Assert.Equal<float32 array>([| 0.25f; 0.5f; 0.75f |], playback.Samples)
+    Assert.Equal<int array>([| 0; 2 |], playback.ClipOffsets)
+    Assert.Equal(uint32 entryBase, embedded.EntryBase)
+    Assert.Equal<byte array>(geometry, bytes.[embedded.GeometryOffset .. embedded.GeometryOffset + embedded.GeometryLength - 1])
 
 [<Fact>]
-let ``parseMorphManifest raises on a malformed document`` () =
-    Assert.ThrowsAny<System.Exception>(fun () -> ActorAsset.parseMorphManifest "[[Version 1]" |> ignore) |> ignore
+let ``parseEmbeddedMorphs treats missing foreign and zero-control extensions as morphless`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let baseBytes = iqmBytes positions anims
+    Assert.True((ActorAsset.parseEmbeddedMorphs baseBytes (Iqm.decode baseBytes)).IsNone)
+    let foreign = appendExtension (fourCC "OTHR") [| 1uy; 2uy; 3uy; 4uy |] baseBytes
+    Assert.True((ActorAsset.parseEmbeddedMorphs foreign (Iqm.decode foreign)).IsNone)
+    let geometry, entryBase = sugmGeometry 1 []
+    let zero = embeddedIqm positions anims [||] 0 [| [||] |] geometry entryBase
+    Assert.True((ActorAsset.parseEmbeddedMorphs zero (Iqm.decode zero)).IsNone)
 
 [<Fact>]
-let ``usableMorphs drops a morph that describes no targets`` () =
-    let text = "[[Version 1] [Data \"m.bin\"] [Morphs [[[Name \"Empty\"] [Targets []]] [[Name \"Raise\"] [Targets [[[FirstVertex 0] [VertexCount 1] [HasNormalDeltas false] [PositionOffset 0] [NormalOffset 0]]]]]]]]"
-    let manifest = ActorAsset.parseMorphManifest text
-    let usable = ActorAsset.usableMorphs manifest
-    Assert.Equal(1, usable.Length)
-    Assert.Equal("Raise", usable.[0].Name)
+let ``parseEmbeddedMorphs rejects more than one SUGM block`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let payload = buildSugmPayload 1 [| "M" |] 0 [| 1 |] [| [||] |] geometry entryBase
+    let once = embeddedIqmWithPayload positions anims payload
+    let twice = appendExtension sugmFourCC payload once
+    let error = Assert.ThrowsAny<Exception>(fun () ->
+        let model = Iqm.decode twice
+        ActorAsset.parseEmbeddedMorphs twice model |> ignore)
+    Assert.Contains("more than one SUGM", error.Message)
 
 [<Fact>]
-let ``sparse geometry packs offsets, records and padded entry base`` () =
-    let manifest = ActorAsset.parseMorphManifest morphManifestText
-    let bytes, baseWord = ActorAsset.buildMorphGeometry manifest.Morphs morphData 6
-    Assert.Equal(8u, baseWord) // V=6: V+1=7 offsets padded to 8 words
-    Assert.Equal(4 * 8 + 32 * 5, bytes.Length)
-    let words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint32>(bytes.AsSpan()).ToArray()
-    // terminal offset and untouched vertex 0
-    Assert.Equal([| 0; 0; 1; 2; 3; 4; 5 |], Array.init 7 (fun i -> int words.[i]))
-    let entries = sparseEntries bytes baseWord 6
-    Assert.Empty entries.[0]
-    let c1, p1, n1 = entries.[1].[0]
-    Assert.Equal(0, c1)
-    Assert.Equal(Vector3(0f, 1f, 2f), p1)
-    Assert.Equal(Vector3.Zero, n1)
-    let c2, _, _ = entries.[2].[0]
-    Assert.Equal(0, c2)
-    let c3, p3, n3 = entries.[3].[0]
-    Assert.Equal(1, c3)
-    Assert.Equal(Vector3(6f, 7f, 8f), p3)
-    Assert.Equal(Vector3(15f, 16f, 17f), n3)
+let ``parseEmbeddedMorphs rejects malformed header length and alignment`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let payload = buildSugmPayload 1 [| "M" |] 0 [| 1 |] [| [||] |] geometry entryBase
+    let bytes = embeddedIqmWithPayload positions anims payload
+    let payloadOffset = embeddedPayloadOffset bytes
+    let nodeOffset = int (BitConverter.ToUInt32(bytes, 120))
+    let mutate (offset: int) (value: uint32) =
+        let copy = Array.copy bytes
+        writeUInt32 copy (payloadOffset + offset) value
+        copy
+    rejectEmbedded "bad magic" (mutate 0 0u)
+    rejectEmbedded "unsupported version" (mutate 4 2u)
+    rejectEmbedded "payload length mismatch" (mutate 8 (uint32 (payload.Length - 4)))
+    rejectEmbedded "vertex count mismatch" (mutate 12 2u)
+    rejectEmbedded "morph count out of range" (mutate 16 129u)
+    rejectEmbedded "automatic count out of range" (mutate 20 2u)
+    rejectEmbedded "clip count mismatch" (mutate 36 2u)
+    rejectEmbedded "entry base mismatch" (mutate 52 8u)
+    let misaligned = Array.copy bytes
+    writeUInt32 misaligned (nodeOffset + 8) (uint32 (payloadOffset - 4))
+    rejectEmbedded "invalid extension data" misaligned
+    let short = Array.copy bytes
+    writeUInt32 short (nodeOffset + 4) 32u
+    let trimmed = short.[0 .. payloadOffset + 31]
+    writeUInt32 trimmed 20 (uint32 trimmed.Length)
+    rejectEmbedded "truncated payload" trimmed
+
+[<Fact>]
+let ``parseEmbeddedMorphs rejects duplicate blank invalid and unterminated names`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let build (names: string array) =
+        embeddedIqm positions anims names 0 [| [||] |] geometry entryBase
+    rejectEmbedded "duplicate control name" (build [| "M"; "M" |])
+    rejectEmbedded "name 1 is blank" (build [| "M"; "   " |])
+    let invalidUtf8 = build [| "M" |]
+    let payloadOffset = embeddedPayloadOffset invalidUtf8
+    let namesOffset = int (BitConverter.ToUInt32(invalidUtf8, payloadOffset + 28))
+    invalidUtf8.[payloadOffset + namesOffset] <- 0xFFuy
+    rejectEmbedded "not valid UTF-8" invalidUtf8
+    let unterminated = build [| "M" |]
+    let namesLength = int (BitConverter.ToUInt32(unterminated, payloadOffset + 32))
+    unterminated.[payloadOffset + namesOffset + namesLength - 1] <- byte 'X'
+    rejectEmbedded "not terminated" unterminated
+
+[<Fact>]
+let ``parseEmbeddedMorphs validates automatic clip coverage and sample ranges`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 2; "Sit", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let bytes = embeddedIqm positions anims [| "Auto"; "Manual" |] 1 [| [| 0.25f; 0.5f |]; [| 0.75f |] |] geometry entryBase
+    let payloadOffset = embeddedPayloadOffset bytes
+    let clipsOffset = int (BitConverter.ToUInt32(bytes, payloadOffset + 40))
+    let samplesOffset = int (BitConverter.ToUInt32(bytes, payloadOffset + 56))
+    let wrongCount = Array.copy bytes
+    writeUInt32 wrongCount (payloadOffset + clipsOffset + 8 + 4) 0u
+    rejectEmbedded "sample count mismatch" wrongCount
+    let wrongOffset = Array.copy bytes
+    writeUInt32 wrongOffset (payloadOffset + clipsOffset + 8) (uint32 (samplesOffset + 4))
+    rejectEmbedded "sample offset mismatch" wrongOffset
+    let shortBlock = Array.copy bytes
+    writeUInt32 shortBlock (payloadOffset + 60) 2u
+    rejectEmbedded "sample block coverage mismatch" shortBlock
+    for value in [ Single.NaN; Single.PositiveInfinity; -0.1f; 1.1f ] do
+        let bad = Array.copy bytes
+        writeFloat bad (payloadOffset + samplesOffset) value
+        rejectEmbedded "sample 0 out of range" bad
+
+[<Fact>]
+let ``parseEmbeddedMorphs accepts a manual-only library with aligned empty samples`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 2; "Sit", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let bytes = embeddedIqm positions anims [| "Manual" |] 0 [| [||]; [||] |] geometry entryBase
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes (Iqm.decode bytes))
+    Assert.Equal(0, embedded.AutomaticCount)
+    Assert.True(embedded.Playback.IsNone)
+    let payloadOffset = embeddedPayloadOffset bytes
+    Assert.Equal(0u, BitConverter.ToUInt32(bytes, payloadOffset + 60))
+    let samplesOffset = BitConverter.ToUInt32(bytes, payloadOffset + 56)
+    Assert.Equal(0u, samplesOffset % 16u)
+    let clipsOffset = int (BitConverter.ToUInt32(bytes, payloadOffset + 40))
+    for i in 0 .. 1 do
+        Assert.Equal(samplesOffset, BitConverter.ToUInt32(bytes, payloadOffset + clipsOffset + i * 8))
+        Assert.Equal(0u, BitConverter.ToUInt32(bytes, payloadOffset + clipsOffset + i * 8 + 4))
+    let badCount = Array.copy bytes
+    writeUInt32 badCount (payloadOffset + 60) 1u
+    rejectEmbedded "samples outside payload" badCount
+    let badOffset = Array.copy bytes
+    writeUInt32 badOffset (payloadOffset + clipsOffset) (samplesOffset + 4u)
+    rejectEmbedded "zero-sample offset mismatch" badOffset
+
+[<Fact>]
+let ``parseEmbeddedMorphs validates geometry offsets records and finite values`` () =
+    let positions = [| 0f; 0f; 0f;  1f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let build (names: string array) (entries: (int * int * Vector3 * Vector3) list) =
+        let geometry, entryBase = sugmGeometry 2 entries
+        embeddedIqm positions anims names 0 [| [||] |] geometry entryBase
+    let normalOnly = build [| "M" |] [ (0, 0, Vector3.Zero, Vector3(0f, 1f, 0f)) ]
+    Assert.True((ActorAsset.parseEmbeddedMorphs normalOnly (Iqm.decode normalOnly)).IsSome)
+    rejectEmbedded "control out of range" (build [| "M" |] [ (0, 5, Vector3(1f, 0f, 0f), Vector3.Zero) ])
+    rejectEmbedded "non-finite data" (build [| "M" |] [ (0, 0, Vector3(Single.NaN, 0f, 0f), Vector3.Zero) ])
+    let valid = build [| "M" |] [ (1, 0, Vector3(1f, 0f, 0f), Vector3.Zero) ]
+    let payloadOffset = embeddedPayloadOffset valid
+    let geometryOffset = int (BitConverter.ToUInt32(valid, payloadOffset + 44))
+    let entryBase = int (BitConverter.ToUInt32(valid, payloadOffset + 52))
+    let nonMonotone = Array.copy valid
+    writeUInt32 nonMonotone (payloadOffset + geometryOffset + 4) 2u
+    rejectEmbedded "offset table not monotonic" nonMonotone
+    let badBounds = Array.copy valid
+    writeUInt32 badBounds (payloadOffset + geometryOffset + 8) 2u
+    rejectEmbedded "geometry length mismatch" badBounds
+    let reserved = build [| "M" |] [ (0, 0, Vector3(1f, 0f, 0f), Vector3.Zero) ]
+    let recordOffset = payloadOffset + geometryOffset + entryBase * 4
+    let badReserved = Array.copy reserved
+    writeUInt32 badReserved (recordOffset + 28) 1u
+    rejectEmbedded "reserved word is non-zero" badReserved
+    let ordered = build [| "A"; "B" |] [ (0, 0, Vector3(1f, 0f, 0f), Vector3.Zero); (0, 1, Vector3(2f, 0f, 0f), Vector3.Zero) ]
+    let orderedPayloadOffset = embeddedPayloadOffset ordered
+    let orderedGeometryOffset = int (BitConverter.ToUInt32(ordered, orderedPayloadOffset + 44))
+    let orderedEntryBase = int (BitConverter.ToUInt32(ordered, orderedPayloadOffset + 52))
+    let orderedRecordOffset = orderedPayloadOffset + orderedGeometryOffset + orderedEntryBase * 4
+    let badOrder = Array.copy ordered
+    writeUInt32 badOrder orderedRecordOffset 1u
+    writeUInt32 badOrder (orderedRecordOffset + 32) 0u
+    rejectEmbedded "not ascending by control" badOrder
+
+[<Fact>]
+let ``parseEmbeddedMorphs rejects overlapping sections header overlap and nonzero padding`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let bytes = embeddedIqm positions anims [| "M" |] 0 [| [||] |] geometry entryBase
+    let payloadOffset = embeddedPayloadOffset bytes
+    let namesOffset = int (BitConverter.ToUInt32(bytes, payloadOffset + 28))
+    let geometryOffset = int (BitConverter.ToUInt32(bytes, payloadOffset + 44))
+    let inHeader = Array.copy bytes
+    writeUInt32 inHeader (payloadOffset + 28) 0u
+    rejectEmbedded "names overlaps header" inHeader
+    let overlapping = Array.copy bytes
+    writeUInt32 overlapping (payloadOffset + 40) (uint32 namesOffset)
+    rejectEmbedded "overlaps" overlapping
+    let padding = Array.copy bytes
+    writeUInt32 padding (payloadOffset + geometryOffset + 8) 1u
+    rejectEmbedded "padding word 2 is non-zero" padding
+
+[<Fact>]
+let ``parseEmbeddedMorphs enforces the 128-control limit`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 1 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let names count = Array.init count (sprintf "M%d")
+    let atLimit = embeddedIqm positions anims (names 128) 0 [| [||] |] geometry entryBase
+    Assert.Equal(128, (Option.get (ActorAsset.parseEmbeddedMorphs atLimit (Iqm.decode atLimit))).Count)
+    let overLimit = embeddedIqm positions anims (names 129) 0 [| [||] |] geometry entryBase
+    rejectEmbedded "morph count out of range" overLimit
 
 [<Fact>]
 let ``sparse entry base pads on both sides of a boundary`` () =
     for v, expected in [3, 4u; 4, 8u] do
-        let bytes, baseWord = ActorAsset.buildMorphGeometry [||] (Array.zeroCreate 1) v
-        Assert.Equal(expected, baseWord)
+        let bytes, baseWord = sugmGeometry v []
+        Assert.Equal(expected, uint32 baseWord)
         Assert.Equal(4 * int expected, bytes.Length)
         let pay = Array.zeroCreate<byte> Gpu.MorphPayloadBytes
         let slots = SlotMap<MorphSlot>(uint Gpu.MorphsMax)
-        do Actor.packCombinedWeights slots.Slots 0 Gpu.MorphsMax baseWord pay Array.empty
+        do Actor.packCombinedWeights slots.Slots 0 Gpu.MorphsMax (uint32 baseWord) pay Array.empty
         Assert.Equal(expected, BitConverter.ToUInt32(pay, 520))
-
-[<Fact>]
-let ``zero pairs are omitted while normal-only pairs survive`` () =
-    let target : ActorAsset.MorphTarget =
-        { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 2; ActorAsset.HasNormalDeltas = true; ActorAsset.PositionOffset = 0; ActorAsset.NormalOffset = 6 }
-    let morphs = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target |] } |]
-    let data = [| 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 0f; 1f; 0f |]
-    let bytes, baseWord = ActorAsset.buildMorphGeometry morphs data 2
-    let entries = sparseEntries bytes baseWord 2
-    Assert.Empty entries.[0]
-    Assert.Equal(1, entries.[1].Length)
-    let (control, pos, normal) = entries.[1].[0]
-    Assert.Equal(0, control)
-    Assert.Equal(Vector3.Zero, pos)
-    Assert.Equal(Vector3(0f, 1f, 0f), normal)
-
-[<Fact>]
-let ``sparse geometry rejects overlaps invalid ranges nonfinite data and overflow`` () =
-    let target first count pos normal =
-        { ActorAsset.FirstVertex = first; ActorAsset.VertexCount = count; ActorAsset.HasNormalDeltas = normal <> 0; ActorAsset.PositionOffset = pos; ActorAsset.NormalOffset = normal }
-    let overlap = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 2 0 0; target 1 1 6 0 |] } |]
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry overlap (Array.zeroCreate 12) 2 |> ignore) |> ignore
-    let badRange = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 1 2 0 0 |] } |]
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry badRange (Array.zeroCreate 9) 2 |> ignore) |> ignore
-    let badOffset = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 1 2 0 |] } |]
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry badOffset (Array.zeroCreate 3) 1 |> ignore) |> ignore
-    let nonfinite = [| { ActorAsset.Name = "M"; ActorAsset.Targets = [| target 0 1 0 0 |] } |]
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry nonfinite [| Single.NaN; 0f; 0f |] 1 |> ignore) |> ignore
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.buildMorphGeometry [||] [||] Int32.MaxValue |> ignore) |> ignore
-
-[<Fact>]
-let ``sparse geometry rejects more morphs than the vertex stage can weigh`` () =
-    let target : ActorAsset.MorphTarget =
-        { ActorAsset.FirstVertex = 0
-          ActorAsset.VertexCount = 1
-          ActorAsset.HasNormalDeltas = false
-          ActorAsset.PositionOffset = 0
-          ActorAsset.NormalOffset = 0 }
-    let morphs =
-        Array.init (Gpu.MorphsMax + 1) (fun i ->
-            { ActorAsset.Name = sprintf "m%d" i
-              ActorAsset.Targets = [| target |] })
-    Assert.Throws<System.Exception>(fun () -> ActorAsset.buildMorphGeometry morphs (Array.zeroCreate 3) 1 |> ignore) |> ignore
-    let atLimit = morphs.[0 .. Gpu.MorphsMax - 1]
-    let packed, _ = ActorAsset.buildMorphGeometry atLimit (Array.zeroCreate 3) 1
-    Assert.NotEmpty packed
 
 // ── Morph row filter (spec 107 FR-004) ──
 
@@ -877,7 +986,7 @@ let ``warm full-capacity packing and playback allocate nothing`` () =
     assertAllocatesNothing 100 1000 pack
     let clip = { Name = "Idle"; FirstFrame = 0; NumFrames = 1; FrameRate = 24f; Loop = true }
     let model = createModel (model [| 0f; 0f; 0f |] None [||] [||] [| clip |])
-    let track = Some { AutomaticCount = 128; Samples = [| Array.create 128 0.25f |] }
+    let track = Some { AutomaticCount = 128; Samples = Array.create 128 0.25f; ClipOffsets = [| 0 |] }
     let output = Array.zeroCreate 128
     let pose = createPoseFrame model.Model
     let animSlots = SlotMap<AnimationSlot>(1u)
@@ -887,15 +996,14 @@ let ``warm full-capacity packing and playback allocate nothing`` () =
     Assert.Equal(0.25f, output.[127])
 
 [<Fact>]
-let ``Akane packed morph data is smaller than the dense eight-control baseline`` () =
+let ``Akane embedded morph geometry is smaller than the dense eight-control baseline`` () =
     let root = IO.Path.Combine(__SOURCE_DIRECTORY__, "../assets/actors/Akane")
-    let manifest, _ = ActorAsset.readCompanion (IO.File.ReadAllText(IO.Path.Combine(root, "akane.morphs")))
-    let dataBytes = IO.File.ReadAllBytes(IO.Path.Combine(root, manifest.Data))
-    let data = Array.init (dataBytes.Length / 4) (fun i -> BitConverter.ToSingle(dataBytes, i * 4))
-    let model = Iqm.decode (IO.File.ReadAllBytes(IO.Path.Combine(root, "Akane.iqm")))
-    let usable = ActorAsset.usableMorphs manifest
-    let packed, _ = ActorAsset.buildMorphGeometry usable data (model.Positions.Length / 3)
-    Assert.True(packed.Length < 5121280, sprintf "packed %d bytes should beat 5,121,280" packed.Length)
+    let bytes = IO.File.ReadAllBytes(IO.Path.Combine(root, "Akane.iqm"))
+    let model = Iqm.decode bytes
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes model)
+    Assert.Equal(8, embedded.Count)
+    Assert.Equal(0, embedded.AutomaticCount)
+    Assert.True(embedded.GeometryLength < 5121280, sprintf "packed %d bytes should beat 5,121,280" embedded.GeometryLength)
 
 // ── playClip fallback (spec 080, US1) ──
 
@@ -986,7 +1094,7 @@ let ``automatic morphs share the skeletal window and normalize with silent clips
     let slots = SlotMap<AnimationSlot>(8u)
     slots.Add({ createSlot m.Model 0 true with Weight = 0.75f }) |> ignore
     slots.Add({ createSlot m.Model 1 false with Frame = 0.5f; Weight = 0.25f }) |> ignore
-    let tracks = Some { AutomaticCount = 2; Samples = [| [|0f;0f|]; [|0f;1f;1f;1f|] |] }
+    let tracks = Some { AutomaticCount = 2; Samples = [| 0f; 0f; 0f; 1f; 1f; 1f |]; ClipOffsets = [| 0; 2 |] }
     let output = Array.zeroCreate 2
     let pose = createPoseFrame m.Model
     let sample () = blendWithMorphs m slots.Slots pose tracks output
@@ -999,24 +1107,32 @@ let ``automatic morphs share the skeletal window and normalize with silent clips
     Assert.Equal(0f,output.[1])
 
 [<Fact>]
-let ``v2 resolves complete local blocks and rejects stale or invalid companions`` () =
-    let text, iqm, bytes = correctivePair ()
-    let _, animated = ActorAsset.readCompanion text
-    let doc = Option.get animated
-    let load d b = ActorAsset.resolvePlayback d iqm correctiveClips 1 b
-    Assert.Equal<float32>([|0f;1f|],(load doc bytes).Samples.[1])
-    let reject d b = Assert.ThrowsAny<Exception>(fun () -> load d b |> ignore) |> ignore
-    reject {doc with AutomaticCount = 0} bytes
-    reject {doc with IqmSha256 = ""} bytes
-    reject {doc with Clips = Array.rev doc.Clips} bytes
-    reject {doc with Clips = [|doc.Clips.[0]; {doc.Clips.[1] with SampleOffset = 3}|]} bytes
-    reject {doc with Morphs = Array.append doc.Morphs doc.Morphs} bytes
-    reject {doc with Morphs = Array.init (Gpu.MorphsMax + 1) (fun _ -> doc.Morphs.[0])} bytes
-    for value in [Single.NaN; Single.PositiveInfinity; -1f; 1.1f] do
-        let bad = Array.copy bytes
-        BitConverter.GetBytes(value).CopyTo(bad,20)
-        reject doc bad
-        reject {doc with DataSha256 = ActorAsset.digest bad} bad
+let ``flat sample block indexes every clip frame and automatic control`` () =
+    let clips =
+        [| { Name = "Idle"; FirstFrame = 0; NumFrames = 3; FrameRate = 24f; Loop = true }
+           { Name = "Sit"; FirstFrame = 3; NumFrames = 2; FrameRate = 24f; Loop = false } |]
+    let m = createModel (model [||] None [||] [||] clips)
+    let frameCounts = [| 3; 2 |]
+    let samples =
+        [| for (clip, frames) in Array.indexed frameCounts do
+            for frame in 0 .. frames - 1 do
+                for control in 0 .. 1 do
+                    yield float32 (clip * 10 + frame * 3 + control) / 100f |]
+    let offsets = [| 0; 6 |]
+    let playback : MorphPlayback = { AutomaticCount = 2; Samples = samples; ClipOffsets = offsets }
+    let pose = createPoseFrame m.Model
+    let output = Array.zeroCreate<float32> 2
+    for clip in 0 .. 1 do
+        for frame in 0 .. frameCounts.[clip] - 1 do
+            let slots = slotMap [ slotOf clip (float32 frame) 1f 24f ]
+            blendWithMorphs m slots.Slots pose (Some playback) output
+            for control in 0 .. 1 do
+                let index = offsets.[clip] + frame * 2 + control
+                Assert.Equal<float32>(samples.[index], output.[control])
+    let blended = slotMap [ slotOf 0 0f 1f 24f; slotOf 0 2f 1f 24f ]
+    blendWithMorphs m blended.Slots pose (Some playback) output
+    Assert.Equal<float32>(samples.[2], output.[0])
+    Assert.Equal<float32>(samples.[3], output.[1])
 
 [<Fact>]
 let ``correction frames wrap clamp and reactivate in full and cropped clips`` () =
@@ -1028,7 +1144,7 @@ let ``correction frames wrap clamp and reactivate in full and cropped clips`` ()
         let data = Array.zeroCreate clip.NumFrames
         data.[26-offset] <- 0.513381f
         data.[clip.NumFrames-1] <- 1f
-        let tracks = Some { AutomaticCount = 1; Samples = [|data|] }
+        let tracks = Some { AutomaticCount = 1; Samples = data; ClipOffsets = [| 0 |] }
         let output = [|0f|]
         let pose = createPoseFrame m.Model
         let check frame enabled loop expected =
@@ -1052,10 +1168,10 @@ let ``cast fixtures reproduce seated reference using real IQM playback when requ
     for actor in ["Akane"; "Rei"; "Mari"; "Natsuki"] do
         let path name = IO.Path.Combine(root,actor,name)
         let iqm = path (actor + ".iqm")
-        let m = Iqm.load iqm
-        let _, companion = ActorAsset.readCompanion (IO.File.ReadAllText(path (actor.ToLowerInvariant()+".morphs")))
-        let doc = Option.get companion
-        let playback = ActorAsset.resolvePlayback doc (IO.File.ReadAllBytes iqm) m.Anims (m.Positions.Length/3) (IO.File.ReadAllBytes(path doc.Data))
+        let bytes = IO.File.ReadAllBytes iqm
+        let m = Iqm.decode bytes
+        let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes m)
+        let playback = Option.get embedded.Playback
         let output = Array.zeroCreate playback.AutomaticCount
         let model = createModel m
         let pose = createPoseFrame m
@@ -1077,7 +1193,7 @@ let ``cast fixtures reproduce seated reference using real IQM playback when requ
 [<Fact>]
 let ``renderers size manual slots and automatic weights by their library`` () =
     let manual = { actorAsset "manual" with Morphs = Some { Names = Array.init 128 (sprintf "M%d"); Count = 128; Playback = None; EntryBase = 4u; Buffer = Unchecked.defaultof<_> } }
-    let auto = { actorAsset "auto" with Morphs = Some { Names = [| "Fit" |]; Count = 1; Playback = Some { AutomaticCount = 1; Samples = [||] }; EntryBase = 4u; Buffer = Unchecked.defaultof<_> } }
+    let auto = { actorAsset "auto" with Morphs = Some { Names = [|"Fit"|]; Count = 1; Playback = Some { AutomaticCount = 1; Samples = [||]; ClipOffsets = [||] }; EntryBase = 4u; Buffer = Unchecked.defaultof<_> } }
     let none = actorAsset "none"
     let mutable m = ActorRender.create 0n manual
     Assert.Equal(128u, m.MorphSlots.Capacity)
@@ -1097,6 +1213,31 @@ let ``renderers size manual slots and automatic weights by their library`` () =
     Assert.Equal(Some 1f, ActorRender.tryMorphWeight &m "M0")
     let mutable rebuilt = ActorRender.create 0n manual
     Assert.Equal(Some 0f, ActorRender.tryMorphWeight &rebuilt "M0")
+
+[<Fact>]
+let ``embedded library drives renderer automatic and manual weights`` () =
+    let positions = [| 0f; 0f; 0f |]
+    let anims = [| "Idle", 2 |]
+    let geometry, entryBase = sugmGeometry 1 []
+    let bytes = embeddedIqm positions anims [| "Fit"; "Smile" |] 1 [| [| 0.4f; 0.6f |] |] geometry entryBase
+    let model = Iqm.decode bytes
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes model)
+    let morphs : ActorAsset.ActorMorphs =
+        { Names = embedded.Names
+          Count = embedded.Count
+          Playback = embedded.Playback
+          EntryBase = embedded.EntryBase
+          Buffer = Unchecked.defaultof<_> }
+    let asset = { actorAsset "embedded" with Model = Actor.createModel model; Morphs = Some morphs }
+    let mutable r = ActorRender.create 0n asset
+    Assert.Equal(1, r.AutomaticWeights.Length)
+    Assert.Equal(0.4f, r.AutomaticWeights.[0])
+    Assert.Equal(1u, r.MorphSlots.Capacity)
+    ActorRender.setMorphWeight &r "Smile" 0.5f
+    Assert.Equal(Some 0.5f, ActorRender.tryMorphWeight &r "Smile")
+    let mutable rejected = false
+    try ActorRender.setMorphWeight &r "Fit" 1f with _ -> rejected <- true
+    Assert.True(rejected)
 
 [<Fact>]
 let ``renderers isolate corrections and reserve the automatic prefix`` () =
@@ -1141,7 +1282,7 @@ let ``automatic corrections follow the whole seated sequence and normalized slot
         [| for i,name in Array.indexed [|"Idle";"SitDown";"SitIdle";"StandUp"|] ->
                {correctiveClips.[1] with Name = name; FirstFrame = 3*i; NumFrames = 3} |]
     let m = createModel (model [||] None [||] [||] clips)
-    let tracks = Some {AutomaticCount = 1; Samples = [|[|0f;0f;0f|];[|0f;0.4f;1f|];[|1f;1f;1f|];[|1f;0.6f;0f|]|]}
+    let tracks = Some { AutomaticCount = 1; Samples = [| 0f; 0f; 0f; 0f; 0.4f; 1f; 1f; 1f; 1f; 1f; 0.6f; 0f |]; ClipOffsets = [| 0; 3; 6; 9 |] }
     let out = [|0f|]
     let pose = createPoseFrame m.Model
     let sample input expected =
@@ -1154,70 +1295,3 @@ let ``automatic corrections follow the whole seated sequence and normalized slot
     sample slots 0.25f
     sample (List.rev slots) 0.25f
     sample [] 0f
-
-[<Fact>]
-let ``changing only the animated version cannot turn corrections into manual controls`` () =
-    let text,_,_ = correctivePair ()
-    let downgraded = text.Replace("[Version 2]", "[Version 1]")
-    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion downgraded |> ignore)
-    Assert.Contains("v1", error.Message)
-    Assert.Contains("v2", error.Message)
-    Assert.Contains("IqmSha256", error.Message)
-
-[<Theory>]
-[<InlineData("AutomaticCount")>]
-[<InlineData("Clips")>]
-[<InlineData("IqmSha256")>]
-[<InlineData("DataSha256")>]
-[<InlineData("VertexCount")>]
-let ``v2 fields are reserved only at the manifest root`` (field: string) =
-    let valid = morphManifestText.Replace("Raise",field)
-    let header, playback = ActorAsset.readCompanion valid
-    Assert.True(playback.IsNone)
-    Assert.Equal(field, header.Morphs.[0].Name)
-    let invalid = valid.Insert(valid.Length-1, sprintf " [%s 0]" field)
-    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion invalid |> ignore)
-    Assert.Contains(field,error.Message)
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.parseMorphManifest invalid |> ignore) |> ignore
-
-[<Theory>]
-[<InlineData("Index 0")>]
-[<InlineData("FirstFrame 0")>]
-[<InlineData("PositionOffset 0")>]
-[<InlineData("FirstVertex 0")>]
-[<InlineData("HasNormalDeltas false")>]
-[<InlineData("Name \"Fit\"")>]
-[<InlineData("Data \"m.bin\"")>]
-[<InlineData("Version 2")>]
-let ``animated fields cannot silently default when absent`` (entry: string) =
-    let text,_,_ = correctivePair ()
-    let bad = text.Replace("[" + entry + "]","")
-    Assert.NotEqual<string>(text,bad)
-    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
-    Assert.Contains("missing",error.Message)
-    Assert.Contains(entry.Split(' ').[0],error.Message)
-
-[<Theory>]
-[<InlineData("Version", "2", "99")>]
-[<InlineData("Index", "0", "1")>]
-[<InlineData("PositionOffset", "0", "3")>]
-[<InlineData("Name", "\"Fit\"", "\"Other\"")>]
-let ``duplicate fields fail in either order within a record`` (field: string) (value: string) (other: string) =
-    let text,_,_ = correctivePair ()
-    let entry = sprintf "[%s %s]" field
-    let original, conflict = entry value, entry other
-    for replacement in [original + conflict; conflict + original; original + original] do
-        let bad = text.Replace(original,replacement)
-        let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
-        Assert.Contains("duplicate",error.Message)
-        Assert.Contains(field,error.Message)
-
-[<Fact>]
-let ``a target needs its normal offset only when normals are present`` () =
-    let text,_,_ = correctivePair ()
-    let noOffset = text.Replace("[NormalOffset 0]","")
-    let _, playback = ActorAsset.readCompanion noOffset
-    Assert.True(playback.IsSome)
-    let bad = noOffset.Replace("HasNormalDeltas false","HasNormalDeltas true")
-    let error = Assert.ThrowsAny<Exception>(fun () -> ActorAsset.readCompanion bad |> ignore)
-    Assert.Contains("NormalOffset",error.Message)

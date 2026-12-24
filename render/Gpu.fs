@@ -318,10 +318,10 @@ let abortUpload (batch: UploadBatch) : unit =
 // data (not to `StagingCapacity`), submitted once. A failure cancels the command buffer. Its cost is
 // attributed to the caller-supplied stats (`None` outside a measured load; this path is not part of
 // the measured per-asset cursor line).
-let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: UploadStats option) : unit =
+let private uploadBufferOnceCore (device: Device) (dst: Buffer) (data: byte array) (dataOffset: int) (length: int) (stats: UploadStats option) : unit =
     let measure () = match stats with Some _ -> tstamp () | None -> 0L
     let t0 = measure ()
-    let transfer = createTransferBuffer device (uint32 data.Length)
+    let transfer = createTransferBuffer device (uint32 length)
     let mapped = SDL.MapGPUTransferBuffer(device, transfer, false)
     match stats with
     | Some stats ->
@@ -329,7 +329,7 @@ let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: U
         stats.StageBuffers <- stats.StageBuffers + 1
     | None -> ()
     let t1 = measure ()
-    Marshal.Copy(data, 0, mapped, data.Length)
+    Marshal.Copy(data, dataOffset, mapped, length)
     match stats with
     | Some stats ->
         stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t1)
@@ -346,7 +346,7 @@ let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: U
         let mutable region = SDL.GPUBufferRegion()
         region.Buffer <- dst
         region.Offset <- 0u
-        region.Size <- uint32 data.Length
+        region.Size <- uint32 length
         SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
         SDL.EndGPUCopyPass(copyPass)
         SDL.SubmitGPUCommandBuffer(cmd) |> ignore
@@ -364,11 +364,20 @@ let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: U
     | Some stats -> stats.StageNs <- stats.StageNs + (tstamp () - t3)
     | None -> ()
 
+let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: UploadStats option) : unit =
+    do uploadBufferOnceCore device dst data 0 data.Length stats
+
 // Create a static GraphicsStorageRead buffer and upload `data` into it once — the shape a
 // shader reads from a storage buffer (the bone palette, the morph offsets).
 let createStorageBuffer (device: Device) (data: byte array) (stats: UploadStats option) : Buffer =
     let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 data.Length) stats
     do uploadBufferOnce device buffer data stats
+    buffer
+
+// Upload a byte range of `data` directly (used for the embedded morph geometry slice).
+let createStorageBufferSlice (device: Device) (data: byte array) (offset: int) (length: int) (stats: UploadStats option) : Buffer =
+    let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 length) stats
+    do uploadBufferOnceCore device buffer data offset length stats
     buffer
 
 // ── uniform helpers (shared by Mesh + ActorRender) ──

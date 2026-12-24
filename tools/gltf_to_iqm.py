@@ -13,11 +13,12 @@ shape of IQM the engine expects:
   `upAxisFix` maps the model exactly as it maps a Blender export;
 - float positions/uvs/normals and ubyte blend indices/weights.
 
-Morph targets are not part of an IQM. Extract them from the same glTF with
-`--z-up`, then convert them against the IQM:
+Morph targets are not part of the base IQM. Extract them from the same glTF
+with `--z-up` as scratch intermediates, then embed them into the IQM with the
+shared converter:
 
     python3 tools/extract_gltf_morphs.py Shinji.gltf --z-up
-    python3 tools/morphs_to_sugoi.py Shinji.morphs.json Shinji.iqm --morphs ... -o shinji.morphs
+    python3 tools/morphs_to_sugoi.py Shinji.morphs.json Shinji.iqm --morphs ...
 
 Usage:
 
@@ -932,7 +933,7 @@ def write_iqm(model: dict[str, Any], out_path: Path) -> None:
     struct.pack_into("<I", header, 16, IQM_VERSION)
     struct.pack_into("<I", header, 20, len(out.data))
     struct.pack_into("<I", header, 24, 0)  # flags
-    struct.pack_into("<I", header, 28, text_count)
+    struct.pack_into("<I", header, 28, ofs_meshes - ofs_text)
     struct.pack_into("<I", header, 32, ofs_text)
     struct.pack_into("<I", header, 36, len(model["meshes"]))
     struct.pack_into("<I", header, 40, ofs_meshes)

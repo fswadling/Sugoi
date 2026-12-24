@@ -3,6 +3,7 @@ module AssetsTests
 open System
 open System.IO
 open System.Collections.Generic
+open System.Numerics
 open Xunit
 open Assets
 open EnvironmentAsset
@@ -178,93 +179,106 @@ let ``release drops every name cache`` () =
     Assert.True(manager.SoundAssetsCache.IsNone)
 
 [<Fact>]
-let ``invalid animated companions are isolated before any graphics acquisition`` () =
+let ``malformed embedded payloads are isolated before any graphics acquisition`` () =
     withTempDir (fun root ->
-        let dir = Path.Combine(root,"actors")
+        let dir = Path.Combine(root, "actors")
         Directory.CreateDirectory dir |> ignore
-        let text,_,data = correctivePair ()
-        File.Copy(findCheckedIn "assets/actors/Akane/Akane.iqm",Path.Combine(root,"actor.iqm"))
-        File.WriteAllText(Path.Combine(root,"stale.morphs"),text)
-        File.WriteAllBytes(Path.Combine(root,"m.bin"),data)
-        File.WriteAllText(Path.Combine(root,"downgraded.morphs"),text.Replace("[Version 2]","[Version 1]"))
-        File.WriteAllText(Path.Combine(root,"missing.morphs"),text.Replace("[Index 0]",""))
-        File.WriteAllText(Path.Combine(root,"duplicate.morphs"),text.Replace("[Version 2]","[Version 99] [Version 2]"))
+        let positions = [| 0f; 0f; 0f |]
+        let anims = [| "Idle", 1 |]
+        let geometry, entryBase = sugmGeometry 1 []
+        let validPayload = buildSugmPayload 1 [| "M" |] 0 [| 1 |] [| [||] |] geometry entryBase
+        let mutate (mutator: byte array -> unit) =
+            let payload = Array.copy validPayload
+            do mutator payload
+            embeddedIqmWithPayload positions anims payload
+        let duplicate =
+            let once = embeddedIqmWithPayload positions anims validPayload
+            appendExtension sugmFourCC validPayload once
+        let badName = embeddedIqm positions anims [| "M"; "M" |] 0 [| [||] |] geometry entryBase
+        let badVertex = mutate (fun payload -> writeUInt32 payload 12 2u)
+        let badGeometryBytes, badGeometryBase = sugmGeometry 1 [ (0, 5, Vector3(1f, 0f, 0f), Vector3.Zero) ]
+        let badGeometry = embeddedIqm positions anims [| "M" |] 0 [| [||] |] badGeometryBytes badGeometryBase
+        let badSample = embeddedIqm positions anims [| "Auto"; "Manual" |] 1 [| [| Single.NaN |] |] geometry entryBase
         let failures =
-            [ "stale", "file identity"; "downgraded", "IqmSha256"
-              "missing", "missing field 'Index'"; "duplicate", "duplicate field 'Version'" ]
-        for id, _ in failures do
-            let manifest = sprintf """[[Id "%s"] [Name "%s"] [Model "actor.iqm"] [Morphs "%s.morphs"]]""" id id id
-            File.WriteAllText(Path.Combine(dir,id+".manifest"),manifest)
+            [ "badversion", mutate (fun payload -> writeUInt32 payload 4 2u), "unsupported version"
+              "duplicate", duplicate, "more than one SUGM"
+              "badname", badName, "duplicate control name"
+              "badvertex", badVertex, "vertex count mismatch"
+              "badgeometry", badGeometry, "control out of range"
+              "badsample", badSample, "sample 0 out of range" ]
+        for id, bytes, _ in failures do
+            do File.WriteAllBytes(Path.Combine(root, id + ".iqm"), bytes)
+            let manifest = sprintf "[[Id \"%s\"] [Name \"%s\"] [Model \"%s.iqm\"]]" id id id
+            do File.WriteAllText(Path.Combine(dir, id + ".manifest"), manifest)
         let before = Diagnostics.errorCount ()
         let assets = Assets.scan root 0n Audio.unavailable
         Assert.Empty assets.Actors
         Assert.True(Diagnostics.errorCount () >= before + failures.Length)
         let reports = Diagnostics.recent ()
-        for id, reason in failures do
+        for id, _, reason in failures do
             Assert.True(reports |> List.exists (fun report ->
                 report.Message.Contains("'" + id + "'") && report.Message.Contains(reason))))
 
-[<Theory>]
-[<InlineData("Akane")>]
-[<InlineData("Shinji")>]
-let ``existing manual assets still resolve without playback`` (name: string) =
-    let iqm = findCheckedIn (Path.Combine("assets","actors",name,name+".iqm"))
-    let model = Iqm.load iqm
-    let root = Path.GetDirectoryName iqm
-    let manifest, animated = ActorAsset.readCompanion (File.ReadAllText(Path.Combine(root,name.ToLowerInvariant()+".morphs")))
-    Assert.True(animated.IsNone)
-    let bytes = File.ReadAllBytes(Path.Combine(root,manifest.Data))
-    let data = Array.init (bytes.Length/4) (fun i -> BitConverter.ToSingle(bytes,i*4))
-    let usable = ActorAsset.usableMorphs manifest
-    let packed, _ = ActorAsset.buildMorphGeometry usable data (model.Positions.Length/3)
-    Assert.NotEmpty packed
-
 [<Fact>]
-let ``legacy morph validation filters empty targets and enforces the declared cap before filtering`` () =
-    let empty = { ActorAsset.Name = "Empty"; ActorAsset.Targets = [||] }
-    let target = { ActorAsset.FirstVertex = 0; ActorAsset.VertexCount = 1; ActorAsset.HasNormalDeltas = false; ActorAsset.PositionOffset = 0; ActorAsset.NormalOffset = 0 }
-    let valid = Array.init 129 (fun i -> if i = 0 then empty else { ActorAsset.Name = sprintf "M%d" i; ActorAsset.Targets = [| target |] })
-    Assert.ThrowsAny<Exception>(fun () -> ActorAsset.validateMorphLibrary valid |> ignore) |> ignore
-    let ok = valid.[0 .. 127]
-    ActorAsset.validateMorphLibrary ok
-    let manifest = { ActorAsset.Version = 1; ActorAsset.Data = "m.bin"; ActorAsset.Morphs = ok }
-    Assert.Equal(127, (ActorAsset.usableMorphs manifest).Length)
-    let packed, _ = ActorAsset.buildMorphGeometry (ActorAsset.usableMorphs manifest) [| 1f; 0f; 0f |] 1
-    Assert.NotEmpty packed
-
-[<Fact>]
-let ``v1 loader rejects an invalid range before graphics with asset path version and cause`` () =
+let ``a manifest declaring Morphs is reported and other manifests still scan`` () =
     withTempDir (fun root ->
         let dir = Path.Combine(root, "actors")
         Directory.CreateDirectory dir |> ignore
-        File.Copy(findCheckedIn "assets/actors/Akane/Akane.iqm", Path.Combine(root, "actor.iqm"))
-        let text = "[[Version 1] [Data \"bad.bin\"] [Morphs [[[Name \"Bad\"] [Targets [[[FirstVertex 9999999] [VertexCount 1] [HasNormalDeltas false] [PositionOffset 0] [NormalOffset 0]]]]]]]]"
-        File.WriteAllText(Path.Combine(root, "rangebad.morphs"), text)
-        File.WriteAllBytes(Path.Combine(root, "bad.bin"), Array.zeroCreate 12)
-        File.WriteAllText(Path.Combine(dir, "rangebad.manifest"), "[[Id \"rangebad\"] [Name \"RangeBad\"] [Model \"actor.iqm\"] [Morphs \"rangebad.morphs\"]]")
+        do File.WriteAllText(Path.Combine(dir, "legacy.manifest"), "[[Id \"legacy\"] [Name \"Legacy\"] [Model \"legacy.iqm\"] [Morphs \"legacy.morphs\"]]")
+        do File.WriteAllText(Path.Combine(dir, "other.manifest"), "[[Id \"other\"] [Name \"Other\"]]")
         let before = Diagnostics.errorCount ()
         let assets = Assets.scan root 0n Audio.unavailable
         Assert.Empty assets.Actors
-        Assert.True(Diagnostics.errorCount () >= before + 1)
-        let report = Diagnostics.recent () |> List.find (fun r -> r.Message.Contains("'rangebad'"))
-        Assert.Contains("rangebad.morphs", report.Message)
-        Assert.Contains("version 1", report.Message)
-        Assert.Contains("outside", report.Message)
-    )
+        Assert.True(Diagnostics.errorCount () >= before + 2)
+        let reports = Diagnostics.recent ()
+        Assert.True(reports |> List.exists (fun report ->
+            report.Message.Contains("'legacy'") && report.Message.Contains("Morphs")))
+        Assert.True(reports |> List.exists (fun report ->
+            report.Message.Contains("'other'") && report.Message.Contains("no model path"))))
+
+[<Theory>]
+[<InlineData("Akane", 8, 0)>]
+[<InlineData("Shinji", 8, 0)>]
+[<InlineData("Natsuki", 57, 1)>]
+[<InlineData("Rei", 57, 19)>]
+let ``shipped cast models carry embedded morph libraries without sidecars`` (name: string) (count: int) (automatic: int) =
+    let directory = Path.Combine("assets", "actors", name)
+    let iqm = findCheckedIn (Path.Combine(directory, name + ".iqm"))
+    let bytes = File.ReadAllBytes iqm
+    let model = Iqm.decode bytes
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes model)
+    Assert.Equal(count, embedded.Count)
+    Assert.Equal(count, embedded.Names.Length)
+    Assert.Equal(automatic, embedded.AutomaticCount)
+    Assert.Equal(automatic > 0, embedded.Playback.IsSome)
+    Assert.True(embedded.GeometryLength > 0)
+    Assert.Equal(0, embedded.GeometryOffset % 16)
+    let manifest = File.ReadAllText(findCheckedIn (Path.Combine(directory, name.ToLowerInvariant() + ".manifest")))
+    Assert.DoesNotContain("Morphs", manifest)
+    let root = Path.GetDirectoryName iqm
+    Assert.False(File.Exists(Path.Combine(root, name.ToLowerInvariant() + ".morphs")))
+    Assert.False(File.Exists(Path.Combine(root, name.ToLowerInvariant() + ".morphs.bin")))
 
 [<Fact>]
-let ``v2 validation rejects more than 128 declared controls and missing identities`` () =
-    let text, iqm, bytes = correctivePair ()
-    let _, animated = ActorAsset.readCompanion text
-    let doc = Option.get animated
-    let load d b = ActorAsset.resolvePlayback d iqm correctiveClips 1 b
-    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = Array.init (Gpu.MorphsMax + 1) (fun _ -> doc.Morphs.[0]) } bytes |> ignore) |> ignore
-    Assert.ThrowsAny<Exception>(fun () -> load { doc with IqmSha256 = "" } bytes |> ignore) |> ignore
-    Assert.ThrowsAny<Exception>(fun () -> load { doc with DataSha256 = "" } bytes |> ignore) |> ignore
-    let badRange = { doc.Morphs.[0] with Targets = [| { doc.Morphs.[0].Targets.[0] with FirstVertex = 5 } |] }
-    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = [| badRange |] } bytes |> ignore) |> ignore
-    let overlap = { doc.Morphs.[0] with Targets = Array.append doc.Morphs.[0].Targets doc.Morphs.[0].Targets }
-    Assert.ThrowsAny<Exception>(fun () -> load { doc with Morphs = [| overlap |] } bytes |> ignore) |> ignore
+let ``embedded payload exposes stored geometry and one flat sample block`` () =
+    let positions = [| 0f; 0f; 0f;  1f; 0f; 0f |]
+    let anims = [| "Idle", 2; "Sit", 1 |]
+    let geometry, entryBase = sugmGeometry 2 [ (1, 1, Vector3(0f, 1f, 0f), Vector3(0f, 0f, 1f)) ]
+    let samples = [| [| 0.25f; 0.5f |]; [| 0.75f |] |]
+    let bytes = embeddedIqm positions anims [| "Auto"; "Manual" |] 1 samples geometry entryBase
+    let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes (Iqm.decode bytes))
+    Assert.Equal(geometry.Length, embedded.GeometryLength)
+    Assert.Equal<byte array>(geometry, bytes.[embedded.GeometryOffset .. embedded.GeometryOffset + embedded.GeometryLength - 1])
+    let playback = Option.get embedded.Playback
+    Assert.Equal<float32 array>([| 0.25f; 0.5f; 0.75f |], playback.Samples)
+    Assert.Equal<int array>([| 0; 2 |], playback.ClipOffsets)
+
+[<Fact>]
+let ``models without a Sugoi extension are morphless`` () =
+    let plain = iqmBytes [| 0f; 0f; 0f |] [| "Idle", 1 |]
+    Assert.True((ActorAsset.parseEmbeddedMorphs plain (Iqm.decode plain)).IsNone)
+    let foreign = appendExtension (fourCC "OTHR") [| 0uy; 0uy; 0uy; 0uy |] plain
+    Assert.True((ActorAsset.parseEmbeddedMorphs foreign (Iqm.decode foreign)).IsNone)
 
 [<Fact>]
 let ``two instances share one morph upload and keep independent state`` () =

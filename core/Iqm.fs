@@ -273,4 +273,40 @@ let decode (b: byte array) : Model =
       NumFrameChannels = numFrameChannels
       PoseChannelOffsets = poseChannelOffsets }
 
+type Extension =
+    { Name : uint32
+      Offset : int
+      Length : int }
+
+// Bounded walk of the IQM v2 extension list. Unknown names are returned for the caller to
+// ignore; malformed nodes and cycles are rejected before any payload is interpreted.
+let extensions (b: byte array) : Extension array =
+    if b.Length < 124 then failwith "iqm: file too short"
+    if u32 b 0 <> magic then failwith "iqm: not an IQM file"
+    if u32 b 16 <> 2u then failwith "iqm: unsupported IQM version"
+    let numExtensions = int (u32 b 116)
+    let ofsExtensions = int (u32 b 120)
+    if numExtensions < 0 || ofsExtensions < 0 then failwith "iqm: invalid extension table"
+    if numExtensions = 0 then
+        if ofsExtensions <> 0 then failwith "iqm: invalid extension table"
+        [||]
+    else
+
+    let result = ResizeArray<Extension>()
+    let seen = HashSet<int>()
+    let mutable node = ofsExtensions
+    for _ in 0 .. numExtensions - 1 do
+        if node <= 0 || node + 16 > b.Length || not (seen.Add node) then
+            failwith "iqm: invalid extension node"
+        let name = u32 b node
+        let length = int (u32 b (node + 4))
+        let offset = int (u32 b (node + 8))
+        let next = int (u32 b (node + 12))
+        if length < 0 || offset < 0 || int64 offset + int64 length > int64 b.Length || offset % 16 <> 0 then
+            failwith "iqm: invalid extension data"
+        result.Add({ Name = name; Offset = offset; Length = length })
+        node <- next
+    if node <> 0 then failwith "iqm: invalid extension list"
+    result.ToArray()
+
 let load (path: string) : Model = File.ReadAllBytes(path) |> decode

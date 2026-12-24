@@ -267,7 +267,8 @@ type private SlotWindow =
 
 type MorphPlayback =
     { AutomaticCount : int
-      Samples : float32 array array }
+      Samples : float32 array
+      ClipOffsets : int array }
 
 // The weighted average of every contributing clip, composed into `pose` (FR-003).
 // Per joint: translations and scales are summed by weight and divided by the total,
@@ -307,9 +308,9 @@ let blendWithMorphs (m: ActorModel) (slots: Span<Slot<AnimationSlot>>) (pose: Po
             let mutable total = 0.0
             for k in 0 .. windowCount - 1 do
                 let w = windows.[k]
-                let block = playback.Samples.[w.AnimIndex]
-                let a = block.[w.F0 * n + i]
-                let b = block.[w.F1 * n + i]
+                let blockOffset = playback.ClipOffsets.[w.AnimIndex]
+                let a = playback.Samples.[blockOffset + w.F0 * n + i]
+                let b = playback.Samples.[blockOffset + w.F1 * n + i]
                 sum <- sum + float w.Weight * float (a + w.Blend * (b - a))
                 total <- total + float w.Weight
             output.[i] <- if total > 0.0 then Math.Clamp(float32 (sum / total), 0f, 1f) else 0f

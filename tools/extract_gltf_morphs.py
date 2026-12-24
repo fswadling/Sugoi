@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Extract morph target sidecar data from a .gltf file.
+"""Extract raw morph target intermediates from a .gltf file.
 
-Output format:
+Output format (scratch intermediates for tools/morphs_to_sugoi.py):
 - morphs.json
 - morphs.bin
 
@@ -62,7 +62,7 @@ class MorphExtractError(RuntimeError):
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Extract morph target sidecar data from a glTF file."
+        description="Extract raw morph target intermediates from a glTF file."
     )
     parser.add_argument("input", help="Path to input .gltf file")
     parser.add_argument(

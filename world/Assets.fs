@@ -26,15 +26,14 @@ let private loadTiming =
     | null -> false
     | v -> v <> "" && v <> "0"
 
-// The on-disk manifest shape (id/name/model, plus an optional morph sidecar path and an
-// optional portrait block). Fields are named, so the SymbolicExpansion parser is robust to
-// reordering, and an absent block parses to a `PortraitPaths` whose fields are empty strings.
+// The on-disk manifest shape (id/name/model, textures, optional portrait block and sway).
+// Fields are named, so the SymbolicExpansion parser is robust to reordering, and an absent
+// block parses to a `PortraitPaths` whose fields are empty strings.
 [<SymbolicExpansion>]
 type private Manifest =
     { Id : string
       Name : string
       Model : string
-      Morphs : string
       Portraits : ActorAsset.PortraitPaths
       Textures : string
       Sway : Sway.SwayChain array }
@@ -134,7 +133,18 @@ let private loadOrReport (kind: string) (name: string) (load: unit -> 'T) : 'T o
 
 let private readManifest (path: string) : Manifest =
     let stem = Path.GetFileNameWithoutExtension(path)
-    let manifest = File.ReadAllText(path) |> scvalue<Manifest>
+    let text = File.ReadAllText(path)
+    let document = scvalue<Symbol> text
+    let declaresMorphs =
+        match document with
+        | Symbols (fields, _) ->
+            fields |> List.exists (function
+                | Symbols ([(Atom (name, _) | Text (name, _)); _], _) -> name = "Morphs"
+                | _ -> false)
+        | _ -> false
+    if declaresMorphs then
+        failwithf "actor manifest '%s': the 'Morphs' field was removed; embed morphs in the IQM and delete the field" path
+    let manifest = text |> scvalue<Manifest>
     let id = if String.IsNullOrEmpty manifest.Id then stem else manifest.Id
     let name = if String.IsNullOrEmpty manifest.Name then id else manifest.Name
     { manifest with Id = id; Name = name }
@@ -143,7 +153,11 @@ let private scanDir (root: string) (dir: string) : Manifest array =
     let full = Path.Combine(root, dir)
     if not (Directory.Exists(full)) then Array.empty else
     Directory.EnumerateFiles(full, "*.manifest", SearchOption.AllDirectories)
-    |> Seq.map readManifest
+    |> Seq.choose (fun path ->
+        try Some (readManifest path)
+        with e ->
+            do Diagnostics.reportf "asset '%s': %s (skipped)" (Path.GetFileNameWithoutExtension path) e.Message
+            None)
     |> Seq.toArray
 
 // ── texture / material loading ──
@@ -245,32 +259,9 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     if model.Joints.Length > Gpu.BonesMax then
         failwithf "iqm: model has %d joints, exceeding BonesMax %d" model.Joints.Length Gpu.BonesMax
     let vertexCount = model.Positions.Length / 3
-    let preparedMorphs =
-        if String.IsNullOrEmpty manifest.Morphs then None else
-
-        let manifestPath = Path.Combine(root, manifest.Morphs)
-        let versionText = File.ReadAllText manifestPath
-        let morphManifest, animated = versionText |> ActorAsset.readCompanion
-        let version = if animated.IsSome then 2 else morphManifest.Version
-        let withContext (cause: string) =
-            failwithf "asset '%s' morph companion '%s' (version %d): %s" id manifestPath version cause
-        try
-
-            let dataPath = Path.Combine(Path.GetDirectoryName manifestPath, morphManifest.Data)
-            let bytes = File.ReadAllBytes dataPath
-            if bytes.Length % 4 <> 0 then
-                withContext (sprintf "morph data '%s' is not a multiple of four bytes" dataPath)
-
-            let data = Array.init (bytes.Length / 4) (fun i -> BitConverter.ToSingle(bytes, i * 4))
-            let playback = animated |> Option.map (fun doc -> ActorAsset.resolvePlayback doc iqmBytes model.Anims vertexCount bytes)
-            // Validate the declared count and names before legacy no-target filtering.
-            ActorAsset.validateMorphLibrary morphManifest.Morphs
-            let usable = ActorAsset.usableMorphs morphManifest
-            if usable.Length = 0 then None else
-
-            let deltaBytes, entryBase = ActorAsset.buildMorphGeometry usable data vertexCount
-            Some (usable, playback, entryBase, deltaBytes)
-        with ex -> withContext ex.Message
+    let embeddedMorphs =
+        try ActorAsset.parseEmbeddedMorphs iqmBytes model
+        with ex -> failwithf "asset '%s' model '%s': %s" id manifest.Model ex.Message
 
     let loader' = loader.Value
     let actorDir = Path.GetDirectoryName(Path.Combine(root, manifest.Model))
@@ -332,20 +323,19 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     let mesh = Mesh.create loader'.Device model.Positions normals uvs boneIds boneWeights smoothNormals model.Triangles submeshes None
     createdMesh <- Some mesh
 
-    // Morph targets, when the actor manifest names a sidecar: parse the manifest, read its
-    // data file, and pack the offsets into the dense per-vertex layout the vertex shader
-    // reads. Uploaded once and shared by every instance of the asset.
+    // Morph targets: the embedded IQM payload (spec 109). Uploaded once and shared by every
+    // instance of the asset; no sidecar files are read.
     let morphs =
-        match preparedMorphs with
+        match embeddedMorphs with
         | None -> None
-        | Some (usable, playback, entryBase, deltaBytes) ->
-        let buffer = Gpu.createStorageBuffer loader'.Device deltaBytes None
+        | Some embedded ->
+        let buffer = Gpu.createStorageBufferSlice loader'.Device iqmBytes embedded.GeometryOffset embedded.GeometryLength None
         createdMorphBuffer <- Some buffer
         let actorMorphs : ActorAsset.ActorMorphs =
-            { Names = usable |> Array.map (fun m -> m.Name)
-              Count = usable.Length
-              Playback = playback
-              EntryBase = entryBase
+            { Names = embedded.Names
+              Count = embedded.Count
+              Playback = embedded.Playback
+              EntryBase = embedded.EntryBase
               Buffer = buffer }
         Some actorMorphs
 

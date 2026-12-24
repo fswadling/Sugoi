@@ -381,8 +381,9 @@ authored normal and smooth normal before skinning.
 
 Rebuild `shaders/mesh.vert.spv` with `glslc` after editing `shaders/mesh.vert`;
 `Sugoi.fsproj` copies the compiled binary. The packed asset base B is carried on
-`ActorMorphs.EntryBase`; loader diagnostics include the asset id, companion path and
-version, affected control/group and cause.
+`ActorMorphs.EntryBase`; the morph library is read from the IQM's `SUGM` extension
+(spec 109), and loader diagnostics include the asset id, model path and offending
+payload field or cause.
 
 ## Known follow-ups
 
