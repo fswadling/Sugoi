@@ -160,6 +160,13 @@
          writes no authored state. -->
     <Compile Include="editor/SoundPanel.fs" />
     <Compile Include="editor/Editor.fs" />
+    <!-- The in-process MCP editor server (spec 108): wire codecs, tool dispatch, frame-thread
+         queue and local Streamable HTTP host. Listed after `editor/Editor.fs` because tools call
+         the editor write paths, and before `screen/`/`Shell.fs` which wire and pump the host. -->
+    <Compile Include="mcp/Wire.fs" />
+    <Compile Include="mcp/Tools.fs" />
+    <Compile Include="mcp/Service.fs" />
+    <Compile Include="mcp/Server.fs" />
     <Compile Include="screen/MainMenuScreen.fs" />
     <Compile Include="screen/GameplayScreen.fs" />
     <Compile Include="screen/ScreenManager.fs" />
@@ -204,6 +211,7 @@
   <ItemGroup>
     <PackageReference Include="JoltPhysicsSharp" Version="2.22.0" />
     <PackageReference Include="JoltPhysics.Native" Version="1.1.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <PackageReference Include="Prime" Version="11.5.2" />
     <PackageReference Include="SDL3-CS" Version="3.4.14.1" />
   </ItemGroup>

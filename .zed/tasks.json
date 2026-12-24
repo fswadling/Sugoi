@@ -9,8 +9,9 @@
   },
   {
     "label": "Run game",
-    "command": "dotnet run",
+    "command": "dotnet run -- --mcp",
     "cwd": "$ZED_WORKTREE_ROOT",
+    "env": { "DOTNET_ROLL_FORWARD": "LatestMajor" },
     "reveal": "always",
     "hide": "never",
     "save": "all"

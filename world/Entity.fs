@@ -92,6 +92,14 @@ type Entity =
       Selectable : bool
       Draggable : bool }
 
+/// The four authored base flags every entity carries, as one value for an undo step (spec 108).
+[<Struct>]
+type EntityFlags =
+    { Enabled : bool
+      Visible : bool
+      Selectable : bool
+      Draggable : bool }
+
 // The base entity every spawned entity starts from: a name, a transform, and the four editor flags the
 // panels author. `Spawning.baseEntity`, `Outliner.newEntity` and the cue's actor ops all build from here,
 // so the literal exists once (spec 064).

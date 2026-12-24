@@ -126,6 +126,11 @@ scene/camera without owning them.
   (`GameplayState`) from the behaviour (`GameplayScreen` / `Editor`).
 - `Shell.fs` stays screen-agnostic: it calls `ScreenManager.update`/`draw` and
   presents the returned scene; `GameplayScreen` calls into `Editor`.
+- The optional **MCP editor server** (`specs/108`, `docs/MCP.md`) is not a second editor. Its tool
+  handlers run on the frame thread through the same write paths (`Spawning`, `Selection`,
+  `ScenarioPanel`, `AdventPanel`, `Undo`), so they inherit the active-zone rule, selection parity and
+  capacity/validation rules, and each accepted call is one step on the one undo history. It is
+  edit-mode only; play, runtime, audio and camera controls are deliberately absent from its surface.
 
 ## Command / undo model (D-011)
 
@@ -509,3 +514,8 @@ rest are in `editor/`.
 | `ScenarioPanel` | the scenario panel (add/delete · register / clear / fork) |
 | `Command` | undoable editor commands |
 | `Raycast` | screen-ray picking math |
+
+Outside the editor cluster, the local MCP server lives in `mcp/`: `Wire` (JSON/ref/transform
+codecs), `Tools` (catalog, dispatch, resources), `Service` (frame-thread queue and timeout) and
+`Server` (loopback Streamable HTTP host). `Shell` owns the service/host lifecycle and pumps the queue
+once per frame while editing.

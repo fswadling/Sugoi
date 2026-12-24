@@ -268,6 +268,22 @@ let encode (registry: Registry) : string =
 let decode (text: string) : Registry =
     scvalue<Project> text |> ofProject
 
+/// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
+let encodeContents (contents: ScenarioContents) : string =
+    PrettyPrinter.prettyPrintValue (toContentsDto contents) PrettyPrinter.defaultPrinter
+
+/// Bare scenario-contents fragment text back to contents, or the failure's message when it cannot be read.
+let tryDecodeContents (text: string) : Result<ScenarioContents, string> =
+    try Ok (scvalue<ContentsDto> text |> ofContentsDto) with ex -> Error ex.Message
+
+/// One cue value as s-syntax (the MCP cue payload, spec 108).
+let encodeCue (cue: Cue.Cue) : string =
+    PrettyPrinter.prettyPrintValue cue PrettyPrinter.defaultPrinter
+
+/// Cue s-syntax back to a cue value, or the failure's message when it cannot be read.
+let tryDecodeCue (text: string) : Result<Cue.Cue, string> =
+    try Ok (scvalue<Cue.Cue> text) with ex -> Error ex.Message
+
 // ── the file read and write ──
 
 /// The file's text, or `None` when it is absent (the expected first run, not an error).

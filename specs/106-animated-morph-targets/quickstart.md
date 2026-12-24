@@ -161,3 +161,53 @@ The 13 new runtime cases failed before the fix. All 803 .NET tests passed separa
 All 17 Python tests passed with the standing-start fixtures. Raw JSON with duplicate version, position offset or track offset keys failed during listing and conversion with the file and key identified. Neither existing output changed. Repeating a key in separate records remained valid.
 
 These checks used existing export files. The fitted visual matrix and live editor walkthrough remain open.
+
+## Acceptance update 2026-12-24
+
+At checkout 2aad083 with local editor changes, the Debug test binaries passed 861 tests with both fixture variables set to the standing cast and its mixed Akane directory. Python passed 30 tests. Blender 5.1 passed the fixture suite after correcting the overflow diagnostic to identify each owner and key. Both archived phase 9 exports passed check_cast.py again (1,352 samples each, worst absolute error 4.94761e-7 on Mari).
+
+The offscreen Debug ActorRender run on Iris Xe used the four ordinary clips, frames in the visual matrix, a hip-centred 60° camera at 2 m, 1024² RGBA and frozen simulation. All 48 front, side and rear pairs were byte-identical between starts with cel and outline enabled together, including Rei despite the known vertex split. Local evidence under ~/Documents/Codex/morph-acceptance includes visual.fsx, overview.jpg and {standing,seated}/Actor-Clip-view.rgba.
+
+T019/T027/T039 remain open. Direct image extraction loses material colours on the waistcoat, hoodie and other garments. These images establish start-pose repeatability only. The artist-reference comparison and the validation editor and gameplay walkthrough with correct albedos remain outstanding. T045 also needs live mixed Akane values. The automated mixed fixture passed, but the MCP exposes no frame stepping or playback capture. No production actors were replaced.
+
+### Fitted visual comparison, 2026-12-24
+
+This supersedes the missing-colour trial above. Blender 5.1 rendered the original files with neutral lighting and a second base-colour pass to expose shadowed details. Staged exports used individual material textures including solid colours. For Mari only, the in-memory copy baked Open Collar, Slim sleeves, Hood neckline and Inside hoodie into the base before export. For Rei, the current source also has 18 animated facial controls, so a disposable copy excluded face keys for the correction-only test. No source files or production assets were saved.
+
+The offscreen Debug renderer drew the cel and outline passes together using the frames and camera in the visual matrix. Both starting poses passed check_cast.py for all 1,352 rows each (maximum absolute error 4.95e-7). All 48 corresponding pairs of Sugoi RGBA images were byte-identical. I reviewed all 48 distinct views against Blender. No new garment gaps, leg intersections through skirt surfaces, displaced buttons or detached trim were apparent at these frames.
+
+| Actor | Findings across the four poses and three views |
+|---|---|
+| Akane | Buttons, gold edging and skirt band track the garment. The small white sliver under the seated waistcoat is also in Blender. |
+| Rei | Cuffs, blazer hem and skirt retain their source silhouettes. |
+| Mari | The prepared hoodie and headphones match the source fit. The seated shirt opening is present in Blender. The hoodie is darker in Sugoi. |
+| Natsuki | The tied jacket follows the skirt through the transitions. Skin appears brighter in Sugoi. |
+
+Local evidence under ~/Documents/Codex/morph-acceptance includes Comparison.html, Seated.png, verified.log and validated1/validated2. The viewer shows one representative of each identical pair. Base-colour inspection ignores alpha, so use the Cycles option for transparency. The comparison addresses geometry at the sampled frames. It does not certify colour parity, intervening frames or the live validation selector. The live validation below completes the editor and cue checks.
+
+### Live validation 2026-12-24
+
+T019, T027, T039 and T045 passed in a disposable copy of the 2aad083 working tree including local editor changes. Two SDL/ImGui Debug sessions used SugoiMorphValidation=true and the two prepared export sets. Each ran 218 frames with six non-player instances, including a second independent Akane and a mixed Akane with Joy and Eye Close. The automation selected actors and supplied frame edits immediately after the Inspector drag widget in a temporary build. The production validation function, gameplay loop, cue engine and renderer processed the edits. This checks the selector path without testing physical mouse input. No instrumentation was applied to the user's editor. Assembly inspection found the selector in validation Debug only. Ordinary Debug and Release with the flag omitted it. Both sets passed 233 opt-in ActorTests/CueTests each.
+
+The 16 preview selections per start returned Idle 0, SitIdle 1 and the following intermediate corrections on the next pose update. Each listed pair gives local SitDown and StandUp frames.
+
+| Actor | Local frames | Correction on both |
+|---|---|---:|
+| Akane | 26, 45 | 0.513381 |
+| Rei | 24, 47 | 0.509054 |
+| Mari | 19, 52 | 0.514877 |
+| Natsuki | 21, 50 | 0.500000 |
+
+The control instance stayed at zero. The mixed instance used 24 Hz simulation ticks. Each run passed 559 comparisons against the source CSV and expected fades, with maximum absolute discrepancy 3.34e-7 or less at six logged decimal places.
+
+| Update | State | Joy | Eye Close | Fit |
+|---:|---|---:|---:|---:|
+| 38–39 | SitDown 26, then pause | 0.50 | 0 | 0.513381 |
+| 40 | SitIdle, start four-second fade | 0.50 | 0 | 1 |
+| 88–90 | Halfway, pause and reverse from current weights | 0.25 | 0.50 | 1 |
+| 114 | One second after resuming | 0.50 | 0.25 | 1 |
+| 138 | Reverse fade finished | 0.75 | 0 | 1 |
+| 184 | StandUp 45 | 0.75 | 0 | 0.513381 |
+| 210–211 | StandUp 71, then invalid automatic endpoint | 0.75 | 0 | 0 |
+
+The stale cue reported no manual morph named Seated waistcoat and left both values intact. Idle to SitIdle ratios of 3:1 and 1:1 returned 0.25 and 0.5. The zero-weight clip advanced from frame 0 to 1. Reactivation at 26 produced 0.513381 immediately and removal cleared the correction. Both sessions shut down cleanly. Evidence lives under ~/Documents/Codex/morph-acceptance/audit in live1.log, live2.log, check_live.py, regression.log and test{1,2}.log.

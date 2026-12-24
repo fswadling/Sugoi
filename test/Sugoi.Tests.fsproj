@@ -101,6 +101,9 @@
     <!-- The project file (spec 095): the s-syntax round trip, the file handling and the change-driven persist —
          all headless, over a temp directory. -->
     <Compile Include="ProjectTests.fs" />
+    <!-- The in-process MCP editor server (spec 108): wire/ref/transform, queue/pump/timeout,
+         tool dispatch, scenario/asset reads and the loopback protocol host — all headless. -->
+    <Compile Include="McpTests.fs" />
   </ItemGroup>
 
   <!-- Serialize test collections: `Physics.create` calls Jolt's process-global

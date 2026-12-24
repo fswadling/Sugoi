@@ -177,6 +177,12 @@ let commit (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
     do apply shared &state cmd
     state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
 
+/// Like `commit`, but the step is never coalesced with the previous one. One MCP tool call is one
+/// author action, so consecutive transform calls each get their own undo step.
+let commitDistinct (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (cmd: Command) : unit =
+    do apply shared &state cmd
+    state.Editor <- { state.Editor with Undo = UndoStack.pushDistinct state.Editor.Undo cmd }
+
 // ── Clearing the world (spec 084) ──
 
 /// Retire every present zone and reset the running cue, as one step on the one history (spec 084). The Edit-menu item

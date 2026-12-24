@@ -168,6 +168,12 @@ archetypes.
   world their bodies attach to — beside its own runtime state: the `camera` and render buffers (view), the
   `cue` run, `dialogue`/exposition, `interactable_trigger`, `editor` and `fade`, plus the
   locomotion/`camera_follow` hot paths and `clock`. Hot/cold fields are grouped.
+- The optional **in-process MCP editor server** (`specs/108`, `docs/MCP.md`) follows the same
+  ownership rule: the transport host (`mcp/Server.fs`) and the frame-thread queue (`mcp/Service.fs`)
+  are created by `Shell.run` only when `--mcp` is passed, never as module globals. Transport threads
+  only enqueue requests; `Shell` pumps the queue before `ScreenManager.update` while editing on the
+  gameplay screen, and every call goes through the editor write paths, the one undo history and the
+  active-zone/selection rules. It exposes no play, runtime, audio or camera control.
 - **Module-level mutable state is not used** except for the one deliberate process-global report sink,
   `core/Diagnostics.fs`. Screen/editor caches live on `GameplayState`/`EditorState`, the debug overlay's
   cached display state lives on `ScreenManager`, the project persistence/watch state is a reference-typed

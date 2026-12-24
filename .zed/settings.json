@@ -7,5 +7,14 @@
   // The `assets/` tree is gitignored (assets/.gitignore) but must stay visible in the project
   // panel and file finder. `file_scan_inclusions` includes paths even when Git ignores them;
   // `...` keeps Zed's defaults.
-  "file_scan_inclusions": ["assets/**", "..."]
+  "file_scan_inclusions": ["assets/**", "..."],
+  // The local Sugoi MCP editor server (started by the `Run game` task with `--mcp`).
+  // A placeholder Authorization header stops Zed from attempting an OAuth flow; the local
+  // server ignores it and is loopback/edit-mode only.
+  "context_servers": {
+    "sugoi": {
+      "url": "http://127.0.0.1:7317/mcp",
+      "headers": { "Authorization": "Bearer local" }
+    }
+  }
 }

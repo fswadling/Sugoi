@@ -35,7 +35,7 @@ Device-free verification ran the Python converter/Blender-fixture logic (30 test
 - Live filter transitions covered mixed-case substring search, All/Manual/Automatic ownership and Active (positive effective weight). Hidden rows retain their edits and clearing filters restores the full list.
 - Blender execution, interactive Inspector/UI checks, GPU capture and cast trials remain pending because this host has no Blender or GPU capture tool and only the Akane fixture is checked in.
 
-## SC reconciliation (T032/T037/T041)
+## Historical SC reconciliation (T032/T037/T041)
 
 Executed the available quickstart checks on 2026-12-23; unavailable external checks are recorded as open rather than signed off.
 
@@ -61,3 +61,10 @@ Use two clips named ActivePose and NeutralPose with identical skeletal transform
 ## Performance measurements
 
 For each cast member reconcile source names with selected, grouped and skipped names. Record trial paths and identities. For the original eight-key Akane on both builds, then full and 128 overlapping libraries on the new build, run one and six copies, idle and active, both passes (cel and outline) on. Fix hardware, driver, release settings, resolution, camera, pose sequence and sync mode. Warm up, then collect at least 1,000 frames per cell. Report median and p95 frame milliseconds, shared and instance graphics bytes, upload count and warm allocation deltas. Keep capture overhead out of timing. Mark unavailable measurements pending.
+
+## Updated acceptance, 2026-12-24
+
+- SC-001 Blender boundary tests now pass, including rejection of 129 keys with owner names. Interactive Inspector checks remain pending.
+- SC-002 passed the six [cast trials](cast.md) and Blender library fixtures, including empty, normal-only and tiny keys.
+- SC-003 passed the [post-vertex comparison](benchmarks.md#gpu-capture-record-t024) in preview and gameplay simulation, including reset and a neutral second actor.
+- SC-004 and SC-005 have all 16 timing cells and [Vulkan memory and upload traces](benchmarks.md#vulkan-allocation-and-upload-measurements-t029). Bound deformation storage decreased by 85.25% on eight-key Akane. The enclosing allocation pool remained 16 MiB.

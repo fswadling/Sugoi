@@ -29,6 +29,9 @@ and toggle between editing and playing with one key.
   launch working directory as readable s-syntax, and external edits can be picked up live
   while editing.
 - **Audio** — SDL_mixer-backed streaming music decks and a one-shot sound pool.
+- **Local MCP editor server** — optional, loopback-only Streamable HTTP endpoint exposing the live
+  editor in edit mode to local agent clients: inspect and edit zones, entities, cues and scenarios
+  through the same write paths and one undo history. See `docs/MCP.md`.
 
 See `docs/ROADMAP.md` for implemented milestones and `docs/ARCHITECTURE.md` for the data model.
 
@@ -76,6 +79,20 @@ Run from the repository root. The application resolves `assets/`, `shaders/`, an
 `project.manifest` relative to the current working directory.
 
 The main menu offers **Play** (enter the editor workspace) and **Quit**.
+
+### MCP editor server (optional)
+
+Start with the local MCP endpoint enabled:
+
+```sh
+dotnet run -- --mcp          # http://127.0.0.1:7317/mcp
+dotnet run -- --mcp=7399     # another port
+```
+
+It is disabled by default, binds to `127.0.0.1` only, has no authentication, and serves tool calls
+and resource reads only while the gameplay screen is in edit mode. Point an MCP client that supports
+Streamable HTTP at the printed URL; see `docs/MCP.md` for the tool/resource reference, s-syntax
+formats and authoring workflow.
 
 If audio hardware is unavailable, the game reports it and continues without audio. If the font
 cannot be opened, text is disabled but the frame still renders.

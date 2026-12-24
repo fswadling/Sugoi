@@ -1,0 +1,1831 @@
+module McpTests
+
+// The in-process MCP editor server (spec 108), asserted headlessly: wire codecs, the frame-thread queue,
+// tool/resource dispatch against a device-free state, scenario persistence over a temp directory and
+// the loopback Streamable HTTP host driven by the SDK client. No window or GPU is opened.
+
+open System
+open System.Collections.Generic
+open System.IO
+open System.Net
+open System.Net.Sockets
+open System.Numerics
+open System.Text.Json
+open System.Text.Json.Nodes
+open System.Threading
+open System.Threading.Tasks
+open Xunit
+open Prime
+open Entity
+open TestSupport
+open Mcp.Wire
+open Mcp.Service
+open ModelContextProtocol.Client
+open ModelContextProtocol.Protocol
+
+// ── helpers ──
+
+let private parseJson (text: string) : JsonElement =
+    use doc = JsonDocument.Parse text
+    doc.RootElement.Clone()
+
+let private outcomeJson (outcome: Outcome) : JsonElement = parseJson outcome.Json
+
+let private okJson (outcome: Outcome) : JsonElement =
+    Assert.False(outcome.IsError, sprintf "expected success, got: %s" outcome.Json)
+    let root = outcomeJson outcome
+    Assert.True(root.GetProperty("ok").GetBoolean(), sprintf "expected ok: %s" outcome.Json)
+    root
+
+let private errorText (outcome: Outcome) : string =
+    Assert.True(outcome.IsError, sprintf "expected error, got: %s" outcome.Json)
+    let root = outcomeJson outcome
+    Assert.False(root.GetProperty("ok").GetBoolean(), sprintf "expected not-ok: %s" outcome.Json)
+    root.GetProperty("error").GetString()
+
+let private call (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (args: string) : Outcome =
+    Mcp.Tools.invoke shared &state name args
+
+let private callOk (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (args: string) : JsonElement =
+    okJson (call shared &state name args)
+
+let private callErr (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (args: string) : string =
+    errorText (call shared &state name args)
+
+let private str (el: JsonElement) (name: string) : string = el.GetProperty(name).GetString()
+let private intOf (el: JsonElement) (name: string) : int = el.GetProperty(name).GetInt32()
+let private boolOf (el: JsonElement) (name: string) : bool = el.GetProperty(name).GetBoolean()
+let private arrLen (el: JsonElement) (name: string) : int = el.GetProperty(name).GetArrayLength()
+let private arrItems (el: JsonElement) (name: string) : JsonElement list =
+    el.GetProperty(name).EnumerateArray() |> Seq.toList
+
+let private arrStrings (el: JsonElement) (name: string) : string list =
+    el.GetProperty(name).EnumerateArray() |> Seq.map (fun item -> item.GetString()) |> Seq.toList
+
+let private nodeFloat (node: JsonNode) : float32 = float32 (node.GetValue<double>())
+
+let private undoDepth (state: GameplayState.GameplayState) : int = List.length state.Editor.Undo.Applied
+let private redoDepth (state: GameplayState.GameplayState) : int = List.length state.Editor.Undo.Redo
+
+let private expectOk (result: Result<'T, string>) : 'T =
+    match result with
+    | Ok value -> value
+    | Error message -> failwith message
+
+let private refOf (text: string) : EntityRef = expectOk (tryParseRef text)
+
+// ── fixtures ──
+
+let private audioAsset (id: string) (name: string) (classOf: AudioAsset.Class) : AudioAsset.AudioAsset =
+    { Id = id; Name = name; Path = ""; Class = classOf; Residency = AudioAsset.Reference }
+
+let private anim (name: string) : Iqm.Anim =
+    { Name = name; FirstFrame = 0; NumFrames = 0; FrameRate = 1.0f; Loop = true }
+
+let private testAssets () : Assets.AssetManager =
+    let model = { emptyModel () with Anims = [| anim "Idle"; anim "Run" |] }
+    let playback : Actor.MorphPlayback = { AutomaticCount = 1; Samples = [||] }
+    let morphs : ActorAsset.ActorMorphs option =
+        Some { Names = [| "Fit"; "Smile"; "Blink" |]
+               Count = 3
+               Playback = Some playback
+               EntryBase = 0u
+               Buffer = 0n }
+    let portraits = Some Unchecked.defaultof<ActorAsset.ActorPortraits>
+    let akane =
+        { actorAsset "akane" with
+            Name = "Akane"
+            Model = Actor.createModel model
+            Morphs = morphs
+            Portraits = portraits }
+    let yuki = { actorAsset "yuki" with Name = "Yuki" }
+    let assets =
+        managerWith
+            [ "akane", akane; "yuki", yuki ]
+            [ "crate", { crateAsset () with Name = "Crate" } ]
+            [ "room", { roomAsset () with Name = "Room" } ]
+    assets.AudioAssets.["theme"] <- audioAsset "theme" "Theme" AudioAsset.Music
+    assets.AudioAssets.["beep"] <- audioAsset "beep" "Beep" AudioAsset.Sound
+    assets
+
+let private fixture () : SharedState.SharedState * GameplayState.GameplayState =
+    headlessSharedWith (testAssets ()), headlessState ()
+
+/// A fixture whose active start zone has the resident `room` environment loaded (one `wall` part).
+let private withRoom () : SharedState.SharedState * GameplayState.GameplayState =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    do ignore (callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}""")
+    shared, state
+
+/// A minimal registered scenario: one zone with a named actor and a printed cue.
+let private scenarioContents () : ScenarioRegistry.ScenarioContents =
+    let actorState : ActorState =
+        { Base = entity "Hero"
+          AssetId = "akane"
+          ShowCollider = false
+          Physics = dynamicPhysics
+          Availability = Clock.Always }
+    let zone : ScenarioZone.ScenarioZone =
+        { Staging =
+            { Environment = None
+              Light = Texture.defaultLight
+              Skydome = Skydome.defaultSettings
+              Props = [||] }
+          Actors = [| actorState |]
+          Waypoints = [||]
+          Triggers = [||] }
+    { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Print "scenario" }
+
+/// A scenario exercising every authored shape: environment staging, light/skydome/props, actor
+/// transform/physics/availability, chained waypoints, a trigger with a cue and window, and a
+/// multi-step scenario cue.
+let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
+    let light : Texture.LightSettings =
+        { Pitch = 31.0f
+          Yaw = 47.0f
+          Color = Vector3(1.0f, 0.5f, 0.25f)
+          Ambient = 0.2f }
+    let sky : Skydome.Settings =
+        { Enabled = true
+          Zenith = Vector3(0.1f, 0.2f, 0.3f)
+          Horizon = Vector3(0.4f, 0.5f, 0.6f) }
+    let propState : PropState =
+        { Base = { entity "Crate" with Transform = { transformIdentity with Position = Vector3(1.0f, 0.5f, 0.0f) } }
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1 }
+    let template : ZoneTemplate.ZoneTemplate =
+        { AssetId = "room"
+          Base = entity "room"
+          Orientation = Quaternion.Identity
+          Light = light
+          Skydome = sky
+          Parts = [||]
+          Props = [| propState |] }
+    let staging : ZoneTemplate.ZoneStaging =
+        { Environment = Some template
+          Light = light
+          Skydome = sky
+          Props = [| propState |] }
+    let actorState : ActorState =
+        { Base =
+            { entity "Hero" with
+                Transform = { transformIdentity with Position = Vector3(2.0f, 3.0f, 4.0f) }
+                Visible = false
+                Draggable = false }
+          AssetId = "akane"
+          ShowCollider = true
+          Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f }
+          Availability = Clock.Only (Set.ofList [ Clock.Monday; Clock.Friday ], Set.ofList [ Clock.Morning; Clock.Evening ]) }
+    let waypoints : ScenarioZone.ScenarioWaypoint array =
+        [| { Base = entity "a"; Next = Some 1 }
+           { Base = entity "b"; Next = None } |]
+    let trigger : TriggerState =
+        { Base = { entity "Area" with Transform = { transformIdentity with Position = Vector3(0.0f, 1.0f, 0.0f) } }
+          Radius = 2.5f
+          Height = 3.0f
+          Interactable = true
+          Prompt = "Inspect"
+          Cue = Cue.Exposit("trigger", Dialogue.Kind.Dialogue)
+          Availability = Clock.Only (Set.ofList [ Clock.Tuesday ], Set.ofList [ Clock.Afternoon ]) }
+    let startZone : ScenarioZone.ScenarioZone =
+        { Staging = staging
+          Actors = [| actorState |]
+          Waypoints = waypoints
+          Triggers = [| trigger |] }
+    let islandZone : ScenarioZone.ScenarioZone =
+        { Staging = ZoneTemplate.empty
+          Actors = [||]
+          Waypoints = [||]
+          Triggers = [||] }
+    { Zones = Map.ofList [ "start", startZone; "island", islandZone ]
+      Cue = Cue.Sequence(Cue.Wait 1.0, FDeque.ofList [ Cue.Print "scenario" ]) }
+
+// ── a device-free loopback service driver ──
+
+let private freePort () : int =
+    let listener = new TcpListener(IPAddress.Loopback, 0)
+    listener.Start()
+    let port = (listener.LocalEndpoint :?> IPEndPoint).Port
+    listener.Stop()
+    listener.Dispose()
+    port
+
+let private transportFor (port: int) : HttpClientTransport =
+    let options =
+        HttpClientTransportOptions(
+            Endpoint = Uri(sprintf "http://127.0.0.1:%d/mcp" port),
+            TransportMode = HttpTransportMode.StreamableHttp)
+    new HttpClientTransport(options)
+
+let private clientFor (port: int) : McpClient =
+    McpClient.CreateAsync(transportFor port).GetAwaiter().GetResult()
+
+/// Pump the service until `task` completes, so an SDK client call waiting on the frame thread makes progress.
+let private drive (task: Task<'T>) (service: Service) (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (canServe: bool) : 'T =
+    let deadline = DateTime.UtcNow.AddSeconds 5.0
+    while not task.IsCompleted && DateTime.UtcNow < deadline do
+        Mcp.Service.pump canServe service shared &state
+        Thread.Sleep 2
+    Assert.True(task.IsCompleted, "the MCP call did not complete in time")
+    task.GetAwaiter().GetResult()
+
+let private toolText (result: CallToolResult) : JsonElement =
+    let block = result.Content.[0] :?> TextContentBlock
+    parseJson block.Text
+
+let private callThroughHost (client: McpClient) (service: Service) (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (canServe: bool) (tool: string) (arguments: IReadOnlyDictionary<string, obj>) : CallToolResult =
+    let task = client.CallToolAsync(tool, arguments).AsTask()
+    drive task service shared &state canServe
+
+let private args (pairs: (string * obj) list) : IReadOnlyDictionary<string, obj> =
+    let dictionary = Dictionary<string, obj>()
+    for (key, value) in pairs do dictionary.[key] <- value
+    dictionary :> IReadOnlyDictionary<string, obj>
+
+// ══════ T008: wire codecs ══════
+
+[<Fact>]
+let ``entity refs round-trip through their wire string and reject malformed forms`` () =
+    let ref = { Kind = EntityKind.Part; Index = 7u; Generation = 3u; Epoch = 2u }
+    Assert.Equal("part:7:3:2", refString ref)
+    let parsed = expectOk (tryParseRef (refString ref))
+    Assert.Equal(ref, parsed)
+
+    for text in [ "actor:1:2"; "environment:0:0:0"; "actor:x:0:0"; "actor:-1:0:0"; "not a ref" ] do
+        match tryParseRef text with
+        | Ok _ -> Assert.Fail(sprintf "'%s' should not parse" text)
+        | Error _ -> ()
+
+[<Fact>]
+let ``transforms read both quaternion and Euler degrees and reject a conflicting pair`` () =
+    let built = quatOfEulerDegrees 30.0f 45.0f 60.0f
+    let rotation = rotationJson built
+    let quaternion = rotation.["quaternion"]
+    let euler = rotation.["eulerDegrees"]
+    assertNear 0.0001f 30.0f (nodeFloat euler.["pitch"])
+    assertNear 0.0001f 45.0f (nodeFloat euler.["yaw"])
+    assertNear 0.0001f 60.0f (nodeFloat euler.["roll"])
+
+    let identity = parseJson """{"quaternion":{"x":0,"y":0,"z":0,"w":1},"eulerDegrees":{"pitch":0,"yaw":0,"roll":0}}"""
+    Assert.Equal(Quaternion.Identity, expectOk (tryRotation identity))
+
+    let conflict = parseJson """{"quaternion":{"x":0,"y":0,"z":0,"w":1},"eulerDegrees":{"pitch":15,"yaw":0,"roll":0}}"""
+    Assert.True((tryRotation conflict).IsError)
+
+    let eulerOnly = parseJson """{"eulerDegrees":{"pitch":10,"yaw":20,"roll":30}}"""
+    Assert.Equal(quatOfEulerDegrees 10.0f 20.0f 30.0f, expectOk (tryRotation eulerOnly))
+    let quaternionOnly = parseJson """{"quaternion":{"x":0,"y":0,"z":0,"w":1}}"""
+    Assert.Equal(Quaternion.Identity, expectOk (tryRotation quaternionOnly))
+    Assert.True((tryRotation (parseJson """{}""")).IsError)
+
+    let baseTransform = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let partial = parseJson """{"position":{"x":4,"y":5,"z":6}}"""
+    let updated = expectOk (tryTransformInput baseTransform partial)
+    Assert.Equal(Vector3(4.0f, 5.0f, 6.0f), updated.Position)
+    Assert.Equal(baseTransform.Rotation, updated.Rotation)
+    Assert.Equal(baseTransform.Scale, updated.Scale)
+
+    let spawnDefault = expectOk (trySpawnTransform (parseJson """{}"""))
+    Assert.Equal(transformIdentity, spawnDefault)
+
+[<Fact>]
+let ``availability and actor physics validate their vocabularies and ranges`` () =
+    Assert.Equal(Clock.Always, expectOk (tryAvailability (parseJson "\"Always\"")))
+    let scheduled =
+        """{"days":["Monday","Friday"],"periods":["Morning","Evening"]}"""
+        |> parseJson
+        |> tryAvailability
+        |> expectOk
+    Assert.Equal(Clock.Only (Set.ofList [ Clock.Monday; Clock.Friday ], Set.ofList [ Clock.Morning; Clock.Evening ]), scheduled)
+
+    let node = availabilityJson scheduled
+    Assert.Equal<string list>([ "Monday"; "Friday" ], node.["days"].AsArray() |> Seq.map (fun n -> n.GetValue<string>()) |> Seq.toList)
+    Assert.Equal<string list>([ "Morning"; "Evening" ], node.["periods"].AsArray() |> Seq.map (fun n -> n.GetValue<string>()) |> Seq.toList)
+    Assert.Equal("Always", (availabilityJson Clock.Always).GetValue<string>())
+
+    Assert.True((tryAvailability (parseJson """{"days":["Funday"],"periods":["Morning"]}""")).IsError)
+    Assert.True((tryAvailability (parseJson """{"days":["Monday"],"periods":["Brunch"]}""")).IsError)
+    Assert.True((tryAvailability (parseJson """{"days":["Monday"]}""")).IsError)
+    Assert.True((tryAvailability (parseJson """42""")).IsError)
+
+    let physics = expectOk (tryActorPhysics dynamicPhysics (parseJson """{"mobility":"Kinematic","mass":25.0}"""))
+    Assert.Equal(Kinematic, physics.Mobility)
+    assertNear 0.0001f 25.0f physics.Mass
+    assertNear 0.0001f dynamicPhysics.Friction physics.Friction
+
+    Assert.True((tryActorPhysics dynamicPhysics (parseJson """{"mass":0.0}""")).IsError)
+    Assert.True((tryActorPhysics dynamicPhysics (parseJson """{"gravityFactor":9.0}""")).IsError)
+    Assert.True((tryActorPhysics dynamicPhysics (parseJson """{"mobility":"Bouncy"}""")).IsError)
+    Assert.True((tryActorPhysics dynamicPhysics (parseJson """{"mass":"heavy"}""")).IsError)
+
+// ══════ T008: service queue/pump/timeout ══════
+
+let private toolRequest (name: string) (arguments: string) : Request =
+    { Kind = RequestKind.ToolRequest; Name = name; Arguments = arguments }
+
+[<Fact>]
+let ``pump serves queued calls in arrival order and a late call waits for the next pump`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.createDefault ()
+    let first = Mcp.Service.submit service (toolRequest "add_zone" """{"name":"A"}""")
+    let second = Mcp.Service.submit service (toolRequest "switch_zone" """{"zone":"A"}""")
+    Assert.False(first.IsCompleted)
+    Assert.False(second.IsCompleted)
+
+    // One pump drains both synchronously; the second call sees the zone the first added.
+    Mcp.Service.pump true service shared &state
+    Assert.True(first.Wait 1000)
+    Assert.True(second.Wait 1000)
+    Assert.False((first.GetAwaiter().GetResult()).IsError)
+    Assert.False((second.GetAwaiter().GetResult()).IsError)
+    Assert.Equal("A", state.ActiveZone)
+
+    // A call enqueued after the pump waits for the next frame.
+    let third = Mcp.Service.submit service (toolRequest "get_state" "{}")
+    Thread.Sleep 20
+    Assert.False(third.IsCompleted)
+    Mcp.Service.pump true service shared &state
+    Assert.True(third.Wait 1000)
+    Assert.False((third.GetAwaiter().GetResult()).IsError)
+
+[<Fact>]
+let ``two concurrent submits complete in arrival order without interleaving`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.createDefault ()
+    let spawn = Mcp.Service.submit service (toolRequest "spawn_actor" """{"zone":"start","assetId":"akane","name":"Concurrent"}""")
+    let rename = Mcp.Service.submit service (toolRequest "rename_entity" """{"zone":"start","ref":"actor:0:0:0","name":"Renamed"}""")
+    Mcp.Service.pump true service shared &state
+    let spawnOutcome = spawn.GetAwaiter().GetResult()
+    let renameOutcome = rename.GetAwaiter().GetResult()
+    Assert.False(spawnOutcome.IsError, spawnOutcome.Json)
+    Assert.False(renameOutcome.IsError, renameOutcome.Json)
+
+    let zone = GameplayState.activeZone state
+    Assert.Equal(1u, zone.Actors.Count)
+    Assert.Equal("Renamed", (Zone.tryEntityAt zone (actorRef 0u 0u)).Value.Name)
+    Assert.Equal(2, undoDepth state)
+
+[<Fact>]
+let ``an edit-mode pump drains calls with a structured error and no state change`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.createDefault ()
+    let spawn = Mcp.Service.submit service (toolRequest "spawn_actor" """{"zone":"start","assetId":"akane"}""")
+    let resource = Mcp.Service.submit service { Kind = RequestKind.ResourceRequest; Name = "sugoi://state"; Arguments = "{}" }
+    Mcp.Service.pump false service shared &state
+
+    let spawnOutcome = spawn.GetAwaiter().GetResult()
+    Assert.True(spawnOutcome.IsError)
+    Assert.Contains("edit mode", spawnOutcome.Json)
+    let resourceOutcome = resource.GetAwaiter().GetResult()
+    Assert.True(resourceOutcome.IsError)
+    Assert.Contains("edit mode", resourceOutcome.Json)
+    Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+    Assert.Equal(0, undoDepth state)
+
+[<Fact>]
+let ``a timed-out call is cancelled and is never applied when a pump later runs`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.create 30
+    let spawn = Mcp.Service.submit service (toolRequest "spawn_actor" """{"zone":"start","assetId":"akane"}""")
+    let outcome = spawn.GetAwaiter().GetResult()
+    Assert.True(outcome.IsError)
+    Assert.Contains("timed out", outcome.Json)
+
+    // The stale call is still in the queue; the pump must skip it rather than applying a mutation.
+    Mcp.Service.pump true service shared &state
+    Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+    Assert.Equal(0, undoDepth state)
+    Assert.True(state.Editor.Selection.IsNone)
+
+[<Fact>]
+let ``a call claimed by a pump returns its real result instead of a timeout`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.create 200
+    let add = Mcp.Service.submit service (toolRequest "add_zone" """{"name":"Claimed"}""")
+    Mcp.Service.pump true service shared &state
+    let outcome = add.GetAwaiter().GetResult()
+    Assert.False(outcome.IsError, outcome.Json)
+    Assert.True(state.Zones.ContainsKey "Claimed")
+    Assert.Equal("Claimed", state.ActiveZone)
+
+[<Fact>]
+let ``an idle pump allocates nothing`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.createDefault ()
+    assertAllocatesNothing 100 1000 (fun () -> Mcp.Service.pump true service shared &state)
+
+// ══════ T008: loopback protocol ══════
+
+[<Fact>]
+let ``the loopback host serves initialize and tools/list and survives a closed client`` () =
+    let shared, initialState = fixture ()
+    let mutable state = initialState
+    let service = Mcp.Service.createDefault ()
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome, "the loopback host should start on a free port")
+    try
+        let client = clientFor port
+        Assert.Equal("sugoi", client.ServerInfo.Name)
+        let tools = client.ListToolsAsync().AsTask().GetAwaiter().GetResult()
+        let names = tools |> Seq.map (fun t -> t.Name) |> Seq.toList
+        Assert.Contains("get_state", names)
+        Assert.Contains("spawn_actor", names)
+        Assert.Equal(Mcp.Tools.tools |> List.map (fun t -> t.Name), names)
+
+        // A client disconnecting leaves the service healthy for another caller.
+        (client :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+        let second = clientFor port
+        let tool = callThroughHost second service shared &state true "get_state" (args [])
+        Assert.False(tool.IsError)
+        (second :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+        Assert.Equal(0, undoDepth state)
+    finally
+        Mcp.Server.stop host.Value
+
+// ══════ T009: US1 editor, zones and entities ══════
+
+[<Fact>]
+let ``get_state and the history track edits and undo/redo`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let root = callOk shared &state "get_state" "{}"
+    let st = root.GetProperty "state"
+    Assert.Equal("gameplay", str st "screen")
+    Assert.Equal("editing", str st "mode")
+    Assert.Equal("start", str st "activeZone")
+    Assert.Equal(JsonValueKind.Null, st.GetProperty("selection").ValueKind)
+    Assert.Equal(0, intOf st "undoDepth")
+    Assert.Equal(0, intOf st "redoDepth")
+    Assert.Equal(0, arrLen st "advents")
+    Assert.Equal(1, intOf (st.GetProperty "clock") "day")
+    Assert.False(boolOf (st.GetProperty "cue") "executing")
+
+    let hist = (callOk shared &state "get_history" "{}").GetProperty "history"
+    Assert.Equal(0, arrLen hist "undo")
+    Assert.Equal(0, arrLen hist "redo")
+
+    // Reads leave the history and the scene alone.
+    let depth = undoDepth state
+    do ignore (callOk shared &state "list_assets" "{}")
+    do ignore (callOk shared &state "list_zones" "{}")
+    do ignore (callOk shared &state "list_entities" """{"zone":"start"}""")
+    do ignore (callOk shared &state "get_zone" """{"zone":"start"}""")
+    do ignore (callOk shared &state "get_cue" "{}")
+    do ignore (callOk shared &state "list_scenarios" "{}")
+    Assert.Equal(depth, undoDepth state)
+
+    // An empty history's step is a no-op.
+    Assert.False(boolOf (callOk shared &state "undo" "{}") "changed")
+    Assert.False(boolOf (callOk shared &state "redo" "{}") "changed")
+
+    // A spawn is one ActorCreate step and selects the new entity.
+    let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Akane"}"""
+    Assert.False(boolOf spawned "persisted")
+    let actorRef = str spawned "ref"
+    Assert.Equal("actor:0:0:0", actorRef)
+    Assert.Equal(1, undoDepth state)
+    Assert.Equal(0, redoDepth state)
+    Assert.Equal(Some (refOf actorRef), state.Editor.Selection)
+    Assert.Equal(actorRef, str ((callOk shared &state "get_state" "{}").GetProperty("state")) "selection")
+
+    let hist = (callOk shared &state "get_history" "{}").GetProperty "history"
+    Assert.Equal<string list>([ "ActorCreate (start)" ], arrStrings hist "undo")
+    Assert.Empty(arrStrings hist "redo")
+
+    let undone = callOk shared &state "undo" "{}"
+    Assert.True(boolOf undone "changed")
+    Assert.Equal("ActorCreate (start)", str undone "label")
+    Assert.Equal(0, undoDepth state)
+    Assert.Equal(1, redoDepth state)
+    Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+
+    let redone = callOk shared &state "redo" "{}"
+    Assert.True(boolOf redone "changed")
+    Assert.Equal("ActorCreate (start)", str redone "label")
+    Assert.Equal(1, undoDepth state)
+    Assert.Equal(0, redoDepth state)
+    Assert.Equal(1u, (GameplayState.activeZone state).Actors.Count)
+
+[<Fact>]
+let ``zones can be listed, read, added, switched and deleted with one step each`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let zones = arrItems (callOk shared &state "list_zones" "{}") "zones"
+    Assert.Equal(1, List.length zones)
+    let startSummary = List.head zones
+    Assert.Equal("start", str startSummary "name")
+    Assert.True(boolOf startSummary "active")
+    Assert.Equal(0, intOf startSummary "actorCount")
+    Assert.Equal(JsonValueKind.Null, startSummary.GetProperty("environment").ValueKind)
+    Assert.Equal(JsonValueKind.Null, startSummary.GetProperty("player").ValueKind)
+
+    let z =
+        (callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty "zone"
+    Assert.Equal("start", str z "name")
+    Assert.True(boolOf z "active")
+    Assert.Equal(0, arrLen z "actors")
+    Assert.Equal(0, arrLen z "props")
+    Assert.Equal(0, arrLen z "parts")
+    Assert.Equal(0, arrLen z "waypoints")
+    Assert.Equal(0, arrLen z "triggers")
+    Assert.Equal(JsonValueKind.Null, z.GetProperty("environment").ValueKind)
+    Assert.True(z.GetProperty("light").TryGetProperty("pitch") |> fst)
+    Assert.True(z.GetProperty("skydome").TryGetProperty("enabled") |> fst)
+
+    // Add and activate a zone: one ZoneAdd step.
+    let added = callOk shared &state "add_zone" """{"name":"B"}"""
+    Assert.True(boolOf added "changed")
+    Assert.False(boolOf added "persisted")
+    Assert.Equal("B", str added "zone")
+    Assert.True(boolOf added "active")
+    Assert.Equal("B", state.ActiveZone)
+    Assert.Equal(1, undoDepth state)
+    let sorted = arrItems (callOk shared &state "list_zones" "{}") "zones" |> List.map (fun n -> str n "name")
+    Assert.Equal<string list>([ "B"; "start" ], sorted)
+
+    // Blank and duplicate adds are refused without a step.
+    Assert.Contains("must not be blank", callErr shared &state "add_zone" """{"name":"   "}""")
+    Assert.Contains("already present", callErr shared &state "add_zone" """{"name":"start"}""")
+    Assert.Equal(1, undoDepth state)
+
+    // Switch back: one ZoneMove step; switching to the active zone is a no-op.
+    let switched = callOk shared &state "switch_zone" """{"zone":"start"}"""
+    Assert.True(boolOf switched "changed")
+    Assert.Equal("start", state.ActiveZone)
+    Assert.Equal(2, undoDepth state)
+    let same = callOk shared &state "switch_zone" """{"zone":"start"}"""
+    Assert.False(boolOf same "changed")
+    Assert.Equal(2, undoDepth state)
+    Assert.Contains("not present", callErr shared &state "switch_zone" """{"zone":"Nope"}""")
+
+    // Delete an inactive zone: one ZoneDelete step; the active one is refused.
+    Assert.Contains("active zone", callErr shared &state "delete_zone" """{"zone":"start"}""")
+    let deleted = callOk shared &state "delete_zone" """{"zone":"B"}"""
+    Assert.True(boolOf deleted "changed")
+    Assert.False(state.Zones.ContainsKey "B")
+    Assert.Equal(3, undoDepth state)
+    Assert.Contains("not present", callErr shared &state "delete_zone" """{"zone":"B"}""")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(state.Zones.ContainsKey "B")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.False(state.Zones.ContainsKey "B")
+
+[<Fact>]
+let ``zone staging edits require the active zone and undo in one step`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    // With a second zone active, edits naming `start` are refused before touching anything.
+    do ignore (callOk shared &state "add_zone" """{"name":"B"}""")
+    let depth = undoDepth state
+    Assert.Contains("not the active zone", callErr shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}""")
+    Assert.Contains("not the active zone", callErr shared &state "set_zone_light" """{"zone":"start","pitch":10}""")
+    Assert.Contains("not the active zone", callErr shared &state "set_zone_skydome" """{"zone":"start","enabled":true}""")
+    Assert.Equal(depth, undoDepth state)
+    do ignore (callOk shared &state "switch_zone" """{"zone":"start"}""")
+
+    // Environment: one SetEnvironment step, staging the resident asset's parts.
+    let depth = undoDepth state
+    let env = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+    Assert.True(boolOf env "changed")
+    Assert.False(boolOf env "persisted")
+    Assert.Equal("room", str env "environment")
+    Assert.Equal(depth + 1, undoDepth state)
+    let zone = GameplayState.activeZone state
+    Assert.Equal(Some "room", zone.Environment |> Option.map (fun e -> e.AssetId))
+    Assert.Equal(1u, zone.Environment.Value.Parts.Count)
+    Assert.Contains("unknown environment", callErr shared &state "set_zone_environment" """{"zone":"start","assetId":"nope"}""")
+    Assert.Equal(1, arrLen ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "parts")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True((GameplayState.activeZone state).Environment.IsNone)
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.True((GameplayState.activeZone state).Environment.IsSome)
+
+    // Light: a partial edit keeps the other fields and is one SetLight step.
+    let depth = undoDepth state
+    let beforeLight = (GameplayState.activeZone state).Light
+    let light = callOk shared &state "set_zone_light" """{"zone":"start","pitch":60.0,"ambient":0.4}"""
+    Assert.True(boolOf light "changed")
+    Assert.False(boolOf light "persisted")
+    let lightNode = light.GetProperty "light"
+    assertNear 0.0001f 60.0f (lightNode.GetProperty("pitch").GetSingle())
+    assertNear 0.0001f 0.4f (lightNode.GetProperty("ambient").GetSingle())
+    assertNear 0.0001f beforeLight.Yaw (lightNode.GetProperty("yaw").GetSingle())
+    Assert.Equal(depth + 1, undoDepth state)
+    let sameLight = callOk shared &state "set_zone_light" """{"zone":"start","pitch":60.0,"ambient":0.4}"""
+    Assert.False(boolOf sameLight "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("color", callErr shared &state "set_zone_light" """{"zone":"start","color":{"x":1,"y":2}}""")
+
+    // Skydome: a partial edit is one SetSkydome step.
+    let depth = undoDepth state
+    let sky = callOk shared &state "set_zone_skydome" """{"zone":"start","enabled":true,"zenith":{"x":0.1,"y":0.2,"z":0.3}}"""
+    Assert.True(boolOf sky "changed")
+    Assert.False(boolOf sky "persisted")
+    let skyNode = sky.GetProperty "skydome"
+    Assert.True(boolOf skyNode "enabled")
+    assertNear 0.0001f 0.1f (skyNode.GetProperty("zenith").GetProperty("x").GetSingle())
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("zenith.z", callErr shared &state "set_zone_skydome" """{"zone":"start","zenith":{"x":1,"y":2}}""")
+
+[<Fact>]
+let ``entities can be spawned, listed and read by ref, name and filter`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let spawned =
+        callOk shared &state "spawn_actor"
+            """{"zone":"start","assetId":"akane","name":"Akane","transform":{"position":{"x":1,"y":2,"z":3},"rotation":{"eulerDegrees":{"pitch":10,"yaw":20,"roll":30}},"scale":{"x":2,"y":2,"z":2}}}"""
+    Assert.False(boolOf spawned "persisted")
+    let actorRef = str spawned "ref"
+    Assert.Equal("actor:0:0:0", actorRef)
+    Assert.Equal(1, undoDepth state)
+    Assert.Equal(Some (refOf actorRef), state.Editor.Selection)
+
+    let entityRoot = callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" actorRef)
+    let ent = entityRoot.GetProperty "entity"
+    Assert.Equal("actor", str ent "kind")
+    Assert.Equal(actorRef, str ent "ref")
+    Assert.Equal("Akane", str ent "name")
+    Assert.Equal("akane", str ent "assetId")
+    Assert.False(boolOf ent "showCollider")
+    Assert.Equal("Kinematic", str (ent.GetProperty "physics") "mobility")
+    Assert.Equal("Always", (ent.GetProperty "availability").GetString())
+    let tr = ent.GetProperty "transform"
+    assertNear 0.0001f 1.0f (tr.GetProperty("position").GetProperty("x").GetSingle())
+    assertNear 0.0001f 2.0f (tr.GetProperty("position").GetProperty("y").GetSingle())
+    assertNear 0.0001f 3.0f (tr.GetProperty("position").GetProperty("z").GetSingle())
+    assertNear 0.001f 10.0f (tr.GetProperty("rotation").GetProperty("eulerDegrees").GetProperty("pitch").GetSingle())
+    assertNear 0.001f 20.0f (tr.GetProperty("rotation").GetProperty("eulerDegrees").GetProperty("yaw").GetSingle())
+    assertNear 0.001f 30.0f (tr.GetProperty("rotation").GetProperty("eulerDegrees").GetProperty("roll").GetSingle())
+    Assert.True(tr.GetProperty("rotation").GetProperty("quaternion").TryGetProperty("w") |> fst)
+    assertNear 0.0001f 2.0f (tr.GetProperty("scale").GetProperty("x").GetSingle())
+
+    // Lookup by name and filter by kind/name.
+    let byName = callOk shared &state "get_entity" """{"zone":"start","name":"Akane"}"""
+    Assert.Equal(actorRef, str (byName.GetProperty "entity") "ref")
+    Assert.Contains("requires 'ref' or 'name'", callErr shared &state "get_entity" """{"zone":"start"}""")
+    Assert.Contains("no entity named", callErr shared &state "get_entity" """{"zone":"start","name":"Nobody"}""")
+
+    // The default name is the asset's display name.
+    let yuki = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki"}"""
+    let yukiRef = str yuki "ref"
+    Assert.Equal("Yuki", str ((callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" yukiRef)).GetProperty "entity") "name")
+
+    // Duplicate names are a legitimate scene; a name lookup then errors as ambiguous.
+    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki","name":"Akane"}""")
+    Assert.Contains("ambiguous", callErr shared &state "get_entity" """{"zone":"start","name":"Akane"}""")
+    let listed = callOk shared &state "list_entities" """{"zone":"start"}"""
+    Assert.Equal(3, arrLen listed "entities")
+    let actorsOnly = callOk shared &state "list_entities" """{"zone":"start","kind":"actor"}"""
+    Assert.Equal(3, arrLen actorsOnly "entities")
+    let named = callOk shared &state "list_entities" """{"zone":"start","name":"Akane"}"""
+    Assert.Equal(2, arrLen named "entities")
+    Assert.Contains("unknown entity kind", callErr shared &state "list_entities" """{"zone":"start","kind":"ghost"}""")
+    Assert.Contains("not present", callErr shared &state "list_entities" """{"zone":"Nope"}""")
+    Assert.Contains("unknown actor asset", callErr shared &state "spawn_actor" """{"zone":"start","assetId":"nope"}""")
+    Assert.Contains("not live", callErr shared &state "get_entity" """{"zone":"start","ref":"actor:5:0:0"}""")
+
+[<Fact>]
+let ``spawns refuse full capacity without changing state`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    for _ in 1 .. int zone.Actors.Capacity do ignore (zone.Actors.Add(actor "fill"))
+    let depth = undoDepth state
+    Assert.Contains("at actor capacity", callErr shared &state "spawn_actor" """{"zone":"start","assetId":"akane"}""")
+    Assert.Equal(depth, undoDepth state)
+
+    for _ in 1 .. int zone.Props.Capacity do ignore (zone.Props.Add(TestSupport.prop "fill"))
+    Assert.Contains("at prop capacity", callErr shared &state "spawn_prop" """{"zone":"start","assetId":"crate"}""")
+    Assert.Equal(depth, undoDepth state)
+
+    for _ in 1 .. int zone.Waypoints.Capacity do ignore (zone.Waypoints.Add({ Base = entity "w"; Next = None }))
+    Assert.Contains("at waypoint capacity", callErr shared &state "spawn_waypoint" """{"zone":"start"}""")
+    Assert.Equal(depth, undoDepth state)
+
+    for _ in 1 .. int zone.Triggers.Capacity do ignore (Zone.spawnTrigger zone (entity "t"))
+    Assert.Contains("at trigger capacity", callErr shared &state "spawn_trigger" """{"zone":"start"}""")
+    Assert.Equal(depth, undoDepth state)
+
+[<Fact>]
+let ``entities can be renamed, transformed, flagged, duplicated and deleted with one step each`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let actorRef = str (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}""") "ref"
+    let propRef = str (callOk shared &state "spawn_prop" """{"zone":"start","assetId":"crate","name":"Box"}""") "ref"
+    Assert.Equal("prop:0:0:0", propRef)
+    let wpRef = str (callOk shared &state "spawn_waypoint" """{"zone":"start","name":"A"}""") "ref"
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Area"}""") "ref"
+    Assert.Equal("waypoint:0:0:0", wpRef)
+    Assert.Equal("trigger:0:0:0", trigRef)
+    Assert.Contains("unknown prop asset", callErr shared &state "spawn_prop" """{"zone":"start","assetId":"nope"}""")
+
+    // Rename trims, is one Rename step, and a same-name call is a no-op.
+    let depth = undoDepth state
+    let renamed = callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"  Heroine  "}""" actorRef)
+    Assert.True(boolOf renamed "changed")
+    Assert.False(boolOf renamed "persisted")
+    Assert.Equal("Heroine", str renamed "name")
+    Assert.Equal(depth + 1, undoDepth state)
+    let same = callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"Heroine"}""" actorRef)
+    Assert.False(boolOf same "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("must not be blank", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"  "}""" actorRef))
+    Assert.Contains("not live", callErr shared &state "rename_entity" """{"zone":"start","ref":"actor:9:0:0","name":"X"}""")
+
+    // Transform: partial update preserves the other components and is one Transform step.
+    let depth = undoDepth state
+    let moved = callOk shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":5,"y":6,"z":7}}""" actorRef)
+    Assert.True(boolOf moved "changed")
+    Assert.False(boolOf moved "persisted")
+    let movedTransform = moved.GetProperty "transform"
+    assertNear 0.0001f 5.0f (movedTransform.GetProperty("position").GetProperty("x").GetSingle())
+    assertNear 0.0001f 1.0f (movedTransform.GetProperty("scale").GetProperty("x").GetSingle())
+    Assert.Equal(depth + 1, undoDepth state)
+    let sameTransform = callOk shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":5,"y":6,"z":7}}""" actorRef)
+    Assert.False(boolOf sameTransform "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+
+    // Rotation: agreeing quaternion + Euler is accepted; a conflict errors.
+    let q = quatOfEulerDegrees 15.0f 25.0f 35.0f
+    let rotateArgs =
+        sprintf
+            "{\"zone\":\"start\",\"ref\":\"%s\",\"rotation\":{\"quaternion\":{\"x\":%.6f,\"y\":%.6f,\"z\":%.6f,\"w\":%.6f},\"eulerDegrees\":{\"pitch\":15,\"yaw\":25,\"roll\":35}}}"
+            actorRef q.X q.Y q.Z q.W
+    let rotated = callOk shared &state "set_transform" rotateArgs
+    let euler = rotated.GetProperty("transform").GetProperty("rotation").GetProperty("eulerDegrees")
+    assertNear 0.01f 15.0f (euler.GetProperty("pitch").GetSingle())
+    assertNear 0.01f 25.0f (euler.GetProperty("yaw").GetSingle())
+    assertNear 0.01f 35.0f (euler.GetProperty("roll").GetSingle())
+    Assert.Equal(depth + 2, undoDepth state)
+    let conflict =
+        sprintf """{"zone":"start","ref":"%s","rotation":{"quaternion":{"x":0,"y":0,"z":0,"w":1},"eulerDegrees":{"pitch":20,"yaw":0,"roll":0}}}""" actorRef
+    Assert.Contains("disagree", callErr shared &state "set_transform" conflict)
+    Assert.Equal(depth + 2, undoDepth state)
+
+    // Flags: partial edit, one EntityFlags step, undo/redo.
+    let depth = undoDepth state
+    let flags = callOk shared &state "set_entity_flags" (sprintf """{"zone":"start","ref":"%s","visible":false,"selectable":false}""" actorRef)
+    Assert.True(boolOf flags "changed")
+    Assert.False(boolOf flags "persisted")
+    let flagNode = flags.GetProperty "flags"
+    Assert.True(boolOf flagNode "enabled")
+    Assert.False(boolOf flagNode "visible")
+    Assert.False(boolOf flagNode "selectable")
+    Assert.True(boolOf flagNode "draggable")
+    Assert.Equal(depth + 1, undoDepth state)
+    let sameFlags = callOk shared &state "set_entity_flags" (sprintf """{"zone":"start","ref":"%s","visible":false,"selectable":false}""" actorRef)
+    Assert.False(boolOf sameFlags "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(boolOf ((callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" actorRef)).GetProperty("entity").GetProperty("flags")) "visible")
+    do ignore (callOk shared &state "redo" "{}")
+
+    // Duplicate: copies authored values, selects the copy, one create step.
+    let depth = undoDepth state
+    let dup = callOk shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s","name":"Hero Copy"}""" actorRef)
+    let copyRef = str dup "ref"
+    Assert.NotEqual(actorRef, copyRef)
+    Assert.False(boolOf dup "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Equal(Some (refOf copyRef), state.Editor.Selection)
+    let copy = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)).GetProperty "entity"
+    Assert.Equal("Hero Copy", str copy "name")
+    Assert.False(boolOf (copy.GetProperty "flags") "visible")
+    Assert.Equal("Kinematic", str (copy.GetProperty "physics") "mobility")
+    Assert.Equal(5.0f, copy.GetProperty("transform").GetProperty("position").GetProperty("x").GetSingle())
+
+    // A prop copy keeps its asset binding.
+    let propCopy = callOk shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s"}""" propRef)
+    let propEnt = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" (str propCopy "ref"))).GetProperty "entity"
+    Assert.Equal("prop", str propEnt "kind")
+    Assert.Equal("crate", str propEnt "assetId")
+    Assert.Equal("Box", str propEnt "name")
+
+    // Trigger shape is copied.
+    do ignore (callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":3.5,"height":2.5,"interactable":true,"prompt":"Use"}""" trigRef))
+    let trigCopy = callOk shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s","name":"Area Copy"}""" trigRef)
+    let trigEnt = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" (str trigCopy "ref"))).GetProperty "entity"
+    Assert.Equal(3.5f, trigEnt.GetProperty("radius").GetSingle())
+    Assert.Equal(2.5f, trigEnt.GetProperty("height").GetSingle())
+    Assert.True(boolOf trigEnt "interactable")
+    Assert.Equal("Use", str trigEnt "prompt")
+
+    // Delete the selected copy: one step, selection cleared, stale ref refused.
+    let selectedRef = str trigCopy "ref"
+    Assert.Equal(Some (refOf selectedRef), state.Editor.Selection)
+    let depth = undoDepth state
+    let deleted = callOk shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" selectedRef)
+    Assert.True(boolOf deleted "changed")
+    Assert.False(boolOf deleted "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Contains("not live", callErr shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" selectedRef))
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(Zone.isAlive (GameplayState.activeZone state) (refOf selectedRef))
+
+[<Fact>]
+let ``actor physics, availability, trigger shape, waypoint links and the player are one step each`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let actorRef = str (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}""") "ref"
+    let propRef = str (callOk shared &state "spawn_prop" """{"zone":"start","assetId":"crate"}""") "ref"
+    let wpRef = str (callOk shared &state "spawn_waypoint" """{"zone":"start","name":"A"}""") "ref"
+    let wp2Ref = str (callOk shared &state "spawn_waypoint" """{"zone":"start","name":"B"}""") "ref"
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Area"}""") "ref"
+
+    // Actor physics: validated range and one ActorPhysicsSet step.
+    let depth = undoDepth state
+    let phys = callOk shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mobility":"NoPhysics","mass":12.5,"friction":0.5}""" actorRef)
+    Assert.True(boolOf phys "changed")
+    Assert.False(boolOf phys "persisted")
+    let physics = phys.GetProperty "physics"
+    Assert.Equal("NoPhysics", str physics "mobility")
+    assertNear 0.0001f 12.5f (physics.GetProperty("mass").GetSingle())
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("outside", callErr shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mass":0}""" actorRef))
+    Assert.Contains("requires an actor", callErr shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mass":5}""" propRef))
+    Assert.Equal(depth + 1, undoDepth state)
+
+    // Availability on actors and triggers; unknown names and wrong kinds are refused.
+    let depth = undoDepth state
+    let available = callOk shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":{"days":["Monday","Tuesday"],"periods":["Morning"]}}""" actorRef)
+    Assert.True(boolOf available "changed")
+    Assert.False(boolOf available "persisted")
+    Assert.Equal<string list>([ "Monday"; "Tuesday" ], arrStrings (available.GetProperty "availability") "days")
+    Assert.Equal(depth + 1, undoDepth state)
+    let trigAvailable = callOk shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":"Always"}""" trigRef)
+    Assert.False(boolOf trigAvailable "changed")
+    Assert.Contains("unknown days", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":{"days":["Funday"],"periods":["Morning"]}}""" actorRef))
+    Assert.Contains("requires an actor or trigger", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":"Always"}""" wpRef))
+    Assert.Contains("'availability' is required", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s"}""" actorRef))
+
+    // Trigger shape and prompt.
+    let depth = undoDepth state
+    let trigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"interactable":true,"prompt":"Use"}""" trigRef)
+    Assert.True(boolOf trigger "changed")
+    Assert.False(boolOf trigger "persisted")
+    let triggerNode = trigger.GetProperty "trigger"
+    Assert.Equal(2.0f, triggerNode.GetProperty("radius").GetSingle())
+    Assert.Equal(3.0f, triggerNode.GetProperty("height").GetSingle())
+    Assert.True(boolOf triggerNode "interactable")
+    Assert.Equal("Use", str triggerNode "prompt")
+    Assert.Equal(depth + 1, undoDepth state)
+    let sameTrigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"interactable":true,"prompt":"Use"}""" trigRef)
+    Assert.False(boolOf sameTrigger "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("requires a trigger", callErr shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":1}""" actorRef))
+
+    // Waypoint links: set, no-op, clear, and validate the target.
+    let depth = undoDepth state
+    let linked = callOk shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s","next":"%s"}""" wpRef wp2Ref)
+    Assert.True(boolOf linked "changed")
+    Assert.False(boolOf linked "persisted")
+    Assert.Equal(wp2Ref, str linked "next")
+    Assert.Equal(depth + 1, undoDepth state)
+    let sameLink = callOk shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s","next":"%s"}""" wpRef wp2Ref)
+    Assert.False(boolOf sameLink "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("must be a waypoint", callErr shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s","next":"%s"}""" wpRef actorRef))
+    Assert.Contains("'next' is required", callErr shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s"}""" wpRef))
+    Assert.Contains("requires a waypoint", callErr shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s","next":null}""" actorRef))
+    let cleared = callOk shared &state "link_waypoint" (sprintf """{"zone":"start","ref":"%s","next":null}""" wpRef)
+    Assert.True(boolOf cleared "changed")
+    Assert.Equal(JsonValueKind.Null, cleared.GetProperty("next").ValueKind)
+
+    // Player designation: promotes the actor to Dynamic, is one Batch step, and null clears.
+    let depth = undoDepth state
+    let player = callOk shared &state "set_player" (sprintf """{"zone":"start","ref":"%s"}""" actorRef)
+    Assert.True(boolOf player "changed")
+    Assert.False(boolOf player "persisted")
+    Assert.Equal(actorRef, str player "player")
+    Assert.Equal(depth + 1, undoDepth state)
+    let zone = GameplayState.activeZone state
+    Assert.Equal(Dynamic, (Zone.captureActor zone (refOf actorRef)).Physics.Mobility)
+    Assert.Equal(actorRef, str ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "player")
+    let clearedPlayer = callOk shared &state "set_player" """{"zone":"start","ref":null}"""
+    Assert.True(boolOf clearedPlayer "changed")
+    Assert.Equal(JsonValueKind.Null, clearedPlayer.GetProperty("player").ValueKind)
+    let samePlayer = callOk shared &state "set_player" """{"zone":"start","ref":null}"""
+    Assert.False(boolOf samePlayer "changed")
+    Assert.Contains("requires an actor ref or null", callErr shared &state "set_player" (sprintf """{"zone":"start","ref":"%s"}""" wpRef))
+    Assert.Contains("'ref' is required", callErr shared &state "set_player" """{"zone":"start"}""")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal(actorRef, str ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "player")
+
+[<Fact>]
+let ``environment parts are addressable, editable and epoch-scoped`` () =
+    let shared, initial = withRoom ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    let env = zone.Environment.Value
+    let partRefText = refString (partRef env.Epoch 0u 0u)
+
+    let listed = callOk shared &state "list_entities" """{"zone":"start","kind":"part"}"""
+    Assert.Equal(1, arrLen listed "entities")
+    let listedPart = List.head (arrItems listed "entities")
+    Assert.Equal(partRefText, str listedPart "ref")
+    Assert.Equal("part", str listedPart "kind")
+    Assert.Equal("wall", str listedPart "name")
+    let part = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText)).GetProperty "entity"
+    Assert.Equal("part", str part "kind")
+    Assert.False(part.TryGetProperty("assetId") |> fst)
+    Assert.Equal(0, intOf part "submeshIndex")
+    Assert.Equal(1, intOf part "submeshCount")
+    Assert.Equal("wall", str part "name")
+
+    // Rename, flag, transform and duplicate the part.
+    let depth = undoDepth state
+    let renamed = callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"Wall Renamed"}""" partRefText)
+    Assert.True(boolOf renamed "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    let flags = callOk shared &state "set_entity_flags" (sprintf """{"zone":"start","ref":"%s","visible":false}""" partRefText)
+    Assert.True(boolOf flags "changed")
+    Assert.Equal(depth + 2, undoDepth state)
+    let moved = callOk shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":4,"y":5,"z":6}}""" partRefText)
+    Assert.True(boolOf moved "changed")
+    Assert.Equal(depth + 3, undoDepth state)
+    let dup = callOk shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s","name":"Wall Copy"}""" partRefText)
+    let copyRef = str dup "ref"
+    Assert.False(boolOf dup "persisted")
+    Assert.Equal(depth + 4, undoDepth state)
+    Assert.Equal(2u, env.Parts.Count)
+    Assert.Equal(Some (refOf copyRef), state.Editor.Selection)
+    let copy = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)).GetProperty "entity"
+    Assert.Equal("Wall Copy", str copy "name")
+    Assert.Equal("part", str copy "kind")
+    Assert.False(boolOf (copy.GetProperty "flags") "visible")
+    Assert.Equal(4.0f, copy.GetProperty("transform").GetProperty("position").GetProperty("x").GetSingle())
+    let deleted = callOk shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)
+    Assert.True(boolOf deleted "changed")
+    Assert.Equal(1u, env.Parts.Count)
+
+    // A reload takes a new epoch; the old part ref is stale everywhere.
+    do ignore (callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}""")
+    Assert.Equal(1u, (GameplayState.activeZone state).Environment.Value.Parts.Count)
+    Assert.Contains("not live", callErr shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":1,"y":0,"z":0}}""" partRefText))
+    Assert.Contains("not live", callErr shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText))
+    Assert.Contains("not live", callErr shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText))
+
+[<Fact>]
+let ``reads may inspect any present zone while mutations require the active one`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let actorRef = str (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"A"}""") "ref"
+    do ignore (callOk shared &state "add_zone" """{"name":"B"}""")
+    let depth = undoDepth state
+
+    Assert.Equal(1, arrLen (callOk shared &state "list_entities" """{"zone":"start"}""") "entities")
+    let ent = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" actorRef)).GetProperty "entity"
+    Assert.Equal("A", str ent "name")
+    Assert.Equal(1, arrLen ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty "zone") "actors")
+
+    let mutations =
+        [ "spawn_actor", sprintf """{"zone":"start","assetId":"akane"}"""
+          "rename_entity", sprintf """{"zone":"start","ref":"%s","name":"B"}""" actorRef
+          "set_zone_light", """{"zone":"start","pitch":1}"""
+          "delete_entity", sprintf """{"zone":"start","ref":"%s"}""" actorRef ]
+    for (tool, arguments) in mutations do
+        Assert.Contains("not the active zone", callErr shared &state tool arguments)
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(1, arrLen (callOk shared &state "list_entities" """{"zone":"start"}""") "entities")
+    Assert.Contains("not present", callErr shared &state "get_zone" """{"zone":"Nope"}""")
+    Assert.Contains("not present", callErr shared &state "list_entities" """{"zone":"Nope"}""")
+
+[<Fact>]
+let ``the loopback host drives get_state, spawn_actor and undo through the frame queue`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.createDefault ()
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome)
+    try
+        let client = clientFor port
+        let stateResult = callThroughHost client service shared &state true "get_state" (args [])
+        Assert.False(stateResult.IsError)
+        let stateJson = toolText stateResult
+        Assert.True(boolOf stateJson "ok")
+        Assert.Equal("start", str (stateJson.GetProperty "state") "activeZone")
+
+        let spawnResult =
+            callThroughHost client service shared &state true "spawn_actor" (args [ "zone", box "start"; "assetId", box "akane"; "name", box "Hosted" ])
+        Assert.False(spawnResult.IsError)
+        let spawnJson = toolText spawnResult
+        Assert.True(boolOf spawnJson "ok")
+        let actorRef = str spawnJson "ref"
+        Assert.Equal(1, undoDepth state)
+        let zone = GameplayState.activeZone state
+        Assert.Equal(1u, zone.Actors.Count)
+        Assert.Equal("Hosted", (Zone.tryEntityAt zone (refOf actorRef)).Value.Name)
+
+        let undoResult = callThroughHost client service shared &state true "undo" (args [])
+        Assert.False(undoResult.IsError)
+        let undoJson = toolText undoResult
+        Assert.True(boolOf undoJson "changed")
+        Assert.Equal(0, undoDepth state)
+        Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+
+        let cueRefResult = callThroughHost client service shared &state true "get_cue_reference" (args [])
+        Assert.False(cueRefResult.IsError)
+        let cueRefJson = toolText cueRefResult
+        Assert.True(boolOf cueRefJson "ok")
+        Assert.Equal(Mcp.Tools.cueReference, str cueRefJson "text")
+        (client :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+    finally
+        Mcp.Server.stop host.Value
+
+// ══════ T010: US1 cue and advents ══════
+
+[<Fact>]
+let ``the screen cue reads and writes as s-syntax and refuses malformed or run-state text`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let initialCue = callOk shared &state "get_cue" "{}"
+    Assert.False(boolOf initialCue "executing")
+    Assert.Equal(Cue.Fin, Project.tryDecodeCue (str initialCue "cue") |> expectOk)
+    Assert.Contains("takes either no arguments", callErr shared &state "get_cue" """{"zone":"start"}""")
+    Assert.Contains("takes either no arguments", callErr shared &state "get_cue" """{"ref":"trigger:0:0:0"}""")
+
+    let authoredText = Project.encodeCue (Cue.Print "hello")
+    let depth = undoDepth state
+    let set =
+        callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize authoredText))
+    Assert.True(boolOf set "changed")
+    Assert.False(boolOf set "persisted")
+    Assert.False(boolOf set "executing")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Equal(Cue.Print "hello", state.Cue)
+    let read = callOk shared &state "get_cue" "{}"
+    Assert.Equal(authoredText, str read "cue")
+    Assert.False(boolOf read "executing")
+
+    // Malformed and run-state inputs are rejected without a step or a state change.
+    let depth = undoDepth state
+    Assert.Contains("invalid cue", callErr shared &state "set_cue" """{"cue":"not a cue"}""")
+    Assert.Contains("'cue' is required", callErr shared &state "set_cue" "{}")
+    let runText = Project.encodeCue (Cue.WaitState(2.0, 10.0))
+    let runArg = sprintf """{"cue":%s}""" (JsonSerializer.Serialize runText)
+    Assert.Contains("run-state", callErr shared &state "set_cue" runArg)
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(Cue.Print "hello", state.Cue)
+
+    // Reading a mid-run cue succeeds and reports executing; authored input replaces it as one step.
+    state.Cue <- Cue.WaitState(2.0, 10.0)
+    let executing = callOk shared &state "get_cue" "{}"
+    Assert.True(boolOf executing "executing")
+    Assert.True(boolOf ((callOk shared &state "get_state" "{}").GetProperty("state").GetProperty("cue")) "executing")
+    let finArg = sprintf """{"cue":%s}""" (JsonSerializer.Serialize (Project.encodeCue Cue.Fin))
+    let replaced = callOk shared &state "set_cue" finArg
+    Assert.True(boolOf replaced "changed")
+    Assert.False(boolOf replaced "executing")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.True(state.Cue.IsFin)
+    let after = callOk shared &state "get_cue" "{}"
+    Assert.False(boolOf after "executing")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(boolOf (callOk shared &state "get_cue" "{}") "executing")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.False(boolOf (callOk shared &state "get_cue" "{}") "executing")
+
+[<Fact>]
+let ``trigger cues read and write as s-syntax with the same guards`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Zone"}""") "ref"
+    let trigCue = Project.encodeCue (Cue.Exposit("hi", Dialogue.Kind.Dialogue))
+    let depth = undoDepth state
+    let set =
+        callOk shared &state "set_trigger_cue"
+            (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
+    Assert.True(boolOf set "changed")
+    Assert.False(boolOf set "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    let read = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s"}""" trigRef)
+    Assert.Equal(trigCue, str read "cue")
+    Assert.False(boolOf read "executing")
+
+    // An identical cue is a reported no-op: one step per accepted edit, zero for an unchanged value.
+    let same = callOk shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
+    Assert.False(boolOf same "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+
+    let depth = undoDepth state
+    Assert.Contains("invalid cue", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":"nope"}""" trigRef))
+    let runText = Project.encodeCue (Cue.WaitState(1.0, 2.0))
+    Assert.Contains(
+        "run-state",
+        callErr shared &state "set_trigger_cue"
+            (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize runText)))
+    Assert.Equal(depth, undoDepth state)
+    Assert.Contains("requires a trigger", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"actor:0:0:0","cue":"Fin"}""")
+    Assert.Contains("not live", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"trigger:5:0:0","cue":"Fin"}""")
+    Assert.Contains("requires a trigger", callErr shared &state "get_cue" """{"zone":"start","ref":"actor:0:0:0"}""")
+
+    // A trigger cue read on a non-active zone works; its write is refused.
+    do ignore (callOk shared &state "add_zone" """{"name":"B"}""")
+    let readOther = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s"}""" trigRef)
+    Assert.Equal(trigCue, str readOther "cue")
+    Assert.Contains("not the active zone", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":"Fin"}""" trigRef))
+
+[<Fact>]
+let ``adventure flags add, list and remove by exact name with one step each`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    Assert.Empty(arrStrings (callOk shared &state "list_advents" "{}") "advents")
+    Assert.Equal(0, undoDepth state)
+    let added = callOk shared &state "add_advent" """{"name":"  MetAiko  "}"""
+    Assert.True(boolOf added "changed")
+    Assert.False(boolOf added "persisted")
+    Assert.Equal("MetAiko", str added "name")
+    Assert.Equal(1, undoDepth state)
+    Assert.Equal<string list>([ "MetAiko" ], arrStrings (callOk shared &state "list_advents" "{}") "advents")
+    Assert.True(Prime.OSet.contains "MetAiko" shared.Advents)
+    Assert.Contains("already present", callErr shared &state "add_advent" """{"name":"MetAiko"}""")
+    Assert.Contains("must not be blank", callErr shared &state "add_advent" """{"name":"   "}""")
+
+    // Matching is exact; a different case is a different flag.
+    do ignore (callOk shared &state "add_advent" """{"name":"metaiko"}""")
+    Assert.Equal<string list>([ "MetAiko"; "metaiko" ], arrStrings (callOk shared &state "list_advents" "{}") "advents")
+    Assert.Equal(2, undoDepth state)
+    Assert.Equal<string list>([ "MetAiko"; "metaiko" ], arrStrings ((callOk shared &state "get_state" "{}").GetProperty("state")) "advents")
+
+    let depth = undoDepth state
+    let removed = callOk shared &state "remove_advent" """{"name":" MetAiko "}"""
+    Assert.True(boolOf removed "changed")
+    Assert.False(boolOf removed "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.False(Prime.OSet.contains "MetAiko" shared.Advents)
+    Assert.Contains("not present", callErr shared &state "remove_advent" """{"name":"MetAiko"}""")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(Prime.OSet.contains "MetAiko" shared.Advents)
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.False(Prime.OSet.contains "MetAiko" shared.Advents)
+
+// ══════ T016: US2 scenarios ══════
+
+let private scenarioText () : string =
+    Project.encodeContents (scenarioContents ())
+
+let private setContentsArgs (name: string) (text: string) : string =
+    sprintf """{"name":%s,"contents":%s}""" (JsonSerializer.Serialize name) (JsonSerializer.Serialize text)
+
+[<Fact>]
+let ``scenarios list and read, including unregistered entries, without changing history`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    Assert.Empty(arrItems (callOk shared &state "list_scenarios" "{}") "scenarios")
+    let added = callOk shared &state "add_scenario" """{"name":"  Intro  "}"""
+    Assert.True(boolOf added "changed")
+    Assert.True(boolOf added "persisted")
+    Assert.Equal("Intro", str added "name")
+    Assert.Equal(1, undoDepth state)
+    Assert.True(ScenarioRegistry.exists "Intro" state.Scenarios)
+    Assert.True((ScenarioRegistry.tryContents "Intro" state.Scenarios).IsNone)
+
+    let listed = arrItems (callOk shared &state "list_scenarios" "{}") "scenarios"
+    Assert.Equal(1, List.length listed)
+    Assert.Equal("Intro", str (List.head listed) "name")
+    Assert.False(boolOf (List.head listed) "registered")
+    Assert.Equal(0, intOf (List.head listed) "zoneCount")
+
+    let read = callOk shared &state "get_scenario" """{"name":"Intro"}"""
+    Assert.Equal("Intro", str read "name")
+    Assert.False(boolOf read "registered")
+    Assert.False(read.TryGetProperty("contents") |> fst)
+    Assert.Contains("does not exist", callErr shared &state "get_scenario" """{"name":"Nope"}""")
+    Assert.Contains("must not be blank", callErr shared &state "get_scenario" """{"name":"  "}""")
+    Assert.Contains("already exists", callErr shared &state "add_scenario" """{"name":"Intro"}""")
+    Assert.Contains("must not be blank", callErr shared &state "add_scenario" """{"name":"   "}""")
+    Assert.Equal(1, undoDepth state)
+
+    let depth = undoDepth state
+    do ignore (callOk shared &state "list_scenarios" "{}")
+    do ignore (callOk shared &state "get_scenario" """{"name":"Intro"}""")
+    Assert.Equal(depth, undoDepth state)
+
+[<Fact>]
+let ``set_scenario_contents creates or replaces in place and rejects invalid fragments`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let contents = scenarioContents ()
+    let text = scenarioText ()
+    do ignore (callOk shared &state "add_scenario" """{"name":"First"}""")
+    let depth = undoDepth state
+    let set = callOk shared &state "set_scenario_contents" (setContentsArgs "Second" text)
+    Assert.True(boolOf set "changed")
+    Assert.True(boolOf set "persisted")
+    Assert.Equal("Second", str set "name")
+    Assert.Equal(1, intOf set "zoneCount")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Equal<string list>([ "First"; "Second" ], ScenarioRegistry.names state.Scenarios)
+    let read = callOk shared &state "get_scenario" """{"name":"Second"}"""
+    Assert.True(boolOf read "registered")
+    Assert.Equal(text, str read "contents")
+    Assert.Equal(contents, Project.tryDecodeContents (str read "contents") |> expectOk)
+
+    // Replacing an existing entry keeps its place in the authored order.
+    let modified = { contents with Cue = Cue.Wait 2.0 }
+    let replaced = callOk shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents modified))
+    Assert.True(boolOf replaced "changed")
+    Assert.Equal<string list>([ "First"; "Second" ], ScenarioRegistry.names state.Scenarios)
+    Assert.Equal(Some modified, ScenarioRegistry.tryContents "First" state.Scenarios)
+
+    // Malformed, run-state and out-of-range fragments leave the library unchanged.
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Scenarios
+    Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" "not contents"))
+    let runContents = { contents with Cue = Cue.WaitState(1.0, 2.0) }
+    Assert.Contains("run-state cue", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents runContents)))
+    let badZone =
+        { Map.find "start" contents.Zones with
+            Actors = [| { (Map.find "start" contents.Zones).Actors.[0] with Physics = { dynamicPhysics with Mass = 1000.0f } } |] }
+    let badContents = { contents with Zones = Map.ofList [ "start", badZone ] }
+    Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents badContents)))
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Scenarios)
+    Assert.Contains("must not be blank", callErr shared &state "set_scenario_contents" (setContentsArgs "   " text))
+
+[<Fact>]
+let ``clearing, deleting and registering scenarios follow the library rules`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let text = scenarioText ()
+    do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" text))
+    Assert.True(boolOf (callOk shared &state "get_scenario" """{"name":"Intro"}""") "registered")
+
+    // Clear keeps the name but removes contents; unregistered and absent names error.
+    let depth = undoDepth state
+    let cleared = callOk shared &state "clear_scenario" """{"name":"Intro"}"""
+    Assert.True(boolOf cleared "changed")
+    Assert.True(boolOf cleared "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.True(ScenarioRegistry.exists "Intro" state.Scenarios)
+    Assert.True((ScenarioRegistry.tryContents "Intro" state.Scenarios).IsNone)
+    Assert.Contains("not registered", callErr shared &state "clear_scenario" """{"name":"Intro"}""")
+    Assert.Contains("does not exist", callErr shared &state "clear_scenario" """{"name":"Nope"}""")
+    Assert.Equal(depth + 1, undoDepth state)
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True((ScenarioRegistry.tryContents "Intro" state.Scenarios).IsSome)
+    do ignore (callOk shared &state "redo" "{}")
+
+    // Delete removes an unregistered name; absent names error.
+    let depth = undoDepth state
+    let deleted = callOk shared &state "delete_scenario" """{"name":"Intro"}"""
+    Assert.True(boolOf deleted "changed")
+    Assert.True(boolOf deleted "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.False(ScenarioRegistry.exists "Intro" state.Scenarios)
+    Assert.Contains("does not exist", callErr shared &state "delete_scenario" """{"name":"Intro"}""")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(ScenarioRegistry.exists "Intro" state.Scenarios)
+
+    // Register captures all present zones and the screen cue under an existing name.
+    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}""")
+    let cueText = Project.encodeCue (Cue.Print "registered")
+    do ignore (callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize cueText)))
+    do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
+    let depth = undoDepth state
+    let registered = callOk shared &state "register_scenario" """{"name":"Scene"}"""
+    Assert.True(boolOf registered "changed")
+    Assert.True(boolOf registered "persisted")
+    Assert.Equal(1, intOf registered "zoneCount")
+    Assert.Equal(depth + 1, undoDepth state)
+    let read = callOk shared &state "get_scenario" """{"name":"Scene"}"""
+    Assert.True(boolOf read "registered")
+    let decoded = Project.tryDecodeContents (str read "contents") |> expectOk
+    let zone = Map.find "start" decoded.Zones
+    Assert.Equal(1, Array.length zone.Actors)
+    Assert.Equal("Hero", zone.Actors.[0].Base.Name)
+    Assert.Equal(Cue.Print "registered", decoded.Cue)
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.False(boolOf (callOk shared &state "get_scenario" """{"name":"Scene"}""") "registered")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.True(boolOf (callOk shared &state "get_scenario" """{"name":"Scene"}""") "registered")
+
+    // Register is refused while the screen cue is mid-run, leaving the library alone.
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Scenarios
+    state.Cue <- Cue.WaitState(1.0, 2.0)
+    Assert.Contains("still running", callErr shared &state "register_scenario" """{"name":"Scene"}""")
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Scenarios)
+    state.Cue <- Cue.Fin
+    Assert.Contains("does not exist", callErr shared &state "register_scenario" """{"name":"Nope"}""")
+
+[<Fact>]
+let ``forking materialises a registered scenario and refuses when a zone is full`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" (scenarioText ())))
+    let depth = undoDepth state
+    let forked = callOk shared &state "fork_scenario" """{"name":"Intro"}"""
+    Assert.True(boolOf forked "changed")
+    Assert.False(boolOf forked "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    let zone = GameplayState.activeZone state
+    Assert.Equal(1u, zone.Actors.Count)
+    Assert.Equal("Hero", (Zone.tryEntityAt zone (actorRef 0u 0u)).Value.Name)
+    Assert.Equal(Cue.Print "scenario", state.Cue)
+
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+    Assert.True(state.Cue.IsFin)
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal(1u, (GameplayState.activeZone state).Actors.Count)
+
+    do ignore (callOk shared &state "add_scenario" """{"name":"Draft"}""")
+    Assert.Contains("not registered", callErr shared &state "fork_scenario" """{"name":"Draft"}""")
+    Assert.Contains("does not exist", callErr shared &state "fork_scenario" """{"name":"Nope"}""")
+
+    let zone = GameplayState.activeZone state
+    for _ in 1 .. int zone.Actors.Capacity - int zone.Actors.Count do ignore (zone.Actors.Add(actor "fill"))
+    let depth = undoDepth state
+    let actorsBefore = zone.Actors.Count
+    let cueBefore = state.Cue
+    let diagnosticsBefore = Diagnostics.errorCount ()
+    Assert.Contains("could not be forked", callErr shared &state "fork_scenario" """{"name":"Intro"}""")
+    Assert.Equal(diagnosticsBefore, Diagnostics.errorCount ())
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(actorsBefore, zone.Actors.Count)
+    Assert.Equal(cueBefore, state.Cue)
+
+[<Fact>]
+let ``scenario library edits auto-persist to the manifest and undo/redo keeps it current`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let contents = scenarioContents ()
+        let text = scenarioText ()
+        do ignore (callOk shared &state "add_scenario" """{"name":"Intro"}""")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.True(File.Exists Project.projectPath)
+        Assert.Contains("Intro", File.ReadAllText Project.projectPath)
+
+        do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" text))
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+
+        // Undo/redo of a library step is written too: the manifest always matches the running library.
+        do ignore (callOk shared &state "undo" "{}")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.True((ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath)).IsNone)
+        do ignore (callOk shared &state "redo" "{}")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+
+        let cleared = callOk shared &state "clear_scenario" """{"name":"Intro"}"""
+        Assert.True(boolOf cleared "persisted")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        let afterClear = Project.loadFrom Project.projectPath
+        Assert.True(ScenarioRegistry.exists "Intro" afterClear)
+        Assert.True((ScenarioRegistry.tryContents "Intro" afterClear).IsNone)
+        do ignore (callOk shared &state "undo" "{}")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+
+        let deleted = callOk shared &state "delete_scenario" """{"name":"Intro"}"""
+        Assert.True(boolOf deleted "persisted")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.False(ScenarioRegistry.exists "Intro" (Project.loadFrom Project.projectPath))
+        do ignore (callOk shared &state "undo" "{}")
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+
+        let depth = undoDepth state
+        do ignore (callOk shared &state "list_scenarios" "{}")
+        do ignore (callOk shared &state "get_scenario" """{"name":"Intro"}""")
+        Assert.Equal(depth, undoDepth state))
+
+// ══════ T019: US3 assets, cue reference, diagnostics and resources ══════
+
+[<Fact>]
+let ``the asset catalogue lists actors, clips, morphs, portraits and named assets`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let root = callOk shared &state "list_assets" "{}"
+    let assets = root.GetProperty "assets"
+    let actors = arrItems assets "actors"
+    Assert.Equal<string list>([ "akane"; "yuki" ], actors |> List.map (fun a -> str a "id"))
+    let akane = actors |> List.find (fun a -> str a "id" = "akane")
+    Assert.Equal("Akane", str akane "name")
+    Assert.Equal<string list>([ "Idle"; "Run" ], arrStrings akane "clips")
+    Assert.Equal<string list>([ "Fit"; "Smile"; "Blink" ], arrStrings akane "morphs")
+    Assert.Equal<string list>([ "Smile"; "Blink" ], arrStrings akane "manualMorphs")
+    Assert.Equal<string list>([ "Neutral"; "Happy"; "Sad"; "Angry"; "Surprised" ], arrStrings akane "portraits")
+    let yuki = actors |> List.find (fun a -> str a "id" = "yuki")
+    Assert.Equal("Yuki", str yuki "name")
+    Assert.Empty(arrStrings yuki "clips")
+    Assert.Empty(arrStrings yuki "morphs")
+    Assert.Empty(arrStrings yuki "manualMorphs")
+    Assert.Empty(arrStrings yuki "portraits")
+
+    Assert.Equal<string list>([ "room" ], arrItems assets "environments" |> List.map (fun a -> str a "id"))
+    Assert.Equal("Room", str (List.head (arrItems assets "environments")) "name")
+    Assert.Equal<string list>([ "crate" ], arrItems assets "props" |> List.map (fun a -> str a "id"))
+    Assert.Equal("Crate", str (List.head (arrItems assets "props")) "name")
+    Assert.Equal<string list>([ "theme" ], arrItems assets "music" |> List.map (fun a -> str a "id"))
+    Assert.Equal("Theme", str (List.head (arrItems assets "music")) "name")
+    Assert.Equal<string list>([ "beep" ], arrItems assets "sounds" |> List.map (fun a -> str a "id"))
+    Assert.Equal("Beep", str (List.head (arrItems assets "sounds")) "name")
+
+    // get_asset returns the same entry for each kind; unknown ids and kinds error.
+    let actorEntry = callOk shared &state "get_asset" """{"kind":"actor","id":"akane"}"""
+    Assert.Equal("Akane", str (actorEntry.GetProperty "asset") "name")
+    Assert.Equal(3, arrLen (actorEntry.GetProperty "asset") "morphs")
+    let envEntry = callOk shared &state "get_asset" """{"kind":"environment","id":"room"}"""
+    Assert.Equal("Room", str (envEntry.GetProperty "asset") "name")
+    let propEntry = callOk shared &state "get_asset" """{"kind":"prop","id":"crate"}"""
+    Assert.Equal("Crate", str (propEntry.GetProperty "asset") "name")
+    let musicEntry = callOk shared &state "get_asset" """{"kind":"music","id":"theme"}"""
+    Assert.Equal("Theme", str (musicEntry.GetProperty "asset") "name")
+    let soundEntry = callOk shared &state "get_asset" """{"kind":"sound","id":"beep"}"""
+    Assert.Equal("Beep", str (soundEntry.GetProperty "asset") "name")
+    Assert.Contains("unknown actor asset", callErr shared &state "get_asset" """{"kind":"actor","id":"nope"}""")
+    Assert.Contains("unknown environment asset", callErr shared &state "get_asset" """{"kind":"environment","id":"nope"}""")
+    Assert.Contains("unknown prop asset", callErr shared &state "get_asset" """{"kind":"prop","id":"nope"}""")
+    Assert.Contains("unknown music asset", callErr shared &state "get_asset" """{"kind":"music","id":"nope"}""")
+    Assert.Contains("unknown sound asset", callErr shared &state "get_asset" """{"kind":"sound","id":"nope"}""")
+    Assert.Contains("unknown asset kind", callErr shared &state "get_asset" """{"kind":"vehicle","id":"nope"}""")
+    Assert.Equal(0, undoDepth state)
+
+[<Fact>]
+let ``the cue reference describes the vocabulary and authored forms`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let outcome = Mcp.Tools.invoke shared &state "get_cue_reference" "{}"
+    Assert.False(outcome.IsError)
+    let root = okJson outcome
+    let text = str root "text"
+    for needle in
+        [ "Cue reference"; "Control flow"; "[Wait"; "[Exposit"; "[PlaySound"; "[Loop"; "[AddActor";
+          "[AwaitPeriod"; "[AwaitClock"; "Morning"; "Evening"; "Run-state forms"; "WaitState"; "rejected" ] do
+        Assert.Contains(needle, text)
+    for operation in
+        [ "Fin"; "Sequence"; "Parallel"; "Fork"; "Wait"; "FadeOut"; "FadeIn"; "Exposit"; "ExpositWith";
+          "ExpositWait"; "CloseExposition"; "Print"; "SetZone"; "RemoveZone"; "AddActor"; "RemoveActor";
+          "Animate"; "CrossFadeAnimation"; "Morph"; "CrossFadeMorph"; "MoveActor"; "RotateActor";
+          "EnablePlayer"; "DisablePlayer"; "EnableTrigger"; "DisableTrigger"; "SetCamera"; "FlyCamera";
+          "AddAdvent"; "RemoveAdvent"; "Await"; "If"; "ForkScenario"; "AddMusic"; "RemoveMusic";
+          "PlayMusic"; "StopMusic"; "PlayBed"; "StopBed"; "SetMusicLevel"; "SetMusicMaster";
+          "CrossFadeMusic"; "PlaySound"; "Loop"; "AdvancePeriod"; "AwaitPeriod"; "AwaitClock" ] do
+        Assert.Contains(operation, text)
+    Assert.Equal(Mcp.Tools.cueReference, text)
+    Assert.Equal(0, undoDepth state)
+
+[<Fact>]
+let ``diagnostics expose recent reports and the total count`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    Diagnostics.clear ()
+    do Diagnostics.report "alpha"
+    do Diagnostics.report "alpha"
+    do Diagnostics.report "beta"
+    let root = callOk shared &state "get_diagnostics" "{}"
+    Assert.Equal(3, intOf root "total")
+    let reports = arrItems root "reports"
+    Assert.Equal(2, List.length reports)
+    Assert.Equal("beta", str (List.item 0 reports) "message")
+    Assert.Equal(1, intOf (List.item 0 reports) "count")
+    Assert.Equal("alpha", str (List.item 1 reports) "message")
+    Assert.Equal(2, intOf (List.item 1 reports) "count")
+    Diagnostics.clear ()
+    let cleared = callOk shared &state "get_diagnostics" "{}"
+    Assert.Equal(0, intOf cleared "total")
+    Assert.Empty(arrItems cleared "reports")
+    Assert.Equal(0, undoDepth state)
+
+[<Fact>]
+let ``every resource reads through the same dispatch path and leaves history alone`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" (scenarioText ())))
+    let depth = undoDepth state
+    let stateResource = Mcp.Tools.readResource shared &state "sugoi://state"
+    Assert.False(stateResource.IsError)
+    let stateJson = okJson stateResource
+    Assert.Equal("start", str (stateJson.GetProperty "state") "activeZone")
+    Assert.Equal(stateJson.GetRawText(), (callOk shared &state "get_state" "{}").GetRawText())
+
+    let assetsResource = Mcp.Tools.readResource shared &state "sugoi://assets"
+    Assert.False(assetsResource.IsError)
+    Assert.Equal((okJson assetsResource).GetRawText(), (callOk shared &state "list_assets" "{}").GetRawText())
+
+    let projectResource = Mcp.Tools.readResource shared &state "sugoi://project"
+    Assert.False(projectResource.IsError)
+    Assert.Equal(Project.encode state.Scenarios, projectResource.Json)
+    Assert.Contains("Intro", projectResource.Json)
+
+    let diagnosticsResource = Mcp.Tools.readResource shared &state "sugoi://diagnostics"
+    Assert.False(diagnosticsResource.IsError)
+    Assert.True((okJson diagnosticsResource).TryGetProperty("reports") |> fst)
+    Assert.True((okJson diagnosticsResource).TryGetProperty("total") |> fst)
+
+    let cueResource = Mcp.Tools.readResource shared &state "sugoi://cue-reference"
+    Assert.False(cueResource.IsError)
+    Assert.Equal(Mcp.Tools.cueReference, cueResource.Json)
+
+    let unknown = Mcp.Tools.readResource shared &state "sugoi://nope"
+    Assert.True(unknown.IsError)
+    Assert.Contains("unknown resource", unknown.Json)
+    Assert.Equal(depth, undoDepth state)
+
+    let uris = Mcp.Tools.resources |> List.map (fun r -> r.Uri) |> List.sort
+    Assert.Equal<string list>(
+        [ "sugoi://assets"; "sugoi://cue-reference"; "sugoi://diagnostics"; "sugoi://project"; "sugoi://state" ],
+        uris)
+    for resource in Mcp.Tools.resources do
+        Assert.False(String.IsNullOrWhiteSpace resource.Name)
+        Assert.False(String.IsNullOrWhiteSpace resource.Description)
+        Assert.False(String.IsNullOrWhiteSpace resource.MimeType)
+
+[<Fact>]
+let ``the loopback host lists and reads resources through the frame queue`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.createDefault ()
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome)
+    try
+        let client = clientFor port
+        let resources = client.ListResourcesAsync().AsTask().GetAwaiter().GetResult()
+        Assert.Equal(5, resources.Count)
+        Assert.Contains(resources, fun r -> r.Uri = "sugoi://state")
+        Assert.Contains(resources, fun r -> r.Uri = "sugoi://project")
+
+        let readTask = client.ReadResourceAsync("sugoi://state").AsTask()
+        let read = drive readTask service shared &state true
+        let contents = read.Contents.[0] :?> TextResourceContents
+        Assert.Equal("sugoi://state", contents.Uri)
+        Assert.Equal("application/json", contents.MimeType)
+        let root = parseJson contents.Text
+        Assert.True(boolOf root "ok")
+        Assert.Equal("start", str (root.GetProperty "state") "activeZone")
+        Assert.Equal(0, undoDepth state)
+        (client :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+    finally
+        Mcp.Server.stop host.Value
+
+// ══════ T023: US4 local, opt-in, edit-mode only ══════
+
+[<Fact>]
+let ``the CLI parses --mcp and --mcp=port and rejects invalid ports`` () =
+    Assert.Equal(Mcp.Server.defaultPort, 7317)
+    Assert.Equal<Result<int option, string>>(Ok None, Mcp.Server.parseArgs [||])
+    Assert.Equal<Result<int option, string>>(Ok None, Mcp.Server.parseArgs [| "--other" |])
+    Assert.Equal<Result<int option, string>>(Ok (Some 7317), Mcp.Server.parseArgs [| "--mcp" |])
+    Assert.Equal<Result<int option, string>>(Ok (Some 7399), Mcp.Server.parseArgs [| "--mcp=7399" |])
+    Assert.Equal<Result<int option, string>>(Ok (Some 1), Mcp.Server.parseArgs [| "--mcp=1" |])
+    Assert.Equal<Result<int option, string>>(Ok (Some 65535), Mcp.Server.parseArgs [| "--mcp=65535" |])
+    for bad in [ "--mcp=0"; "--mcp=65536"; "--mcp=-1"; "--mcp=abc"; "--mcp=" ] do
+        match Mcp.Server.parseArgs [| bad |] with
+        | Error message -> Assert.Contains("invalid --mcp port", message)
+        | Ok _ -> Assert.Fail(sprintf "'%s' should be rejected" bad)
+
+[<Fact>]
+let ``a busy port is reported and yields no host`` () =
+    let listener = new TcpListener(IPAddress.Loopback, 0)
+    listener.Start()
+    try
+        let port = (listener.LocalEndpoint :?> IPEndPoint).Port
+        let service = Mcp.Service.createDefault ()
+        let before = Diagnostics.errorCount ()
+        let host = Mcp.Server.start service port
+        Assert.True(host.IsNone)
+        Assert.True(Diagnostics.errorCount () > before)
+    finally
+        listener.Stop()
+        listener.Dispose()
+
+[<Fact>]
+let ``calls are refused outside edit mode and served again when editing resumes`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.createDefault ()
+    state.Editing <- false
+    let depth = undoDepth state
+    let refused = Mcp.Service.submit service (toolRequest "spawn_actor" """{"zone":"start","assetId":"akane"}""")
+    Mcp.Service.pump state.Editing service shared &state
+    let refusedOutcome = refused.GetAwaiter().GetResult()
+    Assert.True(refusedOutcome.IsError)
+    Assert.Contains("edit mode", refusedOutcome.Json)
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+    Assert.True(state.Editor.Selection.IsNone)
+
+    state.Editing <- true
+    let accepted = Mcp.Service.submit service (toolRequest "spawn_actor" """{"zone":"start","assetId":"akane"}""")
+    Mcp.Service.pump state.Editing service shared &state
+    let acceptedOutcome = accepted.GetAwaiter().GetResult()
+    Assert.False(acceptedOutcome.IsError, acceptedOutcome.Json)
+    Assert.Equal(1u, (GameplayState.activeZone state).Actors.Count)
+    Assert.Equal(depth + 1, undoDepth state)
+
+[<Fact>]
+let ``the loopback host serves tools only in edit mode`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.createDefault ()
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome)
+    try
+        let client = clientFor port
+
+        // While playing (canServe = false) the call is refused with a structured edit-mode error.
+        let refused =
+            callThroughHost client service shared &state false "spawn_actor" (args [ "zone", box "start"; "assetId", box "akane" ])
+        Assert.True(refused.IsError)
+        let refusedJson = toolText refused
+        Assert.False(boolOf refusedJson "ok")
+        Assert.Contains("edit mode", str refusedJson "error")
+        Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+
+        // In edit mode the same call succeeds.
+        let accepted =
+            callThroughHost client service shared &state true "spawn_actor" (args [ "zone", box "start"; "assetId", box "akane" ])
+        Assert.False(accepted.IsError)
+        let acceptedJson = toolText accepted
+        Assert.True(boolOf acceptedJson "ok")
+        Assert.Equal(1u, (GameplayState.activeZone state).Actors.Count)
+        Assert.Equal(1, undoDepth state)
+        (client :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+    finally
+        Mcp.Server.stop host.Value
+
+[<Fact>]
+let ``an abandoned caller times out without being applied and leaves the service healthy`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.create 300
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome)
+    try
+        let client = clientFor port
+        let task = client.CallToolAsync("spawn_actor", args [ "zone", box "start"; "assetId", box "akane" ]).AsTask()
+        Thread.Sleep 120
+        (client :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+        Thread.Sleep 350
+        Mcp.Service.pump true service shared &state
+        Assert.Equal(0u, (GameplayState.activeZone state).Actors.Count)
+        Assert.Equal(0, undoDepth state)
+        Assert.True(state.Editor.Selection.IsNone)
+        if not task.IsCompleted then try ignore (task.Wait 1000) with _ -> ()
+
+        let second = clientFor port
+        let tool = callThroughHost second service shared &state true "get_state" (args [])
+        Assert.False(tool.IsError)
+        (second :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+    finally
+        Mcp.Server.stop host.Value
+
+[<Fact>]
+let ``two concurrent clients are serialised and each call is atomic`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let service = Mcp.Service.createDefault ()
+    let port = freePort ()
+    let host = Mcp.Server.start service port
+    Assert.True(host.IsSome)
+    try
+        let client1 = clientFor port
+        let client2 = clientFor port
+        let t1 = client1.CallToolAsync("spawn_actor", args [ "zone", box "start"; "assetId", box "akane"; "name", box "One" ]).AsTask()
+        let t2 = client2.CallToolAsync("spawn_actor", args [ "zone", box "start"; "assetId", box "akane"; "name", box "Two" ]).AsTask()
+        let deadline = DateTime.UtcNow.AddSeconds 5.0
+        while (not t1.IsCompleted || not t2.IsCompleted) && DateTime.UtcNow < deadline do
+            Mcp.Service.pump true service shared &state
+            Thread.Sleep 2
+        Assert.True(t1.IsCompleted && t2.IsCompleted)
+        Assert.False(t1.GetAwaiter().GetResult().IsError)
+        Assert.False(t2.GetAwaiter().GetResult().IsError)
+        let zone = GameplayState.activeZone state
+        Assert.Equal(2u, zone.Actors.Count)
+        Assert.Equal(2, undoDepth state)
+        let names =
+            [ for i in 0u .. 1u -> (Zone.tryEntityAt zone (actorRef i 0u)).Value.Name ]
+            |> List.sort
+        Assert.Equal<string list>([ "One"; "Two" ], names)
+
+        // A refused call interleaved with a valid one changes nothing of its own.
+        let t3 = client1.CallToolAsync("spawn_actor", args [ "zone", box "start"; "assetId", box "nope" ]).AsTask()
+        let t4 = client2.CallToolAsync("spawn_prop", args [ "zone", box "start"; "assetId", box "crate" ]).AsTask()
+        let deadline = DateTime.UtcNow.AddSeconds 5.0
+        while (not t3.IsCompleted || not t4.IsCompleted) && DateTime.UtcNow < deadline do
+            Mcp.Service.pump true service shared &state
+            Thread.Sleep 2
+        Assert.True(t3.IsCompleted && t4.IsCompleted)
+        Assert.True(t3.GetAwaiter().GetResult().IsError)
+        Assert.False(t4.GetAwaiter().GetResult().IsError)
+        Assert.Equal(2u, zone.Actors.Count)
+        Assert.Equal(1u, zone.Props.Count)
+        Assert.Equal(3, undoDepth state)
+        (client1 :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+        (client2 :> IAsyncDisposable).DisposeAsync().AsTask().GetAwaiter().GetResult()
+    finally
+        Mcp.Server.stop host.Value
+
+[<Fact>]
+let ``the tool catalog exposes exactly the editor surface and no play, runtime, audio or camera controls`` () =
+    let names = Mcp.Tools.tools |> List.map (fun t -> t.Name)
+    let expected =
+        [ "get_state"; "get_diagnostics"; "get_history"; "undo"; "redo"; "list_assets"; "get_asset";
+          "get_cue_reference"; "list_zones"; "get_zone"; "add_zone"; "switch_zone"; "delete_zone";
+          "set_zone_environment"; "set_zone_light"; "set_zone_skydome"; "list_entities"; "get_entity";
+          "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
+          "duplicate_entity"; "rename_entity"; "set_transform"; "set_entity_flags"; "set_actor_physics";
+          "set_availability"; "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
+          "set_trigger_cue"; "list_advents"; "add_advent"; "remove_advent"; "list_scenarios";
+          "get_scenario"; "add_scenario"; "clear_scenario"; "delete_scenario"; "register_scenario";
+          "fork_scenario"; "set_scenario_contents" ]
+    Assert.Equal<string list>(List.sort expected, List.sort names)
+    Assert.Equal(names.Length, (names |> List.distinct |> List.length))
+    for tool in Mcp.Tools.tools do
+        Assert.False(String.IsNullOrWhiteSpace tool.Description)
+        let schema = parseJson tool.InputSchema
+        Assert.Equal("object", str schema "type")
+        Assert.True(schema.TryGetProperty("properties") |> fst)
+    for forbidden in [ "play"; "pause"; "step"; "audio"; "sound"; "camera"; "mix"; "input" ] do
+        Assert.DoesNotContain(names, fun name -> name = forbidden || name.StartsWith(forbidden + "_") || name.EndsWith("_" + forbidden))
+
+    // Accepted edge-case arguments are described by the schemas.
+    let propsOf name =
+        let def = Mcp.Tools.tools |> List.find (fun t -> t.Name = name)
+        (parseJson def.InputSchema).GetProperty("properties")
+    let typeNames (el: JsonElement) : string list =
+        let t = el.GetProperty "type"
+        if t.ValueKind = JsonValueKind.Array then
+            t.EnumerateArray() |> Seq.map (fun n -> n.GetString()) |> Seq.toList
+        else [ t.GetString() ]
+    let playerProps = propsOf "set_player"
+    Assert.True(playerProps.TryGetProperty("ref") |> fst)
+    Assert.Equal<string list>([ "null"; "string" ], typeNames (playerProps.GetProperty "ref") |> List.sort)
+    let linkProps = propsOf "link_waypoint"
+    Assert.True(linkProps.TryGetProperty("next") |> fst)
+    Assert.Equal<string list>([ "null"; "string" ], typeNames (linkProps.GetProperty "next") |> List.sort)
+    for toolName in [ "set_availability"; "set_trigger" ] do
+        let availability = (propsOf toolName).GetProperty "availability"
+        Assert.True(availability.TryGetProperty("anyOf") |> fst)
+        let kinds =
+            availability.GetProperty("anyOf").EnumerateArray()
+            |> Seq.map (fun n -> n.GetProperty("type").GetString())
+            |> Seq.toList
+        Assert.Contains("string", kinds)
+        Assert.Contains("object", kinds)
+
+[<Fact>]
+let ``rich scenario contents round-trip and refusals leave the manifest unchanged`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let contents = richScenarioContents ()
+        let text = Project.encodeContents contents
+        let set = callOk shared &state "set_scenario_contents" (setContentsArgs "Rich" text)
+        Assert.True(boolOf set "changed")
+        Assert.True(boolOf set "persisted")
+        Assert.Equal(2, intOf set "zoneCount")
+
+        let read = callOk shared &state "get_scenario" """{"name":"Rich"}"""
+        Assert.True(boolOf read "registered")
+        let readText = str read "contents"
+        Assert.Equal(text, readText)
+        Assert.Equal(contents, Project.tryDecodeContents readText |> expectOk)
+
+        // Writing the read fragment back unchanged is one step and reproduces identical contents.
+        let depth = undoDepth state
+        let again = callOk shared &state "set_scenario_contents" (setContentsArgs "Rich" readText)
+        Assert.True(boolOf again "changed")
+        Assert.Equal(depth + 1, undoDepth state)
+        Assert.Equal(text, str (callOk shared &state "get_scenario" """{"name":"Rich"}""") "contents")
+
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        let beforeFile = File.ReadAllText Project.projectPath
+        let beforeLibrary = Project.encode state.Scenarios
+        let depth = undoDepth state
+        Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" "not contents"))
+        let badZone =
+            { Map.find "start" contents.Zones with
+                Actors =
+                    [| { (Map.find "start" contents.Zones).Actors.[0] with
+                            Physics = { dynamicPhysics with Mass = 1000.0f } } |] }
+        let badContents = { contents with Zones = Map.ofList [ "start", badZone ] }
+        Assert.Contains(
+            "invalid scenario contents",
+            callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" (Project.encodeContents badContents)))
+        Assert.Contains(
+            "run-state cue",
+            callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" (Project.encodeContents { contents with Cue = Cue.WaitState(1.0, 2.0) })))
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(beforeLibrary, Project.encode state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))

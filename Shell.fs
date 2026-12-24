@@ -15,7 +15,7 @@ open Microsoft.FSharp.NativeInterop
 open SDL3
 open Screen
 
-let run () : int =
+let run (args: string array) : int =
     // ── Initialise SDL and create the window ──
     if not (SDL.Init(SDL.InitFlags.Video)) then
         do Diagnostics.reportf "SDL_Init failed: %s" (SDL.GetError())
@@ -95,6 +95,19 @@ let run () : int =
     do Texture.initNative ()
     let mutable manager = ScreenManager.init gpu debugDraw gizmoDraw ui skydome
 
+    // The optional local MCP endpoint (spec 108): created only when `--mcp` is present and the host binds.
+    let noMcp : (Mcp.Service.Service * Mcp.Server.Host) option = Option.None
+    let mcp =
+        match Mcp.Server.parseArgs args with
+        | Ok parsed ->
+            if parsed.IsNone then noMcp else
+            let service = Mcp.Service.createDefault ()
+            let host = Mcp.Server.start service parsed.Value
+            if host.IsSome then Some (service, host.Value) else noMcp
+        | Error message ->
+            do Diagnostics.reportf "mcp: %s; server disabled" message
+            noMcp
+
     let mutable running = true
     let mutable ev = SDL.Event()
     let nowNs () = float (SDL.GetTicksNS())
@@ -172,7 +185,14 @@ let run () : int =
     
             do ImGui.newFrame()
             do lap 0
-    
+
+            // Drain the MCP queue on the frame thread before the screen update, only while editing on the
+            // gameplay screen (spec 108). Edits become visible and persist in this same frame.
+            if mcp.IsSome then
+                let service, _ = mcp.Value
+                let canServe = manager.Active = ScreenKind.Gameplay && manager.Gameplay.Editing
+                do Mcp.Service.pump canServe service manager.Shared &manager.Gameplay
+
             // ── Advance and draw the active screen ──
             do ScreenManager.update frame &manager
             do lap 1
@@ -260,6 +280,9 @@ let run () : int =
         do Diagnostics.reportf "frame failed in phase '%s': %s" phaseNames.[currentPhase] ex.Message
 
     // ── Shut down ──
+    if mcp.IsSome then
+        let _, host = mcp.Value
+        do Mcp.Server.stop host
     do SDL.WaitForGPUIdle(device) |> ignore
     do Skydome.release skydome
     do Ui.release ui

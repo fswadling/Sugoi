@@ -1642,7 +1642,7 @@ def linked_groups(required, roots, samples):
         else:
             groups.append([pair])
     if len(groups) > MAX_MORPHS:
-        labels = [g[0][1] if isinstance(g[0], tuple) else g[0] for g in groups]
+        labels = [g[0] for g in groups]
         raise ValueError(
             f"More than {MAX_MORPHS} automatic controls ({len(groups)}): "
             + ", ".join(map(str, labels)))

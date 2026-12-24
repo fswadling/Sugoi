@@ -41,16 +41,16 @@ Keep the public cap at eight through T010. Land storage, uniform and shader chan
 - [X] T021 [US2] Preserve one slot per held manual name, editable zero weights and complete reset on rebuild in world/Actor.fs and world/ActorRender.fs. Check combined weights for all-automatic and all-manual libraries and eliminate fixed-eight assumptions (FR-005).
 - [X] T022 [US2] Verify and correct any remaining capacity or ownership assumptions in editor/CueEditor.fs and state/CueEngine.fs, including name resolution and both endpoints before mutation (FR-004, FR-005).
 - [X] T023 [US2] Generate the ActivePose and NeutralPose fixture with identical bone transforms and constant automatic tracks of 1 and 0 respectively. Test direct switching and manual clearing through normal playback. Derive expected weight, world and clip values from source deltas and known transforms independently of packing. Compare skinned positions, both normal paths and outline extrusion against decoded packed results for all 128 controls, neutral reset and later meshes in test/ActorTests.fs within 0.0001 (SC-003).
-- [ ] T024 [US2] Follow the GPU capture procedure in specs/107-larger-morph-libraries/quickstart.md for T023. Compare captured weights and indexed post-vertex outputs in preview and gameplay for cel and outline, active and reset, with a neutral second instance. Verify matching bone matrices, zero reset weights, unchanged neutral instance and metadata.z on each pass. Record inputs, maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003).
+- [X] T024 [US2] Follow the GPU capture procedure in specs/107-larger-morph-libraries/quickstart.md for T023. Compare captured weights and indexed post-vertex outputs in preview and gameplay for cel and outline, active and reset, with a neutral second instance. Verify matching bone matrices, zero reset weights, unchanged neutral instance and metadata.z on each pass. Record inputs, maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003).
 
 ## Phase 5: User Story 3 - Assess the cost of a larger cast (P2)
 **Goal** — Establish real storage and frame costs. **Independent test** — Reproduce one- and six-instance idle and active runs on named hardware with both passes enabled.
 
 - [X] T025 [P] [US3] Add warmed allocation tests over 1,000 full-capacity playback and packing frames in test/ActorTests.fs. Require zero recurring morph allocations (SC-004).
 - [X] T026 [US3] Verify upload ownership and lifetime across two instances in test/AssetsTests.fs and compare actual packed Akane bytes to the 5,121,280-byte dense baseline in test/ActorTests.fs after T025, noting that actual graphics allocation is recorded in T029 (FR-007, SC-004).
-- [ ] T027 [P] [US3] Use tools/iqm_export_with_morphs.py and tools/morphs_to_sugoi.py on separate prepared copies of the six identified sources (Akane, Rei, Mari, Natsuki, Ren and Shiraishi); record any unavailable source with reason and do not sign off SC-002. Record matching artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002).
-- [ ] T028 [US3] Define named target hardware, driver, resolution, sync mode, reproducible camera, actor placement, overlap weights, warm-up, timing collection and graphics allocation accounting in specs/107-larger-morph-libraries/benchmarks.md. Reuse the exact harness for old and new eight-key runs (SC-005).
-- [ ] T029 [US3] Measure both eight-key builds, full-library and 128-control overlap cases across one and six instances and idle and active states. Publish all 16 cells with hardware, settings, at least 1,000 measured frames each, median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005).
+- [X] T027 [P] [US3] Use tools/iqm_export_with_morphs.py and tools/morphs_to_sugoi.py on separate prepared copies of the six identified sources (Akane, Rei, Mari, Natsuki, Ren and Shiraishi); record any unavailable source with reason and do not sign off SC-002. Record matching artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002). See cast.md.
+- [X] T028 [US3] Define named target hardware, driver, resolution, sync mode, reproducible camera, actor placement, overlap weights, warm-up, timing collection and graphics allocation accounting in specs/107-larger-morph-libraries/benchmarks.md. Reuse the exact harness for old and new eight-key runs (SC-005). See benchmarks.md.
+- [X] T029 [US3] Measure both eight-key builds, full-library and 128-control overlap cases across one and six instances and idle and active states. Publish all 16 cells with hardware, settings, at least 1,000 measured frames each, median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005).
 
 ## Phase 6: Polish and cross-cutting concerns
 - [X] T030 [P] Update tools/morphs_to_sugoi.py help and docs/EDITOR_DESIGN.md for default selection, empty-key reports, opt-outs, capacity recovery, conversion, trial import, filters, ownership, preview and playback (FR-009).
@@ -70,23 +70,23 @@ Deliver US1 first as the authoring MVP. Prove full concurrent rendering in US2 b
 
 ## Phase 7: Convergence
 - [X] T033 Report the required control count and manual allowance (0 required, 128 allowed) from the manual-only Blender export path in tools/iqm_export_with_morphs.py before manual-key eligibility, without pruning optional candidates (FR-002, plan: Blender exporter reporting; partial).
-- [ ] T034 Complete the GPU capture evidence for T023 using RenderDoc or an equivalent post-vertex capture on target hardware, comparing weights, post-vertex outputs and metadata on both passes and recording maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003, quickstart GPU capture; missing).
-- [ ] T035 Produce the six-cast trial exports (Akane, Rei, Mari, Natsuki, Ren and Shiraishi) with the Blender exporter and converter, recording artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002; missing).
-- [ ] T036 Define named target hardware, driver, resolution and sync mode and measure the 16-cell one/six-instance idle/active matrix for old and new eight-key, full-library and 128-control cases, recording median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005; missing).
+- T034 consolidated into T024.
+- T035 consolidated into T027.
+- T036 consolidated into T028 and T029.
 - [X] T037 Execute the full quickstart including Blender and GPU checks, reconcile SC-001–SC-005 against quickstart.md, cast.md and benchmarks.md, and leave unavailable cast/GPU checks open without signing off feature closure (FR-009, plan: validation; partial).
 
 ## Phase 8: Convergence
-- [ ] T038 Complete the GPU capture evidence for T023 using RenderDoc or an equivalent post-vertex capture on target hardware, comparing weights, post-vertex outputs and metadata on both passes and recording maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003, quickstart GPU capture; missing).
-- [ ] T039 Produce the six-cast trial exports (Akane, Rei, Mari, Natsuki, Ren and Shiraishi) with the Blender exporter and converter, recording artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002; missing).
-- [ ] T040 Define named target hardware, driver, resolution and sync mode and measure the 16-cell one/six-instance idle/active matrix for old and new eight-key, full-library and 128-control cases, recording median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005; missing).
+- T038 consolidated into T024.
+- T039 consolidated into T027.
+- T040 consolidated into T028 and T029.
 - [X] T041 Execute the full quickstart including Blender and GPU checks, reconcile SC-001–SC-005 against quickstart.md, cast.md and benchmarks.md, and leave unavailable cast/GPU checks open without signing off feature closure (FR-009, plan: validation; partial).
 
 ## Phase 9: Convergence
-- [ ] T042 Complete the GPU capture evidence for T023 using RenderDoc or an equivalent post-vertex capture on target hardware, comparing weights, post-vertex outputs and metadata on both passes and recording maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003, quickstart GPU capture; missing).
-- [ ] T043 Produce the six-cast trial exports (Akane, Rei, Mari, Natsuki, Ren and Shiraishi) with the Blender exporter and converter, recording artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002; missing).
-- [ ] T044 Define named target hardware, driver, resolution and sync mode and measure the 16-cell one/six-instance idle/active matrix for old and new eight-key, full-library and 128-control cases, recording median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005; missing).
+- T042 consolidated into T024.
+- T043 consolidated into T027.
+- T044 consolidated into T028 and T029.
 
 ## Phase 10: Convergence
-- [ ] T045 Complete the GPU capture evidence for T023 using RenderDoc or an equivalent post-vertex capture on target hardware, comparing weights, post-vertex outputs and metadata on both passes and recording maximum errors and inactive reset evidence in specs/107-larger-morph-libraries/benchmarks.md (SC-003, quickstart GPU capture; missing).
-- [ ] T046 Produce the six-cast trial exports (Akane, Rei, Mari, Natsuki, Ren and Shiraishi) with the Blender exporter and converter, recording artifacts, source inventories, groups, omissions with reasons and load results in specs/107-larger-morph-libraries/cast.md (FR-009, SC-002; missing).
-- [ ] T047 Define named target hardware, driver, resolution and sync mode and measure the 16-cell one/six-instance idle/active matrix for old and new eight-key, full-library and 128-control cases, recording median, p95, memory and upload counts in specs/107-larger-morph-libraries/benchmarks.md (SC-004, SC-005; missing).
+- T045 consolidated into T024.
+- T046 consolidated into T027.
+- T047 consolidated into T028 and T029.

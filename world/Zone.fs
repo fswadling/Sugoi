@@ -478,6 +478,44 @@ let setName (zone: Zone) (ref: EntityRef) (name: string) : unit =
 
     | EntityKind.Environment -> ()
 
+/// The authored base flags of a live entity (spec 108). A stale ref fails loudly; the MCP tool
+/// validates liveness first so bad agent input is a structured error at that boundary.
+let captureFlags (zone: Zone) (ref: EntityRef) : EntityFlags =
+    match tryEntityAt zone ref with
+    | Some e -> { Enabled = e.Enabled; Visible = e.Visible; Selectable = e.Selectable; Draggable = e.Draggable }
+    | None -> invalidOp (sprintf "captureFlags: %A is not a live entity" ref)
+
+/// Write the four authored base flags at the ref for any addressable kind; no-op for a stale ref or the
+/// environment, matching `setTransform`/`setName`. Flags are authored state only — no body rebuild.
+let setFlags (zone: Zone) (ref: EntityRef) (flags: EntityFlags) : unit =
+    let apply (e: Entity) : Entity =
+        { e with Enabled = flags.Enabled; Visible = flags.Visible; Selectable = flags.Selectable; Draggable = flags.Draggable }
+    match ref.Kind with
+    | EntityKind.Actor ->
+        if zone.Actors.IsAlive(handleOf ref) then
+            let actor = &zone.Actors.Get(handleOf ref)
+            actor <- { actor with State.Base = apply actor.State.Base }
+    | EntityKind.Prop ->
+        if zone.Props.IsAlive(handleOf ref) then
+            let p = &zone.Props.Get(handleOf ref)
+            p <- { p with State.Base = apply p.State.Base }
+    | EntityKind.Waypoint ->
+        if zone.Waypoints.IsAlive(handleOf ref) then
+            let waypoint = &zone.Waypoints.Get(handleOf ref)
+            waypoint <- { waypoint with Base = apply waypoint.Base }
+    | EntityKind.Trigger ->
+        if zone.Triggers.IsAlive(handleOf ref) then
+            let trigger = &zone.Triggers.Get(handleOf ref)
+            trigger <- { trigger with State.Base = apply trigger.State.Base }
+    | EntityKind.Part ->
+        match partsFor zone ref with
+        | None -> ()
+        | Some parts ->
+        if parts.IsAlive(handleOf ref) then
+            let p = &parts.Get(handleOf ref)
+            p <- { p with State.Base = apply p.State.Base }
+    | EntityKind.Environment -> ()
+
 // Build a prop renderer from a binding: a placed prop asset (`Some id`) or an
 // environment part (`None`, the part's submesh range in the zone's environment).
 let private propRenderer (zone: Zone) (assets: Assets.AssetManager) (binding: AssetBinding) : EnvironmentRender.EnvironmentRender =

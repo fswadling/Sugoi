@@ -32,6 +32,8 @@ type Command =
     // An edit of the properties every kind shares. The `Place` names the zone the command acts on.
     | Transform of ZoneId : string * Ref : EntityRef * Before : Transform * After : Transform
     | Rename of ZoneId : string * Ref : EntityRef * Before : string * After : string
+    // The four authored base flags of an entity (spec 108): enabled, visible, selectable, draggable.
+    | EntityFlags of ZoneId : string * Ref : EntityRef * Before : EntityFlags * After : EntityFlags
     // One create and one delete per kind, carrying the kind's own authored value.
     | ActorCreate of ZoneId : string * Ref : EntityRef * Actor : ActorState
     | ActorDelete of ZoneId : string * Ref : EntityRef * Actor : ActorState
@@ -129,6 +131,7 @@ let placeOf (cmd: Command) : string option =
     match cmd with
     | Transform (place, _, _, _)
     | Rename (place, _, _, _)
+    | EntityFlags (place, _, _, _)
     | ActorCreate (place, _, _)
     | ActorDelete (place, _, _)
     | PropCreate (place, _, _)
@@ -176,6 +179,8 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setTransform zone physics r after
     | Rename (_, r, _, after) ->
         setName zone r after
+    | EntityFlags (_, r, _, after) ->
+        setFlags zone r after
     | ActorCreate (_, r, actor) ->
         occupyActor zone physics assets r actor
     | ActorDelete (_, r, _) ->
@@ -231,6 +236,8 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setTransform zone physics r before
     | Rename (_, r, before, _) ->
         setName zone r before
+    | EntityFlags (_, r, before, _) ->
+        setFlags zone r before
     | ActorCreate (_, r, _) ->
         removeActor zone physics r
     | ActorDelete (_, r, actor) ->
@@ -309,3 +316,8 @@ module UndoStack =
         match merge prev cmd with
         | Some merged -> { t with Applied = merged :: rest }
         | None -> { Applied = cmd :: t.Applied; Redo = [] }
+
+    /// Push a step that must stand on its own: unlike `push`, consecutive transforms never coalesce
+    /// (used by the MCP editor server, where one tool call is one step on the history).
+    let pushDistinct (t: UndoStack) (cmd: Command) : UndoStack =
+        { Applied = cmd :: t.Applied; Redo = [] }

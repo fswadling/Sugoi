@@ -490,3 +490,37 @@ let ``project stores are independent and a copied gameplay state shares its stor
         let copy = state
         Assert.True(obj.ReferenceEquals(state.Project, copy.Project))
         Assert.False(obj.ReferenceEquals(state.Project, second)))
+
+// ── the MCP s-syntax helpers (spec 108 FR-010, FR-013) ──
+
+[<Fact>]
+let ``a bare scenario contents fragment round-trips and rejects malformed or out-of-range text`` () =
+    let contents =
+        { Zones = Map.ofList [ "start", authoredZone () ]
+          Cue = Sequence(Wait 1.0, FDeque.ofList [ Exposit("hello", Kind.Dialogue) ]) }
+    let text = Project.encodeContents contents
+    match Project.tryDecodeContents text with
+    | Ok reloaded -> Assert.Equal(Project.encodeContents contents, Project.encodeContents reloaded)
+    | Error message -> Assert.Fail message
+    Assert.True((Project.tryDecodeContents "not scenario contents").IsError)
+
+    let badZone =
+        { authoredZone () with
+            Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false
+                          Physics = { dynamicPhysics with Mass = 1000.0f }; Availability = Clock.Always } |] }
+    let bad = Project.encodeContents { Zones = Map.ofList [ "start", badZone ]; Cue = Fin }
+    Assert.True((Project.tryDecodeContents bad).IsError)
+
+[<Fact>]
+let ``a cue round-trips through encodeCue and tryDecodeCue, authored and run-state`` () =
+    let cues =
+        [ Fin
+          Exposit("hi", Kind.Dialogue)
+          Sequence(Wait 1.0, FDeque.ofList [ Exposit("later", Kind.Thought); AdvancePeriod ])
+          WaitState(2.0, 10.0) ]
+    for cue in cues do
+        let text = Project.encodeCue cue
+        match Project.tryDecodeCue text with
+        | Ok reloaded -> Assert.Equal(cue, reloaded)
+        | Error message -> Assert.Fail message
+    Assert.True((Project.tryDecodeCue "not a cue").IsError)

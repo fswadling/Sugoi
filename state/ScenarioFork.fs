@@ -10,11 +10,42 @@ module ScenarioFork
 // state (needs `GameplayState`, `Zone`) and both `CueEngine` (the op) and `editor/ScenarioPanel.fs`
 // (the control) call it.
 
+open System.Collections.Generic
 open Command
 open Entity
 open ScenarioRegistry
 open SlotMap
 open ZoneTemplate
+
+/// Whether `contents` fit the scene without changing it: appended entities need free room in each
+/// target zone, and a staging's props replace all present props, so they need the whole props map to
+/// hold them. A zone that is absent is created empty, so it has full capacity. Shared by the
+/// materialiser and the MCP pre-check so both use the same rule.
+let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents) : bool =
+    let room (map: SlotMap<'T>) (need: int) : bool = int map.Capacity - int map.Count >= need
+    let roomFixed (capacity: uint32) (need: int) : bool = int capacity >= need
+    let mutable fits = true
+    for KeyValue (name, scenarioZone) in contents.Zones do
+        if fits then
+            let needActors = Array.length scenarioZone.Actors
+            let needWaypoints = Array.length scenarioZone.Waypoints
+            let needTriggers = Array.length scenarioZone.Triggers
+            let needProps = Array.length scenarioZone.Staging.Props
+            let ok =
+                match zones.TryGetValue name with
+                | true, zone ->
+                    room zone.Actors needActors
+                    && room zone.Waypoints needWaypoints
+                    && room zone.Triggers needTriggers
+                    && int zone.Props.Capacity >= needProps
+                | false, _ ->
+                    // A fresh zone has the same fixed capacities `Zone.create` uses, without being built (F-44).
+                    roomFixed Zone.ActorsCapacity needActors
+                    && roomFixed Zone.WaypointsCapacity needWaypoints
+                    && roomFixed Zone.TriggersCapacity needTriggers
+                    && int Zone.PropsCapacity >= needProps
+            if not ok then fits <- false
+    fits
 
 /// Load a scenario into the live scene: **ensure** each recorded zone by name (create and stage an absent one;
 /// restage a present one whose staging differs), **append** its narrative entities into it, and leave the cue to
@@ -30,34 +61,7 @@ let materialise
     (state: byref<GameplayState.GameplayState>)
     (contents: ScenarioContents) : Command list option =
 
-    // ── capacity pre-check: all-or-nothing, before anything is touched (FR-009) ──
-    // Appended entities need free room (`Capacity - Count`); a staging's props replace all present props, so they
-    // need the whole props map to hold them. A zone that is absent is created empty, so it has full capacity.
-    let room (map: SlotMap<'T>) (need: int) : bool = int map.Capacity - int map.Count >= need
-    let roomFixed (capacity: uint32) (need: int) : bool = int capacity >= need
-    let mutable fits = true
-    for KeyValue (name, scenarioZone) in contents.Zones do
-        if fits then
-            let needActors = Array.length scenarioZone.Actors
-            let needWaypoints = Array.length scenarioZone.Waypoints
-            let needTriggers = Array.length scenarioZone.Triggers
-            let needProps = Array.length scenarioZone.Staging.Props
-            let ok =
-                match state.Zones.TryGetValue name with
-                | true, zone ->
-                    room zone.Actors needActors
-                    && room zone.Waypoints needWaypoints
-                    && room zone.Triggers needTriggers
-                    && int zone.Props.Capacity >= needProps
-                | false, _ ->
-                    // A fresh zone has the same fixed capacities `Zone.create` uses, without being built (F-44).
-                    roomFixed Zone.ActorsCapacity needActors
-                    && roomFixed Zone.WaypointsCapacity needWaypoints
-                    && roomFixed Zone.TriggersCapacity needTriggers
-                    && int Zone.PropsCapacity >= needProps
-            if not ok then fits <- false
-
-    if not fits then
+    if not (fitsScene state.Zones contents) then
         Diagnostics.reportf "scenario fork: a target zone lacks room for the scenario's entities or props"
         None
     else
