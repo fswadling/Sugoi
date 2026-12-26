@@ -1169,12 +1169,19 @@ let ``linked layers in two rooms refresh to a revised source layout at their own
     Assert.Equal(p1, (Zone.tryLayer mainZone roomA.Id).Value.Placement)
 
 [<Fact>]
-let ``supplied classroom and school grounds install as two ordered layers with 348 plus 341 owned parts`` () =
+let ``supplied classroom and school grounds install as two ordered layers with 348 plus 458 owned parts`` () =
     let classroomModel = Gltf.load (findAsset "assets/environments/Classroom/Classroom.gltf")
     let schoolModel = Gltf.load (findAsset "assets/environments/SchoolGrounds/SchoolGrounds.gltf")
     Assert.Equal(348, classroomModel.Parts.Length)
     Assert.False(classroomModel.Parts |> Array.exists (fun part -> part.Name = "SummerCity"))
-    Assert.Equal(341, schoolModel.Parts.Length)
+    Assert.Equal(458, schoolModel.Parts.Length)
+    for prefix, expected in [ "Court backstop ", 15; "Promenade paving ", 19; "Fence end ", 1 ] do
+        let parts = schoolModel.Parts |> Array.filter (fun part -> part.Name.StartsWith(prefix))
+        Assert.Equal(expected, parts.Length)
+        Assert.Equal(1, (parts |> Array.distinctBy (fun part -> part.SubmeshIndex)).Length)
+    let trees = schoolModel.Parts |> Array.filter (fun part -> part.Name.Contains(" Tree ") || part.Name.StartsWith("Avenue planting"))
+    Assert.Equal(200, trees.Length)
+    Assert.Equal(4, (trees |> Array.distinctBy (fun part -> part.SubmeshIndex)).Length)
     let assets =
         managerWith [] [ "crate", crateAsset () ]
             [ "classroom", residentAssetFromModel "classroom" classroomModel
@@ -1195,7 +1202,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
     Assert.Equal(LayerState.Active, classroomStored.State)
     Assert.Equal(LayerState.Active, groundsStored.State)
     Assert.Equal(348u, classroomStored.Parts.Count)
-    Assert.Equal(341u, groundsStored.Parts.Count)
+    Assert.Equal(458u, groundsStored.Parts.Count)
 
     // Ownership: every part resolves to its own layer and no part is shared between them.
     let ownCount (layer: EnvironmentLayer) : int =
@@ -1209,7 +1216,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
             count <- count + 1)
         count
     Assert.Equal(348, ownCount classroomStored)
-    Assert.Equal(341, ownCount groundsStored)
+    Assert.Equal(458, ownCount groundsStored)
 
     // Standalone props stay outside the layers.
     Assert.True(Zone.isAlive zone standalone)
@@ -1226,7 +1233,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
     Assert.Equal(classroomStored.Placement, classroomAfter.Placement)
     Assert.Equal(moved, groundsAfter.Placement)
     Assert.Equal(348u, classroomAfter.Parts.Count)
-    Assert.Equal(341u, groundsAfter.Parts.Count)
+    Assert.Equal(458u, groundsAfter.Parts.Count)
     Assert.Equal(classroomPartBefore, (classroomAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
     Assert.Equal(groundsPartBefore, (groundsAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
     Assert.True(Zone.isAlive zone standalone)
