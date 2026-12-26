@@ -87,6 +87,14 @@ extern void separator()
 [<DllImport("cimgui", EntryPoint = "igCollapsingHeader_TreeNodeFlags", CallingConvention = CallingConvention.Cdecl)>]
 extern bool collapsingHeader(string label, int flags)
 
+[<DllImport("cimgui", EntryPoint = "igTreeNodeEx_Str", CallingConvention = CallingConvention.Cdecl)>]
+extern bool treeNodeEx(string label, int flags)
+
+[<DllImport("cimgui", EntryPoint = "igTreePop", CallingConvention = CallingConvention.Cdecl)>]
+extern void treePop()
+
+let treeNodeSelected = 1 <<< 0
+
 [<DllImport("cimgui", EntryPoint = "igIndent", CallingConvention = CallingConvention.Cdecl)>]
 extern void indent(float32 width)
 

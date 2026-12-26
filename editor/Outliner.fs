@@ -102,7 +102,10 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             if zone.LayerCount = 0 then
                 do ImGui.text("(none)")
             else
-                // Layers are children of the section and each layer's parts are children of that layer.
+                // Layers are tree nodes under the section, so each carries a same-line delete button and
+                // its parts render as children. Removal is deferred past the loop so the layer list is not
+                // mutated mid-iteration.
+                let mutable pendingRemove : uint32 option = None
                 do ImGui.indent(0.0f)
                 for li in 0 .. zone.LayerCount - 1 do
                     let layer = zone.Layers.[li]
@@ -114,9 +117,17 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                         | Failed _ -> "Failed"
                         | Incompatible _ -> "Incompatible"
                     let selected = state.Editor.SelectedLayer = Some layer.Id
-                    if ImGui.collapsingHeader(sprintf "%sLayer: %s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id, 0) then
+                    let label = sprintf "%sLayer: %s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id
+                    let opened = ImGui.treeNodeEx(label, if selected then ImGui.treeNodeSelected else 0)
+
+                    do ImGui.sameLine(0.0f, -1.0f)
+                    do ImGui.beginDisabled(layer.Settings.Locked)
+                    if ImGui.smallButton(sprintf "Del##dellayer_%d" layer.Id) then
+                        pendingRemove <- Some layer.Id
+                    do ImGui.endDisabled()
+
+                    if opened then
                         do ImGui.pushId(sprintf "layerbody_%d" layer.Id)
-                        do ImGui.indent(0.0f)
                         if ImGui.button(sprintf "Select Layer##selectlayer_%d" layer.Id, ImGui.ImVec2(0.0f, 0.0f)) then
                             state.Editor <- { state.Editor with SelectedLayer = Some layer.Id; Selection = None; Drag = None }
                         if layer.Parts.Count = 0u then
@@ -124,9 +135,12 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                         else
                             do ImGui.textUnformatted(sprintf "Parts (%d)" layer.Parts.Count)
                             slotRows shared &state "part" layer.Parts.Slots (fun (p: Prop) -> p.State.Base.Name) (partRef layer.PartEpoch)
-                        do ImGui.unindent(0.0f)
                         do ImGui.popId()
+                        do ImGui.treePop()
                 do ImGui.unindent(0.0f)
+                match pendingRemove with
+                | Some layerId -> Selection.removeLayer shared &state layerId
+                | None -> ()
 
         if ImGui.collapsingHeader("Triggers", 0) then
             let triggerRoom = zone.Triggers.Count < zone.Triggers.Capacity
