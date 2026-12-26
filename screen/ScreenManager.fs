@@ -63,7 +63,7 @@ let private clearOnly (pass: ScenePass) : unit =
 // Render the active screen's 3D scene. UI-only screens have no scene, but the
 // swapchain must still be cleared every frame — otherwise the previous frame's
 // pixels linger and ImGui layers over them (window trails, stale screens).
-let renderScene (m: inref<ScreenManager>) (pass: ScenePass) : unit =
+let renderScene (m: byref<ScreenManager>) (pass: ScenePass) : unit =
     match m.Active with
     | ScreenKind.MainMenu -> clearOnly pass
     | ScreenKind.Gameplay -> GameplayScreen.renderScene m.Shared &m.Gameplay pass

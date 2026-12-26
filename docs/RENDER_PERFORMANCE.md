@@ -110,7 +110,11 @@ These were implemented, measured, and **reverted** (see §9) — they produced z
 measurable change in `record`. That negative result is the key evidence for §6.
 They are retained here as documented dead ends so nobody re-treads them.
 
-### 5a. Frustum culling (reverted)
+### 5a. Frustum culling (reverted; reinstated by spec 113)
+
+> **Update (spec 113):** Camera frustum culling was reintroduced deliberately with conservative
+> actor/static bounds, zone-owned batch reuse and editor diagnostics in `specs/113-camera-frustum-culling`.
+> The notes below remain the history of the first attempt.
 
 - `render/Camera.fs`: added `Frustum`, `Plane`, `frustum` (six world-space clip
   planes derived from `viewProjection`, projection mapped to z ∈ [0, 1]) and
@@ -310,7 +314,7 @@ until an edit) — but do not build that up front.
 | `world/EnvironmentBatch.fs` (new) | The gather + per-submesh draw. Keyed by `(asset, submeshIndex)` (see "Grouping key"), not a global index. Lives in `world/` because it walks `Zone`; `render/` may not depend on `world/` (see `PROJECT_STRUCTURE.md`). |
 | `screen/GameplayScreen.fs` (`renderScene`, ~L99-107) | Replace the two `EnvironmentRender.draw` loops with one `EnvironmentBatch` call. |
 | `test/EnvironmentBatchTests.fs` (new) | Unit-test the pure count/prefix-sum/fill planner (GPU paths can't run headless). |
-| frustum cull | Still not required. If ever reintroduced it reduces **instances**, not call count — but §5a says don't. |
+| frustum cull | Reinstated by spec 113 (reduces **instances**, not call count); see `specs/113-camera-frustum-culling` and §5a history. |
 
 `EnvironmentRender.draw` stops issuing draws; `EnvironmentRender` becomes a
 producer of instance data (or is retired in favour of `EnvironmentBatch` reading
@@ -417,8 +421,8 @@ are noted in `RENDERING_NOTES.md` "Known follow-ups".
 3. **Only if the gather/upload shows up**, cache per-submesh counts at
    environment load (Nu's freeze-time pre-batch, §12) — don't build it up front.
 4. ~~Fix the missing mipmaps~~ — done in `dd7f8b1` (§8).
-5. If instance-level culling is ever reintroduced, re-add `draws`/`culled`
-   counters — but §5a says don't reintroduce culling.
+5. Instance-level culling was reintroduced by spec 113 with per-frame `draws`/`culled` diagnostics in
+   the Miscellaneous panel; see `specs/113-camera-frustum-culling`.
 
 ---
 

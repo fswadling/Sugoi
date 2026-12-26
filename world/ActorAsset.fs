@@ -7,6 +7,7 @@ module ActorAsset
 
 open System
 open System.Buffers.Binary
+open System.Numerics
 open Prime
 
 // One actor's morphs, loaded: the names (a morph's index is its array index) and the
@@ -28,7 +29,8 @@ type EmbeddedMorphs =
       Playback : Actor.MorphPlayback option
       EntryBase : uint32
       GeometryOffset : int
-      GeometryLength : int }
+      GeometryLength : int
+      VertexMargins : Vector3 array }   // per-vertex sum of |dp| over its sparse records (spec 113)
 
 let private SugmExtensionName = 0x4D475553u // FourCC bytes "SUGM"
 let private SugmMagic = 0x4D475553u
@@ -158,18 +160,30 @@ let parseEmbeddedMorphs (iqmBytes: byte array) (model: Iqm.Model) : EmbeddedMorp
         if v = vertexCount then require (offset = pairCount) "terminal offset mismatch"
         vertexOffsets.[v] <- offset
         previous <- offset
+    let vertexMargins = Array.zeroCreate<Vector3> vertexCount
     for v in 0 .. vertexCount - 1 do
         let mutable lastControl = -1
+        let mutable mx = 0.0f
+        let mutable my = 0.0f
+        let mutable mz = 0.0f
         for i in vertexOffsets.[v] .. vertexOffsets.[v + 1] - 1 do
             let record = geometryOffset + entryBase * 4 + i * 32
             let control = int (u32At record)
             require (control >= 0 && control < morphCount) (sprintf "record %d control out of range" i)
             require (control > lastControl) (sprintf "vertex %d records not ascending by control" v)
             lastControl <- control
+            let mutable dp = Vector3.Zero
             for k in 0 .. 5 do
                 let value = BitConverter.Int32BitsToSingle(int (u32At (record + 4 + k * 4)))
                 require (Single.IsFinite value) (sprintf "record %d has non-finite data" i)
+                if k = 0 then dp.X <- abs value
+                elif k = 1 then dp.Y <- abs value
+                elif k = 2 then dp.Z <- abs value
+            mx <- mx + dp.X
+            my <- my + dp.Y
+            mz <- mz + dp.Z
             require (u32At (record + 28) = 0u) (sprintf "record %d reserved word is non-zero" i)
+        vertexMargins.[v] <- Vector3(mx, my, mz)
 
     let samples = Array.zeroCreate<float32> samplesCount
     for i in 0 .. samplesCount - 1 do
@@ -188,7 +202,8 @@ let parseEmbeddedMorphs (iqmBytes: byte array) (model: Iqm.Model) : EmbeddedMorp
           Playback = playback
           EntryBase = uint32 entryBase
           GeometryOffset = payloadStart + geometryOffset
-          GeometryLength = geometryLength }
+          GeometryLength = geometryLength
+          VertexMargins = vertexMargins }
 
 // ── portraits (spec 038) ──
 
@@ -217,6 +232,7 @@ type ActorAsset =
       Name : string
       ModelPath : string
       Bounds : Gltf.Bounds
+      MotionBounds : ActorBounds.Precomputed   // per-asset bind boxes for frustum culling (spec 113)
       Mesh : Mesh.Mesh
       Model : Actor.ActorModel
       Morphs : ActorMorphs option

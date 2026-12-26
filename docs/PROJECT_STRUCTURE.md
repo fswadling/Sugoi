@@ -76,6 +76,8 @@ The `.fsproj` compile list is ordered like this (abridged):
   <Compile Include="state/Screen.fs" />
   <Compile Include="state/Command.fs" />
   <Compile Include="state/CueView.fs" />
+  <!-- FrameStats (spec 113): pure per-frame culling statistics/helpers, before EditorState/GameplayState -->
+  <Compile Include="state/FrameStats.fs" />
   ...
   <Compile Include="state/GameplayState.fs" />
   <!-- Undo is listed right after the gameplay state: a zone step adds, removes or switches
@@ -159,6 +161,8 @@ Sugoi/
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
 │   ├── Actor.fs                #   IQM model + morphs
+│   ├── ActorBounds.fs          #   conservative per-joint bind boxes and posed visibility bounds (spec 113)
+│   ├── Culling.fs              #   pure retain/cull/uncertain decisions for boxes and actors (spec 113)
 │   ├── Sway.fs                 #   bone-chain sway: a Verlet rope anchored to the animated pose (spec 091)
 │   ├── ActorAsset.fs           #   actor asset record
 │   ├── EnvironmentAsset.fs     #   static-model asset record
@@ -166,7 +170,7 @@ Sugoi/
 │   ├── Assets.fs               #   asset manager + manifests
 │   ├── ActorRender.fs          #   skinned actor rendering
 │   ├── EnvironmentRender.fs    #   static environment + prop rendering
-│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch
+│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, frustum-filtered with full-scene capacity (spec 113)
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
@@ -177,6 +181,7 @@ Sugoi/
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
 │   ├── Command.fs              #   undoable editor commands (+ the UndoStack)
 │   ├── CueView.fs              #   the cue tree's row model and per-surface cache (spec 105)
+│   ├── FrameStats.fs           #   last-completed-frame culling statistics, timing and readout helpers (spec 113)
 │   ├── EditorState.fs          #   selection + transient UI state, including the Inspector/cue-row caches
 │   ├── GameplayState.fs        #   the gameplay world: zones + scenario library + project store + physics, and the screen's view
 │   ├── Undo.fs                 #   the one undo history: apply/undo/commit + the steppers (spec 048)
@@ -199,7 +204,7 @@ Sugoi/
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)
 │   ├── AdventPanel.fs          #   the milestone list editor (spec 055/082), docked right: a name + Add, and a Remove per row; one Advent step each
-│   ├── MiscPanel.fs            #   the Miscellaneous panel (spec 059), docked right: game-wide runtime tuning (the fade level)
+│   ├── MiscPanel.fs            #   the Miscellaneous panel (spec 059), docked right: game-wide runtime tuning (fade, culling toggle/stats)
 │   ├── SongPanel.fs            #   the Songs panel (spec 087), docked bottom: add music assets to a global mix, a row each with transport/scrub/weight/loop over one master; a SetMix step each
 │   ├── SoundPanel.fs           #   the Sounds panel (spec 089), docked bottom: the discovered sounds, a Play/Stop row each + Stop all; a runtime audition surface (no history)
 │   ├── CueEditor.fs            #   the cue panel (spec 047) + the inline trigger-cue editor (spec 058); a SetCue/TriggerSet step on the one history

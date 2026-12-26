@@ -40,7 +40,8 @@ type ActorRender =
       mutable PosedModel : Matrix4x4 // `upAxisFix * model`, computed once in `simulate`
       mutable NormalMatrix : Matrix4x4 // the posed model's normal matrix, likewise
       mutable LocomotionClip : string // the locomotion clip last switched to, so a repeat is a no-op
-      mutable LastMissing : string }        // the last clip name reported absent, so the report is once per event (spec 080, FR-013)
+      mutable LastMissing : string        // the last clip name reported absent, so the report is once per event (spec 080, FR-013)
+      mutable Culled : bool }             // this frame's frustum decision (spec 113); CPU simulation still runs
 
 // The animation slot capacity, re-exported for the editor's "at maximum" report
 // (FR-017): the Inspector opens `Entity`, which also declares a module `Actor`, so the
@@ -119,7 +120,8 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
       PosedModel = upAxisFix
       NormalMatrix = Gpu.normalMatrix upAxisFix
       LocomotionClip = ""
-      LastMissing = "" }
+      LastMissing = ""
+      Culled = false }
 
 // The actor's per-frame step, called once per frame in *both* modes: advance the held clips' clocks
 // while playing, blend the pose, and — while playing — step and apply the sway (spec 091).
@@ -271,27 +273,28 @@ let playClip (r: byref<ActorRender>) (name: string) : unit =
 // before the render pass (like DebugDraw). The pose itself is built a phase earlier by `simulate`;
 // this is only the transfer, which is what its name says.
 let upload (r: ActorRender) (cmd: Gpu.CommandBuffer) : unit =
-    let mesh = r.Asset.Mesh
-    let jointCount = r.Asset.Model.Model.Joints.Length
-    let byteCount = jointCount * 64
-    let source = MemoryMarshal.AsBytes(r.Pose.Skinning.AsSpan(0, jointCount))
+    if not r.Culled then
+        let mesh = r.Asset.Mesh
+        let jointCount = r.Asset.Model.Model.Joints.Length
+        let byteCount = jointCount * 64
+        let source = MemoryMarshal.AsBytes(r.Pose.Skinning.AsSpan(0, jointCount))
 
-    // A buffer rewritten every frame is mapped cycled, matching the frames in flight (F-02); the
-    // palette bytes copy straight from the pose (F-22).
-    let mapped = SDL.MapGPUTransferBuffer(mesh.Device, r.BoneTransfer, true)
-    source.CopyTo(Span<byte>(mapped.ToPointer(), byteCount))
-    do SDL.UnmapGPUTransferBuffer(mesh.Device, r.BoneTransfer)
+        // A buffer rewritten every frame is mapped cycled, matching the frames in flight (F-02); the
+        // palette bytes copy straight from the pose (F-22).
+        let mapped = SDL.MapGPUTransferBuffer(mesh.Device, r.BoneTransfer, true)
+        source.CopyTo(Span<byte>(mapped.ToPointer(), byteCount))
+        do SDL.UnmapGPUTransferBuffer(mesh.Device, r.BoneTransfer)
 
-    let copyPass = SDL.BeginGPUCopyPass(cmd)
-    let mutable loc = SDL.GPUTransferBufferLocation()
-    loc.TransferBuffer <- r.BoneTransfer
-    loc.Offset <- 0u
-    let mutable region = SDL.GPUBufferRegion()
-    region.Buffer <- r.BoneBuffer
-    region.Offset <- 0u
-    region.Size <- uint32 byteCount
-    do SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
-    do SDL.EndGPUCopyPass(copyPass)
+        let copyPass = SDL.BeginGPUCopyPass(cmd)
+        let mutable loc = SDL.GPUTransferBufferLocation()
+        loc.TransferBuffer <- r.BoneTransfer
+        loc.Offset <- 0u
+        let mutable region = SDL.GPUBufferRegion()
+        region.Buffer <- r.BoneBuffer
+        region.Offset <- 0u
+        region.Size <- uint32 byteCount
+        do SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
+        do SDL.EndGPUCopyPass(copyPass)
 
 // The outline shell: a fixed world-space width, so it shrinks with distance exactly like the actor
 // itself (perspective) — a physical ink line, not a constant-pixel overlay. There is no on-screen cap
@@ -302,23 +305,24 @@ let outlineWidth = 0.001f
 // pass, so the binding array is preallocated per instance (`BoneStorageBuffers`) rather than rebuilt
 // each frame. Two passes share the posed mesh: the outline hull first, then the cel surface over it.
 let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (outlinePipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (model: Matrix4x4) (light: Light) : unit =
-    do SDL.BindGPUVertexStorageBuffers(renderPass, 0u, r.BoneStorageBuffers, 1u)
+    if not r.Culled then
+        do SDL.BindGPUVertexStorageBuffers(renderPass, 0u, r.BoneStorageBuffers, 1u)
 
-    // Morphs: bind the asset's offset buffer at storage slot 1 (or the bone buffer when the
-    // asset has none, so the binding is always satisfied and never read at a count of 0), and
-    // push this actor's weights at uniform slot 1.
-    let morphCount, entryBase =
-        match r.Asset.Morphs with
-        | Some morphs -> morphs.Count, morphs.EntryBase
-        | None -> 0, 0u
-    do SDL.BindGPUVertexStorageBuffers(renderPass, 1u, r.MorphStorageBuffers, 1u)
-    do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax entryBase r.MorphWeightBytes r.AutomaticWeights
+        // Morphs: bind the asset's offset buffer at storage slot 1 (or the bone buffer when the
+        // asset has none, so the binding is always satisfied and never read at a count of 0), and
+        // push this actor's weights at uniform slot 1.
+        let morphCount, entryBase =
+            match r.Asset.Morphs with
+            | Some morphs -> morphs.Count, morphs.EntryBase
+            | None -> 0, 0u
+        do SDL.BindGPUVertexStorageBuffers(renderPass, 1u, r.MorphStorageBuffers, 1u)
+        do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax entryBase r.MorphWeightBytes r.AutomaticWeights
 
-    let posedModel = r.PosedModel
-    do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
-    do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
-    do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
-    do Mesh.draw r.Asset.Mesh renderPass cmd pipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
+        let posedModel = r.PosedModel
+        do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
+        do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
+        do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
+        do Mesh.draw r.Asset.Mesh renderPass cmd pipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
 
 // Free this instance's GPU buffers (bone storage + upload transfer). Called when
 // an actor is removed from its zone. The shared `ActorAsset` (mesh + model) is

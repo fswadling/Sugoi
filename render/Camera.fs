@@ -34,6 +34,58 @@ let view (c: Camera) : Matrix4x4 = Matrix4x4.CreateLookAt(c.Position, c.Target, 
 let proj (c: Camera) : Matrix4x4 = Matrix4x4.CreatePerspectiveFieldOfView(c.Fov, c.Aspect, c.Near, c.Far)
 let viewProjection (c: Camera) : Matrix4x4 = view c * proj c
 
+// ── frustum math ──
+
+/// A half-space; a point is inside when `dot(Normal, p) + Offset >= 0`.
+[<Struct>]
+type Plane =
+    { Normal : Vector3
+      Offset : float32 }
+
+/// The six world-space viewing planes extracted from the camera's view-projection.
+[<Struct>]
+type Frustum =
+    { Left : Plane
+      Right : Plane
+      Top : Plane
+      Bottom : Plane
+      Near : Plane
+      Far : Plane }
+
+/// World-space rounding allowance (planes are normalized, so offsets/radii are distances).
+let frustumTolerance : float32 = 1e-3f
+
+let private plane (nx : float32) (ny : float32) (nz : float32) (offset : float32) : Plane =
+    let n = Vector3(nx, ny, nz)
+    let length = n.Length()
+    if length > 0.0f then { Normal = n / length; Offset = offset / length }
+    else { Normal = n; Offset = offset }
+
+/// Extract the six planes of the row-vector view-projection (System.Numerics depth in [0, 1]).
+let frustum (m : Matrix4x4) : Frustum =
+    { Left = plane (m.M11 + m.M14) (m.M21 + m.M24) (m.M31 + m.M34) (m.M41 + m.M44)
+      Right = plane (m.M14 - m.M11) (m.M24 - m.M21) (m.M34 - m.M31) (m.M44 - m.M41)
+      Bottom = plane (m.M12 + m.M14) (m.M22 + m.M24) (m.M32 + m.M34) (m.M42 + m.M44)
+      Top = plane (m.M14 - m.M12) (m.M24 - m.M22) (m.M34 - m.M32) (m.M44 - m.M42)
+      Near = plane m.M13 m.M23 m.M33 m.M43
+      Far = plane (m.M14 - m.M13) (m.M24 - m.M23) (m.M34 - m.M33) (m.M44 - m.M43) }
+
+let private planeOutside (center : Vector3) (extent : Vector3) (p : Plane) : bool =
+    let maxDistance =
+        Vector3.Dot(p.Normal, center) + p.Offset
+        + abs p.Normal.X * extent.X + abs p.Normal.Y * extent.Y + abs p.Normal.Z * extent.Z
+    maxDistance < -frustumTolerance
+
+/// Conservative box-vs-frustum test: reject only when the box lies wholly outside one plane
+/// (touching, intersecting, containing/surrounding and invalid boxes are retained).
+let intersectsBox (f : Frustum) (b : Gltf.Bounds) : bool =
+    if not (Gltf.boundsValid b) then true else
+    let center = (b.Min + b.Max) * 0.5f
+    let extent = (b.Max - b.Min) * 0.5f
+    not (planeOutside center extent f.Left || planeOutside center extent f.Right
+         || planeOutside center extent f.Top || planeOutside center extent f.Bottom
+         || planeOutside center extent f.Near || planeOutside center extent f.Far)
+
 // Look: yaw around the up axis + pitch around the right axis, rotating the
 // target about the camera position (the position stays fixed; distance is
 // preserved). Mutates the camera in place.

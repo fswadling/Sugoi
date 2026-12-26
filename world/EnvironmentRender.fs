@@ -17,12 +17,14 @@ type EnvironmentRender =
     { Asset : EnvironmentAsset.EnvironmentAsset
       OrientationMatrix : Matrix4x4
       SubmeshIndex : int
-      SubmeshCount : int }
+      SubmeshCount : int
+      Bounds : Gltf.Bounds }   // local-space box of the rendered submesh range (spec 113)
 
 // ── lifecycle ──
 
-let create (asset: EnvironmentAsset.EnvironmentAsset) (orientation: Quaternion) (submeshIndex: int) (submeshCount: int) : EnvironmentRender =
+let create (asset: EnvironmentAsset.EnvironmentAsset) (orientation: Quaternion) (submeshIndex: int) (submeshCount: int) (bounds: Gltf.Bounds) : EnvironmentRender =
     { Asset = asset
       OrientationMatrix = Matrix4x4.CreateFromQuaternion(orientation)
       SubmeshIndex = submeshIndex
-      SubmeshCount = submeshCount }
+      SubmeshCount = submeshCount
+      Bounds = bounds }

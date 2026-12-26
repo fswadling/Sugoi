@@ -15,7 +15,26 @@ open System.Numerics
 open System.Buffers.Binary
 open System.Text.Json
 
+[<Struct>]
 type Bounds = { Min : Vector3; Max : Vector3 }
+
+/// True when all six components are finite and the box is not inverted.
+let boundsValid (b: Bounds) : bool =
+    Single.IsFinite b.Min.X && Single.IsFinite b.Min.Y && Single.IsFinite b.Min.Z
+    && Single.IsFinite b.Max.X && Single.IsFinite b.Max.Y && Single.IsFinite b.Max.Z
+    && b.Min.X <= b.Max.X && b.Min.Y <= b.Max.Y && b.Min.Z <= b.Max.Z
+
+/// Exact AABB of `b` transformed by the row-vector affine matrix `m` (centre plus
+/// absolute-linear-part half-extents; conservative under rotation and non-uniform scale).
+let transformBounds (m : Matrix4x4) (b : Bounds) : Bounds =
+    let center = (b.Min + b.Max) * 0.5f
+    let extent = (b.Max - b.Min) * 0.5f
+    let c = Vector3.Transform(center, m)
+    let hx = abs m.M11 * extent.X + abs m.M21 * extent.Y + abs m.M31 * extent.Z
+    let hy = abs m.M12 * extent.X + abs m.M22 * extent.Y + abs m.M32 * extent.Z
+    let hz = abs m.M13 * extent.X + abs m.M23 * extent.Y + abs m.M33 * extent.Z
+    { Min = Vector3(c.X - hx, c.Y - hy, c.Z - hz)
+      Max = Vector3(c.X + hx, c.Y + hy, c.Z + hz) }
 
 type TextureRef = { Uri : string }
 

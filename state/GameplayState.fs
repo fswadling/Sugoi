@@ -66,7 +66,9 @@ type GameplayState =
       mutable Fade : float32
       // The active environment whose assets are pinned. Cached so an unchanged environment performs no
       // pin-set clear, refill or lock (FR-013): only an actual change reaches `Assets.setPinned`.
-      mutable PinnedEnvironment : string voption }
+      mutable PinnedEnvironment : string voption
+      // Last-completed-frame culling statistics (spec 113); counts written by renderScene, timing by Shell.
+      mutable FrameStats : FrameStats.FrameStats }
 
 /// The name of the zone the game starts in (spec 079; replaces `Place.start`). The runtime world starts
 /// with it present and empty.
@@ -93,7 +95,8 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Cue = Cue.Fin
       PlayTime = 0.0
       Fade = 0.0f
-      PinnedEnvironment = ValueNone }
+      PinnedEnvironment = ValueNone
+      FrameStats = FrameStats.empty }
 
 // The active zone (one dictionary lookup).
 let activeZone (state: GameplayState) : Zone.Zone =

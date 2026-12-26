@@ -23,6 +23,17 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         if ImGui.checkbox("Live reload", &live) then
             state.Editor <- { state.Editor with LiveReload = live }
 
+        // Frustum culling (spec 113): a session-only direct write (no Command/Undo/persist), followed by
+        // the last-completed-frame statistics readout cached while the value is unchanged.
+        let mutable culling = state.Editor.FrustumCulling
+        if ImGui.checkbox("Frustum culling", &culling) then
+            state.Editor <- { state.Editor with FrustumCulling = culling }
+        if state.Editor.FrameStatsCache <> state.FrameStats || state.Editor.FrameStatsLines.Length = 0 then
+            let lines = FrameStats.formatLines state.FrameStats
+            state.Editor <- { state.Editor with FrameStatsCache = state.FrameStats; FrameStatsLines = lines }
+        for line in state.Editor.FrameStatsLines do
+            do ImGui.textUnformatted line
+
         // Texture report (spec 110 FR-005): the resident per-texture role, format, exact bytes and
         // bypass reason. Rows/lines are cached on the asset manager until the resident table changes.
         if ImGui.collapsingHeader("Texture report", 0) then

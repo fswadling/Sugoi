@@ -165,3 +165,39 @@ let ``load composes parent and child node transforms in row-vector order`` () =
         Assert.True(Vector3.Distance(t, Vector3(15.0f, 0.0f, 0.0f)) < 0.001f)
     finally
         tmp.Delete(recursive = true)
+
+// ── bounds helpers (spec 113) ──
+
+[<Fact>]
+let ``boundsValid rejects inverted and non-finite boxes`` () =
+    Assert.True(Gltf.boundsValid { Min = Vector3(-1.0f); Max = Vector3(1.0f) })
+    Assert.False(Gltf.boundsValid { Min = Vector3(1.0f); Max = Vector3(-1.0f) })
+    Assert.False(Gltf.boundsValid { Min = Vector3(System.Single.NaN, 0.0f, 0.0f); Max = Vector3.One })
+    Assert.False(Gltf.boundsValid { Min = Vector3.Zero; Max = Vector3(System.Single.PositiveInfinity, 1.0f, 1.0f) })
+
+let private cornerBounds (m : Matrix4x4) (b : Gltf.Bounds) : Gltf.Bounds =
+    let mutable minV = Vector3(System.Single.PositiveInfinity)
+    let mutable maxV = Vector3(System.Single.NegativeInfinity)
+    for i in 0 .. 7 do
+        let x = if (i &&& 1) = 0 then b.Min.X else b.Max.X
+        let y = if (i &&& 2) = 0 then b.Min.Y else b.Max.Y
+        let z = if (i &&& 4) = 0 then b.Min.Z else b.Max.Z
+        let p = Vector3.Transform(Vector3(x, y, z), m)
+        minV <- Vector3.Min(minV, p)
+        maxV <- Vector3.Max(maxV, p)
+    { Min = minV; Max = maxV }
+
+let private assertBoundsNear (expected : Gltf.Bounds) (actual : Gltf.Bounds) : unit =
+    Assert.True((expected.Min - actual.Min).Length() < 1e-3f, sprintf "min expected %A got %A" expected.Min actual.Min)
+    Assert.True((expected.Max - actual.Max).Length() < 1e-3f, sprintf "max expected %A got %A" expected.Max actual.Max)
+
+[<Fact>]
+let ``transformBounds matches corner min-max for rotation non-uniform and negative scale`` () =
+    let b : Gltf.Bounds = { Min = Vector3(1.0f, 2.0f, 3.0f); Max = Vector3(4.0f, 6.0f, 8.0f) }
+    let cases =
+        [ Matrix4x4.Identity
+          Matrix4x4.CreateTranslation(Vector3(10.0f, -3.0f, 2.0f))
+          Matrix4x4.CreateScale(2.0f, 0.5f, 3.0f) * Matrix4x4.CreateFromYawPitchRoll(0.4f, -0.3f, 0.7f) * Matrix4x4.CreateTranslation(Vector3(-1.0f, 4.0f, 0.5f))
+          Matrix4x4.CreateScale(-1.0f, 2.0f, 0.5f) * Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, 1.1f) ]
+    for m in cases do
+        assertBoundsNear (cornerBounds m b) (Gltf.transformBounds m b)

@@ -398,7 +398,9 @@ payload field or cause.
   block. Measured via the per-phase log: `record` ~20 ms/frame with the parts
   loaded versus ~0.5 ms with none, while `acquire` stays ~0.1 ms — so the frame
   is **CPU-bound on draw submission**, not GPU-bound. Frustum culling and bind
-  de-duplication were tried and measured to have **no effect**, and have been
-  reverted; the fix is instancing (521 → 191 draws). Full investigation,
+  de-duplication were tried and measured to have **no effect**, and were reverted;
+  the first fix is instancing (521 → 191 draws). Frustum culling was later
+  reinstated deliberately by `specs/113-camera-frustum-culling` with editor
+  diagnostics. Full investigation,
   measurements, external evidence and the implementation plan live in
   `docs/RENDER_PERFORMANCE.md`.

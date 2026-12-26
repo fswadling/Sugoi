@@ -56,6 +56,10 @@
          Pure — no GPU, no asset, no cast — so it sits before the actor and systems modules. -->
     <Compile Include="world/Dialogue.fs" />
     <Compile Include="world/Actor.fs" />
+    <!-- Conservative actor bounds and per-object culling decisions (spec 113): pure struct math over
+         Iqm/Actor/Gltf/Camera, consumed by Assets, ActorRender and EnvironmentBatch. -->
+    <Compile Include="world/ActorBounds.fs" />
+    <Compile Include="world/Culling.fs" />
     <!-- Bone-chain sway (spec 091): a Verlet rope anchored to the animated pose, applied as per-joint
          rotations before the pose becomes the bone palette. Names `PoseFrame` and `ActorModel` (so it
          sits after `world/Actor.fs`) and owns the resolved `SwayChainDef` that `world/ActorAsset.fs`
@@ -107,6 +111,9 @@
     <Compile Include="state/Command.fs" />
     <!-- The cue tree's row model and cache, named by EditorState and by editor/CueTree (spec 105). -->
     <Compile Include="state/CueView.fs" />
+    <!-- Per-frame culling statistics and pure helpers (spec 113), consumed by EditorState/GameplayState,
+         MiscPanel, GameplayScreen and Shell. -->
+    <Compile Include="state/FrameStats.fs" />
     <Compile Include="state/EditorState.fs" />
     <Compile Include="state/GameplayState.fs" />
     <!-- The one undo history (spec 048). Listed right after the gameplay state: a zone step adds,

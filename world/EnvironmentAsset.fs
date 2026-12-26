@@ -85,3 +85,9 @@ let parts (asset: EnvironmentAsset) : EnvironmentPart array =
     match asset.Residency with
     | Resident loaded -> loaded.Parts
     | _ -> invalidOp (sprintf "environment asset '%s' is not loaded" asset.Id)
+
+/// The loaded whole-model bounds (spec 113).
+let bounds (asset: EnvironmentAsset) : Gltf.Bounds =
+    match asset.Residency with
+    | Resident loaded -> loaded.Bounds
+    | _ -> invalidOp (sprintf "environment asset '%s' is not loaded" asset.Id)

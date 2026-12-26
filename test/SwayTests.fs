@@ -381,3 +381,45 @@ let ``sway operates on the skeleton after the correction is sampled`` () =
     Actor.blendWithMorphs am slots.Slots pose (Some { AutomaticCount = 1; Samples = [| 0.6f; 0f; 1f |]; ClipOffsets = [| 0; 1 |] }) output
     Sway.apply am pose (Sway.createState [|def 0.15f|]) frame (actorWorld Vector3.Zero 0f) (actorBodyRot 0f)
     Assert.Equal(0.6f,output.[0])
+
+[<Fact>]
+let ``ActorBounds after sway encloses the swayed vertices`` () =
+    let joint name parent (t : Vector3) : Iqm.Joint =
+        { Name = name; Parent = parent; Translate = t; Rotate = Quaternion.Identity; Scale = Vector3.One }
+    let m : Iqm.Model =
+        { Meshes = [||]
+          Positions = [| 0.0f; 0.0f; 0.0f; 0.0f; 0.4f; 0.0f |]
+          Normals = None
+          Uvs = None
+          BlendIndices = Some [| 0uy; 0uy; 0uy; 0uy; 2uy; 0uy; 0uy; 0uy |]
+          BlendWeights = Some [| 255uy; 0uy; 0uy; 0uy; 255uy; 0uy; 0uy; 0uy |]
+          Triangles = [||]
+          Joints = [| joint "root" -1 Vector3.Zero; joint "h1" 0 (Vector3(0.0f, 0.2f, 0.0f)); joint "h2" 1 (Vector3(0.0f, 0.2f, 0.0f)) |]
+          Poses = [||]
+          Anims = [||]
+          FrameChannels = [||]
+          NumFrameChannels = 0
+          PoseChannelOffsets = [||] }
+    let pre = ActorBounds.precompute m None
+    Assert.True(pre.Certain)
+    let am = Actor.createModel m
+    let pose = Actor.createPoseFrame m
+    let state = Sway.createState [| { Joints = [| 1; 2 |]; Stiffness = 0.15f } |]
+    let world = actorWorld Vector3.Zero 0.3f
+    let bodyRot = actorBodyRot 0.3f
+    // Run several frames so the rope has visibly swung away from the animated rest.
+    for _ in 1 .. 20 do
+        Actor.blendPose am idle.Slots pose
+        Sway.apply am pose state frame world bodyRot
+    match ActorBounds.worldBounds pre pose world 0.0f with
+    | ValueNone -> failwith "expected a certain swayed bound"
+    | ValueSome b ->
+        let checkVertex (v : int) (joint : int) =
+            let p = if v = 0 then Vector3.Zero else Vector3(0.0f, 0.4f, 0.0f)
+            let worldPos = Vector3.Transform(p, pose.Skinning.[joint] * world)
+            Assert.True(worldPos.X >= b.Min.X - 1e-3f && worldPos.X <= b.Max.X + 1e-3f
+                        && worldPos.Y >= b.Min.Y - 1e-3f && worldPos.Y <= b.Max.Y + 1e-3f
+                        && worldPos.Z >= b.Min.Z - 1e-3f && worldPos.Z <= b.Max.Z + 1e-3f,
+                        sprintf "swayed vertex %d at %A escaped bounds %A..%A" v worldPos b.Min b.Max)
+        checkVertex 0 0
+        checkVertex 1 2

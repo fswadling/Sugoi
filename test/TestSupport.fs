@@ -214,6 +214,7 @@ let actorAsset (id: string) : ActorAsset.ActorAsset =
       Name = id
       ModelPath = ""
       Bounds = bounds
+      MotionBounds = { JointBounds = [||]; Certain = false }
       Mesh = Unchecked.defaultof<Mesh.Mesh>
       Model = Actor.createModel (emptyModel ())
       Morphs = None

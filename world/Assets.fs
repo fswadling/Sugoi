@@ -553,10 +553,16 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
             do Diagnostics.reportf "asset '%s': %s" id message
         defs
 
+    let motionBounds =
+        match embeddedMorphs with
+        | Some embedded -> ActorBounds.precompute model (Some embedded.VertexMargins)
+        | None -> ActorBounds.precompute model None
+
     { Id = id
       Name = manifest.Name
       ModelPath = manifest.Model
       Bounds = actorBounds
+      MotionBounds = motionBounds
       Mesh = mesh
       Model = actorModel
       Morphs = morphs
@@ -1261,10 +1267,15 @@ let createActorRender (manager: AssetManager) (assetId: AssetId) : ActorRender.A
 // identity orientation.
 let createPropRender (manager: AssetManager) (assetId: AssetId) : EnvironmentRender.EnvironmentRender =
     let asset = manager.Props.[assetId]
-    EnvironmentRender.create asset Quaternion.Identity 0 (EnvironmentAsset.submeshes asset).Length
+    EnvironmentRender.create asset Quaternion.Identity 0 (EnvironmentAsset.submeshes asset).Length (EnvironmentAsset.bounds asset)
 
 // Create the per-instance renderer for one environment part: the part's submesh range, with the
-// environment's authored orientation.
+// environment's authored orientation and the matching part's local bounds.
 let createPartRender (manager: AssetManager) (environmentAssetId: AssetId) (submeshIndex: int) (submeshCount: int) : EnvironmentRender.EnvironmentRender =
     let asset = manager.Environments.[environmentAssetId]
-    EnvironmentRender.create asset asset.Orientation submeshIndex submeshCount
+    let part =
+        EnvironmentAsset.parts asset
+        |> Array.tryFind (fun p -> p.SubmeshIndex = submeshIndex && p.SubmeshCount = submeshCount)
+    match part with
+    | None -> failwithf "environment part: asset '%s' has no part for submeshes %d..%d" environmentAssetId submeshIndex (submeshIndex + submeshCount - 1)
+    | Some p -> EnvironmentRender.create asset asset.Orientation submeshIndex submeshCount p.Bounds

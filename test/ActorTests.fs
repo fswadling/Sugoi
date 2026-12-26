@@ -1013,6 +1013,7 @@ let private assetOf (id: string) (m: Iqm.Model) : ActorAsset.ActorAsset =
       Name = id
       ModelPath = ""
       Bounds = { Min = Vector3.Zero; Max = Vector3.One }
+      MotionBounds = ActorBounds.precompute m None
       Mesh = Unchecked.defaultof<Mesh.Mesh>
       Model = Actor.createModel m
       Morphs = None
@@ -1295,3 +1296,28 @@ let ``automatic corrections follow the whole seated sequence and normalized slot
     sample slots 0.25f
     sample (List.rev slots) 0.25f
     sample [] 0f
+
+// ── spec 113 culled actors ──
+
+[<Fact>]
+let ``culled actors skip upload and draw while simulation continues and re-entry is current`` () =
+    let mutable culled = ActorRender.create 0n (mixedAsset ())
+    let mutable live = ActorRender.create 0n (mixedAsset ())
+    culled.Culled <- true
+    let dt = 1.0f / 24.0f
+    let light = Unchecked.defaultof<Texture.Light>
+    for _ in 1 .. 300 do
+        ActorRender.simulate &culled dt true Matrix4x4.Identity Quaternion.Identity
+        ActorRender.upload culled 0n
+        ActorRender.draw culled 0n 0n 0n 0n Matrix4x4.Identity Matrix4x4.Identity light
+        ActorRender.simulate &live dt true Matrix4x4.Identity Quaternion.Identity
+    Assert.True(culled.Culled)
+    // Simulation continues while rejected: animation clock and automatic morph correction match live.
+    Assert.Equal(live.AnimationSlots.Slots.[0].Value.Frame, culled.AnimationSlots.Slots.[0].Value.Frame)
+    Assert.Equal(live.AutomaticWeights.[0], culled.AutomaticWeights.[0])
+    // Re-entry leaves the current simulation state in place.
+    culled.Culled <- false
+    ActorRender.simulate &culled dt true Matrix4x4.Identity Quaternion.Identity
+    ActorRender.simulate &live dt true Matrix4x4.Identity Quaternion.Identity
+    Assert.Equal(live.AnimationSlots.Slots.[0].Value.Frame, culled.AnimationSlots.Slots.[0].Value.Frame)
+    Assert.Equal(live.AutomaticWeights.[0], culled.AutomaticWeights.[0])

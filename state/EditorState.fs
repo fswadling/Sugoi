@@ -85,6 +85,11 @@ type EditorState =
       // Whether an external edit to the project file is picked up live while editing (spec 096). Transient editor
       // state, like `Snap`: not persisted, and not a step on the undo history.
       LiveReload : bool
+      // Session-only camera frustum culling toggle (spec 113), default on; direct write, never persisted.
+      FrustumCulling : bool
+      // Last-completed-frame diagnostics readout cache (spec 113): reused while the stats value is unchanged.
+      mutable FrameStatsCache : FrameStats.FrameStats
+      mutable FrameStatsLines : string array
       Drag : Drag option
       DockingInitialized : bool
       Undo : UndoStack
@@ -193,6 +198,9 @@ let create () : EditorState =
       Snap = false
       SpawnAt = Origin
       LiveReload = true
+      FrustumCulling = true
+      FrameStatsCache = FrameStats.empty
+      FrameStatsLines = [||]
       Drag = None
       DockingInitialized = false
       Undo = UndoStack.create ()

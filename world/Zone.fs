@@ -137,12 +137,12 @@ let releaseSky (zone: Zone) (assets: Assets.AssetManager) : unit =
 // Gather this zone's static scene through its own batch. The one place that binds a
 // zone to its batch (the batch itself does not reference `Zone`). Created without a
 // device; the buffer is allocated on first gather. True when the batch rebuilt (dirty).
-let gatherStatic (device: Gpu.Device) (zone: Zone) : bool =
+let gatherStatic (device: Gpu.Device) (zone: Zone) (frustum: Camera.Frustum voption) : bool =
     let parts =
         match zone.EnvironmentState with
         | Active environment -> ValueSome environment.Parts
         | NoEnvironment | Awaiting _ -> ValueNone
-    EnvironmentBatch.gather device zone.Batch zone.Props parts
+    EnvironmentBatch.gather device zone.Batch zone.Props parts frustum
 
 // ── Ref resolution ──
 

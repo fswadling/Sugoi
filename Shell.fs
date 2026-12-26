@@ -130,6 +130,10 @@ let run (args: string array) : int =
     let targetFrameNs = 1_000_000_000.0 / 60.0
     let mutable fps = 60.0
     let mutable prevInput = Input.PrevInput.zero
+    // Per-frame CPU work and the pair of values needed to finish the previous completed frame's stats.
+    let mutable frameCpuNs = 0.0
+    let mutable lastFrameCpuMs = 0.0
+    let mutable lastRenderedGameplay = false
 
     // Reused color-target arrays for the scene + ImGui render passes (no
     // per-frame allocation). Invariant fields are set once here; only the
@@ -161,7 +165,9 @@ let run (args: string array) : int =
     let lap (i: int) : unit =
         currentPhase <- i
         let next = nowNs ()
-        phaseNs.[i] <- phaseNs.[i] + (next - mark)
+        let elapsed = next - mark
+        phaseNs.[i] <- phaseNs.[i] + elapsed
+        frameCpuNs <- frameCpuNs + elapsed
         mark <- next
 
     // ── Main loop ──
@@ -171,7 +177,16 @@ let run (args: string array) : int =
             let dtMs = (now - prevTicks) / 1e6
             prevTicks <- now
             let tStart = now
-    
+
+            // Complete the previous completed gameplay frame's statistics before this iteration's
+            // update/draw (so the Miscellaneous panel displays one consistent frame). The wall interval
+            // dtMs covers that completed frame; its CPU work was accumulated in the previous iteration.
+            if lastRenderedGameplay then
+                let stats = manager.Gameplay.FrameStats
+                manager.Gameplay.FrameStats <- FrameStats.withTiming stats (float32 lastFrameCpuMs) (float32 dtMs)
+            frameCpuNs <- 0.0
+            let activeAtStart = manager.Active
+
             // smooth the frame rate shown in the debug overlay
             let instFps = if dtMs > 0.0 then 1000.0 / dtMs else 0.0
             fps <- fps * 0.9 + instFps * 0.1
@@ -261,6 +276,8 @@ let run (args: string array) : int =
             // ── Apply the frame's navigation request ──
             do ScreenManager.applyTransition &manager
             do lap 6
+            lastFrameCpuMs <- frameCpuNs / 1e6
+            lastRenderedGameplay <- (activeAtStart = ScreenKind.Gameplay && swapchainTexture <> IntPtr.Zero)
             phaseFrames <- phaseFrames + 1.0
             phaseFrameMs <- phaseFrameMs + dtMs
     

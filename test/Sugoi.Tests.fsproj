@@ -57,6 +57,9 @@
          real spawn path runs headlessly against a fabricated actor asset. -->
     <Compile Include="ActorNameTests.fs" />
     <Compile Include="EnvironmentBatchTests.fs" />
+    <Compile Include="CullingTests.fs" />
+    <Compile Include="ActorBoundsTests.fs" />
+    <Compile Include="FrameStatsTests.fs" />
 
     <!-- The cel actor shading (spec 040): the pure face-mesh rule and the face-light direction. -->
     <Compile Include="CelTests.fs" />

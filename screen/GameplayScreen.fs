@@ -173,27 +173,76 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 // pass (clearing color + depth), draw the grid, the props (placed assets + imported
 // environment parts), the actors, and finally the gizmo/marker lines (depth-tested so
 // they are occluded by geometry in front of them).
-let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.GameplayState>) (pass: ScenePass) : unit =
+let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (pass: ScenePass) : unit =
     // ── per-frame buffers ──
     // Gather the static instances (CPU), then upload every per-frame buffer in copy
     // passes before the render pass.
     let zone = GameplayState.activeZone state
-    // Gather only when the static scene changed; upload only what was gathered (FR-009).
-    let gathered = Zone.gatherStatic shared.Gpu.Device zone
+    let viewProjection = Camera.viewProjection state.Camera
+    let frustumOpt =
+        if state.Editor.FrustumCulling then ValueSome (Camera.frustum viewProjection)
+        else ValueNone
+    // Gather only when the static scene or retained membership changed; upload only what was gathered (FR-005/FR-009).
+    let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt
     if gathered then do EnvironmentBatch.upload shared.Gpu.Device zone.Batch pass.Cmd
     do DebugDraw.upload state.DebugDraw pass.Cmd
     do DebugDraw.upload state.GizmoDraw pass.Cmd
     do Ui.upload state.Ui pass.Cmd
 
-    // Upload each actor's bone palette (copy pass) before the render pass.
-    zone.Actors.IteriAlive(fun _ _ (a: Actor) ->
-        ActorRender.upload a.Renderer pass.Cmd)
+    // Actor visibility pass (spec 113): decide before the copy pass so rejected actors pay no
+    // bone/morph transfer or draws; CPU simulation already ran in `update` and keeps advancing.
+    let mutable actorEligible = 0
+    let mutable actorRetained = 0
+    let mutable actorCulled = 0
+    let mutable actorUncertain = 0
+    let mutable actorDrawCalls = 0
+    let mutable actorTriangles = 0
+    let actorSlots = zone.Actors.Slots
+    for i in 0 .. actorSlots.Length - 1 do
+        let slot = &actorSlots.[i]
+        if slot.Alive then
+            let actor = &slot.Value
+            actorEligible <- actorEligible + 1
+            let decision =
+                Culling.decideActor frustumOpt actor.Renderer.Asset.MotionBounds actor.Renderer.Pose actor.Renderer.PosedModel ActorRender.outlineWidth
+            let mutable renderer = actor.Renderer
+            match decision with
+            | Culling.Retain ->
+                actorRetained <- actorRetained + 1
+                renderer.Culled <- false
+            | Culling.RetainUncertain ->
+                actorRetained <- actorRetained + 1
+                actorUncertain <- actorUncertain + 1
+                renderer.Culled <- false
+            | Culling.Cull ->
+                actorCulled <- actorCulled + 1
+                renderer.Culled <- true
+            if not renderer.Culled then
+                let struct (draws, tris) = FrameStats.actorSubmission renderer.Asset.Mesh.Submeshes
+                actorDrawCalls <- actorDrawCalls + draws
+                actorTriangles <- actorTriangles + tris
+            actor.Renderer <- renderer
+
+    let batch = zone.Batch
+    state.FrameStats <-
+        { Parts = { Eligible = batch.PartEligible; Retained = batch.PartRetained; Culled = batch.PartCulled }
+          Props = { Eligible = batch.PropEligible; Retained = batch.PropRetained; Culled = batch.PropCulled }
+          Actors = { Eligible = actorEligible; Retained = actorRetained; Culled = actorCulled }
+          UncertainRetained = batch.Uncertain + actorUncertain
+          DrawCalls = batch.DrawCalls + actorDrawCalls
+          SubmittedTriangles = batch.SubmittedTriangles + actorTriangles
+          FrameTimeMs = 0.0f
+          Fps = 0.0f }
+
+    // Upload each retained actor's bone palette (copy pass) before the render pass.
+    for i in 0 .. actorSlots.Length - 1 do
+        let slot = &actorSlots.[i]
+        if slot.Alive && not slot.Value.Renderer.Culled then
+            do ActorRender.upload slot.Value.Renderer pass.Cmd
 
     // ── scene pass ──
     let mutable depthTarget = pass.DepthTarget
     let scenePass = SDL.BeginGPURenderPass(pass.Cmd, ReadOnlySpan<SDL.GPUColorTargetInfo>(pass.ColorTargets), 1u, &depthTarget)
-
-    let viewProjection = Camera.viewProjection state.Camera
 
     // The scene's one sun, resolved from the active zone's authored settings (spec 043) instead of
     // a constant, so a zone lights its own scene.
@@ -220,9 +269,12 @@ let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.Ga
 
     let celPipeline = shared.Gpu.CelPipeline
     let outlinePipeline = shared.Gpu.OutlinePipeline
-    do zone.Actors.IteriAlive(fun _ _ (a: Actor) ->
-           let model = Entity.modelMatrix a.State.Base.Transform
-           do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light)
+    for i in 0 .. actorSlots.Length - 1 do
+        let slot = &actorSlots.[i]
+        if slot.Alive && not slot.Value.Renderer.Culled then
+            let a = &slot.Value
+            let model = Entity.modelMatrix a.State.Base.Transform
+            do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light
 
     // Editor markers + gizmos, depth-tested against the meshes drawn above.
     do DebugDraw.draw state.GizmoDraw viewProjection pass.Cmd scenePass
