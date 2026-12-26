@@ -19,6 +19,7 @@ open System.Numerics
 open Prime
 open EnvironmentAsset
 open AssetLoad
+open TextureCompression
 
 // The per-asset load-timing line is opt-in (`FFS_LOAD_TIMING=1`): one line per asset build.
 let private loadTiming =
@@ -38,20 +39,40 @@ type private Manifest =
       Textures : string
       Sway : Sway.SwayChain array }
 
+// Metadata for one resident texture representation (spec 110): its exact byte cost, format and
+// the material roles sharing it. `Roles` holds one entry per acquisition (duplicates allowed); the
+// report renders the canonical distinct roles.
+type TextureMeta =
+    { Width : int
+      Height : int
+      MipLevels : int
+      Format : TextureFormat
+      Revision : string
+      Bytes : int64
+      Bypass : BypassReason option
+      mutable Roles : MaterialRole list }
+
 // A texture the loader created, with the number of loaded assets currently binding it.
 type TextureEntry =
     { Texture : Texture.Texture
+      Meta : TextureMeta
       mutable Refs : int }
 
 // Texture decode/upload cache shared across every asset. The white placeholder and default
-// material are device-wide; textures are cached by absolute path and reference-counted, so a
-// map shared by several submeshes or assets is decoded once and freed only when no loaded asset
-// binds it (spec 050 FR-018).
+// material are device-wide; textures are cached by role-aware resident key and reference-counted,
+// so a compatible map shared by several submeshes or assets is created once and freed only when
+// no loaded asset binds it (spec 050 FR-018; spec 110 FR-007). `Version` increments whenever the
+// table's content changes so the report cache can detect a rebuild without per-frame work.
 type Loader =
     { Device : Gpu.Device
       White : Texture.Texture
       DefaultMaterial : Texture.Material
-      Textures : Dictionary<TextureKey, TextureEntry> }
+      Textures : Dictionary<ResidentKey, TextureEntry>
+      // Exact sum of every resident entry's `Meta.Bytes` (actors, props and environments; each
+      // distinct representation once). Separate from `AssetManager.ResidentBytes`, which is the
+      // environment budget and deliberately excludes eagerly loaded actor/prop textures.
+      mutable ResidentTextureBytes : int64
+      mutable Version : int }
 
 // Per-load GPU/texture timing (spec 105): one fresh pair per measured asset cursor, so one load's
 // figures cannot leak into another. Creations outside a measured load pass `None`.
@@ -69,8 +90,8 @@ type PendingUpload =
       Timing : LoadTiming
       mutable Batch : Gpu.UploadBatch option
       Created : ResizeArray<StaticMesh.StaticMesh>
-      Keys : ResizeArray<TextureKey>
-      MaterialCache : Dictionary<int, Texture.Material * TextureKey list * int64>
+      Keys : ResizeArray<ResidentKey * MaterialRole>
+      MaterialCache : Dictionary<int, Texture.Material * (ResidentKey * MaterialRole) list * int64>
       Submeshes : ResizeArray<LoadedSubmesh>
       mutable NextSubmesh : int
       mutable SubmeshBytes : int64
@@ -107,7 +128,15 @@ type AssetManager =
       // dictionaries remain the source of truth; the lists are immutable, so sharing them is safe.
       mutable ActorNamesCache : string list option
       mutable MusicNamesCache : string list option
-      mutable SoundAssetsCache : AudioAsset.AudioAsset list option }
+      mutable SoundAssetsCache : AudioAsset.AudioAsset list option
+      // Texture report cache (spec 110 FR-005): rebuilt only when the loader table's version changes.
+      // `ReportGeneration` increments on each rebuild so the TSV dump is written only on change.
+      mutable ReportRows : TextureReport.Row list option
+      mutable ReportLines : string array option
+      mutable ReportTotal : string option
+      mutable ReportVersion : int
+      mutable ReportGeneration : int
+      mutable ReportWrittenGeneration : int }
 
 // ── the residency budget ──
 
@@ -167,78 +196,105 @@ let private createLoader (device: Gpu.Device) : Loader =
     { Device = device
       White = white
       DefaultMaterial = Texture.defaultMaterial white (Vector4(0.9f, 0.9f, 0.9f, 1.0f))
-      Textures = Dictionary<TextureKey, TextureEntry>() }
+      Textures = Dictionary<ResidentKey, TextureEntry>()
+      ResidentTextureBytes = 0L
+      Version = 0 }
 
-// Acquire a texture by path: get or create its cache entry, bump the refcount, and return the
-// texture with the bytes newly made resident (0 when it was already resident). On a cache miss the
-// pixels come from `imageOf` — the decoded payload on the async path, or an inline decode for the
-// eager prop/actor paths.
-let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (path: TextureKey) (stats: Texture.TextureLoadStats option) : Texture.Texture * int64 =
-    match loader.Textures.TryGetValue path with
+// Acquire a prepared texture by its resident key: reuse a compatible entry (accumulating the role
+// for reporting), or create the GPU texture from the prepared representation. Returns the texture
+// with the bytes newly made resident (0 when already resident).
+let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (prepared: PreparedTexture) (role: MaterialRole) (stats: Texture.TextureLoadStats option) : Texture.Texture * int64 =
+    let key = prepared.Key
+    match loader.Textures.TryGetValue key with
     | true, entry ->
         entry.Refs <- entry.Refs + 1
+        entry.Meta.Roles <- role :: entry.Meta.Roles
+        loader.Version <- loader.Version + 1
         entry.Texture, 0L
     | false, _ ->
-    let t = Texture.createFromDecoded batch loader.Device (imageOf path) stats
-    loader.Textures.[path] <- { Texture = t; Refs = 1 }
+    let t = Texture.createFromPrepared batch loader.Device prepared stats
+    let meta : TextureMeta =
+        { Width = prepared.Width
+          Height = prepared.Height
+          MipLevels = prepared.MipLevels
+          Format = prepared.Format
+          Revision = key.Revision
+          Bytes = prepared.Bytes
+          Bypass = prepared.Bypass
+          Roles = [ role ] }
+    loader.Textures.[key] <- { Texture = t; Meta = meta; Refs = 1 }
+    loader.ResidentTextureBytes <- loader.ResidentTextureBytes + t.Bytes
+    loader.Version <- loader.Version + 1
     t, t.Bytes
 
-// Release a texture: decrement its refcount and free it (returning the bytes freed) at zero.
-let private releaseTexture (loader: Loader) (path: TextureKey) : int64 =
-    match loader.Textures.TryGetValue path with
+// Release a texture: decrement its refcount, retract the released role when other users remain,
+// and free it (returning the bytes freed) at zero.
+let private releaseTexture (loader: Loader) (key: ResidentKey) (role: MaterialRole) : int64 =
+    match loader.Textures.TryGetValue key with
     | false, _ -> 0L
     | true, entry ->
 
     entry.Refs <- entry.Refs - 1
-    if entry.Refs > 0 then 0L else
-    do loader.Textures.Remove path |> ignore
+    if entry.Refs > 0 then
+        match List.tryFindIndex (fun r -> r = role) entry.Meta.Roles with
+        | None -> failwithf "texture release: role %A was not acquired for '%s'" role key.Path
+        | Some index ->
+            entry.Meta.Roles <- List.removeAt index entry.Meta.Roles
+            loader.Version <- loader.Version + 1
+            0L
+    else
+    do loader.Textures.Remove key |> ignore
+    loader.ResidentTextureBytes <- loader.ResidentTextureBytes - entry.Meta.Bytes
     do Texture.release entry.Texture
-    entry.Texture.Bytes
+    loader.Version <- loader.Version + 1
+    entry.Meta.Bytes
 
-// The actor path: acquire a texture (decoding inline on a cache miss) and hold it for the process
+// The actor path: prepare a texture (decoding inline on a cache miss) and hold it for the process
 // (actors are never evicted). It is not part of an asset build, so it runs in its own one-shot batch.
-let private loadTexture (loader: Loader) (path: TextureKey) : Texture.Texture =
+let private loadTexture (loader: Loader) (path: TextureKey) (role: MaterialRole) : Texture.Texture * ResidentKey =
+    let prepared = Texture.prepare path (interpretationOf role)
     let batch = Gpu.beginUpload loader.Device None
     try
-        let t, _ = acquireTexture loader batch Texture.decode path None
+        let t, _ = acquireTexture loader batch prepared role None
         do Gpu.finishUpload batch
-        t
+        t, prepared.Key
     with _ ->
         // The batch owns staging buffers; release them if the load failed.
         do Gpu.abortUpload batch
         reraise ()
 
 // Build a runtime PBR material from a parsed glTF material, resolving its texture URIs against
-// the glTF file's directory. Returns the material, the texture keys it acquired (in order) and
+// the glTF file's directory. Returns the material, the resident keys it acquired (in order) and
 // the bytes newly made resident, so an eviction can release exactly what a load acquired.
-let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (m: Gltf.Material) (stats: Texture.TextureLoadStats option) : Texture.Material * TextureKey list * int64 =
+let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (preparedOf: TextureKey -> MaterialRole -> PreparedTexture) (gltfDir: string) (m: Gltf.Material) (stats: Texture.TextureLoadStats option) : Texture.Material * (ResidentKey * MaterialRole) list * int64 =
     // Track each acquire as it happens so a later failure can undo the partial work; on success the
     // keys/bytes are handed back for the caller's own rollback and eventual release (FR-018).
-    let acquired = ResizeArray<TextureKey>()
+    let acquired = ResizeArray<ResidentKey * MaterialRole>()
     let mutable added = 0L
-    let tex (r: Gltf.TextureRef option) : Texture.Texture option =
+    let tex (r: Gltf.TextureRef option) (role: MaterialRole) : Texture.Texture option =
         match r with
         | None -> None
         | Some rr ->
 
         let path = Path.Combine(gltfDir, rr.Uri)
-        let t, delta = acquireTexture loader batch imageOf path stats
-        do acquired.Add path
+        let prepared = preparedOf path role
+        let t, delta = acquireTexture loader batch prepared role stats
+        do acquired.Add (prepared.Key, role)
         added <- added + delta
         Some t
 
     try
-        let albedo = tex m.AlbedoTexture
-        let normal = tex m.NormalTexture
-        let metallicRoughness = tex m.MetallicRoughnessTexture
-        let emissive = tex m.EmissiveTexture
+        let albedo = tex m.AlbedoTexture MaterialRole.Albedo
+        let normal = tex m.NormalTexture MaterialRole.Normal
+        let metallicRoughness = tex m.MetallicRoughnessTexture MaterialRole.MetallicRoughness
+        let emissive = tex m.EmissiveTexture MaterialRole.Emissive
         let material =
             Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive
         material, List.ofSeq acquired, added
     with _ ->
         // A missing/corrupt texture partway through, or a failed material build, must not leak the
         // acquires already made: release them (per occurrence, matching the acquires) and reraise.
-        for key in acquired do releaseTexture loader key |> ignore
+        for (key, role) in acquired do releaseTexture loader key role |> ignore
         reraise ()
 
 // ── actor asset loading / resolution ──
@@ -279,12 +335,12 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
     let boneWeights = Option.defaultWith (fun () -> Array.zeroCreate<byte> (vertexCount * 4)) model.BlendWeights
 
     // ── everything below acquires resources; a failure rolls every acquisition back ──
-    let acquiredTextures = ResizeArray<TextureKey>()
+    let acquiredTextures = ResizeArray<ResidentKey * MaterialRole>()
     let mutable createdMesh : Mesh.Mesh option = None
     let mutable createdMorphBuffer : Gpu.Buffer option = None
-    let loadTracked (path: TextureKey) : Texture.Texture =
-        let t = loadTexture loader' path
-        do acquiredTextures.Add path
+    let loadTracked (path: TextureKey) (role: MaterialRole) : Texture.Texture =
+        let t, key = loadTexture loader' path role
+        do acquiredTextures.Add (key, role)
         t
     try
 
@@ -300,7 +356,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         |> Array.map (fun mesh ->
             let albedo =
                 if String.IsNullOrEmpty mesh.Material then None
-                else Some (loadTracked (Path.Combine(textureDir, mesh.Material)))
+                else Some (loadTracked (Path.Combine(textureDir, mesh.Material)) MaterialRole.Albedo)
             { FirstIndex = mesh.FirstTriangle * 3
               IndexCount = mesh.NumTriangles * 3
               Material = Texture.makeMaterial loader'.White (Vector4(1.0f, 1.0f, 1.0f, 1.0f)) 0.0f 0.8f Vector3.Zero albedo None None None
@@ -348,7 +404,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         if declared |> List.forall isUnset then None else
 
         do ActorAsset.requireComplete manifest.Portraits
-        let loadPortrait (path: string) = loadTracked (Path.Combine(root, path))
+        let loadPortrait (path: string) = loadTracked (Path.Combine(root, path)) MaterialRole.Portrait
         let loaded : ActorAsset.ActorPortraits =
             { Neutral = loadPortrait manifest.Portraits.Neutral
               Happy = loadPortrait manifest.Portraits.Happy
@@ -383,7 +439,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         match createdMesh with
         | Some mesh -> do Mesh.release mesh
         | None -> ()
-        for key in acquiredTextures do do releaseTexture loader' key |> ignore
+        for (key, role) in acquiredTextures do do releaseTexture loader' key role |> ignore
         reraise ()
 
 // Scan the actors directory, loading each asset through `loadActorAsset`; a failure is reported and the asset
@@ -422,6 +478,84 @@ let invalidateNameCaches (manager: AssetManager) : unit =
     manager.MusicNamesCache <- None
     manager.SoundAssetsCache <- None
 
+// ── texture report (spec 110 FR-005) ──
+
+let private textureReportPath =
+    match Environment.GetEnvironmentVariable "FFS_TEXTURE_REPORT" with
+    | null | "" -> None
+    | path -> Some path
+
+let private ensureTextureReport (manager: AssetManager) : TextureReport.Row list =
+    let version = if manager.Loader.IsValueCreated then manager.Loader.Value.Version else -1
+    if manager.ReportVersion <> version || manager.ReportRows.IsNone then
+        let rows =
+            if not manager.Loader.IsValueCreated then []
+            else
+                let loader = manager.Loader.Value
+                [ for KeyValue(key, entry) in loader.Textures do
+                    let row : TextureReport.Row =
+                        { Path = key.Path
+                          Roles = TextureReport.canonicalRoles entry.Meta.Roles
+                          Width = entry.Meta.Width
+                          Height = entry.Meta.Height
+                          MipLevels = entry.Meta.MipLevels
+                          Format = entry.Meta.Format
+                          Revision = entry.Meta.Revision
+                          Bytes = entry.Meta.Bytes
+                          Bypass = entry.Meta.Bypass }
+                    yield row ]
+                |> TextureReport.sort
+        let total = rows |> List.fold (fun acc (row: TextureReport.Row) -> acc + row.Bytes) 0L
+        manager.ReportRows <- Some rows
+        manager.ReportLines <- Some (TextureReport.formatLines rows |> List.toArray)
+        manager.ReportTotal <- Some (sprintf "Total resident texture bytes: %d" total)
+        manager.ReportVersion <- version
+        manager.ReportGeneration <- manager.ReportGeneration + 1
+    match manager.ReportRows with
+    | Some rows -> rows
+    | None -> []
+
+/// The sorted resident-texture report rows (one row per distinct resident representation).
+let textureReport (manager: AssetManager) : TextureReport.Row list =
+    ensureTextureReport manager
+
+/// The cached formatted lines the editor's Texture report section draws.
+let textureReportLines (manager: AssetManager) : string array =
+    ignore (ensureTextureReport manager)
+    match manager.ReportLines with
+    | Some lines -> lines
+    | None -> [||]
+
+/// The cached total-bytes line the editor's Texture report section draws.
+let textureReportTotal (manager: AssetManager) : string =
+    ignore (ensureTextureReport manager)
+    match manager.ReportTotal with
+    | Some total -> total
+    | None -> ""
+
+let private writeReportRows (manager: AssetManager) (path: string) : bool =
+    try
+        let rows = ensureTextureReport manager
+        File.WriteAllText(path, TextureReport.formatTsv rows)
+        true
+    with error ->
+        Diagnostics.reportf "texture report: %s" error.Message
+        false
+
+/// Write the machine-readable TSV dump to an explicit path.
+let writeTextureReport (manager: AssetManager) (path: string) : unit =
+    ignore (writeReportRows manager path)
+
+/// Flush the TSV dump when `FFS_TEXTURE_REPORT` names a path, only if the resident table changed
+/// since the last flush (spec 110 contracts/texture-report.md).
+let flushTextureReport (manager: AssetManager) : unit =
+    match textureReportPath with
+    | Some path ->
+        ignore (ensureTextureReport manager)
+        if manager.ReportGeneration <> manager.ReportWrittenGeneration && writeReportRows manager path then
+            manager.ReportWrittenGeneration <- manager.ReportGeneration
+    | None -> ()
+
 // ── static (environment/prop) asset loading ──
 
 // Bounds over a contiguous submesh range (one part's geometry).
@@ -438,22 +572,24 @@ let private submeshRangeBounds (submeshes: Gltf.Submesh array) (first: int) (cou
             maxV <- Vector3(max maxV.X x, max maxV.Y y, max maxV.Z z)
     { Min = minV; Max = maxV }
 
-// The pixels for a texture path: the payload's decoded image, or a loud failure if the worker did
-// not produce it (a bug, since `decodeEnvironment` decodes every path any material references).
-let private imageProvider (payload: DecodedEnvironment) (path: TextureKey) : Texture.DecodedImage =
-    match payload.Images.TryGetValue path with
-    | true, image -> image
-    | false, _ -> failwithf "environment '%s': decoded image for '%s' is missing" payload.AssetId path
+// The prepared texture for a material path and role: the payload's prepared value, or a loud
+// failure if the worker did not produce it (a bug, since `decodeEnvironment` prepares every use
+// any material references).
+let private preparedProvider (payload: DecodedEnvironment) (path: TextureKey) (role: MaterialRole) : PreparedTexture =
+    let useKey = { Path = path; Interpretation = interpretationOf role }
+    match payload.Textures.TryGetValue useKey with
+    | true, prepared -> prepared
+    | false, _ -> failwithf "environment '%s': prepared texture for '%s' (%A) is missing" payload.AssetId path role
 
 // Resolve the material at `index` once per cursor (`MaterialCache`), so a material shared by several
 // submeshes is resolved — and its textures acquired — once (spec 050 FR-018).
-let private materialFor (loader: Loader) (cursor: PendingUpload) (batch: Gpu.UploadBatch) (imageOf: TextureKey -> Texture.DecodedImage) (gltfDir: string) (index: int) (stats: Texture.TextureLoadStats option) : Texture.Material * TextureKey list * int64 =
+let private materialFor (loader: Loader) (cursor: PendingUpload) (batch: Gpu.UploadBatch) (preparedOf: TextureKey -> MaterialRole -> PreparedTexture) (gltfDir: string) (index: int) (stats: Texture.TextureLoadStats option) : Texture.Material * (ResidentKey * MaterialRole) list * int64 =
     match cursor.MaterialCache.TryGetValue index with
     | true, (material, _, _) -> material, [], 0L
     | false, _ ->
     let material, keys, added =
         if index < 0 || index >= cursor.Payload.Model.Materials.Length then loader.DefaultMaterial, [], 0L
-        else resolveMaterial loader batch imageOf gltfDir cursor.Payload.Model.Materials.[index] stats
+        else resolveMaterial loader batch preparedOf gltfDir cursor.Payload.Model.Materials.[index] stats
     cursor.MaterialCache.[index] <- (material, keys, added)
     material, keys, added
 
@@ -463,7 +599,7 @@ let private materialFor (loader: Loader) (cursor: PendingUpload) (batch: Gpu.Upl
 let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: PendingUpload) (includeParts: bool) (deadline: int64) : EnvironmentLoaded option =
     let model = cursor.Payload.Model
     let gltfDir = Path.GetDirectoryName cursor.ModelPath
-    let imageOf = imageProvider cursor.Payload
+    let preparedOf = preparedProvider cursor.Payload
     let batch =
         match cursor.Batch with
         | Some b -> b
@@ -480,7 +616,7 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
         let cpuBytes = int64 (s.Positions.Length + s.Normals.Length + s.Uvs.Length + s.Indices.Length) * 4L
         let gpuBytes = int64 (vertexCount * 32) + int64 (s.Indices.Length * 4)
         cursor.SubmeshBytes <- cursor.SubmeshBytes + cpuBytes + gpuBytes
-        let material, ks, added = materialFor loader cursor batch imageOf gltfDir s.Material (Some cursor.Timing.Texture)
+        let material, ks, added = materialFor loader cursor batch preparedOf gltfDir s.Material (Some cursor.Timing.Texture)
         cursor.TextureAdded <- cursor.TextureAdded + added
         for k in ks do cursor.Keys.Add k
         do cursor.Submeshes.Add
@@ -546,7 +682,7 @@ let private releaseCursor (loader: Loader) (cursor: PendingUpload) : unit =
     | None -> ()
     cursor.Batch <- None
     for mesh in cursor.Created do StaticMesh.release mesh
-    for key in cursor.Keys do releaseTexture loader key |> ignore
+    for (key, role) in cursor.Keys do releaseTexture loader key role |> ignore
     do cursor.Created.Clear()
     do cursor.Keys.Clear()
 
@@ -599,7 +735,7 @@ let releaseEnvironment (manager: AssetManager) (assetId: AssetId) : unit =
 
     for sub in loaded.Submeshes do StaticMesh.release sub.Mesh
     let mutable freed = 0L
-    for key in loaded.TextureKeys do freed <- freed + releaseTexture manager.Loader.Value key
+    for (key, role) in loaded.TextureKeys do freed <- freed + releaseTexture manager.Loader.Value key role
     manager.ResidentBytes <- manager.ResidentBytes - loaded.SubmeshBytes - freed
     asset.Residency <- NotLoaded
     do Lru.remove manager.Cache assetId
@@ -676,8 +812,10 @@ let private failAsset (manager: AssetManager) (assetId: AssetId) (message: strin
 // Render thread, once per frame. Drain decoded payloads, advance the in-progress builds within the
 // budget (sequentially), and settle what lands. Discards payloads for assets no longer wanted.
 let pump (manager: AssetManager) (budgetMs: float) : unit =
+    let finish () =
+        flushTextureReport manager
     match manager.Pool with
-    | None -> ()
+    | None -> finish ()
     | Some pool ->
 
     let mutable draining = true
@@ -749,6 +887,7 @@ let pump (manager: AssetManager) (budgetMs: float) : unit =
                         do AssetLoad.makeResident pool.Queue assetId
                         do AssetLoad.releaseSlot pool
                         do failAsset manager assetId e.Message
+    finish ()
 
 let isEnvironmentResident (manager: AssetManager) (assetId: AssetId) : bool =
     match manager.Environments.TryGetValue assetId with
@@ -909,23 +1048,32 @@ let scan (root: string) (device: Gpu.Device) (audio: Audio.Context) : AssetManag
             if audioDebug then do reportAudio asset
         | None -> ()
 
-    { Device = device
-      Root = root
-      Actors = actors
-      ActorsByName = actorsByName
-      Props = props
-      Environments = environments
-      AudioAssets = audioAssets
-      Audio = audio
-      Loader = loader
-      Cache = Lru.create ()
-      ResidentBytes = 0L
-      Pool = None
-      Uploads = Dictionary<AssetId, PendingUpload>()
-      PinnedIds = HashSet<AssetId>()
-      ActorNamesCache = None
-      MusicNamesCache = None
-      SoundAssetsCache = None }
+    let manager =
+        { Device = device
+          Root = root
+          Actors = actors
+          ActorsByName = actorsByName
+          Props = props
+          Environments = environments
+          AudioAssets = audioAssets
+          Audio = audio
+          Loader = loader
+          Cache = Lru.create ()
+          ResidentBytes = 0L
+          Pool = None
+          Uploads = Dictionary<AssetId, PendingUpload>()
+          PinnedIds = HashSet<AssetId>()
+          ActorNamesCache = None
+          MusicNamesCache = None
+          SoundAssetsCache = None
+          ReportRows = None
+          ReportLines = None
+          ReportTotal = None
+          ReportVersion = -1
+          ReportGeneration = 0
+          ReportWrittenGeneration = -1 }
+    flushTextureReport manager
+    manager
 
 // Release the GPU resources the manager loaded. The pool is stopped first (FR-011), so no worker is
 // live while the device is torn down; an in-flight cursor is rolled back with the rest.
@@ -952,6 +1100,7 @@ let release (manager: AssetManager) : unit =
     if manager.Loader.IsValueCreated then
         for KeyValue (_, entry) in manager.Loader.Value.Textures do Texture.release entry.Texture
         do manager.Loader.Value.Textures.Clear()
+        manager.Loader.Value.ResidentTextureBytes <- 0L
         do Texture.release manager.Loader.Value.White
     for KeyValue (_, actor) in manager.Actors do
         do Mesh.release actor.Mesh

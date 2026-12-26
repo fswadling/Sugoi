@@ -17,7 +17,7 @@ layout(set = 3, binding = 0) uniform MaterialUniform {
     vec4 uBaseColor;    // rgb + alpha
     vec4 uFactors;      // x = metallic, y = roughness
     vec4 uEmissive;     // rgb emissive
-    vec4 uFlags;        // x = hasAlbedo, y = hasNormal, z = hasMetallicRoughness, w = hasEmissive
+    vec4 uFlags;        // x = hasAlbedo, y = normal mode (0 none, 1 full RGB, 2 BC5 two-component), z = hasMetallicRoughness, w = hasEmissive
     vec4 uLightDir;     // xyz toward the sun
     vec4 uLightColor;   // xyz
     vec4 uAmbient;      // xyz
@@ -25,8 +25,6 @@ layout(set = 3, binding = 0) uniform MaterialUniform {
 } mat;
 
 const float PI = 3.14159265359;
-
-vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
 float D_GGX(float NdotH, float roughness) {
     float a  = roughness * roughness;
@@ -47,14 +45,22 @@ float G_Smith(float NdotV, float NdotL, float roughness) {
 }
 
 void main() {
+    // Display-role samplers use sRGB GPU formats, so sampled albedo/emissive are already linear.
     vec3 albedo = mat.uFlags.x > 0.5
-        ? srgbToLinear(texture(uAlbedoMap, vUV).rgb) * mat.uBaseColor.rgb
+        ? texture(uAlbedoMap, vUV).rgb * mat.uBaseColor.rgb
         : mat.uBaseColor.rgb;
 
     vec3 N = normalize(vWorldNormal);
     if (mat.uFlags.y > 0.5) {
         // Derivative-based tangent frame (assets carry no TANGENT attribute).
-        vec3 tn = texture(uNormalMap, vUV).rgb * 2.0 - 1.0;
+        vec3 tn;
+        if (mat.uFlags.y > 1.5) {
+            // BC5 stores R/G only; reconstruct the tangent-space Z component.
+            vec2 xy = texture(uNormalMap, vUV).rg * 2.0 - 1.0;
+            tn = vec3(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+        } else {
+            tn = texture(uNormalMap, vUV).rgb * 2.0 - 1.0;
+        }
         vec3 dp1 = dFdx(vWorldPos);
         vec3 dp2 = dFdy(vWorldPos);
         vec2 duv1 = dFdx(vUV);
@@ -88,7 +94,7 @@ void main() {
     vec3 direct = (kd * albedo / PI + specular) * mat.uLightColor.rgb * NdotL;
     vec3 ambient = albedo * mat.uAmbient.rgb;
     vec3 emissive = mat.uFlags.w > 0.5
-        ? srgbToLinear(texture(uEmissiveMap, vUV).rgb) * mat.uEmissive.rgb
+        ? texture(uEmissiveMap, vUV).rgb * mat.uEmissive.rgb
         : mat.uEmissive.rgb;
 
     vec3 color = direct + ambient + emissive;

@@ -14,6 +14,7 @@ open System.Numerics
 open System.Runtime.InteropServices
 open SDL3
 open Gpu
+open TextureCompression
 
 // A decoded image uploaded as an SDL_gpu texture + sampler.
 [<Struct>]
@@ -21,9 +22,9 @@ type Texture =
     { Device : Gpu.Device
       Handle : Gpu.Texture
       Sampler : Gpu.Sampler
-      // The GPU bytes this texture occupies: level 0 (`W*H*4`) plus its mip chain (~4/3 of
-      // that). Captured at load so the residency budget can be accounted without re-reading
-      // dimensions; the 1x1 placeholder is 4.
+      Format : TextureFormat
+      // The exact GPU bytes this texture occupies across every resident mip level (spec 110);
+      // the 1x1 placeholder is 4.
       Bytes : int64 }
 
 // Scene lighting: a directional sun + ambient. Shared by both pipelines.
@@ -80,6 +81,7 @@ type Material =
       HasNormal : bool
       HasMetallicRoughness : bool
       HasEmissive : bool
+      NormalTwoComponent : bool
       Bindings : SDL.GPUTextureSamplerBinding array }
 
 /// The shared linear-mipmap sampler. The address mode is the one thing callers differ on:
@@ -114,7 +116,7 @@ let initNative () : unit =
 // ── texture instrumentation (spec 052 FR-008; spec 053 T008; spec 105) ──
 // Creation cost only: decode happens on a worker and its timing rides `DecodedImage.DecodeNs`, so no
 // worker writes shared stats. The asset loader owns one `TextureLoadStats` per measured load and passes
-// it to `createFromDecoded` (render thread).
+// it to `createFromPrepared` (render thread).
 type TextureLoadStats =
     { mutable CreateNs : int64
       mutable Creates : int }
@@ -122,7 +124,7 @@ type TextureLoadStats =
 let createLoadStats () : TextureLoadStats = { CreateNs = 0L; Creates = 0 }
 
 // The CPU-side result of decoding one image: compacted RGBA8 rows and the decode cost. Produced on a
-// worker by `decode`; consumed on the render thread by `createFromDecoded`. Declared here (not in
+// worker by `decode`; consumed by `preparePixels` before GPU upload. Declared here (not in
 // `world/AssetLoad.fs`) because `Texture.decode` returns it and `Texture.fs` is compiled first.
 [<Struct>]
 type DecodedImage =
@@ -156,35 +158,63 @@ let decode (path: string) : DecodedImage =
     do SDL.DestroySurface(surface)
     { Width = s.Width; Height = s.Height; Pixels = packed; DecodeNs = Stopwatch.GetTimestamp() - t0 }
 
-// Create the GPU texture + full mip chain from decoded pixels and record the level-0 upload into
-// `batch` (spec 052). Render thread only. The `Bytes` accounting is identical to the pre-053 `load`.
-let createFromDecoded (batch: Gpu.UploadBatch) (device: Gpu.Device) (image: DecodedImage) (stats: TextureLoadStats option) : Texture =
+// Prepare a texture from its source file without touching a device: hash the source for its content
+// revision, use the derived-data cache when compressed, decode only on a miss, then run the
+// pixel-level core primitive and store any compressed result. The path-level orchestration lives
+// here because SDL_image decoding is this module's responsibility.
+let prepareWith (cacheDir: string option) (path: string) (interpretation: TextureInterpretation) : PreparedTexture =
+    let revision = revisionOfFile path
+    let key : ResidentKey = { Path = path; Revision = revision; Interpretation = interpretation }
+    let cacheRoot = match cacheDir with Some directory -> directory | None -> defaultCacheDir ()
+    match tryReadCache cacheRoot key with
+    | Some prepared -> prepared
+    | None ->
+    let image = decode path
+    let prepared = preparePixels key image.Width image.Height image.Pixels
+    do storeCache cacheRoot prepared
+    prepared
+
+let prepare (path: string) (interpretation: TextureInterpretation) : PreparedTexture =
+    prepareWith None path interpretation
+
+// Create the GPU texture from a prepared representation and record its upload into `batch`.
+// Compressed textures upload every block level explicitly; uncompressed exceptions upload level 0
+// and let SDL generate the mip chain. Render thread only.
+let createFromPrepared (batch: Gpu.UploadBatch) (device: Gpu.Device) (prepared: PreparedTexture) (stats: TextureLoadStats option) : Texture =
     let c0 = match stats with Some _ -> Stopwatch.GetTimestamp() | None -> 0L
-    let levels = uint32 (int (MathF.Log2(float32 (max image.Width image.Height)))) + 1u
+    let compressed =
+        match prepared.Payload with
+        | CompressedLevels _ -> true
+        | RawPixels _ -> false
     let mutable info = SDL.GPUTextureCreateInfo()
     info.Type <- SDL.GPUTextureType.TextureType2D
-    info.Format <- SDL.GPUTextureFormat.R8G8B8A8Unorm
-    info.Usage <- SDL.GPUTextureUsageFlags.Sampler ||| SDL.GPUTextureUsageFlags.ColorTarget
-    info.Width <- uint32 image.Width
-    info.Height <- uint32 image.Height
+    info.Format <- Gpu.sdlTextureFormat prepared.Format
+    info.Usage <- if compressed then SDL.GPUTextureUsageFlags.Sampler else SDL.GPUTextureUsageFlags.Sampler ||| SDL.GPUTextureUsageFlags.ColorTarget
+    info.Width <- uint32 prepared.Width
+    info.Height <- uint32 prepared.Height
     info.LayerCountOrDepth <- 1u
-    info.NumLevels <- levels
+    info.NumLevels <- uint32 prepared.MipLevels
     info.SampleCount <- SDL.GPUSampleCount.SampleCount1
     let handle = SDL.CreateGPUTexture(device, &info)
-    if handle = IntPtr.Zero then failwith "texture: failed to create GPU texture"
+    if handle = IntPtr.Zero then failwithf "texture: failed to create GPU texture (%A %dx%d)" prepared.Format prepared.Width prepared.Height
     let sampler = createSampler device SDL.GPUSamplerAddressMode.Repeat
     match stats with
     | Some stats ->
         stats.CreateNs <- stats.CreateNs + (Stopwatch.GetTimestamp() - c0)
         stats.Creates <- stats.Creates + 1
     | None -> ()
-
-    Gpu.recordTexture batch handle image.Pixels (uint32 image.Width) (uint32 image.Height) levels
-
+    match prepared.Payload with
+    | CompressedLevels levels ->
+        for level in 0 .. levels.Length - 1 do
+            let data = levels.[level]
+            do Gpu.recordCompressedLevel batch handle level (uint32 data.Width) (uint32 data.Height) data.Data
+    | RawPixels pixels ->
+        do Gpu.recordTexture batch handle pixels (uint32 prepared.Width) (uint32 prepared.Height) (uint32 prepared.MipLevels)
     { Device = device
       Handle = handle
       Sampler = sampler
-      Bytes = int64 image.Width * int64 image.Height * 4L * 4L / 3L }
+      Format = prepared.Format
+      Bytes = prepared.Bytes }
 
 // A 1x1 solid RGBA texture (used as the shared placeholder for absent maps).
 let solid (device: Gpu.Device) (r: byte) (g: byte) (b: byte) (a: byte) : Texture =
@@ -225,7 +255,7 @@ let solid (device: Gpu.Device) (r: byte) (g: byte) (b: byte) (a: byte) : Texture
     SDL.SubmitGPUCommandBuffer(cmd) |> ignore
     SDL.ReleaseGPUTransferBuffer(device, transfer)
 
-    { Device = device; Handle = handle; Sampler = createSampler device SDL.GPUSamplerAddressMode.Repeat; Bytes = 4L }
+    { Device = device; Handle = handle; Sampler = createSampler device SDL.GPUSamplerAddressMode.Repeat; Format = Rgba8Linear; Bytes = 4L }
 
 // Release a texture's sampler and its GPU image. Created together, owned together:
 // every texture is freed through here so no owner has to know the SDL calls.
@@ -251,6 +281,10 @@ let makeMaterial
     let (n, hasN) = pick normal
     let (mr, hasMR) = pick metallicRoughness
     let (e, hasE) = pick emissiveTex
+    let normalTwoComponent =
+        match normal with
+        | Some t -> t.Format = Bc5Linear
+        | None -> false
     let bindings =
         [| binding a
            binding n
@@ -264,6 +298,7 @@ let makeMaterial
       HasNormal = hasN
       HasMetallicRoughness = hasMR
       HasEmissive = hasE
+      NormalTwoComponent = normalTwoComponent
       Bindings = bindings }
 
 // A default dielectric material (no maps, sensible roughness).

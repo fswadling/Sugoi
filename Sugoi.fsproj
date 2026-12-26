@@ -10,6 +10,8 @@
     <Compile Include="core/SlotMap.fs" />
     <Compile Include="core/Diagnostics.fs" />
     <Compile Include="core/Lru.fs" />
+    <Compile Include="core/TextureCompression.fs" />
+    <Compile Include="core/TextureReport.fs" />
     <Compile Include="core/Iqm.fs" />
     <Compile Include="core/Gltf.fs" />
     <Compile Include="core/Input.fs" />
@@ -209,6 +211,7 @@
   </Target>
 
   <ItemGroup>
+    <PackageReference Include="BCnEncoder.Net" Version="2.2.1" />
     <PackageReference Include="JoltPhysicsSharp" Version="2.22.0" />
     <PackageReference Include="JoltPhysics.Native" Version="1.1.0" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />

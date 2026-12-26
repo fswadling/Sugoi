@@ -81,10 +81,10 @@ let drawInstanced (m: StaticMesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.Command
     do writeVector4 m.MaterialUniformBytes 16 (Vector4(material.Metallic, material.Roughness, 0.0f, 0.0f))
     do writeVector4 m.MaterialUniformBytes 32 (Vector4(material.Emissive, 0.0f))
     let hasAlbedo = if material.HasAlbedo then 1.0f else 0.0f
-    let hasNormal = if material.HasNormal then 1.0f else 0.0f
+    let normalMode = if material.HasNormal then (if material.NormalTwoComponent then 2.0f else 1.0f) else 0.0f
     let hasMR = if material.HasMetallicRoughness then 1.0f else 0.0f
     let hasEmissive = if material.HasEmissive then 1.0f else 0.0f
-    do writeVector4 m.MaterialUniformBytes 48 (Vector4(hasAlbedo, hasNormal, hasMR, hasEmissive))
+    do writeVector4 m.MaterialUniformBytes 48 (Vector4(hasAlbedo, normalMode, hasMR, hasEmissive))
     do writeVector4 m.MaterialUniformBytes 64 (Vector4(light.Direction, 0.0f))
     do writeVector4 m.MaterialUniformBytes 80 (Vector4(light.Color, 0.0f))
     do writeVector4 m.MaterialUniformBytes 96 (Vector4(light.Ambient, 0.0f))

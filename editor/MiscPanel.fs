@@ -8,7 +8,7 @@ module MiscPanel
 // gameplay screen draws over the rendered game view. The write is in place — no `Command`, no `Undo`
 // step — because the fade is live screen runtime state, not authored project data (spec 059, research D1).
 
-let draw (state: byref<GameplayState.GameplayState>) : unit =
+let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     let visible = ImGui.beginWindow("Miscellaneous", System.IntPtr.Zero, 0)
     if visible then
 
@@ -42,5 +42,17 @@ let draw (state: byref<GameplayState.GameplayState>) : unit =
 
         if ImGui.button("Advance period", ImGui.ImVec2(0.0f, 0.0f)) then
             state.Clock <- Clock.advance state.Clock
+
+        // Texture report (spec 110 FR-005): the resident per-texture role, format, exact bytes and
+        // bypass reason. Rows/lines are cached on the asset manager until the resident table changes.
+        if ImGui.collapsingHeader("Texture report", 0) then
+            let lines = Assets.textureReportLines shared.Assets
+            do ImGui.textUnformatted (Assets.textureReportTotal shared.Assets)
+            if ImGui.beginChild("texture_report_list", ImGui.ImVec2(0.0f, 220.0f), 0, 0) then
+                if lines.Length = 0 then do ImGui.textUnformatted("(no resident textures)")
+                else
+                    for line in lines do
+                        do ImGui.textUnformatted line
+            do ImGui.endChild()
 
     do ImGui.endWindow()

@@ -35,12 +35,24 @@ type SharedState =
       // like the mix's rack and freed before the mixer. Runtime only — nothing authors it.
       Voices : Sound.Voices }
 
+/// Load the asset manager for a project root, pruning stale derived texture cache entries first.
+/// Cleanup is synchronous and device-free; its I/O failures are reported but never prevent load.
+let loadAssets (device: Gpu.Device) (audio: Audio.Context) (root: string) (cacheDir: string) : Assets.AssetManager =
+    let report =
+        try TextureCompression.pruneStaleCache root cacheDir
+        with error ->
+            do Diagnostics.reportf "texture cache cleanup failed: %s" error.Message
+            ({ RemovedEntries = 0; RemovedBytes = 0L } : TextureCompression.CleanupReport)
+    do printfn "texture cache cleanup: removed %d entries (%d bytes)" report.RemovedEntries report.RemovedBytes
+    Assets.scan root device audio
+
 let create (gpu: Gpu.Gpu) : SharedState =
     // The mixer is brought up once and handed to the asset manager, which owns it (freed in
     // `Assets.release`). If audio is unavailable, scanning still runs and audio assets load failed.
     let audio = Audio.create ()
+    let assets = loadAssets gpu.Device audio "assets" (TextureCompression.defaultCacheDir ())
     { Gpu = gpu
-      Assets = Assets.scan "assets" gpu.Device audio
+      Assets = assets
       Advents = OSet.ofSeq1 []
       Mix = Music.empty
       Rack = Music.newRack ()

@@ -14,6 +14,7 @@ open System.Diagnostics
 open System.Threading
 open System.Threading.Channels
 open Lru
+open TextureCompression
 
 // ── keys (documentation-only string aliases; F# erases them) ──
 
@@ -21,6 +22,10 @@ type AssetId = string
 type ModelPath = string
 type TextureKey = string   // an absolute texture path (the render-side cache key)
 type TextureUri = string    // a glTF material's texture URI, relative to the model's directory
+
+type TextureUse =
+    { Path : TextureKey
+      Interpretation : TextureInterpretation }
 
 // ── constants ──
 
@@ -48,7 +53,7 @@ let loadWorkers : int =
 type DecodedEnvironment =
     { AssetId : AssetId
       Model : Gltf.Model
-      Images : Dictionary<TextureKey, Texture.DecodedImage>
+      Textures : Dictionary<TextureUse, PreparedTexture>
       ParseNs : int64
       DecodeNs : int64
       QueueNs : int64 }   // request → claim; set by the worker (0 in `decodeEnvironment`)
@@ -58,29 +63,32 @@ type LoadOutcome =
     | Decoded of DecodedEnvironment
     | LoadFailed of AssetId : AssetId * Message : string
 
-// Parse the model and decode every distinct texture any material references. CPU-only; a missing or
-// corrupt file is caught and returned as `LoadFailed`. The worker has no view of the render thread's
-// texture cache, so it decodes every distinct path — accepted redundancy (research D14).
+// Parse the model and prepare every distinct (path, interpretation) texture any material references.
+// CPU-only; a missing or corrupt file or failed encode is caught and returned as `LoadFailed`. The
+// worker has no view of the render thread's texture cache, so it prepares each distinct use — the
+// derived-data cache makes repeated work cheap (research D14).
 let decodeEnvironment (assetId: AssetId) (modelPath: ModelPath) : LoadOutcome =
     try
         let t0 = Stopwatch.GetTimestamp()
         let model = Gltf.load modelPath
         let parseNs = Stopwatch.GetTimestamp() - t0
         let gltfDir = IO.Path.GetDirectoryName modelPath
-        let images = Dictionary<TextureKey, Texture.DecodedImage>()
-        let mutable decodeNs = 0L
-        let decodeOnce (uri: TextureUri) : unit =
+        let textures = Dictionary<TextureUse, PreparedTexture>()
+        let mutable prepareNs = 0L
+        let prepareOnce (role: MaterialRole) (uri: TextureUri) : unit =
             let path = IO.Path.Combine(gltfDir, uri)
-            if not (images.ContainsKey path) then
-                let image = Texture.decode path
-                decodeNs <- decodeNs + image.DecodeNs
-                images.[path] <- image
+            let useKey = { Path = path; Interpretation = interpretationOf role }
+            if not (textures.ContainsKey useKey) then
+                let started = Stopwatch.GetTimestamp()
+                let prepared = Texture.prepare path useKey.Interpretation
+                prepareNs <- prepareNs + (Stopwatch.GetTimestamp() - started)
+                textures.[useKey] <- prepared
         for m in model.Materials do
-            match m.AlbedoTexture with Some r -> decodeOnce r.Uri | None -> ()
-            match m.NormalTexture with Some r -> decodeOnce r.Uri | None -> ()
-            match m.MetallicRoughnessTexture with Some r -> decodeOnce r.Uri | None -> ()
-            match m.EmissiveTexture with Some r -> decodeOnce r.Uri | None -> ()
-        Decoded { AssetId = assetId; Model = model; Images = images; ParseNs = parseNs; DecodeNs = decodeNs; QueueNs = 0L }
+            match m.AlbedoTexture with Some r -> prepareOnce MaterialRole.Albedo r.Uri | None -> ()
+            match m.NormalTexture with Some r -> prepareOnce MaterialRole.Normal r.Uri | None -> ()
+            match m.MetallicRoughnessTexture with Some r -> prepareOnce MaterialRole.MetallicRoughness r.Uri | None -> ()
+            match m.EmissiveTexture with Some r -> prepareOnce MaterialRole.Emissive r.Uri | None -> ()
+        Decoded { AssetId = assetId; Model = model; Textures = textures; ParseNs = parseNs; DecodeNs = prepareNs; QueueNs = 0L }
     with e -> LoadFailed(assetId, e.Message)
 
 // ── the pending set ──

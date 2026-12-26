@@ -32,14 +32,13 @@ const float ALPHA_CUTOFF   = 0.5;
 // Half-width (in the azimuthal dot) of the face's lit/shade switch at the 90° crossing.
 const float FACE_FADE_SOFTNESS = 0.05;
 
-vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
-
 void main() {
     vec4 tex = texture(uAlbedoMap, vUV);
     // A factor-only material samples the shared opaque-white placeholder, so this never
     // discards for it; hair/eye cutout texels fall below the cutoff (FR-006).
     if (tex.a * cel.uBaseColor.a < ALPHA_CUTOFF) discard;
-    vec3 albedo = srgbToLinear(tex.rgb) * cel.uBaseColor.rgb;
+    // The albedo sampler uses an sRGB GPU format, so the sampled colour is already linear.
+    vec3 albedo = tex.rgb * cel.uBaseColor.rgb;
 
     vec3 N = normalize(vWorldNormal);
     bool isFace = cel.uFace.w > 0.5;

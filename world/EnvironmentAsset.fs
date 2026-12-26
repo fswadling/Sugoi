@@ -47,7 +47,9 @@ type EnvironmentLoaded =
       Bounds : Gltf.Bounds
       Materials : Gltf.Material array
       SubmeshBytes : int64
-      TextureKeys : string array }
+      // Each acquisition pairs the resident key with the material role that acquired it, so release
+      // can retract that role from the report when its last user unloads.
+      TextureKeys : (TextureCompression.ResidentKey * TextureCompression.MaterialRole) array }
 
 // The asset's coarse lifecycle (spec 053), single-writer on the render thread. `Resident` is the one
 // state the accessors read; `Loading` is coarse because the fine phases are derived on the manager.

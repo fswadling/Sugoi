@@ -43,7 +43,21 @@ let run (args: string array) : int =
         do SDL.DestroyWindow(window)
         do SDL.Quit()
         1
-    else if not (SDL.ClaimWindowForGPUDevice(device, window)) then
+    else
+
+    // ── Require BC7 + BC5 sampling support before any scene asset can load (spec 110 FR-004) ──
+    let capability = Gpu.probeTextureCapability device
+    match Gpu.capabilityFailure capability with
+    | Some message ->
+        do Diagnostics.reportf "%s" message
+        do SDL.DestroyGPUDevice(device)
+        do SDL.DestroyWindow(window)
+        do SDL.Quit()
+        1
+    | _ ->
+
+    let claimed = SDL.ClaimWindowForGPUDevice(device, window)
+    if not claimed then
         do Diagnostics.reportf "SDL_ClaimWindowForGPUDevice failed: %s" (SDL.GetError())
         do SDL.DestroyGPUDevice(device)
         do SDL.DestroyWindow(window)

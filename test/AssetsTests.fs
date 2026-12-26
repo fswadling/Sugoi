@@ -300,3 +300,74 @@ let ``an actor without morphs binds the dummy and holds zero morph capacity`` ()
     Assert.Equal(0u, r.MorphSlots.Capacity)
     Assert.Equal(0, r.AutomaticWeights.Length)
     Assert.Equal(Gpu.MorphPayloadBytes, r.MorphWeightBytes.Length)
+
+// ── spec 110: edits, role changes, stale/corrupt inputs ──
+
+[<Fact>]
+let ``a same-size source edit changes the revision and misses the texture cache`` () =
+    withTempDir (fun dir ->
+        let source = Path.Combine(dir, "source.png")
+        do File.WriteAllBytes(source, [| 1uy; 2uy; 3uy; 4uy |])
+        let revisionA = TextureCompression.revisionOfFile source
+        let keyA : TextureCompression.ResidentKey =
+            { Path = source; Revision = revisionA; Interpretation = TextureCompression.Display }
+        let pixels = Array.zeroCreate<byte> (4 * 4 * 4)
+        let prepared = TextureCompression.preparePixels keyA 4 4 pixels
+        do TextureCompression.storeCache dir prepared
+        Assert.True((TextureCompression.tryReadCache dir keyA).IsSome)
+        do File.WriteAllBytes(source, [| 1uy; 2uy; 3uy; 5uy |])
+        let revisionB = TextureCompression.revisionOfFile source
+        Assert.True(revisionA <> revisionB)
+        let keyB = { keyA with Revision = revisionB }
+        Assert.True((TextureCompression.tryReadCache dir keyB).IsNone)
+        Assert.True(TextureCompression.cacheKeyFileName keyA <> TextureCompression.cacheKeyFileName keyB))
+
+[<Fact>]
+let ``one source in different material roles produces distinct keys and formats`` () =
+    let path = "textures/shared.png"
+    let revision = "rev-1"
+    let displayKey : TextureCompression.ResidentKey =
+        { Path = path; Revision = revision; Interpretation = TextureCompression.Display }
+    let normalKey = { displayKey with Interpretation = TextureCompression.TextureInterpretation.Normal }
+    Assert.NotEqual(displayKey, normalKey)
+    Assert.True(TextureCompression.cacheKeyFileName displayKey <> TextureCompression.cacheKeyFileName normalKey)
+    let displayFormat, _ =
+        TextureCompression.selectFormat TextureCompression.Display 4 4 (fun () -> failwith "unused")
+    Assert.Equal(TextureCompression.Bc7Srgb, displayFormat)
+    let normalPixels = Array.zeroCreate<byte> (4 * 4 * 4)
+    for i in 0 .. 15 do
+        normalPixels.[i * 4] <- 128uy
+        normalPixels.[i * 4 + 1] <- 128uy
+        normalPixels.[i * 4 + 2] <- 255uy
+        normalPixels.[i * 4 + 3] <- 255uy
+    let normalFormat, _ =
+        TextureCompression.selectFormat TextureCompression.TextureInterpretation.Normal 4 4 (fun () -> normalPixels)
+    Assert.Equal(TextureCompression.Bc5Linear, normalFormat)
+
+[<Fact>]
+let ``a missing source reports the asset and path and leaves no partial result`` () =
+    withTempDir (fun dir ->
+        let modelPath = Path.Combine(dir, "model.gltf")
+        let json = """{"asset":{"version":"2.0"},"images":[{"uri":"missing.png"}],"textures":[{"source":0}],"materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]}"""
+        do File.WriteAllText(modelPath, json)
+        match AssetLoad.decodeEnvironment "edge-asset" modelPath with
+        | AssetLoad.LoadFailed (assetId, message) ->
+            Assert.Equal("edge-asset", assetId)
+            Assert.Contains("missing.png", message)
+        | AssetLoad.Decoded _ -> failwith "missing source must fail")
+
+[<Fact>]
+let ``stale or truncated cache entries are treated as misses and can be regenerated`` () =
+    withTempDir (fun dir ->
+        let key : TextureCompression.ResidentKey =
+            { Path = Path.Combine(dir, "cached.png"); Revision = String.replicate 64 "a"; Interpretation = TextureCompression.Display }
+        let prepared = TextureCompression.preparePixels key 4 4 (Array.zeroCreate<byte> (4 * 4 * 4))
+        do TextureCompression.storeCache dir prepared
+        let cacheFile = Path.Combine(dir, TextureCompression.cacheKeyFileName key)
+        let valid = File.ReadAllBytes cacheFile
+        do File.WriteAllBytes(cacheFile, valid.[0 .. valid.Length / 2])
+        Assert.True((TextureCompression.tryReadCache dir key).IsNone)
+        do TextureCompression.storeCache dir prepared
+        Assert.True((TextureCompression.tryReadCache dir key).IsSome)
+        do File.WriteAllBytes(cacheFile, [| 0uy; 1uy; 2uy |])
+        Assert.True((TextureCompression.tryReadCache dir key).IsNone))

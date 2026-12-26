@@ -86,7 +86,9 @@ let manager
             { Device = device
               White = Unchecked.defaultof<Texture.Texture>
               DefaultMaterial = Unchecked.defaultof<Texture.Material>
-              Textures = Dictionary() }
+              Textures = Dictionary()
+              ResidentTextureBytes = 0L
+              Version = 0 }
       Cache = Lru.create ()
       ResidentBytes = 0L
       Pool = None
@@ -96,7 +98,13 @@ let manager
       Audio = Audio.unavailable
       ActorNamesCache = None
       MusicNamesCache = None
-      SoundAssetsCache = None }
+      SoundAssetsCache = None
+      ReportRows = None
+      ReportLines = None
+      ReportTotal = None
+      ReportVersion = -1
+      ReportGeneration = 0
+      ReportWrittenGeneration = -1 }
 
 let private dictionaryOf (pairs: (string * 'T) list) : Dictionary<string, 'T> =
     let dictionary = Dictionary<string, 'T>()

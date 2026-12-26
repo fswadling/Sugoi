@@ -11,6 +11,7 @@ open System.IO
 open System.Numerics
 open System.Runtime.InteropServices
 open SDL3
+open TextureCompression
 
 // SDL_gpu object handles. All are opaque native pointers returned by SDL's
 // CreateGPU* functions; the aliases make the signatures self-documenting.
@@ -42,6 +43,65 @@ let MorphPayloadBytes = 528
 // targets and every scene-pass pipeline share it. The editor overlay draws in its own pass over the
 // resolved image and is not multisampled. Fixed — there is no authoring surface (FR-010).
 let SampleCount = SDL.GPUSampleCount.SampleCount4
+
+// Map a resident texture format to the SDL_gpu format used for the GPU texture.
+let sdlTextureFormat (format: TextureFormat) : SDL.GPUTextureFormat =
+    match format with
+    | Bc7Srgb -> SDL.GPUTextureFormat.BC7RGBAUnormSRGB
+    | Bc7Linear -> SDL.GPUTextureFormat.BC7RGBAUnorm
+    | Bc5Linear -> SDL.GPUTextureFormat.BC5RGUnorm
+    | Rgba8Srgb -> SDL.GPUTextureFormat.R8G8B8A8UnormSRGB
+    | Rgba8Linear -> SDL.GPUTextureFormat.R8G8B8A8Unorm
+
+// ── texture capability gate (spec 110 FR-004) ──
+
+[<Struct>]
+type TextureCapability =
+    { DeviceName : string
+      SupportsBc7 : bool
+      SupportsBc5 : bool }
+
+/// Parse the validation-only `FFS_SIMULATE_GPU_CAPS` value (`both`, `bc7`, `bc5`, `none`).
+let parseSimulatedCaps (value: string) : (bool * bool) option =
+    match value.Trim().ToLowerInvariant() with
+    | "both" -> Some (true, true)
+    | "bc7" -> Some (true, false)
+    | "bc5" -> Some (false, true)
+    | "none" -> Some (false, false)
+    | _ -> None
+
+/// Pure capability decision: None iff both formats are supported; otherwise one message naming
+/// the device, both requirements and every missing format (in BC7, BC5 order).
+let capabilityFailure (capability: TextureCapability) : string option =
+    let missing =
+        [ if not capability.SupportsBc7 then "BC7"
+          if not capability.SupportsBc5 then "BC5" ]
+    if List.isEmpty missing then None
+    else
+        Some (sprintf "texture compression requires hardware sampling support for BC7 and BC5 on the selected GPU device '%s'; missing: %s"
+                capability.DeviceName (String.concat ", " missing))
+
+let private gpuDeviceName (device: Device) : string =
+    let name = SDL.GetStringProperty(SDL.GetGPUDeviceProperties device, "SDL.gpu.device.name", "unknown device")
+    if String.IsNullOrWhiteSpace name then "unknown device" else name
+
+/// Query the selected device for BC7 (linear + sRGB) and BC5 2D sampler support. The validation-only
+/// `FFS_SIMULATE_GPU_CAPS` override replaces only the two support booleans; it never enables a
+/// fallback or compatibility mode.
+let probeTextureCapability (device: Device) : TextureCapability =
+    let supports (format: SDL.GPUTextureFormat) : bool =
+        SDL.GPUTextureSupportsFormat(device, format, SDL.GPUTextureType.TextureType2D, SDL.GPUTextureUsageFlags.Sampler)
+    let supportsBc7 = supports SDL.GPUTextureFormat.BC7RGBAUnorm && supports SDL.GPUTextureFormat.BC7RGBAUnormSRGB
+    let supportsBc5 = supports SDL.GPUTextureFormat.BC5RGUnorm
+    let simulated =
+        match Environment.GetEnvironmentVariable "FFS_SIMULATE_GPU_CAPS" with
+        | null | "" -> None
+        | value -> parseSimulatedCaps value
+    match simulated with
+    | Some (bc7, bc5) ->
+        { DeviceName = gpuDeviceName device; SupportsBc7 = bc7; SupportsBc5 = bc5 }
+    | None ->
+        { DeviceName = gpuDeviceName device; SupportsBc7 = supportsBc7; SupportsBc5 = supportsBc5 }
 
 // ── shaders + buffers ──
 
@@ -130,6 +190,7 @@ type Staging =
 type Copy =
     | BufferCopy of SrcOffset : int * Dest : Buffer * DestOffset : uint32 * Size : uint32
     | TextureCopy of SrcOffset : int * Tex : Texture * W : uint32 * Y : uint32 * H : uint32
+    | TextureLevelCopy of SrcOffset : int * Tex : Texture * MipLevel : uint32 * W : uint32 * H : uint32
 
 // One asset's uploads. Recording packs copies into the current staging buffer and flushes it (one
 // submit) when it fills; the final flush also generates mips. Peak staging is one buffer, not the
@@ -213,6 +274,23 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         region.Layer <- 0u
                         region.X <- 0u
                         region.Y <- y
+                        region.Z <- 0u
+                        region.W <- w
+                        region.H <- h
+                        region.D <- 1u
+                        SDL.UploadToGPUTexture(copyPass, &transferInfo, &region, false)
+                    | TextureLevelCopy (srcOffset, tex, mipLevel, w, h) ->
+                        // A whole compressed level, tightly packed: PixelsPerRow/RowsPerLayer stay 0,
+                        // so SDL derives the pitch from the region's logical dimensions (SDL_gpu.h).
+                        let mutable transferInfo = SDL.GPUTextureTransferInfo()
+                        transferInfo.TransferBuffer <- transfer
+                        transferInfo.Offset <- uint32 srcOffset
+                        let mutable region = SDL.GPUTextureRegion()
+                        region.Texture <- tex
+                        region.MipLevel <- mipLevel
+                        region.Layer <- 0u
+                        region.X <- 0u
+                        region.Y <- 0u
                         region.Z <- 0u
                         region.W <- w
                         region.H <- h
@@ -303,6 +381,13 @@ let recordTexture (batch: UploadBatch) (tex: Texture) (data: byte array) (width:
         batch.Copies.Add(TextureCopy(srcOffset, tex, width, y, rows))
         y <- y + rows
     if mipLevels > 1u then batch.MipTextures.Add tex
+
+// Record one compressed mip level as a single tightly packed copy. The level's block bytes are
+// already the exact storage size for `ceil(width/4)*ceil(height/4)` blocks.
+let recordCompressedLevel (batch: UploadBatch) (tex: Texture) (mipLevel: int) (width: uint32) (height: uint32) (data: byte array) : unit =
+    let srcOffset = reserve batch data.Length
+    write batch srcOffset data 0 data.Length
+    batch.Copies.Add(TextureLevelCopy(srcOffset, tex, uint32 mipLevel, width, height))
 
 // Finish the batch: flush the remaining copies and generate mips, in one submit.
 let finishUpload (batch: UploadBatch) : unit =

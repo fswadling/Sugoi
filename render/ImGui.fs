@@ -49,6 +49,12 @@ extern bool beginWindow(string name, nativeint pOpen, int flags)
 [<DllImport("cimgui", EntryPoint = "igEnd", CallingConvention = CallingConvention.Cdecl)>]
 extern void endWindow()
 
+[<DllImport("cimgui", EntryPoint = "igBeginChild_Str", CallingConvention = CallingConvention.Cdecl)>]
+extern bool beginChild(string strId, ImVec2 size, int childFlags, int windowFlags)
+
+[<DllImport("cimgui", EntryPoint = "igEndChild", CallingConvention = CallingConvention.Cdecl)>]
+extern void endChild()
+
 [<DllImport("cimgui", EntryPoint = "igButton", CallingConvention = CallingConvention.Cdecl)>]
 extern bool button(string label, ImVec2 size)
 

@@ -17,6 +17,15 @@
     <Compile Include="AssetLoadTests.fs" />
     <Compile Include="EntityTests.fs" />
     <Compile Include="AssetsTests.fs" />
+    <!-- BC7/BC5 compression (spec 110): byte math, mip/padding, eligibility, cache, residency/report,
+         startup capability and encode/decode fidelity. All device-free. -->
+    <Compile Include="TextureCompressionTests.fs" />
+    <!-- Stale derived texture cache cleanup (spec 111): v2 attribution, deletion/superseded rules,
+         scope safety, temp files, idempotence, performance and startup wiring. -->
+    <Compile Include="TextureCacheCleanupTests.fs" />
+    <Compile Include="TextureResidencyTests.fs" />
+    <Compile Include="GpuCapabilityTests.fs" />
+    <Compile Include="TextureFidelityTests.fs" />
     <!-- The audio-load logic (spec 086): discovery, the sound/music residency split, failure marking
          and release, asserted against a fake context (no device). -->
     <Compile Include="AudioTests.fs" />
