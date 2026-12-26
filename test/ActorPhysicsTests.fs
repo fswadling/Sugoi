@@ -250,6 +250,7 @@ let ``a restored zone promotes a kinematic designated player`` () =
           Triggers = []
           Environment = None
           Light = Texture.defaultLight
+          Skydome = Skydome.defaultSettings
           Player = ValueSome handle }
     Zone.occupyZone zone (Physics.create ()) shared.Assets contents
 

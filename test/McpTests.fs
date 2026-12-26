@@ -147,9 +147,12 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           Color = Vector3(1.0f, 0.5f, 0.25f)
           Ambient = 0.2f }
     let sky : Skydome.Settings =
-        { Enabled = true
+        { Mode = Skydome.Procedural
           Zenith = Vector3(0.1f, 0.2f, 0.3f)
-          Horizon = Vector3(0.4f, 0.5f, 0.6f) }
+          Horizon = Vector3(0.4f, 0.5f, 0.6f)
+          Panorama = None
+          Rotation = 0.0f
+          Brightness = 1.0f }
     let propState : PropState =
         { Base = { entity "Crate" with Transform = { transformIdentity with Position = Vector3(1.0f, 0.5f, 0.0f) } }
           AssetId = Some "crate"
@@ -632,9 +635,20 @@ let ``zone staging edits require the active zone and undo in one step`` () =
     Assert.False(boolOf sky "persisted")
     let skyNode = sky.GetProperty "skydome"
     Assert.True(boolOf skyNode "enabled")
+    Assert.Equal("Procedural", str skyNode "mode")
     assertNear 0.0001f 0.1f (skyNode.GetProperty("zenith").GetProperty("x").GetSingle())
     Assert.Equal(depth + 1, undoDepth state)
     Assert.Contains("zenith.z", callErr shared &state "set_zone_skydome" """{"zone":"start","zenith":{"x":1,"y":2}}""")
+    // Mode, wrapped rotation and brightness: one step; a missing panorama or bad value is rejected.
+    let depth = undoDepth state
+    let shaped = callOk shared &state "set_zone_skydome" """{"zone":"start","mode":"Procedural","rotation":450,"brightness":1.5}"""
+    Assert.True(boolOf shaped "changed")
+    let shapedNode = shaped.GetProperty "skydome"
+    assertNear 0.0001f 90.0f (shapedNode.GetProperty("rotation").GetSingle())
+    assertNear 0.0001f 1.5f (shapedNode.GetProperty("brightness").GetSingle())
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Contains("panorama image reference", callErr shared &state "set_zone_skydome" """{"zone":"start","mode":"Panoramic"}""")
+    Assert.Contains("between 0 and 2", callErr shared &state "set_zone_skydome" """{"zone":"start","brightness":3}""")
 
 [<Fact>]
 let ``entities can be spawned, listed and read by ref, name and filter`` () =

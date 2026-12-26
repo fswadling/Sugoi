@@ -86,6 +86,9 @@
     <!-- A zone's authored sky (spec 092): the value's defaults and the `SetSkydome` editor step on
          the one history — all headless. The staging round-trip is asserted in `ScenarioForkTests`. -->
     <Compile Include="SkydomeTests.fs" />
+    <!-- Panoramic skydomes (spec 112): discovery, exact-2:1 validation, shared residency/release,
+         project/scenario round-trip, diagnostics, undo/live gesture — all headless. -->
+    <Compile Include="PanoramicSkydomeTests.fs" />
 
     <!-- The cue engine (spec 046): the four stories, the edge cases, the two allocation
          properties and the two bounded-shape properties, all asserted headlessly. -->

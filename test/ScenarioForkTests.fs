@@ -52,7 +52,7 @@ let private register (shared: SharedState.SharedState) (state: byref<GameplaySta
 let private light = { Texture.defaultLight with Pitch = 42.0f }
 
 // A non-default sky, so a staging round-trip's sky is distinguishable from `Skydome.defaultSettings`.
-let private sky = { Skydome.defaultSettings with Enabled = true; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f) }
+let private sky = { Skydome.defaultSettings with Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = Some "skies/island.png"; Rotation = 42.0f; Brightness = 0.5f }
 
 let private template () : ZoneTemplate =
     { AssetId = "island-env"

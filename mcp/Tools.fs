@@ -152,8 +152,29 @@ let private entityJson (zone: Zone) (ref: EntityRef) : Result<JsonNode, string> 
 let private lightJson (l: Texture.LightSettings) : JsonNode =
     jobj [ "pitch", jfloat l.Pitch; "yaw", jfloat l.Yaw; "color", vec3Json l.Color; "ambient", jfloat l.Ambient ]
 
+let private skyModeName (mode: Skydome.SkyMode) : string =
+    match mode with
+    | Skydome.Disabled -> "Disabled"
+    | Skydome.Procedural -> "Procedural"
+    | Skydome.Panoramic -> "Panoramic"
+
+let private tryParseSkyMode (text: string) : Result<Skydome.SkyMode, string> =
+    match text.Trim().ToLowerInvariant() with
+    | "disabled" -> Ok Skydome.Disabled
+    | "procedural" -> Ok Skydome.Procedural
+    | "panoramic" -> Ok Skydome.Panoramic
+    | _ -> Error (sprintf "'mode' must be Disabled, Procedural or Panoramic (got '%s')" text)
+
 let private skydomeJson (s: Skydome.Settings) : JsonNode =
-    jobj [ "enabled", jbool s.Enabled; "zenith", vec3Json s.Zenith; "horizon", vec3Json s.Horizon ]
+    jobj [
+        "enabled", jbool (s.Mode <> Skydome.Disabled)
+        "mode", jstr (skyModeName s.Mode)
+        "zenith", vec3Json s.Zenith
+        "horizon", vec3Json s.Horizon
+        "panorama", match s.Panorama with Some reference -> jstr reference | None -> jnull
+        "rotation", jfloat s.Rotation
+        "brightness", jfloat s.Brightness
+    ]
 
 let private playerRefJson (zone: Zone) : JsonNode =
     match zone.Player with
@@ -392,17 +413,62 @@ let private setZoneSkydome (shared: SharedState.SharedState) (state: byref<Gamep
             | None -> Ok None
             | Some v when v.ValueKind = JsonValueKind.Null -> Ok None
             | Some v -> match tryVec3 field v with Ok vec -> Ok (Some vec) | Error message -> Error message
-        match tryBool args "enabled", readVec "zenith", readVec "horizon" with
-        | Ok enabled, Ok zenith, Ok horizon ->
+        let readPanorama () =
+            match rawProp "panorama" args with
+            | None -> Ok None
+            | Some v when v.ValueKind = JsonValueKind.Null -> Ok (Some None)
+            | Some v when v.ValueKind = JsonValueKind.String -> Ok (Some (Some (v.GetString())))
+            | Some _ -> Error "'panorama' must be a string or null"
+        let parsed =
+            match tryBool args "enabled", tryString args "mode", readPanorama (), tryFloat args "rotation", tryFloat args "brightness", readVec "zenith", readVec "horizon" with
+            | Ok enabled, Ok modeName, Ok panorama, Ok rotation, Ok brightness, Ok zenith, Ok horizon ->
+                Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon)
+            | Error message, _, _, _, _, _, _ | _, Error message, _, _, _, _, _
+            | _, _, Error message, _, _, _, _ | _, _, _, Error message, _, _, _
+            | _, _, _, _, Error message, _, _ | _, _, _, _, _, Error message, _
+            | _, _, _, _, _, _, Error message -> Error message
+        match parsed with
+        | Error message -> fail message
+        | Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon) ->
             let before = zone.Skydome
-            let next =
-                { before with
-                    Enabled = defaultArg enabled before.Enabled
-                    Zenith = defaultArg zenith before.Zenith
-                    Horizon = defaultArg horizon before.Horizon }
-            do Selection.setSkydome shared &state (fun _ -> next)
-            okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "skydome", skydomeJson next ]
-        | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+            let modeResult =
+                match modeName with
+                | Some text -> tryParseSkyMode text
+                | None ->
+                    match enabled with
+                    | Some true -> Ok Skydome.Procedural
+                    | Some false -> Ok Skydome.Disabled
+                    | None -> Ok before.Mode
+            let rotationResult =
+                match rotation with
+                | None -> Ok before.Rotation
+                | Some value ->
+                    match Skydome.normalizeRotation value with
+                    | Some wrapped -> Ok wrapped
+                    | None -> Error "'rotation' must be a finite number of degrees"
+            let brightnessResult =
+                match brightness with
+                | None -> Ok before.Brightness
+                | Some value ->
+                    match Skydome.trySetBrightness value with
+                    | Some accepted -> Ok accepted
+                    | None -> Error "'brightness' must be a finite value between 0 and 2"
+            match modeResult, rotationResult, brightnessResult with
+            | Ok mode, Ok rotationValue, Ok brightnessValue ->
+                let raw =
+                    { before with
+                        Mode = mode
+                        Zenith = defaultArg zenith before.Zenith
+                        Horizon = defaultArg horizon before.Horizon
+                        Panorama = match panorama with Some reference -> reference | None -> before.Panorama
+                        Rotation = rotationValue
+                        Brightness = brightnessValue }
+                match Skydome.validateSettings raw with
+                | Error message -> fail message
+                | Ok next ->
+                    do Selection.setSkydome shared &state (fun _ -> next)
+                    okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "skydome", skydomeJson next ]
+            | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
 
 // ── entities ──
 
@@ -1188,7 +1254,7 @@ let tools : ToolDef list =
       tool "delete_zone" "Delete an inactive zone" [ "zone", sString ] [ "zone" ]
       tool "set_zone_environment" "Stage an environment in the active zone" [ "zone", sString; "assetId", sString ] [ "zone"; "assetId" ]
       tool "set_zone_light" "Edit the active zone's sun settings" [ "zone", sString; "pitch", sNumber; "yaw", sNumber; "color", sObject; "ambient", sNumber ] [ "zone" ]
-      tool "set_zone_skydome" "Edit the active zone's sky settings" [ "zone", sString; "enabled", sBool; "zenith", sObject; "horizon", sObject ] [ "zone" ]
+      tool "set_zone_skydome" "Edit the active zone's sky settings" [ "zone", sString; "enabled", sBool; "mode", sString; "panorama", sNullableString; "zenith", sObject; "horizon", sObject; "rotation", sNumber; "brightness", sNumber ] [ "zone" ]
       tool "list_entities" "List entities in a present zone" [ "zone", sString; "kind", sString; "name", sString ] [ "zone" ]
       tool "get_entity" "Read one entity by ref or name lookup" [ "zone", sString; "ref", sString; "kind", sString; "name", sString ] [ "zone" ]
       tool "spawn_actor" "Spawn a kinematic actor in the active zone" [ "zone", sString; "assetId", sString; "name", sString; "transform", sObject ] [ "zone"; "assetId" ]

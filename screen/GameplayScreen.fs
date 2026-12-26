@@ -100,6 +100,11 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     // (spec 091, research D1).
     do simulateActors state.Clock frame.Dt (not state.Editing) (GameplayState.activeZone state)
 
+    // Keep every present zone's panoramic residency in line with its settings (spec 112): a reference
+    // change acquires/releases through the shared loader; rotation/brightness edits are no-ops here.
+    for KeyValue (name, zone) in state.Zones do
+        do Zone.reconcileSky name zone shared.Assets
+
     // Persist the scenario library if it changed (spec 095 FR-005): one reference comparison, so a write happens
     // only on an author action — an add, clear, register or delete, or the undo/redo of one. A failed write is
     // retried at a bounded interval rather than once per frame (spec 098 FR-003).
@@ -204,11 +209,16 @@ let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.Ga
     // a constant, so a zone lights its own scene.
     let light = Texture.toLight zone.Light
 
-    // The zone's sky (spec 092): a camera-centred dome drawn first, depth-less, so the grid and geometry
-    // drawn after it overwrite it. No-op when the sky is off, so an unedited zone's frame is unchanged.
+    // The zone's sky (spec 092, spec 112): a camera-centred dome drawn first, depth-less, so the grid and
+    // geometry drawn after it overwrite it. Procedural uses the unchanged gradient/sun; Panoramic draws
+    // only a loaded resident matching the current reference, never a different image (FR-009).
     let sky = zone.Skydome
-    if sky.Enabled then
+    match sky.Mode, zone.SkyResidency with
+    | Skydome.Procedural, _ ->
         do Skydome.draw state.Skydome scenePass pass.Cmd shared.Gpu.SkydomePipeline state.Camera sky light
+    | Skydome.Panoramic, Skydome.Loaded (reference, resident) when sky.Panorama = Some reference ->
+        do Skydome.drawPanoramic state.Skydome scenePass pass.Cmd shared.Gpu.SkydomePanoramicPipeline state.Camera sky resident
+    | _ -> ()
 
     do DebugDraw.draw state.DebugDraw viewProjection pass.Cmd scenePass
 

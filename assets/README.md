@@ -9,6 +9,18 @@ local, copied or generated from the source distribution, so the repo carries cod
 than large binaries. Editors that hide gitignored files can be told to show this tree via
 `file_scan_inclusions` in `.zed/settings.json`.
 
+## Panorama skies
+
+A zone's `Panoramic` sky (spec 112) picks an image from `assets/skies/`. The folder is scanned
+recursively at project load for `.png`, `.jpg`, `.jpeg`, `.bmp`, `.tga` and `.webp` files; no
+manifest is needed. A zone stores the image's path **relative to the `assets/` root** (for example
+`skies/classroom.png`), so the folder is shared by every zone and scenario.
+
+A panorama must be a readable image with an exact 2:1 aspect ratio (width = 2 × height), where the
+centre faces world horizontal forward `-Z`, the top is world up and the horizon is halfway down;
+4096 × 2048 is the recommended authoring size. Rotation and brightness are authored per zone, not
+in the image; editing them never recompresses or re-uploads the shared texture.
+
 ## Actor manifests
 
 An actor manifest names the model, its texture root, and optionally a portrait set and

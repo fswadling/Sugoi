@@ -130,6 +130,7 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
 
         state.Zones.[name] <- Zone.create ()
         Zone.occupyZone state.Zones.[name] state.Physics shared.Assets contents
+        do Zone.reconcileSky name state.Zones.[name] shared.Assets
         Zone.deactivatePhysics state.Zones.[name] state.Physics
     // Undo a presence step by removing the zone (spec 078). It is not the active one: a fork's created zone is
     // never active, and a later switch onto it was undone first (LIFO) — the same invariant `ZoneDelete` relies on.

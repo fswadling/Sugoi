@@ -16,6 +16,7 @@ open System.Collections.Generic
 open System.Diagnostics
 open System.IO
 open System.Numerics
+open System.Threading.Tasks
 open Prime
 open EnvironmentAsset
 open AssetLoad
@@ -102,6 +103,13 @@ type PendingUpload =
 type AssetManager =
     { Device : Gpu.Device
       Root : string
+      // Panorama candidates discovered once at scan (spec 112): sorted assets-root-relative image
+      // paths under <root>/skies; the Inspector picker lists exactly this array.
+      Skies : string array
+      // Panorama preparations running off the frame thread (spec 112), keyed by authored reference:
+      // each task decodes, encodes, builds mips and writes the derived cache; the render thread
+      // collects the outcome through `tryTakeSky` without blocking.
+      SkyPreparations : Dictionary<string, Task<Result<PreparedTexture, string>>>
       Actors : Dictionary<AssetId, ActorAsset.ActorAsset>
       // The actor asset each declared `Name` resolves to, built once at scan (`specs/074`). A portrait
       // line's speaker is a plain string, resolved through this on the per-frame draw path, so no
@@ -189,6 +197,43 @@ let private scanDir (root: string) (dir: string) : Manifest array =
             None)
     |> Seq.toArray
 
+// The image extensions the panoramic picker scans under `skies/` (spec 112).
+let private skyImageExtensions =
+    set [ ".png"; ".jpg"; ".jpeg"; ".bmp"; ".tga"; ".webp" ]
+
+/// Discover panorama candidates under `<root>/skies` recursively, as sorted assets-root-relative paths
+/// with `/` separators (spec 112). A missing folder is the expected first use and yields an empty array.
+let discoverSkies (root: string) : string array =
+    let dir = Path.Combine(root, "skies")
+    if not (Directory.Exists dir) then Array.empty else
+    Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+    |> Seq.filter (fun path -> skyImageExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()))
+    |> Seq.map (fun path -> Path.GetRelativePath(root, path).Replace('\\', '/'))
+    |> Seq.sortWith (fun a b -> String.CompareOrdinal(a, b))
+    |> Seq.toArray
+
+/// Resolve an assets-root-relative panorama reference to its canonical absolute path. Empty, absolute
+/// and root-escaping references are rejected; a missing file is reported later by validation/acquire.
+let resolveSkyReference (root: string) (reference: string) : Result<string, string> =
+    if String.IsNullOrWhiteSpace reference then Error "panorama reference is empty" else
+    if Path.IsPathRooted reference then
+        Error (sprintf "panorama reference '%s' must be relative to the assets root" reference)
+    else
+
+    let rootFull = Path.GetFullPath root
+    let full = Path.GetFullPath(Path.Combine(rootFull, reference))
+    let comparison = if OperatingSystem.IsWindows() then StringComparison.OrdinalIgnoreCase else StringComparison.Ordinal
+    let prefix = rootFull.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + string Path.DirectorySeparatorChar
+    if full.StartsWith(prefix, comparison) then Ok full else
+    Error (sprintf "panorama reference '%s' escapes the assets root" reference)
+
+/// Validate a panorama reference against the project's assets root: resolves it and runs the readable
+/// exact-2:1 check (FR-003). CPU-only (no GPU device); the picker and headless tests share this.
+let validateSkyReference (manager: AssetManager) (reference: string) : Result<unit, string> =
+    match resolveSkyReference manager.Root reference with
+    | Error message -> Error message
+    | Ok path -> Skydome.validateFile path |> Result.map ignore
+
 // ── texture / material loading ──
 
 let private createLoader (device: Gpu.Device) : Loader =
@@ -200,18 +245,24 @@ let private createLoader (device: Gpu.Device) : Loader =
       ResidentTextureBytes = 0L
       Version = 0 }
 
-// Acquire a prepared texture by its resident key: reuse a compatible entry (accumulating the role
-// for reporting), or create the GPU texture from the prepared representation. Returns the texture
-// with the bytes newly made resident (0 when already resident).
-let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (prepared: PreparedTexture) (role: MaterialRole) (stats: Texture.TextureLoadStats option) : Texture.Texture * int64 =
-    let key = prepared.Key
+// Reuse a compatible resident entry, accumulating the role for reporting; None when absent.
+let private acquireExistingTexture (loader: Loader) (key: ResidentKey) (role: MaterialRole) : Texture.Texture option =
     match loader.Textures.TryGetValue key with
     | true, entry ->
         entry.Refs <- entry.Refs + 1
         entry.Meta.Roles <- role :: entry.Meta.Roles
         loader.Version <- loader.Version + 1
-        entry.Texture, 0L
-    | false, _ ->
+        Some entry.Texture
+    | false, _ -> None
+
+// Acquire a prepared texture by its resident key: reuse a compatible entry (accumulating the role
+// for reporting), or create the GPU texture from the prepared representation. Returns the texture
+// with the bytes newly made resident (0 when already resident).
+let private acquireTexture (loader: Loader) (batch: Gpu.UploadBatch) (prepared: PreparedTexture) (role: MaterialRole) (stats: Texture.TextureLoadStats option) : Texture.Texture * int64 =
+    let key = prepared.Key
+    match acquireExistingTexture loader key role with
+    | Some texture -> texture, 0L
+    | None ->
     let t = Texture.createFromPrepared batch loader.Device prepared stats
     let meta : TextureMeta =
         { Width = prepared.Width
@@ -248,6 +299,86 @@ let private releaseTexture (loader: Loader) (key: ResidentKey) (role: MaterialRo
     do Texture.release entry.Texture
     loader.Version <- loader.Version + 1
     entry.Meta.Bytes
+
+// Prepare a panoramic sky on the CPU (worker-safe): resolve the reference, prepare through the shared
+// derived cache (decode + BC7 encode + mips + cache write on a miss), and validate exact 2:1 on the
+// prepared dimensions. Missing/corrupt/aspect failures return an error reason; never throws.
+let prepareSkyWith (cacheDir: string option) (manager: AssetManager) (reference: string) : Result<PreparedTexture, string> =
+    try
+        match resolveSkyReference manager.Root reference with
+        | Error message -> Error message
+        | Ok path ->
+        let prepared = Texture.prepareWith cacheDir path Display
+        match Skydome.validateDimensions prepared.Width prepared.Height with
+        | Error message -> Error message
+        | Ok () -> Ok prepared
+    with error -> Error (Skydome.unreadableReason error.Message)
+
+// Acquire an already-prepared panorama as a display-role resident (spec 112 FR-010), reusing a
+// compatible entry or uploading on the render thread. Returns a resident or an error reason.
+let acquirePreparedSky (manager: AssetManager) (prepared: PreparedTexture) : Result<Skydome.Resident, string> =
+    try
+        let loader = manager.Loader.Value
+        match acquireExistingTexture loader prepared.Key MaterialRole.Sky with
+        | Some texture -> Ok { Key = prepared.Key; Texture = texture }
+        | None ->
+        let batch = Gpu.beginUpload loader.Device None
+        try
+            let texture, _ = acquireTexture loader batch prepared MaterialRole.Sky None
+            do Gpu.finishUpload batch
+            Ok { Key = prepared.Key; Texture = texture }
+        with error ->
+            do Gpu.abortUpload batch
+            Error (Skydome.unreadableReason error.Message)
+    with error -> Error (Skydome.unreadableReason error.Message)
+
+/// Acquire a panoramic sky texture synchronously (tests and synchronous callers).
+let acquireSkyWith (cacheDir: string option) (manager: AssetManager) (reference: string) : Result<Skydome.Resident, string> =
+    match prepareSkyWith cacheDir manager reference with
+    | Error message -> Error message
+    | Ok prepared -> acquirePreparedSky manager prepared
+
+/// Acquire a panorama using the default derived cache directory.
+let acquireSky (manager: AssetManager) (reference: string) : Result<Skydome.Resident, string> =
+    acquireSkyWith None manager reference
+
+let private startSkyPreparation (manager: AssetManager) (reference: string) : Task<Result<PreparedTexture, string>> =
+    Task.Run(fun () -> prepareSkyWith None manager reference)
+
+/// Begin (or reuse) an off-thread preparation of `reference`. Decoding, BC7 encoding, mip generation
+/// and cache writes can take tens of seconds for a 4096×2048 source, so the frame thread must not run
+/// them (spec 112 FR-010): the outcome is collected by `tryTakeSky` on the render thread.
+let requestSky (manager: AssetManager) (reference: string) : unit =
+    if not (manager.SkyPreparations.ContainsKey reference) then
+        manager.SkyPreparations.[reference] <- startSkyPreparation manager reference
+
+/// Take a completed sky preparation when one is ready: None while still running or never requested.
+/// The entry is removed on take; a failure comes back as an Error reason for one diagnostic.
+let tryTakeSky (manager: AssetManager) (reference: string) : Result<PreparedTexture, string> option =
+    match manager.SkyPreparations.TryGetValue reference with
+    | false, _ -> None
+    | true, task ->
+        if not task.IsCompleted then None else
+        manager.SkyPreparations.Remove reference |> ignore
+        if task.IsFaulted || task.IsCanceled then
+            let message =
+                if isNull task.Exception then "sky preparation failed"
+                else task.Exception.GetBaseException().Message
+            Some (Error (Skydome.unreadableReason message))
+        else
+            Some task.Result
+
+/// Wait for a pending sky preparation to finish, if one is running (synchronous test/offline seam).
+let awaitSky (manager: AssetManager) (reference: string) : unit =
+    match manager.SkyPreparations.TryGetValue reference with
+    | true, task -> task.Wait()
+    | false, _ -> ()
+
+/// Release a sky residency acquired by `acquireSky`/`acquireSkyWith`: decrement the loader refcount and
+/// free the shared GPU texture at zero (other users of the same source remain resident).
+let releaseSky (manager: AssetManager) (resident: Skydome.Resident) : unit =
+    if manager.Loader.IsValueCreated then
+        releaseTexture manager.Loader.Value resident.Key MaterialRole.Sky |> ignore
 
 // The actor path: prepare a texture (decoding inline on a cache miss) and hold it for the process
 // (actors are never evicted). It is not part of an asset build, so it runs in its own one-shot batch.
@@ -1051,6 +1182,8 @@ let scan (root: string) (device: Gpu.Device) (audio: Audio.Context) : AssetManag
     let manager =
         { Device = device
           Root = root
+          Skies = discoverSkies root
+          SkyPreparations = Dictionary()
           Actors = actors
           ActorsByName = actorsByName
           Props = props
@@ -1085,6 +1218,7 @@ let release (manager: AssetManager) : unit =
     | None -> ()
     for KeyValue (_, cursor) in manager.Uploads do releaseCursor manager.Loader.Value cursor
     do manager.Uploads.Clear()
+    do manager.SkyPreparations.Clear()
     do invalidateNameCaches manager
 
     let releaseAsset (asset: EnvironmentAsset.EnvironmentAsset) : unit =

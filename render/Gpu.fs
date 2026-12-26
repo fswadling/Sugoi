@@ -728,13 +728,14 @@ let createStaticPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat
 
 // ── the skydome pipeline (spec 092) ──
 
-// A position-only, unlit pipeline for the zone's sky: one vertex + one fragment uniform buffer, no
-// samplers, no culling, and depth test/write disabled so the dome is drawn behind the scene without
-// occluding or being occluded by geometry. The depth-stencil target format is still declared because the
-// scene pass carries a depth target; the tests/write flags are what make it inert.
-let createSkydomePipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+// A position-only, unlit pipeline for the zone's sky: one vertex + one fragment uniform buffer, optional
+// fragment samplers (the panoramic stage samples one image), no culling, and depth test/write disabled
+// so the dome is drawn behind the scene without occluding or being occluded by geometry. The
+// depth-stencil target format is still declared because the scene pass carries a depth target; the
+// tests/write flags are what make it inert.
+let private createSkyPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (fragmentPath: string) (fragmentSamplers: uint32) : Pipeline =
     let vertexShader = loadShader device SDL.GPUShaderStage.Vertex "shaders/skydome.vert.spv" 1u 0u 0u
-    let fragmentShader = loadShader device SDL.GPUShaderStage.Fragment "shaders/skydome.frag.spv" 1u 0u 0u
+    let fragmentShader = loadShader device SDL.GPUShaderStage.Fragment fragmentPath 1u 0u fragmentSamplers
 
     let mutable vbufDesc = SDL.GPUVertexBufferDescription()
     vbufDesc.Slot <- 0u
@@ -776,6 +777,14 @@ let createSkydomePipeline (device: Device) (swapchainFormat: SDL.GPUTextureForma
     do SDL.ReleaseGPUShader(device, fragmentShader)
     pipeline
 
+/// The procedural sky pipeline (spec 092): no samplers.
+let createSkydomePipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+    createSkyPipeline device swapchainFormat depthFormat "shaders/skydome.frag.spv" 0u
+
+/// The panoramic sky pipeline (spec 112): one fragment sampler for the equirectangular image.
+let createSkydomePanoramicPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+    createSkyPipeline device swapchainFormat depthFormat "shaders/skydome_pano.frag.spv" 1u
+
 // ── GPU context (pipeline + depth texture) ──
 
 [<Struct>]
@@ -787,6 +796,7 @@ type Gpu =
       OutlinePipeline : Pipeline
       StaticPipeline : Pipeline
       SkydomePipeline : Pipeline
+      SkydomePanoramicPipeline : Pipeline
       mutable MsaaTexture : Texture
       mutable DepthTexture : Texture
       mutable DepthW : int
@@ -808,6 +818,7 @@ let create (device: Device) (swapchainFormat: SDL.GPUTextureFormat) : Gpu =
       OutlinePipeline = outlinePipeline
       StaticPipeline = createStaticPipeline device swapchainFormat depthFormat
       SkydomePipeline = createSkydomePipeline device swapchainFormat depthFormat
+      SkydomePanoramicPipeline = createSkydomePanoramicPipeline device swapchainFormat depthFormat
       MsaaTexture = IntPtr.Zero
       DepthTexture = IntPtr.Zero
       DepthW = 0
@@ -880,6 +891,8 @@ let destroy (g: Gpu) : unit =
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.StaticPipeline)
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
+    if g.SkydomePanoramicPipeline <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePanoramicPipeline)
     if g.MsaaTexture <> IntPtr.Zero then
         do SDL.ReleaseGPUTexture(g.Device, g.MsaaTexture)
     if g.DepthTexture <> IntPtr.Zero then

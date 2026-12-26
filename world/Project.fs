@@ -35,7 +35,14 @@ type QuatDto = { X : float32; Y : float32; Z : float32; W : float32 }
 type LightDto = { Pitch : float32; Yaw : float32; Color : Vec3Dto; Ambient : float32 }
 
 [<SymbolicExpansion>]
-type SkydomeDto = { Enabled : bool; Zenith : Vec3Dto; Horizon : Vec3Dto }
+type SkydomeDto =
+    { Enabled : bool
+      Zenith : Vec3Dto
+      Horizon : Vec3Dto
+      Mode : Skydome.SkyMode option
+      Panorama : string option
+      Rotation : float32 option
+      Brightness : float32 option }
 
 [<SymbolicExpansion>]
 type EntityDto =
@@ -127,10 +134,26 @@ let private ofLightDto (l: LightDto) : Texture.LightSettings =
     { Pitch = l.Pitch; Yaw = l.Yaw; Color = ofVec3 l.Color; Ambient = l.Ambient }
 
 let private toSkydomeDto (s: Skydome.Settings) : SkydomeDto =
-    { Enabled = s.Enabled; Zenith = toVec3 s.Zenith; Horizon = toVec3 s.Horizon }
+    { Enabled = s.Mode <> Skydome.Disabled
+      Zenith = toVec3 s.Zenith
+      Horizon = toVec3 s.Horizon
+      Mode = Some s.Mode
+      Panorama = s.Panorama
+      Rotation = Some s.Rotation
+      Brightness = Some s.Brightness }
 
 let private ofSkydomeDto (s: SkydomeDto) : Skydome.Settings =
-    { Enabled = s.Enabled; Zenith = ofVec3 s.Zenith; Horizon = ofVec3 s.Horizon }
+    let mode = defaultArg s.Mode (if s.Enabled then Skydome.Procedural else Skydome.Disabled)
+    let raw : Skydome.Settings =
+        { Mode = mode
+          Zenith = ofVec3 s.Zenith
+          Horizon = ofVec3 s.Horizon
+          Panorama = s.Panorama
+          Rotation = defaultArg s.Rotation 0.0f
+          Brightness = defaultArg s.Brightness 1.0f }
+    match Skydome.validateSettings raw with
+    | Ok settings -> settings
+    | Error message -> invalidArg "Skydome" message
 
 let private toEntityDto (e: Entity) : EntityDto =
     { Name = e.Name

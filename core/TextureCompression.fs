@@ -23,6 +23,7 @@ type MaterialRole =
     | MetallicRoughness
     | Normal
     | Portrait
+    | Sky
 
 type TextureInterpretation =
     | Display
@@ -84,7 +85,7 @@ type CleanupReport =
 
 let interpretationOf (role: MaterialRole) : TextureInterpretation =
     match role with
-    | MaterialRole.Albedo | MaterialRole.Emissive -> TextureInterpretation.Display
+    | MaterialRole.Albedo | MaterialRole.Emissive | MaterialRole.Sky -> TextureInterpretation.Display
     | MaterialRole.MetallicRoughness -> TextureInterpretation.Numeric
     | MaterialRole.Normal -> TextureInterpretation.Normal
     | MaterialRole.Portrait -> TextureInterpretation.Excluded

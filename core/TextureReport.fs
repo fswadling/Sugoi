@@ -24,6 +24,7 @@ let roleRank (role: MaterialRole) : int =
     | MaterialRole.MetallicRoughness -> 2
     | MaterialRole.Normal -> 3
     | MaterialRole.Portrait -> 4
+    | MaterialRole.Sky -> 5
 
 let canonicalRoles (roles: MaterialRole list) : MaterialRole list =
     roles |> List.distinct |> List.sortBy roleRank
@@ -35,6 +36,7 @@ let roleName (role: MaterialRole) : string =
     | MaterialRole.MetallicRoughness -> "metallic-roughness"
     | MaterialRole.Normal -> "normal"
     | MaterialRole.Portrait -> "portrait"
+    | MaterialRole.Sky -> "sky"
 
 let formatName (format: TextureFormat) : string =
     match format with

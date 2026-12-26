@@ -311,27 +311,97 @@ let private drawLighting (shared: SharedState.SharedState) (state: byref<Gamepla
     if ImGui.isItemDeactivatedAfterEdit() then
         do Selection.setLight shared &state (fun light -> { light with Ambient = ambient })
 
-// The active zone's sky (spec 092, FR-009): the Inspector's fallback subject, beside the lighting. Each
-// control commits one `SetSkydome` step when it is toggled or released, as the light's controls do; the
-// colour pickers use the shared scaffold and its reused buffers.
-let private drawSkydome (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) : unit =
+// The active zone's sky (spec 092, spec 112): the Inspector's fallback subject, beside the lighting.
+// The mode combo commits one `SetSkydome` step; procedural colours use the shared scaffold and its
+// reused buffers. Choosing Panoramic without a reference waits for a valid picker selection.
+let private skyModeName (mode: Skydome.SkyMode) : string =
+    match mode with
+    | Skydome.Disabled -> "Disabled"
+    | Skydome.Procedural -> "Procedural"
+    | Skydome.Panoramic -> "Panoramic"
+
+let private skyModes : Skydome.SkyMode list = [ Skydome.Disabled; Skydome.Procedural; Skydome.Panoramic ]
+
+let private drawSkydome (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zoneName: string) (zone: Zone.Zone) : unit =
     if not (ImGui.collapsingHeader("Sky", 0)) then () else
 
-    let mutable enabled = zone.Skydome.Enabled
-    if ImGui.checkbox("Enabled", &enabled) then
-        do Selection.setSkydome shared &state (fun sky -> { sky with Enabled = enabled })
+    if state.Editor.SkyUiZone <> Some zoneName then
+        state.Editor <- { state.Editor with SkyUiZone = Some zoneName; SkyPickError = None; SkyPendingPanoramic = false; SkyGesture = None }
 
-    let committed, live = colourPicker "Zenith Colour" state.Editor.ZenithColorBuffer state.Editor.ZenithColorEditing zone.Skydome.Zenith
-    if committed then
+    let currentMode = zone.Skydome.Mode
+    if ImGui.beginCombo("Mode", skyModeName currentMode, 0) then
+        for candidate in skyModes do
+            if ImGui.selectable (skyModeName candidate) (candidate = currentMode) && candidate <> currentMode then
+                if candidate = Skydome.Panoramic && zone.Skydome.Panorama.IsNone then
+                    state.Editor <- { state.Editor with SkyPendingPanoramic = true; SkyPickError = None }
+                else
+                    state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None }
+                    do Selection.setSkydome shared &state (fun sky -> { sky with Mode = candidate })
+        do ImGui.endCombo()
+
+    if zone.Skydome.Mode = Skydome.Panoramic || state.Editor.SkyPendingPanoramic then
+        let currentReference =
+            match zone.Skydome.Panorama with
+            | Some reference -> reference
+            | None -> "(none)"
+        if ImGui.beginCombo("Panorama", currentReference, 0) then
+            if shared.Assets.Skies.Length = 0 then do ImGui.textUnformatted("(no images in assets/skies/)")
+            for reference in shared.Assets.Skies do
+                if ImGui.selectable reference (Some reference = zone.Skydome.Panorama) then
+                    match Assets.validateSkyReference shared.Assets reference with
+                    | Ok () ->
+                        state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None }
+                        do Selection.setSkydome shared &state (fun sky -> { sky with Mode = Skydome.Panoramic; Panorama = Some reference })
+                    | Error message ->
+                        state.Editor <- { state.Editor with SkyPickError = Some message }
+            do ImGui.endCombo()
+        if state.Editor.SkyPendingPanoramic then
+            if ImGui.smallButton("Cancel Panoramic") then
+                state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None }
+        match state.Editor.SkyPickError with
+        | Some message -> do ImGui.textUnformatted message
+        | None -> ()
+        // Preparation (decode + BC7 encode + cache write) runs off the frame thread so a large
+        // panorama never freezes the editor; show that it is still in flight.
+        match zone.SkyResidency with
+        | Skydome.Unloaded when zone.Skydome.Mode = Skydome.Panoramic -> do ImGui.textUnformatted("Preparing panorama...")
+        | _ -> ()
+
+    if zone.Skydome.Mode = Skydome.Panoramic then
+        let mutable rotation = zone.Skydome.Rotation
+        let changed = ImGui.dragFloat("Rotation", &rotation, 1.0f, 0.0f, 360.0f, "%.0f", 0)
+        if changed then
+            match Skydome.normalizeRotation rotation with
+            | Some wrapped -> do Selection.previewSkydome &state (fun sky -> { sky with Rotation = wrapped })
+            | None -> ()
+        if ImGui.isItemDeactivatedAfterEdit() then
+            do Selection.commitSkydomeGesture shared &state
+
+        let mutable brightness = zone.Skydome.Brightness
+        let changed = ImGui.dragFloat("Brightness", &brightness, 0.01f, 0.0f, 2.0f, "%.2f", 0)
+        if changed then
+            match Skydome.trySetBrightness brightness with
+            | Some value -> do Selection.previewSkydome &state (fun sky -> { sky with Brightness = value })
+            | None -> ()
+        if ImGui.isItemDeactivatedAfterEdit() then
+            do Selection.commitSkydomeGesture shared &state
+
+    if zone.Skydome.Mode = Skydome.Procedural then
+        let committed, live = colourPicker "Zenith Colour" state.Editor.ZenithColorBuffer state.Editor.ZenithColorEditing zone.Skydome.Zenith
         let buffer = state.Editor.ZenithColorBuffer
-        do Selection.setSkydome shared &state (fun sky -> { sky with Zenith = Vector3(buffer.[0], buffer.[1], buffer.[2]) })
-    state.Editor <- { state.Editor with ZenithColorEditing = live }
+        if live then
+            do Selection.previewSkydome &state (fun sky -> { sky with Zenith = Vector3(buffer.[0], buffer.[1], buffer.[2]) })
+        if committed then
+            do Selection.commitSkydomeGesture shared &state
+        state.Editor <- { state.Editor with ZenithColorEditing = live }
 
-    let committed, live = colourPicker "Horizon Colour" state.Editor.HorizonColorBuffer state.Editor.HorizonColorEditing zone.Skydome.Horizon
-    if committed then
+        let committed, live = colourPicker "Horizon Colour" state.Editor.HorizonColorBuffer state.Editor.HorizonColorEditing zone.Skydome.Horizon
         let buffer = state.Editor.HorizonColorBuffer
-        do Selection.setSkydome shared &state (fun sky -> { sky with Horizon = Vector3(buffer.[0], buffer.[1], buffer.[2]) })
-    state.Editor <- { state.Editor with HorizonColorEditing = live }
+        if live then
+            do Selection.previewSkydome &state (fun sky -> { sky with Horizon = Vector3(buffer.[0], buffer.[1], buffer.[2]) })
+        if committed then
+            do Selection.commitSkydomeGesture shared &state
+        state.Editor <- { state.Editor with HorizonColorEditing = live }
 
 // The selected waypoint's chain: its next (any other live waypoint, or no next) and an add-next menu. The
 // chain is a property of the waypoint, so it lives in the Inspector; the Outliner only creates and lists.
@@ -385,6 +455,8 @@ let private drawWaypointChain
         do ImGui.endPopup()
 
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) =
+    if state.Editor.Selection.IsSome && (state.Editor.SkyPendingPanoramic || state.Editor.SkyPickError.IsSome) then
+        state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None; SkyUiZone = None }
     let visible = ImGui.beginWindow("Inspector", System.IntPtr.Zero, 0)
     if visible then
 
@@ -545,6 +617,6 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             // lighting are the zone-level settings it edits (spec 043, FR-003).
             do drawEnvironment zone
             do drawLighting shared &state zone
-            do drawSkydome shared &state zone
+            do drawSkydome shared &state state.ActiveZone zone
 
     do ImGui.endWindow()

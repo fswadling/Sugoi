@@ -77,6 +77,8 @@ let manager
     (environments: Dictionary<string, EnvironmentAsset>) : Assets.AssetManager =
     { Device = device
       Root = ""
+      Skies = [||]
+      SkyPreparations = Dictionary()
       Actors = actors
       ActorsByName = Assets.indexByName actors
       Props = props

@@ -156,11 +156,50 @@ let setLight (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
 let setSkydome (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (change: Skydome.Settings -> Skydome.Settings) : unit =
     let zone = GameplayState.activeZone state
     let before = zone.Skydome
+    match Skydome.validateSettings (change before) with
+    | Error _ -> () // an invalid edit leaves the previous value intact (FR-006)
+    | Ok after when after = before ->
+        // Re-selecting the same panorama retries its failed residency, so an in-place repair restores
+        // the sky without recording an empty undo step (spec 112 FR-009).
+        match zone.SkyResidency, after.Mode, after.Panorama with
+        | Skydome.Failed (failed, _), Skydome.Panoramic, Some reference when failed = reference ->
+            zone.SkyResidency <- Skydome.Unloaded
+            do Zone.reconcileSky state.ActiveZone zone shared.Assets
+        | _ -> ()
+    | Ok after ->
+    state.Editor <- { state.Editor with SkyGesture = None }
+    let cmd = SetSkydome (state.ActiveZone, before, after)
+    do Undo.commit shared &state cmd
+    do Zone.reconcileSky state.ActiveZone zone shared.Assets
+
+// Preview a sky edit live (spec 112 FR-007): write the active zone's sky in place and capture the value
+// before the gesture once, so a drag previews every frame without recording a step per frame.
+let previewSkydome (state: byref<GameplayState.GameplayState>) (change: Skydome.Settings -> Skydome.Settings) : unit =
+    let zone = GameplayState.activeZone state
+    let before = zone.Skydome
     let after = change before
     if after = before then () else
 
-    let cmd = SetSkydome (state.ActiveZone, before, after)
-    do Undo.commit shared &state cmd
+    match state.Editor.SkyGesture with
+    | Some (zoneName, _) when zoneName = state.ActiveZone -> ()
+    | _ -> state.Editor <- { state.Editor with SkyGesture = Some (state.ActiveZone, before) }
+    zone.Skydome <- after
+
+// Finish a live sky gesture: push one `SetSkydome` step when the value changed and reconcile residency
+// for any reference/mode change. A return to the starting value records nothing (spec 112 FR-007).
+let commitSkydomeGesture (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    match state.Editor.SkyGesture with
+    | None -> ()
+    | Some (zoneName, before) ->
+        state.Editor <- { state.Editor with SkyGesture = None }
+        match state.Zones.TryGetValue zoneName with
+        | false, _ -> ()
+        | true, zone ->
+        let after = zone.Skydome
+        if after <> before then
+            let cmd = SetSkydome (zoneName, before, after)
+            state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
+            do Zone.reconcileSky zoneName zone shared.Assets
 
 // Bind `ref`'s actor as the active zone's player as one undoable step (spec 045). The ref is checked
 // before any command exists — `playerHandleOf` fails loudly for a non-actor — and binding the actor who

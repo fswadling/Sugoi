@@ -114,7 +114,15 @@ let activeZone (state: GameplayState) : Zone.Zone =
 // incoming zone. The undo history is **not** touched: it is one timeline for the whole gameplay state, and the
 // zone moves that carry it are commands on it (spec 048), so nothing is parked and nothing is loaded.
 let private enterZone (state: byref<GameplayState>) : unit =
-    state.Editor <- { state.Editor with Selection = None; Drag = None; NudgeBefore = None }
+    state.Editor <-
+        { state.Editor with
+            Selection = None
+            Drag = None
+            NudgeBefore = None
+            SkyGesture = None
+            SkyUiZone = None
+            SkyPickError = None
+            SkyPendingPanoramic = false }
 
     let zone = activeZone state
     let pivot =
@@ -182,6 +190,7 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
 
     zone.Light <- staging.Light
     zone.Skydome <- staging.Skydome
+    do Zone.reconcileSky name zone shared.Assets
 
     for prop in staging.Props do
         let assetId =
@@ -209,6 +218,7 @@ let deleteZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (
     if name = state.ActiveZone then invalidOp (sprintf "deleteZone: '%s' is the active place — switch away first" (name)) else
 
     let zone = state.Zones.[name]
+    do Zone.releaseSky zone shared.Assets
     do Zone.release zone state.Physics shared.Gpu.Device
     state.Zones.Remove name |> ignore
 
@@ -238,6 +248,7 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
         match zone.Environment with
         | Some environment -> environments.Add environment.AssetId |> ignore
         | None -> ()
+        do Zone.releaseSky zone shared.Assets
         do Zone.release zone state.Physics shared.Gpu.Device
     // Nothing references them any more, so unload each distinct environment once.
     for assetId in environments do do Assets.releaseEnvironment shared.Assets assetId
@@ -247,6 +258,7 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
     for (name, contents) in zones do
         state.Zones.[name] <- Zone.create ()
         do Zone.occupyZone state.Zones.[name] state.Physics shared.Assets contents
+        do Zone.reconcileSky name state.Zones.[name] shared.Assets
         if name <> active then do Zone.deactivatePhysics state.Zones.[name] state.Physics
 
     if not (state.Zones.ContainsKey active) then invalidOp (sprintf "replaceZones: '%s' is not among the zones it installs" active)

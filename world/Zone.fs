@@ -32,9 +32,12 @@ type Zone =
       // into the scene's one sun. A zone-level setting rather than an entity's, and one every
       // zone owns — a zone lights its scene whether or not an environment is loaded.
       mutable Light : Texture.LightSettings
-      // The zone's authored sky (spec 092): an on/off flag and a zenith and horizon colour, drawn as a
-      // dome behind the scene. A zone-level setting beside the light, and part of the zone's staging.
+      // The zone's authored sky (spec 092, spec 112): mode, panorama/reference and procedural colours,
+      // drawn behind the scene. A zone-level setting beside the light, and part of the zone's staging.
       mutable Skydome : Skydome.Settings
+      // Residency of this zone's active panoramic sky (spec 112): the shared loader reference held
+      // for its panorama while Mode = Panoramic. Unloaded when the sky is not panoramic.
+      mutable SkyResidency : Skydome.Residency
       Props : SlotMap<Prop>
       Waypoints : SlotMap<Waypoint>
       Triggers : SlotMap<Trigger>
@@ -72,6 +75,7 @@ let create () : Zone =
       EnvironmentState = NoEnvironment
       Light = Texture.defaultLight
       Skydome = Skydome.defaultSettings
+      SkyResidency = Skydome.Unloaded
       Props = SlotMap<Prop>(PropsCapacity)
       Waypoints = SlotMap<Waypoint>(WaypointsCapacity)
       Triggers = SlotMap<Trigger>(TriggersCapacity)
@@ -79,6 +83,54 @@ let create () : Zone =
       NextEnvironmentEpoch = 0u
       BodyToEntity = Dictionary<Physics.BodyId, EntityRef>()
       Player = ValueNone }
+
+// ── sky residency (spec 112) ──
+
+// Keep a zone's panoramic sky resident in line with its authored settings: acquire the shared display
+// texture for an active Panoramic reference, share it with any compatible user, and release the old
+// resident on a reference change or when leaving Panoramic. Preparation (decode, BC7 encode, mips,
+// cache write) runs off the frame thread: while it is in flight the residency stays `Unloaded` and no
+// sky is drawn; a completed preparation is uploaded here, and a failure becomes `Failed(reference,
+// reason)` with one diagnostic. A failed reference is not retried until the reference or mode changes,
+// or the author re-selects it and the caller clears `Failed` first (FR-009).
+let reconcileSky (name: string) (zone: Zone) (assets: Assets.AssetManager) : unit =
+    let desired =
+        match zone.Skydome.Mode, zone.Skydome.Panorama with
+        | Skydome.Panoramic, Some reference -> Some reference
+        | _ -> None
+    let finish (reference: string) : unit =
+        match Assets.tryTakeSky assets reference with
+        | None -> do Assets.requestSky assets reference
+        | Some (Ok prepared) ->
+            match Assets.acquirePreparedSky assets prepared with
+            | Ok resident -> zone.SkyResidency <- Skydome.Loaded(reference, resident)
+            | Error reason ->
+                do Diagnostics.reportf "sky '%s': panorama '%s' could not be used: %s" name reference reason
+                zone.SkyResidency <- Skydome.Failed(reference, reason)
+        | Some (Error reason) ->
+            do Diagnostics.reportf "sky '%s': panorama '%s' could not be used: %s" name reference reason
+            zone.SkyResidency <- Skydome.Failed(reference, reason)
+    match zone.SkyResidency, desired with
+    | Skydome.Loaded (current, _), Some wanted when current = wanted -> ()
+    | Skydome.Failed (current, _), Some wanted when current = wanted -> ()
+    | Skydome.Failed _, None ->
+        zone.SkyResidency <- Skydome.Unloaded
+    | Skydome.Loaded (_, resident), _ ->
+        do Assets.releaseSky assets resident
+        zone.SkyResidency <- Skydome.Unloaded
+        match desired with Some wanted -> finish wanted | None -> ()
+    | Skydome.Failed _, Some wanted ->
+        zone.SkyResidency <- Skydome.Unloaded
+        finish wanted
+    | Skydome.Unloaded, Some wanted -> finish wanted
+    | Skydome.Unloaded, None -> ()
+
+// Release whatever sky residency the zone holds before it is dropped (zone delete / world clear).
+let releaseSky (zone: Zone) (assets: Assets.AssetManager) : unit =
+    match zone.SkyResidency with
+    | Skydome.Loaded (_, resident) -> do Assets.releaseSky assets resident
+    | Skydome.Unloaded | Skydome.Failed _ -> ()
+    zone.SkyResidency <- Skydome.Unloaded
 
 // ── static-scene batch ──
 
@@ -1012,6 +1064,7 @@ type ZoneContents =
       // value back restores them, the property `SetEnvironment`'s undo already relies on.
       Environment : Environment option
       Light : Texture.LightSettings
+      Skydome : Skydome.Settings
       Player : Handle voption }
 
 /// Take a zone's contents. Authored state only: the same maps the per-kind `capture*` readers above answer from.
@@ -1030,6 +1083,7 @@ let captureZone (zone: Zone) : ZoneContents =
       Triggers = List.ofSeq triggers
       Environment = zone.Environment
       Light = zone.Light
+      Skydome = zone.Skydome
       Player = zone.Player }
 
 /// Put recorded contents into a zone, through the same calls an entity create makes, so a restored zone is built by
@@ -1043,6 +1097,7 @@ let occupyZone (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManage
     for ref, waypoint in contents.Waypoints do occupyWaypoint zone ref waypoint
     for ref, trigger in contents.Triggers do occupyTrigger zone ref trigger
     zone.Light <- contents.Light
+    zone.Skydome <- contents.Skydome
     zone.Player <- contents.Player
     do ensurePlayerDynamic zone physics assets
     do EnvironmentBatch.markDirty zone.Batch
@@ -1050,7 +1105,7 @@ let occupyZone (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManage
 /// The contents of a fresh, empty zone — what a reset installs as the new `start` place (spec 084).
 let emptyContents : ZoneContents =
     { Actors = []; Props = []; Waypoints = []; Triggers = []
-      Environment = None; Light = Texture.defaultLight; Player = ValueNone }
+      Environment = None; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Player = ValueNone }
 
 // Load an environment asset, replacing any previous one, and return the built value
 // so the caller's `SetEnvironment` command can retain it. Each load takes a fresh

@@ -26,7 +26,7 @@ let private gameplayState (zone: Zone.Zone) : GameplayState.GameplayState =
 [<Fact>]
 let ``the default sky is off`` () =
     // Off by default, so an unedited zone draws nothing behind the scene (the frame is unchanged).
-    Assert.False Skydome.defaultSettings.Enabled
+    Assert.Equal(Skydome.Disabled, Skydome.defaultSettings.Mode)
 
 [<Fact>]
 let ``the default sky carries the reference colours as a horizon-to-zenith pair`` () =
@@ -51,9 +51,9 @@ let ``setSkydome records one step and undo and redo round-trip the sky`` () =
     let mutable state = gameplayState zone
     let before = zone.Skydome
 
-    do Selection.setSkydome shared &state (fun sky -> { sky with Enabled = true; Horizon = Vector3(0.2f, 0.4f, 0.6f) })
+    do Selection.setSkydome shared &state (fun sky -> { sky with Mode = Skydome.Procedural; Horizon = Vector3(0.2f, 0.4f, 0.6f) })
 
-    Assert.True(zone.Skydome.Enabled)
+    Assert.Equal(Skydome.Procedural, zone.Skydome.Mode)
     Assert.Equal(Vector3(0.2f, 0.4f, 0.6f), zone.Skydome.Horizon)
     Assert.Equal(1, List.length state.Editor.Undo.Applied)
 
@@ -61,7 +61,7 @@ let ``setSkydome records one step and undo and redo round-trip the sky`` () =
     Assert.Equal(before, zone.Skydome)
 
     do Undo.redoHistory shared &state
-    Assert.True(zone.Skydome.Enabled)
+    Assert.Equal(Skydome.Procedural, zone.Skydome.Mode)
 
 [<Fact>]
 let ``a no-op setSkydome records nothing`` () =
