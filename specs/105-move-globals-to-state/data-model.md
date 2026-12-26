@@ -106,14 +106,13 @@ type EditorState =
     { ...
       mutable TransformCache : Transform voption           // ADDED (Inspector readout)
       mutable TransformText : string * string * string    // ADDED (Inspector readout)
-      mutable ScheduledRef : EntityRef option             // ADDED (availability authoring)
       CueRows : CueView.Cache                             // ADDED (cue-tree row cache)
       ... }
 ```
 
 `create` initialises `TransformCache = ValueNone`, `TransformText = ("", "", "")`,
-`ScheduledRef = None`, `CueRows = CueView.createCache ()`. The cache dictionary is a reference, so it is
-shared by copies of the struct state (the intended per-state cache identity).
+`CueRows = CueView.createCache ()`. The cache dictionary is a reference, so it is shared by copies of
+the struct state (the intended per-state cache identity).
 
 ## `render/DebugOverlay.fs` — before/after
 
@@ -201,7 +200,6 @@ type PendingUpload =
 | `GameplayScreen.lastPinned` | `GameplayState.PinnedEnvironment` | `screen/GameplayScreen.fs` |
 | `Project.*` watch state | `GameplayState.Project` (`Project.Store`) | `ScreenManager.init`, `GameplayScreen.update`, `ProjectTests` |
 | `Inspector.transformCache` / `transformText` | `EditorState.TransformCache` / `TransformText` | `editor/Inspector.fs` |
-| `Inspector.scheduledRef` | `EditorState.ScheduledRef` | `editor/Inspector.fs` |
 | `CueTree.rowsCache` | `EditorState.CueRows` (`CueView.Cache`) | `editor/CueTree.fs`, `editor/CueEditor.fs` |
 | `DebugOverlay.*` caches | `ScreenManager.Overlay` (`DebugOverlay.State`) | `render/DebugOverlay.fs`, `Shell.fs` |
 | `Gpu.stats` | `PendingUpload.Timing.Upload` (`Gpu.UploadStats`) | `render/Gpu.fs`, `world/Assets.fs` |

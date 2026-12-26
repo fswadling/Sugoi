@@ -127,15 +127,14 @@ render/
 
 state/
 ├── CueView.fs          # NEW: Row ([<Struct>], moved from CueTree) + Cache + createCache
-├── EditorState.fs      # add mutable TransformCache/TransformText/ScheduledRef and CueRows : CueView.Cache;
+├── EditorState.fs      # add mutable TransformCache/TransformText and CueRows : CueView.Cache;
 │                       #   initialise in create
 ├── GameplayState.fs    # add mutable PinnedEnvironment : string voption and Project : Project.Store;
 │                       #   initialise in create
 └── SharedState.fs      # UNCHANGED (no new members)
 
 editor/
-├── Inspector.fs        # remove module mutables; transformLines uses Editor fields; drawAvailability
-│                       #   takes/returns the scheduled marker; write back to EditorState
+├── Inspector.fs        # remove module mutables; transformLines uses Editor fields
 ├── CueTree.fs          # remove Row definition and rowsCache; open CueView; rowsFor/drawTree take the cache
 └── CueEditor.fs        # drawCue passes state.Editor.CueRows to CueTree.drawTree
 
@@ -152,7 +151,7 @@ Sugoi.fsproj            # insert state/CueView.fs before state/EditorState.fs
 
 test/
 ├── ProjectTests.fs     # explicit Project.Store per test; add store-isolation assertion
-└── GameplayStateTests.fs # add per-state isolation assertion (distinct CueRows/transform/scheduled/
+└── GameplayStateTests.fs # add per-state isolation assertion (distinct CueRows/transform/
                         #   PinnedEnvironment/Project across two created states)
 
 docs/
@@ -179,8 +178,7 @@ Research questions extracted from the spec and the current code:
 3. How the project watch store's identity should behave across `GameplayState` copies (resolved:
    reference-typed `Project.Store`, explicit parameter).
 4. Where the Inspector/Editor caches belong and how to mutate them without copying the large
-   `EditorState` every frame (resolved: mutable fields on `EditorState`; `drawAvailability` returns its
-   next marker because its local commit closure cannot capture a byref).
+   `EditorState` every frame (resolved: mutable fields on `EditorState`).
 5. How the Cue tree's `Row` type and cache can be owned by `EditorState` under F# compile order
    (resolved: `state/CueView.fs` before `EditorState`; `CueTree` opens it and takes the cache).
 6. Where engine-wide overlay state belongs (resolved: `DebugOverlay.State` on `ScreenManager`).
@@ -234,12 +232,11 @@ Headless checks, the one-time source audit, the device walkthrough and the expec
 4. `editor/CueEditor.fs`: pass `state.Editor.CueRows` to `CueTree.drawTree` (both the Cue panel and the
    trigger's inline editor go through `drawCue`).
 5. `state/EditorState.fs`: add `mutable TransformCache`, `mutable TransformText`,
-   `mutable ScheduledRef`, `CueRows : CueView.Cache`; initialise in `create`.
-6. `editor/Inspector.fs`: remove the three module-level mutables; `transformLines` reads/writes the
-   editor's cache fields (take `&state.Editor`); `drawAvailability` takes the current marker and returns
-   the next (avoid capturing a byref in its local commit closure), and the panel writes the field back.
+   `CueRows : CueView.Cache`; initialise in `create`.
+6. `editor/Inspector.fs`: remove the two module-level mutables; `transformLines` reads/writes the
+   editor's cache fields (take `&state.Editor`).
 7. `test/GameplayStateTests.fs`: add a focused headless assertion that two `GameplayState.create`/
-   `EditorState.create` values have distinct `CueRows`, transform/scheduled state, `PinnedEnvironment`
+   `EditorState.create` values have distinct `CueRows`, transform state, `PinnedEnvironment`
    and `Project` store.
 8. Checkpoint: build and run the existing `CueTests`/`CuePanelTests`/`MusicCueTests` and the new
    isolation assertion; confirm no module-level Inspector/CueTree/GameplayScreen mutable remains.

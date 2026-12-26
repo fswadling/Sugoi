@@ -26,7 +26,7 @@ let private spawnAt (shared: SharedState.SharedState) (state: byref<GameplayStat
         { Base = { entity "aiko" with Transform = { transformIdentity with Position = position } }
           AssetId = "aiko"
           ShowCollider = false
-          Physics = physics; Availability = Clock.Always }
+          Physics = physics }
 
 let private bodyOf (zone: Zone.Zone) (ref: EntityRef) : BodyId =
     (zone.Actors.Get(handleOf ref)).Physics.Value.Body
@@ -242,7 +242,7 @@ let ``a restored zone promotes a kinematic designated player`` () =
     let zone = Zone.create ()
     let ref = actorRef 0u 0u
     let handle : SlotMap.Handle = { Index = 0u; Generation = 0u }
-    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Availability = Clock.Always }
+    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
     let contents : Zone.ZoneContents =
         { Actors = [ ref, actorState ]
           Props = []
@@ -281,7 +281,7 @@ let ``a physics edit on an inactive zone leaves the new body detached`` () =
     do GameplayState.addZone shared &state "Hall"
     let hall = state.Zones.["Hall"]
     let ref = Zone.spawnActor hall state.Physics shared.Assets
-                  { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Availability = Clock.Always }
+                  { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
     do GameplayState.switchZone shared &state GameplayState.startZone
 
     do Undo.apply shared &state (ActorPhysicsSet ("Hall", ref, kinematicPhysics, dynamicPhysics))

@@ -24,7 +24,6 @@ open System.Numerics
 open Prime
 open Command
 open Cue
-open Clock
 open CueTree
 open CueView
 open EditorState
@@ -67,7 +66,7 @@ let private placedActor (name: string) : Actor =
           Selectable = true
           Draggable = true }
 
-    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always }
+    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics }
       Physics = None
       Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
 
@@ -913,36 +912,6 @@ let ``the combo filter matches case-insensitive substrings, and an empty filter 
     Assert.True(matches "Jog" "Jog")    // the whole name
     Assert.False(matches "xyz" "Jog")   // no match
 
-[<Fact>]
-let ``time ops have readable labels and defaults`` () =
-    Assert.Equal("Advance period", (List.head (rows AdvancePeriod)).Label)
-    Assert.Equal("Await period: Morning", (List.head (rows (AwaitPeriod Morning))).Label)
-    Assert.Equal("Await day 2, Afternoon", (List.head (rows (AwaitClock(2, Afternoon)))).Label)
-    Assert.Equal("AwaitPeriod(Morning)", describe (defaultOfKind "start" "Await period"))
-    Assert.Equal("AwaitClock(1,Morning)", describe (defaultOfKind "start" "Await clock"))
-    Assert.Equal("AdvancePeriod", describe (defaultOfKind "start" "Advance period"))
-
-[<Fact>]
-let ``a time wait is executing only in its state form`` () =
-    Assert.False (executing (AwaitPeriod Morning))
-    Assert.True (executing (AwaitPeriodState Morning))
-    Assert.False (executing (AwaitClock(2, Afternoon)))
-    Assert.True (executing (AwaitClockState(2, Afternoon)))
-    Assert.Equal<Cue list>([], children (AwaitClock(2, Afternoon)))
-
-[<Fact>]
-let ``a time-op edit is one SetCue step and undo restores the before value`` () =
-    let shared = sharedState ()
-    let mutable state = newState ()
-    state.Cue <- seqOf [ AwaitPeriod Morning; AwaitClock(1, Morning) ]
-    let before = describe state.Cue
-    do CueEditor.commit &state (withAt [ 0 ] (AwaitPeriod Lunch) state.Cue)
-    Assert.Equal(1, List.length state.Editor.Undo.Applied)
-    match state.Editor.Undo.Applied with
-    | [ SetCue (previous, _) ] -> Assert.Equal(before, describe previous)
-    | other -> Assert.Fail (sprintf "expected one SetCue step, got %A" other)
-    do Undo.undoHistory shared &state
-    Assert.Equal(before, describe state.Cue)
 
 [<Fact>]
 let ``a chosen kind defaults its place to the given default place`` () =

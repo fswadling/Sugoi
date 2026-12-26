@@ -182,11 +182,6 @@ type EditorState =
       // being moved reuses the three strings instead of rebuilding them every frame.
       mutable TransformCache : Transform voption
       mutable TransformText : string * string * string
-      // The entity whose availability the author has switched from "always" to a schedule. Transient, like
-      // `TransformCache`: a restriction with every box checked is stored as `Always`, so without this the
-      // moment the author opts into a schedule the stored value is already full and the control would fold
-      // straight back to "Always available" before they can narrow it. Cleared by any other selection.
-      mutable ScheduledRef : EntityRef option
       // The cue tree's built-row cache, keyed by drawing surface (`"cue"`, `"triggercue"`), so the Cue panel
       // and a trigger's inline editor never evict each other (spec 105).
       CueRows : CueView.Cache }
@@ -246,5 +241,4 @@ let create () : EditorState =
       MorphActiveOnly = false
       TransformCache = ValueNone
       TransformText = ("", "", "")
-      ScheduledRef = None
       CueRows = CueView.createCache () }

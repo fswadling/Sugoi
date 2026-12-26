@@ -139,7 +139,7 @@ let spawnActor (shared: SharedState.SharedState) (state: byref<GameplayState.Gam
     let zone = GameplayState.activeZone state
     if not (hasRoom "actor" state.ActiveZone zone.Actors) then () else
 
-    let ref = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = assetId; ShowCollider = false; Physics = kinematicPhysics; Availability = Clock.Always }
+    let ref = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = assetId; ShowCollider = false; Physics = kinematicPhysics }
     do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref)) ref
 
 let spawnProp (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) : unit =

@@ -6,8 +6,7 @@ module Cue
 //
 // The ops with no progress of their own (`Exposit`, `ExpositWith`, `CloseExposition`, `Print`, `SetZone`,
 // `RemoveZone`, `AddActor`, `RemoveActor`, `EnablePlayer`, `DisablePlayer`,
-// `EnableTrigger`, `DisableTrigger`, `SetCamera`, `AddAdvent`, `RemoveAdvent`, `PlaySound`, `AdvancePeriod`)
-// hold no record;
+// `EnableTrigger`, `DisableTrigger`, `SetCamera`, `AddAdvent`, `RemoveAdvent`, `PlaySound`) hold no record;
 // a leaf that spans time carries its numbers in its own `…State` case (`WaitState`'s deadline,
 // `FlyCameraState`'s resolved path, the fade states' captured level, `BlendState`'s captured weights,
 // `MoveActorState`'s spline, `RotateActorState`'s turn, `ExpositWaitState`'s line). So a case suffixed
@@ -17,8 +16,7 @@ module Cue
 // blocking op as begun — spec 056.)
 //
 // Neither names a zone, a screen, an asset or a device: this module depends on `Prime` (for
-// `FDeque`), `System.Numerics`, `Dialogue` (the closed presentation union), `Clock` (its period and
-// day vocabulary) and `SlotMap` (its
+// `FDeque`), `System.Numerics`, `Dialogue` (the closed presentation union) and `SlotMap` (its
 // `Handle`, which the actor `…State` cases carry) only, so it loads on its own. A milestone and a
 // scenario are plain strings (specs 082, 083). `Loop` (spec 103) is control flow, not a leaf: a running
 // loop expands into a `Sequence`, so it has no `…State` case either. The engine
@@ -28,7 +26,6 @@ module Cue
 open System.Numerics
 open Prime
 open SlotMap
-open Clock
 
 // ── The cue — and therefore the run ──
 
@@ -175,16 +172,6 @@ type Cue =
     // until a named milestone is set (`Until`). The body is one cue; the run expands a loop into a `Sequence`,
     // so there is no `LoopState`. A body that never blocks under `Always` is an accepted authoring hazard.
     | Loop of condition: LoopCondition * body: Cue
-    // The narrative clock (spec 104): advance one period where the run reaches the op. It is a
-    // no-progress leaf, the `AddAdvent` shape; the clock itself lives on the gameplay state.
-    | AdvancePeriod
-    // The time waits (spec 104): block until the clock is at a period on any day (`AwaitPeriod`), or
-    // at that period on a named day or later (`AwaitClock`). A `…State` case is the begun form, the
-    // `Await`/`AwaitState` convention; a condition already true completes immediately.
-    | AwaitPeriod of period: Period
-    | AwaitPeriodState of period: Period
-    | AwaitClock of day: int * period: Period
-    | AwaitClockState of day: int * period: Period
 
 // ── Forking ──
 

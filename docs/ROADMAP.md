@@ -539,16 +539,3 @@ cue — each a step on the one undo history (`specs/070`, `specs/078`, `specs/07
 the closed `Place` union are **retired**, and the scenario library is a string-keyed ordered map with no closed
 vocabulary. What remains of the deferred cue families is odin's other scenario ops (`InlineScenario`/`ClearScenario`)
 and the camera-follow / interaction toggles. (Phase 10 is complete; phase 12 is retired by 079.)
-
-## Current — the game itself
-
-`specs/104-clock-availability` adds the engine prerequisites for a Persona-style school game: a narrative **clock**
-(a day number and a period; the weekday is derived from the day number), three time cue ops
-(`AdvancePeriod`, `AwaitPeriod`, `AwaitClock`), and per-actor/per-trigger **availability windows** so a placement or
-an interaction exists only on the right days and at the right times. The clock is runtime state — not authored,
-not persisted, not on the undo history — and the editor shows it in the Miscellaneous panel with a debug advance.
-
-Game content is authored as per-character **cue threads**. A character's thread forks a self-cleaning scene, which
-adds the interaction triggers for that beat; when the beat is done the thread adds an advent and schedules the next
-scene (usually with `AwaitPeriod`/`AwaitClock`). The trigger's authored cue is the cutscene. Conflicting threads are
-the author's responsibility: the engine does not link, warn about or arbitrate overlapping windows or scenes.

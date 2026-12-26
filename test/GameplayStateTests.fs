@@ -814,10 +814,8 @@ let ``two created gameplay states own independent editor caches and pinned envir
 
     first.Editor.CueRows.["cue"] <- (Cue.Fin, [])
     first.Editor.TransformCache <- ValueSome transformIdentity
-    first.Editor.ScheduledRef <- Some (actorRef 0u 0u)
     first.PinnedEnvironment <- ValueSome "room"
 
     Assert.False(second.Editor.CueRows.ContainsKey "cue")
     Assert.Equal(ValueNone, second.Editor.TransformCache)
-    Assert.Equal(None, second.Editor.ScheduledRef)
     Assert.Equal(ValueNone, second.PinnedEnvironment)

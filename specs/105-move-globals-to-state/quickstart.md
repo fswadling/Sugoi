@@ -95,18 +95,15 @@ Expected: the first decode succeeds exactly as before; `Texture.initNative ()` r
 1. **Inspector readout.** Select an entity, note the formatted Position/Rotation/Scale lines; leave it
    unchanged across frames and confirm it stays stable; move the entity with the gizmo and confirm the
    readout updates. Select a different entity and confirm the readout updates.
-2. **Availability editing.** Select a trigger, toggle **Always available** off, check some periods/days;
-   select another entity and return — the transient schedule marker resets as before. Repeat for an actor
-   placement.
-3. **Cue panel and inline trigger cue.** Open the **Cue** panel and a selected trigger's inline cue editor;
+2. **Cue panel and inline trigger cue.** Open the **Cue** panel and a selected trigger's inline cue editor;
    confirm both trees render, selection/edit work, and one does not blank the other's rows.
-4. **Debug overlay.** Toggle the **Debug** window; confirm the fps line and the error tally behave as
+3. **Debug overlay.** Toggle the **Debug** window; confirm the fps line and the error tally behave as
    before (fps string refreshes when the whole number changes; error rows refresh when a new report is
    added; escalation focuses the panel once when errors cross the loud threshold).
-5. **Persistence.** Edit the scenario library and confirm `project.manifest` updates; edit the file
+4. **Persistence.** Edit the scenario library and confirm `project.manifest` updates; edit the file
    externally and confirm it is picked up while editing; break the file and confirm the running library
    is left alone and the error is reported once per retry interval.
-6. **Return to the menu and back.** The gameplay state (including the project store and caches) is
+5. **Return to the menu and back.** The gameplay state (including the project store and caches) is
    app-lifetime and not cleared on a screen change.
 
 ## Expected failures / not in scope

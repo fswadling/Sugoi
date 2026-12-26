@@ -49,9 +49,6 @@ type Command =
     | Link of ZoneId : string * Ref : EntityRef * Before : EntityRef option * After : EntityRef option
     | TriggerSet of ZoneId : string * Ref : EntityRef * Before : TriggerState * After : TriggerState
     | ActorPhysicsSet of ZoneId : string * Ref : EntityRef * Before : ActorPhysics * After : ActorPhysics
-    // A placement's timetable (spec 104), separate from its physics and from a trigger's own window. Reaching
-    // presence is the play loop's reconcile, so the step only writes the authored value.
-    | ActorAvailabilitySet of ZoneId : string * Ref : EntityRef * Before : Clock.Availability * After : Clock.Availability
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
     | LinkSpawn of ZoneId : string * From : EntityRef * Before : EntityRef option * Ref : EntityRef * Waypoint : Waypoint
     // Zone-level rather than an entity: swapping the loaded environment.
@@ -145,7 +142,6 @@ let placeOf (cmd: Command) : string option =
     | Link (place, _, _, _)
     | TriggerSet (place, _, _, _)
     | ActorPhysicsSet (place, _, _, _)
-    | ActorAvailabilitySet (place, _, _, _)
     | LinkSpawn (place, _, _, _, _)
     | SetEnvironment (place, _, _)
     | SetLight (place, _, _)
@@ -207,8 +203,6 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setTrigger zone r after
     | ActorPhysicsSet (_, r, _, after) ->
         setActorPhysics zone physics assets r after
-    | ActorAvailabilitySet (_, r, _, after) ->
-        setActorAvailability zone r after
     | LinkSpawn (_, from, _, r, waypoint) ->
         occupyWaypoint zone r waypoint
         setWaypointNext zone from (Some r)
@@ -264,8 +258,6 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setTrigger zone r before
     | ActorPhysicsSet (_, r, before, _) ->
         setActorPhysics zone physics assets r before
-    | ActorAvailabilitySet (_, r, before, _) ->
-        setActorAvailability zone r before
     | LinkSpawn (_, from, before, r, _) ->
         setWaypointNext zone from before
         removeWaypoint zone r

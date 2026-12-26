@@ -124,8 +124,7 @@ let private scenarioContents () : ScenarioRegistry.ScenarioContents =
         { Base = entity "Hero"
           AssetId = "akane"
           ShowCollider = false
-          Physics = dynamicPhysics
-          Availability = Clock.Always }
+          Physics = dynamicPhysics }
     let zone : ScenarioZone.ScenarioZone =
         { Staging =
             { Environment = None
@@ -138,8 +137,7 @@ let private scenarioContents () : ScenarioRegistry.ScenarioContents =
     { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Print "scenario" }
 
 /// A scenario exercising every authored shape: environment staging, light/skydome/props, actor
-/// transform/physics/availability, chained waypoints, a trigger with a cue and window, and a
-/// multi-step scenario cue.
+/// transform/physics, chained waypoints, a trigger with a cue, and a multi-step scenario cue.
 let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
     let light : Texture.LightSettings =
         { Pitch = 31.0f
@@ -179,8 +177,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
                 Draggable = false }
           AssetId = "akane"
           ShowCollider = true
-          Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f }
-          Availability = Clock.Only (Set.ofList [ Clock.Monday; Clock.Friday ], Set.ofList [ Clock.Morning; Clock.Evening ]) }
+          Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f } }
     let waypoints : ScenarioZone.ScenarioWaypoint array =
         [| { Base = entity "a"; Next = Some 1 }
            { Base = entity "b"; Next = None } |]
@@ -190,8 +187,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           Height = 3.0f
           Interactable = true
           Prompt = "Inspect"
-          Cue = Cue.Exposit("trigger", Dialogue.Kind.Dialogue)
-          Availability = Clock.Only (Set.ofList [ Clock.Tuesday ], Set.ofList [ Clock.Afternoon ]) }
+          Cue = Cue.Exposit("trigger", Dialogue.Kind.Dialogue) }
     let startZone : ScenarioZone.ScenarioZone =
         { Staging = staging
           Actors = [| actorState |]
@@ -294,25 +290,7 @@ let ``transforms read both quaternion and Euler degrees and reject a conflicting
     Assert.Equal(transformIdentity, spawnDefault)
 
 [<Fact>]
-let ``availability and actor physics validate their vocabularies and ranges`` () =
-    Assert.Equal(Clock.Always, expectOk (tryAvailability (parseJson "\"Always\"")))
-    let scheduled =
-        """{"days":["Monday","Friday"],"periods":["Morning","Evening"]}"""
-        |> parseJson
-        |> tryAvailability
-        |> expectOk
-    Assert.Equal(Clock.Only (Set.ofList [ Clock.Monday; Clock.Friday ], Set.ofList [ Clock.Morning; Clock.Evening ]), scheduled)
-
-    let node = availabilityJson scheduled
-    Assert.Equal<string list>([ "Monday"; "Friday" ], node.["days"].AsArray() |> Seq.map (fun n -> n.GetValue<string>()) |> Seq.toList)
-    Assert.Equal<string list>([ "Morning"; "Evening" ], node.["periods"].AsArray() |> Seq.map (fun n -> n.GetValue<string>()) |> Seq.toList)
-    Assert.Equal("Always", (availabilityJson Clock.Always).GetValue<string>())
-
-    Assert.True((tryAvailability (parseJson """{"days":["Funday"],"periods":["Morning"]}""")).IsError)
-    Assert.True((tryAvailability (parseJson """{"days":["Monday"],"periods":["Brunch"]}""")).IsError)
-    Assert.True((tryAvailability (parseJson """{"days":["Monday"]}""")).IsError)
-    Assert.True((tryAvailability (parseJson """42""")).IsError)
-
+let ``actor physics validates its ranges and vocabulary`` () =
     let physics = expectOk (tryActorPhysics dynamicPhysics (parseJson """{"mobility":"Kinematic","mass":25.0}"""))
     Assert.Equal(Kinematic, physics.Mobility)
     assertNear 0.0001f 25.0f physics.Mass
@@ -469,7 +447,6 @@ let ``get_state and the history track edits and undo/redo`` () =
     Assert.Equal(0, intOf st "undoDepth")
     Assert.Equal(0, intOf st "redoDepth")
     Assert.Equal(0, arrLen st "advents")
-    Assert.Equal(1, intOf (st.GetProperty "clock") "day")
     Assert.False(boolOf (st.GetProperty "cue") "executing")
 
     let hist = (callOk shared &state "get_history" "{}").GetProperty "history"
@@ -671,7 +648,6 @@ let ``entities can be spawned, listed and read by ref, name and filter`` () =
     Assert.Equal("akane", str ent "assetId")
     Assert.False(boolOf ent "showCollider")
     Assert.Equal("Kinematic", str (ent.GetProperty "physics") "mobility")
-    Assert.Equal("Always", (ent.GetProperty "availability").GetString())
     let tr = ent.GetProperty "transform"
     assertNear 0.0001f 1.0f (tr.GetProperty("position").GetProperty("x").GetSingle())
     assertNear 0.0001f 2.0f (tr.GetProperty("position").GetProperty("y").GetSingle())
@@ -847,7 +823,7 @@ let ``entities can be renamed, transformed, flagged, duplicated and deleted with
     Assert.True(Zone.isAlive (GameplayState.activeZone state) (refOf selectedRef))
 
 [<Fact>]
-let ``actor physics, availability, trigger shape, waypoint links and the player are one step each`` () =
+let ``actor physics, trigger shape, waypoint links and the player are one step each`` () =
     let shared, initial = fixture ()
     let mutable state = initial
     let actorRef = str (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}""") "ref"
@@ -868,19 +844,6 @@ let ``actor physics, availability, trigger shape, waypoint links and the player 
     Assert.Contains("outside", callErr shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mass":0}""" actorRef))
     Assert.Contains("requires an actor", callErr shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mass":5}""" propRef))
     Assert.Equal(depth + 1, undoDepth state)
-
-    // Availability on actors and triggers; unknown names and wrong kinds are refused.
-    let depth = undoDepth state
-    let available = callOk shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":{"days":["Monday","Tuesday"],"periods":["Morning"]}}""" actorRef)
-    Assert.True(boolOf available "changed")
-    Assert.False(boolOf available "persisted")
-    Assert.Equal<string list>([ "Monday"; "Tuesday" ], arrStrings (available.GetProperty "availability") "days")
-    Assert.Equal(depth + 1, undoDepth state)
-    let trigAvailable = callOk shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":"Always"}""" trigRef)
-    Assert.False(boolOf trigAvailable "changed")
-    Assert.Contains("unknown days", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":{"days":["Funday"],"periods":["Morning"]}}""" actorRef))
-    Assert.Contains("requires an actor or trigger", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s","availability":"Always"}""" wpRef))
-    Assert.Contains("'availability' is required", callErr shared &state "set_availability" (sprintf """{"zone":"start","ref":"%s"}""" actorRef))
 
     // Trigger shape and prompt.
     let depth = undoDepth state
@@ -1481,7 +1444,7 @@ let ``the cue reference describes the vocabulary and authored forms`` () =
     let text = str root "text"
     for needle in
         [ "Cue reference"; "Control flow"; "[Wait"; "[Exposit"; "[PlaySound"; "[Loop"; "[AddActor";
-          "[AwaitPeriod"; "[AwaitClock"; "Morning"; "Evening"; "Run-state forms"; "WaitState"; "rejected" ] do
+          "Run-state forms"; "WaitState"; "rejected" ] do
         Assert.Contains(needle, text)
     for operation in
         [ "Fin"; "Sequence"; "Parallel"; "Fork"; "Wait"; "FadeOut"; "FadeIn"; "Exposit"; "ExpositWith";
@@ -1490,7 +1453,7 @@ let ``the cue reference describes the vocabulary and authored forms`` () =
           "EnablePlayer"; "DisablePlayer"; "EnableTrigger"; "DisableTrigger"; "SetCamera"; "FlyCamera";
           "AddAdvent"; "RemoveAdvent"; "Await"; "If"; "ForkScenario"; "AddMusic"; "RemoveMusic";
           "PlayMusic"; "StopMusic"; "PlayBed"; "StopBed"; "SetMusicLevel"; "SetMusicMaster";
-          "CrossFadeMusic"; "PlaySound"; "Loop"; "AdvancePeriod"; "AwaitPeriod"; "AwaitClock" ] do
+          "CrossFadeMusic"; "PlaySound"; "Loop" ] do
         Assert.Contains(operation, text)
     Assert.Equal(Mcp.Tools.cueReference, text)
     Assert.Equal(0, undoDepth state)
@@ -1758,7 +1721,7 @@ let ``the tool catalog exposes exactly the editor surface and no play, runtime, 
           "set_zone_environment"; "set_zone_light"; "set_zone_skydome"; "list_entities"; "get_entity";
           "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
           "duplicate_entity"; "rename_entity"; "set_transform"; "set_entity_flags"; "set_actor_physics";
-          "set_availability"; "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
+          "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
           "set_trigger_cue"; "list_advents"; "add_advent"; "remove_advent"; "list_scenarios";
           "get_scenario"; "add_scenario"; "clear_scenario"; "delete_scenario"; "register_scenario";
           "fork_scenario"; "set_scenario_contents" ]
@@ -1787,15 +1750,6 @@ let ``the tool catalog exposes exactly the editor surface and no play, runtime, 
     let linkProps = propsOf "link_waypoint"
     Assert.True(linkProps.TryGetProperty("next") |> fst)
     Assert.Equal<string list>([ "null"; "string" ], typeNames (linkProps.GetProperty "next") |> List.sort)
-    for toolName in [ "set_availability"; "set_trigger" ] do
-        let availability = (propsOf toolName).GetProperty "availability"
-        Assert.True(availability.TryGetProperty("anyOf") |> fst)
-        let kinds =
-            availability.GetProperty("anyOf").EnumerateArray()
-            |> Seq.map (fun n -> n.GetProperty("type").GetString())
-            |> Seq.toList
-        Assert.Contains("string", kinds)
-        Assert.Contains("object", kinds)
 
 [<Fact>]
 let ``rich scenario contents round-trip and refusals leave the manifest unchanged`` () =

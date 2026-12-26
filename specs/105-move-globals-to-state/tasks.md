@@ -58,8 +58,8 @@ description: "Task list for Move Module Globals into Owned State"
 - [X] T006 [US1] In `screen/GameplayScreen.fs`, delete the module-level `lastPinned` and read/write `state.PinnedEnvironment` in `update` (depends on T005).
 - [X] T007 [US1] In `editor/CueTree.fs`, delete the `Row` definition and `rowsCache`; `open CueView`; make private `rowsFor` and public `drawTree` take a `CueView.Cache` parameter and read/write it (depends on T003, T004).
 - [X] T008 [US1] In `editor/CueEditor.fs`, pass `state.Editor.CueRows` to `CueTree.drawTree` in `drawCue` (both Cue panel and trigger inline editor go through it) (depends on T007, T009).
-- [X] T009 [US1] In `state/EditorState.fs`, add `mutable TransformCache : Transform voption`, `mutable TransformText : string * string * string`, `mutable ScheduledRef : EntityRef option`, and `CueRows : CueView.Cache`; initialise them in `create` (`ValueNone`, `("", "", "")`, `None`, `CueView.createCache ()`) (depends on T004).
-- [X] T010 [US1] In `editor/Inspector.fs`, delete the module-level `transformCache`, `transformText` and `scheduledRef`; make `transformLines` read/write `state.Editor`'s transform fields; change `drawAvailability` to take the current marker and return the next marker (avoid capturing a byref in its local commit closure) and have both call sites write the marker back to `state.Editor` (depends on T009).
+- [X] T009 [US1] In `state/EditorState.fs`, add `mutable TransformCache : Transform voption`, `mutable TransformText : string * string * string`, and `CueRows : CueView.Cache`; initialise them in `create` (`ValueNone`, `("", "", "")`, `CueView.createCache ()`) (depends on T004).
+- [X] T010 [US1] In `editor/Inspector.fs`, delete the module-level `transformCache` and `transformText`; make `transformLines` read/write `state.Editor`'s transform fields (depends on T009).
 - [X] T011 [US1] Checkpoint in `Sugoi.fsproj`, `test/CueTests.fs`, `test/CuePanelTests.fs`, `test/MusicCueTests.fs` and `test/GameplayStateTests.fs`: build and run the cue suites; confirm the panels compile and behave as before; add a focused headless assertion that two `GameplayState.create`/`EditorState.create` values have distinct `CueRows`, transform/scheduled state, `PinnedEnvironment` and `Project` store; confirm no module-level mutable remains in the US1 files.
 
 **Checkpoint**: User Story 1 is complete — the gameplay/editor caches are owned by state and the existing cue panels still pass.
@@ -131,7 +131,7 @@ description: "Task list for Move Module Globals into Owned State"
 **Purpose**: Final validation and cleanup across all stories.
 
 - [X] T035 Run the full `dotnet build` on `Sugoi.fsproj` and `dotnet test` on `test/Sugoi.Tests.fsproj`; confirm warning-free and green with no device opened.
-- [ ] T036 Run the manual/device validation scenarios in `specs/105-move-globals-to-state/quickstart.md` (Inspector readout, availability marker, cue panels, debug overlay, persistence, `FFS_LOAD_TIMING=1` per-load line, image preload).
+- [ ] T036 Run the manual/device validation scenarios in `specs/105-move-globals-to-state/quickstart.md` (Inspector readout, cue panels, debug overlay, persistence, `FFS_LOAD_TIMING=1` per-load line, image preload).
 - [X] T037 Review `world/Project.fs`, `render/Gpu.fs`, `render/Texture.fs`, `world/Assets.fs`, `state/EditorState.fs`, `state/GameplayState.fs` and `screen/ScreenManager.fs` for stale comments/APIs (old module-global names, `resetUploadStats`/`uploadStats`/`resetLoadStats`/`loadStats`, `rowsCache`) and remove them.
 
 ---

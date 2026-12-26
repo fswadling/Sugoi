@@ -18,7 +18,7 @@ placed at module scope because it was convenient, not because it is genuinely sh
 |---|---|---|
 | `screen/GameplayScreen.fs` | `lastPinned` — the active environment already pinned | gameplay screen only |
 | `world/Project.fs` | `lastWritten`, `lastAttempted`, `lastText`, `accumulator`, `writeFailed`, `retryAccumulator` — persistence/watch state | gameplay screen and its editor only |
-| `editor/Inspector.fs` | `transformCache`, `transformText`, `scheduledRef` — readout formatting cache and transient availability state | Inspector panel only |
+| `editor/Inspector.fs` | `transformCache`, `transformText` — readout formatting cache | Inspector panel only |
 | `editor/CueTree.fs` | `rowsCache` — a mutable dictionary of built row models | Cue editor and trigger editor only |
 | `render/DebugOverlay.fs` | `escalated`, `cachedFps`, `fpsLine`, `cachedErrors`, `errorLine`, `cachedReports`, `reportRows` — overlay display cache | engine's debug overlay draw |
 | `render/Gpu.fs` | `stats` — upload timing accumulator | asset loader |
@@ -226,10 +226,8 @@ module header; confirm both state the ownership rule and the exception.
   project-store record (mutable fields) owned by the gameplay state and passed explicitly
   to the persistence/watch functions; loading, change-triggered writing, retry-interval
   behaviour, own-write recognition and external-reload polling MUST be unchanged.
-- **FR-004**: The Inspector's transform readout cache and scheduled-entity marker MUST
-  live in `EditorState`; the readout cache MUST reuse formatted text while the transform
-  is unchanged and refresh when it changes, and the transient availability behaviour MUST
-  be unchanged.
+- **FR-004**: The Inspector's transform readout cache MUST live in `EditorState`; the readout cache
+  MUST reuse formatted text while the transform is unchanged and refresh when it changes.
 - **FR-005**: The Cue tree's `Row` type and cache type MUST be defined in a module compiled
   before `EditorState`; `EditorState` MUST own the cache, and `CueEditor` MUST pass it to
   `CueTree`. The Cue panel and trigger cue editor caches MUST remain separate.

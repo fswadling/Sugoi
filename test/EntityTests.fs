@@ -15,7 +15,7 @@ let baseEntity name =
 
 [<Fact>]
 let ``Actor composes the shared Entity base`` () =
-    let actor : Actor = { State = { Base = baseEntity "akane"; AssetId = "akane"; ShowCollider = false; Physics = dynamicPhysics; Availability = Clock.Always }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    let actor : Actor = { State = { Base = baseEntity "akane"; AssetId = "akane"; ShowCollider = false; Physics = dynamicPhysics }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
     Assert.Equal("akane", actor.State.Base.Name)
     Assert.True(actor.State.Base.Enabled)
 
@@ -41,8 +41,7 @@ let ``Waypoint and Trigger compose the shared Entity base`` () =
               Height = 2.0f
               Interactable = false
               Prompt = ""
-              Cue = Cue.Fin
-              Availability = Clock.Always }
+              Cue = Cue.Fin }
           Triggered = false }
     Assert.Equal("start", waypoint.Base.Name)
     Assert.True(waypoint.Base.Selectable)

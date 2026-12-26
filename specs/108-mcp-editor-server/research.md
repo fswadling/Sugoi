@@ -103,7 +103,7 @@ validating the active zone, ref liveness, asset existence and input shape:
   the editor does, so the tool reads the new ref from `state.Editor.Selection` (or returns it from
   the helper) and records one create step.
 - entity properties: `Selection.renameRef`, `linkRef`, `updateTriggerRef`, `updateActorPhysicsRef`,
-  `updateActorAvailabilityRef`, `deleteRef`, `duplicateRef`; transforms via `Undo.commit` of
+  `deleteRef`, `duplicateRef`; transforms via `Undo.commit` of
   `Transform` (before = `Zone.tryEntityAt`), flags via a new `EntityFlags` command (D6).
   `deleteRef`/`duplicateRef`/`setFlags`/`Transform` cover environment parts through their epoch-scoped
   refs; part edits are scene-only and never captured by scenarios. Every mutating tool result carries
@@ -167,8 +167,6 @@ kind).
   convert input with the matching `Quaternion.CreateFromYawPitchRoll` (yaw, pitch, roll) and add a
   round-trip test over representative rotations. The Inspector's rotation readout uses the same
   convention.
-- **Availability JSON**: `"Always"` or `{ "days": [...], "periods": [...] }`, with names from
-  `Clock.weekdayName`/`Clock.periodName`; converting unknown names errors.
 - **Physics JSON**: `{ mobility: "Dynamic"|"Kinematic"|"NoPhysics", mass, friction, restitution,
   gravityFactor }`, with the existing range checks (`min*`/`max*`) surfaced as tool errors.
   **Trigger/actor/prop/waypoint** fields map directly to their authored records; cues are s-syntax
@@ -259,7 +257,7 @@ catalogue, including load failures).
 **Decision**: `Shell` computes `canServe = manager.Active = ScreenKind.Gameplay && manager.Gameplay.Editing`
 at pump time; when false every queued tool/resource call is completed with a structured error and no
 state change. Discovery (`tools/list`, `resources/list`, `initialize`) is served by the SDK; calls that
-need state always go through the queue. There are no tools for play/inputs/clock advance/audio. A
+need state always go through the queue. There are no tools for play/inputs/audio. A
 transport disconnect or abandoned request can leave the call to time out/cancel; the pump still applies
 at most once (if already claimed) and never corrupts state. The host is stopped in `Shell` teardown
 before GPU teardown.

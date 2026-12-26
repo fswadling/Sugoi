@@ -101,7 +101,7 @@ Sugoi.fsproj                 # add ModelContextProtocol.AspNetCore 2.5.0; compil
 world/Project.fs             # s-syntax helpers: encode/tryDecode scenario contents fragment and cue
 world/Zone.fs                # capture/set base entity flags for an addressable ref (for EntityFlags)
 state/Command.fs             # new EntityFlags command case (placeOf/apply/undo)
-mcp/Wire.fs                  # JSON helpers, ref strings, transform quat/Euler, availability/physics/
+mcp/Wire.fs                  # JSON helpers, ref strings, transform quat/Euler, physics/
                              #   trigger/actor/waypoint/prop JSON
 mcp/Tools.fs                 # V1 tool catalog + dispatch, result/error envelope, resources, asset
                              #   catalogue, history labels

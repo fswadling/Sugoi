@@ -228,7 +228,7 @@
   `mode`, `panorama`, `rotation`, `brightness` (with `enabled` retained as a derived/legacy
   convenience) and reject invalid values with the same reasons.
 - **Rationale**: FR-001/FR-008 and SC-004. Optional DTO fields are the project's established
-  backward-compatibility mechanism (e.g. `Physics`, `Availability` in `ActorDto`/`TriggerDto`).
+  backward-compatibility mechanism (e.g. `Physics` in `ActorDto`).
   Keeping `Enabled` keeps old-format files readable and avoids a project-version bump that would
   reject legacy projects. Sharing one DTO keeps project save and scenario staging identical.
 - **Alternatives considered**:

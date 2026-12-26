@@ -39,8 +39,6 @@ local agent clients, in **edit mode only**.
   - input: position/scale objects; `rotation` may supply `quaternion` or `eulerDegrees` (engine
     convention, degrees); both with conflicting values errors; omitted fields are unchanged (identity
     on spawn).
-- **Availability**: `"Always"` or `{ "days": [weekday names], "periods": [period names] }` using
-  `Clock.weekdayName`/`Clock.periodName`; unknown names error.
 - **Actor physics**: `{ mobility:"Dynamic"|"Kinematic"|"NoPhysics", mass, friction, restitution,
   gravityFactor }`; existing min/max ranges enforced.
 - **s-syntax**: cue strings encode a `Cue.Cue` value; scenario contents strings encode a bare
@@ -55,7 +53,7 @@ local agent clients, in **edit mode only**.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `get_state` | none | screen/mode, active zone, selection ref, clock (day, weekday, period), fade, advents, dialogue summary, cue `{executing}`, undo/redo depth |
+| `get_state` | none | screen/mode, active zone, selection ref, fade, advents, dialogue summary, cue `{executing}`, undo/redo depth |
 | `get_diagnostics` | none | recent reports `[{message, count}]` and total |
 | `get_history` | none | `{ undo: [label], redo: [label] }` (case name + place, no payloads) |
 | `undo` | none | `{ changed, label? }`; same history as `Ctrl+Z` |
@@ -97,8 +95,7 @@ the read-only `showCollider` debug flag on actors.
 | `set_transform` | `{ zone, ref, position?, rotation?, scale? }` | one `Transform` step; rebuilds body/mesh as the engine requires |
 | `set_entity_flags` | `{ zone, ref, enabled?, visible?, selectable?, draggable? }` | partial edit; one `EntityFlags` step |
 | `set_actor_physics` | `{ zone, ref, mobility?, mass?, friction?, restitution?, gravityFactor? }` | actor only; validated ranges; one `ActorPhysicsSet` step |
-| `set_availability` | `{ zone, ref, availability }` | actor or trigger; one availability step |
-| `set_trigger` | `{ zone, ref, radius?, height?, interactable?, prompt?, availability? }` | trigger only; one `TriggerSet` step |
+| `set_trigger` | `{ zone, ref, radius?, height?, interactable?, prompt? }` | trigger only; one `TriggerSet` step |
 | `link_waypoint` | `{ zone, ref, next: ref \| null }` | waypoint only; `null` ends the chain; one `Link` step |
 | `set_player` | `{ zone, ref \| null }` | actor ref designates the player (editor promotion rule); `null` clears; one `SetPlayer` step |
 
@@ -139,7 +136,7 @@ Resource reads go through the same frame-thread queue and edit-mode gate as tool
 
 ## Explicitly out of scope
 
-- Playing, player input, simulation stepping, play-time/clock advancing, cue execution control.
+- Playing, player input, simulation stepping, play-time advancing, cue execution control.
 - Audio mix editing and sound audition; camera focus; explicit selection tools.
 - Direct file-system access, arbitrary code execution, authentication or remote binding.
 - Multi-call transactions or implicit batches beyond a single tool's own editor operation.

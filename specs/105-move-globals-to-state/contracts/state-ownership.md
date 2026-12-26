@@ -19,7 +19,7 @@ that keep module-level mutable state out of the codebase.
 | `GameplayScreen.lastPinned` | `GameplayState.PinnedEnvironment` | mutable field on the gameplay state |
 | `Project.fs` six watch fields | `Project.Store` on `GameplayState.Project` | `createStore`, `load store`, `persist store registry`, `persistFrame store dt registry`, `pollExternal store dt` |
 | `Inspector.transformCache` / `transformText` | `EditorState.TransformCache` / `EditorState.TransformText` | mutable fields on `EditorState`; `Inspector.transformLines` takes the editor by reference |
-| `Inspector.scheduledRef` | `EditorState.ScheduledRef` | mutable field; `drawAvailability` takes the current value and returns the next |
+
 | `CueTree.rowsCache` | `EditorState.CueRows` (`CueView.Cache`) | `CueView.Row`/`Cache` defined before `EditorState`; `CueTree.drawTree cache ...`; `CueEditor` passes `state.Editor.CueRows` |
 | `DebugOverlay` seven caches | `ScreenManager.Overlay` (`DebugOverlay.State`) | `DebugOverlay.createState ()`, `DebugOverlay.draw state fps`; `Shell.run` passes `manager.Overlay` |
 | `Gpu.stats` | `PendingUpload.Timing.Upload` (`Gpu.UploadStats`) | `Gpu.createUploadStats`, `UploadBatch.Stats`, stats option on `createBuffer`/`uploadBufferOnce`/`createStorageBuffer`/`beginUpload` |

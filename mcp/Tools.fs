@@ -259,11 +259,6 @@ let private stateJson (shared: SharedState.SharedState) (state: GameplayState.Ga
         "mode", jstr (if state.Editing then "editing" else "playing")
         "activeZone", jstr state.ActiveZone
         "selection", match state.Editor.Selection with Some r -> jstr (refString r) | None -> jnull
-        "clock", jobj [
-            "day", jint state.Clock.Day
-            "weekday", jstr (Clock.weekdayName (Clock.weekday state.Clock))
-            "period", jstr (Clock.periodName state.Clock.Period)
-        ]
         "fade", jfloat state.Fade
         "advents", jarr (OSet.toSeq shared.Advents |> List.ofSeq |> List.sort |> List.map jstr)
         "dialogue", dialogueJson state.Dialogue
@@ -742,36 +737,6 @@ let private setActorPhysics (shared: SharedState.SharedState) (state: byref<Game
             do Selection.updateActorPhysicsRef shared &state ref (fun _ -> after)
             okOutcome [ "changed", jbool true; "persisted", jbool false; "physics", actorPhysicsJson after ]
 
-let private setAvailability (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
-    match getString args "zone", rawProp "availability" args with
-    | Ok zoneName, Some availabilityEl ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-        match parseRef args with
-        | Error message -> fail message
-        | Ok ref ->
-        match tryLiveRef zone ref with
-        | Error message -> fail message
-        | Ok ref ->
-        match tryAvailability availabilityEl with
-        | Error message -> fail message
-        | Ok availability ->
-            match ref.Kind with
-            | EntityKind.Actor ->
-                let before = (Zone.captureActor zone ref).Availability
-                if before = availability then okOutcome [ "changed", jbool false; "persisted", jbool false; "availability", availabilityJson availability ] else
-                do Selection.updateActorAvailabilityRef shared &state ref availability
-                okOutcome [ "changed", jbool true; "persisted", jbool false; "availability", availabilityJson availability ]
-            | EntityKind.Trigger ->
-                let before = (Zone.captureTrigger zone ref).Availability
-                if before = availability then okOutcome [ "changed", jbool false; "persisted", jbool false; "availability", availabilityJson availability ] else
-                do Selection.updateTriggerRef shared &state ref (fun t -> { t with Availability = availability })
-                okOutcome [ "changed", jbool true; "persisted", jbool false; "availability", availabilityJson availability ]
-            | _ -> fail "set_availability requires an actor or trigger ref"
-    | Error message, _ -> fail message
-    | _, None -> fail "'availability' is required"
-
 let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
     | Error message -> fail message
@@ -787,24 +752,19 @@ let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayS
     | Error message -> fail message
     | Ok ref ->
         let before = Zone.captureTrigger zone ref
-        let readAvailability () =
-            match rawProp "availability" args with
-            | None -> Ok before.Availability
-            | Some el -> tryAvailability el
-        match tryFloat args "radius", tryFloat args "height", tryBool args "interactable", tryString args "prompt", readAvailability () with
-        | Ok radius, Ok height, Ok interactable, Ok prompt, Ok availability ->
+        match tryFloat args "radius", tryFloat args "height", tryBool args "interactable", tryString args "prompt" with
+        | Ok radius, Ok height, Ok interactable, Ok prompt ->
             let after =
                 { before with
                     Radius = defaultArg radius before.Radius
                     Height = defaultArg height before.Height
                     Interactable = defaultArg interactable before.Interactable
-                    Prompt = defaultArg prompt before.Prompt
-                    Availability = availability }
+                    Prompt = defaultArg prompt before.Prompt }
             if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "trigger", triggerJson ref after ] else
             do Selection.updateTriggerRef shared &state ref (fun _ -> after)
             okOutcome [ "changed", jbool true; "persisted", jbool false; "trigger", triggerJson ref after ]
-        | Error message, _, _, _, _ | _, Error message, _, _, _ | _, _, Error message, _, _
-        | _, _, _, Error message, _ | _, _, _, _, Error message -> fail message
+        | Error message, _, _, _ | _, Error message, _, _ | _, _, Error message, _
+        | _, _, _, Error message -> fail message
 
 let private linkWaypoint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -1158,8 +1118,7 @@ Timing, presentation and screen:
 
 Zones and narrative:
   [SetZone "zone"] [RemoveZone "zone"]
-  [AddAdvent "name"] [RemoveAdvent "name"] [Await "name"] [AdvancePeriod]
-  [AwaitPeriod <period>] [AwaitClock <day> <period>]   period: Morning | Lunch | Afternoon | Evening; day >= 1
+  [AddAdvent "name"] [RemoveAdvent "name"] [Await "name"]
   [ForkScenario "scenario"]
 
 Actors (all actor ops name their place, actor, and arguments):
@@ -1183,7 +1142,7 @@ Music (music is global, no place):
 
 Run-state forms (produced while a cue runs, never authored; rejected by set_cue/set_trigger_cue):
   WaitState, FadeOutState, FadeInState, ExpositWaitState, BlendState, MoveActorState,
-  RotateActorState, FlyCameraState, AwaitState, AwaitPeriodState, AwaitClockState,
+  RotateActorState, FlyCameraState, AwaitState,
   MusicLevelState, MusicMasterState, CrossFadeMusicState
 
 Cue values use the same symbolic encoding as project.manifest. Valid authored cues contain no run-state
@@ -1195,7 +1154,7 @@ let private getCueReference (_: JsonElement) : Outcome =
 // ── resources ──
 
 let resources : ResourceDef list =
-    [ { Uri = "sugoi://state"; Name = "Editor state"; Description = "Screen/mode, active zone, selection, clock, fade, advents, dialogue and cue summary"; MimeType = "application/json" }
+    [ { Uri = "sugoi://state"; Name = "Editor state"; Description = "Screen/mode, active zone, selection, fade, advents, dialogue and cue summary"; MimeType = "application/json" }
       { Uri = "sugoi://project"; Name = "Project library"; Description = "The current scenario library as project.manifest s-syntax"; MimeType = "text/plain" }
       { Uri = "sugoi://assets"; Name = "Asset catalogue"; Description = "Discovered actors, environments, props, music and sounds"; MimeType = "application/json" }
       { Uri = "sugoi://diagnostics"; Name = "Diagnostics"; Description = "Recent non-fatal reports and total count"; MimeType = "application/json" }
@@ -1218,13 +1177,6 @@ let private sNumber = jobj [ "type", jstr "number" ] : JsonNode
 let private sInt = jobj [ "type", jstr "integer" ] : JsonNode
 let private sBool = jobj [ "type", jstr "boolean" ] : JsonNode
 let private sObject = jobj [ "type", jstr "object" ] : JsonNode
-let private sAvailability =
-    jobj [
-        "anyOf", jarr [
-            jobj [ "type", jstr "string"; "enum", jarr [ jstr "Always" ] ]
-            jobj [ "type", jstr "object" ]
-        ]
-    ] : JsonNode
 
 let private schema (properties: (string * JsonNode) list) (required: string list) : string =
     let props = JsonObject()
@@ -1267,8 +1219,7 @@ let tools : ToolDef list =
       tool "set_transform" "Edit an entity's position, rotation and/or scale" [ "zone", sString; "ref", sString; "position", sObject; "rotation", sObject; "scale", sObject ] [ "zone"; "ref" ]
       tool "set_entity_flags" "Edit an entity's enabled/visible/selectable/draggable flags" [ "zone", sString; "ref", sString; "enabled", sBool; "visible", sBool; "selectable", sBool; "draggable", sBool ] [ "zone"; "ref" ]
       tool "set_actor_physics" "Edit an actor's authored physics" [ "zone", sString; "ref", sString; "mobility", sString; "mass", sNumber; "friction", sNumber; "restitution", sNumber; "gravityFactor", sNumber ] [ "zone"; "ref" ]
-      tool "set_availability" "Set an actor's or trigger's availability window" [ "zone", sString; "ref", sString; "availability", sAvailability ] [ "zone"; "ref"; "availability" ]
-      tool "set_trigger" "Edit a trigger's shape, prompt and availability" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "interactable", sBool; "prompt", sString; "availability", sAvailability ] [ "zone"; "ref" ]
+      tool "set_trigger" "Edit a trigger's shape and prompt" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "interactable", sBool; "prompt", sString ] [ "zone"; "ref" ]
       tool "link_waypoint" "Set or clear a waypoint chain link" [ "zone", sString; "ref", sString; "next", sNullableString ] [ "zone"; "ref" ]
       tool "set_player" "Set or clear the active zone's player actor" [ "zone", sString; "ref", sNullableString ] [ "zone" ]
       tool "get_cue" "Read the screen cue or a trigger's authored cue" [ "zone", sString; "ref", sString ] []
@@ -1324,7 +1275,6 @@ let invoke (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
         | "set_transform" -> setTransform shared &state args
         | "set_entity_flags" -> setEntityFlags shared &state args
         | "set_actor_physics" -> setActorPhysics shared &state args
-        | "set_availability" -> setAvailability shared &state args
         | "set_trigger" -> setTrigger shared &state args
         | "link_waypoint" -> linkWaypoint shared &state args
         | "set_player" -> setPlayer shared &state args

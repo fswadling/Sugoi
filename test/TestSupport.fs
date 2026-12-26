@@ -165,8 +165,7 @@ let actor (name: string) : Entity.Actor =
         { Base = entity name
           AssetId = ""
           ShowCollider = false
-          Physics = Entity.dynamicPhysics
-          Availability = Clock.Always }
+          Physics = Entity.dynamicPhysics }
       Physics = None
       Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
 
@@ -559,9 +558,6 @@ let rec describe (cue: Cue) : string =
     | CrossFadeMusic (fromSong, toSong, d) -> sprintf "CrossFadeMusic(%s,%s,%g)" fromSong toSong d
     | CrossFadeMusicState (fromSong, toSong, _, _, d, _) -> sprintf "CrossFadeMusicState(%s,%s,%g)" fromSong toSong d
     | PlaySound sound -> sprintf "PlaySound(%s)" sound
-    | AdvancePeriod -> "AdvancePeriod"
-    | AwaitPeriod period | AwaitPeriodState period -> sprintf "AwaitPeriod(%s)" (Clock.periodName period)
-    | AwaitClock (day, period) | AwaitClockState (day, period) -> sprintf "AwaitClock(%d,%s)" day (Clock.periodName period)
 
 // Two contiguous clips, including a nonzero IQM first frame (106).
 let correctiveClips : Iqm.Anim array =

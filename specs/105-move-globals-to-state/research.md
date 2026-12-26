@@ -75,17 +75,14 @@ focused store-isolation assertion confirms two stores do not affect each other (
 
 **Decision**: Add to `GameplayState` a `mutable PinnedEnvironment : string voption` (replacing
 `GameplayScreen.lastPinned`). Add to `EditorState`: `mutable TransformCache : Transform voption`,
-`mutable TransformText : string * string * string`, `mutable ScheduledRef : EntityRef option`, and
-`CueRows : CueView.Cache`. `EditorState.create` initialises all of them. `Inspector`'s `transformLines`
-reads/writes the editor's fields; `drawAvailability` takes the current scheduled ref and returns the next
-one (no captured byref in its local commit closure), and the panel writes the field back.
+`mutable TransformText : string * string * string`, and `CueRows : CueView.Cache`. `EditorState.create`
+initialises all of them. `Inspector`'s `transformLines` reads/writes the editor's fields.
 
 **Rationale**: Both readers are the gameplay screen/editor, so under the `specs/069` readership rule the
 caches belong on the screen/editor state. `EditorState` is already the home of the Inspector's text
 buffers and transient editing flags. Making these fields mutable avoids a full `EditorState` copy on
 every draw frame (the state is a large struct), while copy-and-update still works for the fields that
-change through commands. `drawAvailability`'s `commitSchedule` closure already cannot capture a byref,
-so returning the next marker is a small, closure-safe change.
+change through commands.
 
 **Alternatives considered**: a separate reference cache object held on `EditorState` — possible, but it
 adds an indirection and a whole new cache type for three values; module-level caches with an explicit

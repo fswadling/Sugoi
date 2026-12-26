@@ -92,8 +92,6 @@ failures remain programming errors.
   `{ position:{x,y,z}, rotation:{ quaternion:{x,y,z,w}, eulerDegrees:{pitch,yaw,roll} }, scale:{x,y,z} }`.
   Input may supply `rotation.quaternion` or `rotation.eulerDegrees` (engine convention, degrees);
   supplying both with conflicting values errors; omitted fields are unchanged (identity on spawn).
-- **Availability** is `"Always"` or `{ "days": [weekday names], "periods": [period names] }` using
-  the engine's clock vocabulary; unknown names error.
 - **Actor physics** is `{ mobility: "Dynamic"|"Kinematic"|"NoPhysics", mass, friction, restitution,
   gravityFactor }` with the engine's existing ranges enforced.
 - **s-syntax** is used for authored values. A cue string encodes a `Cue.Cue` value and a scenario
@@ -109,7 +107,7 @@ failures remain programming errors.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `get_state` | none | screen/mode, active zone, selection ref, clock, fade, advents, dialogue, cue `{executing}`, undo/redo depth |
+| `get_state` | none | screen/mode, active zone, selection ref, fade, advents, dialogue, cue `{executing}`, undo/redo depth |
 | `get_diagnostics` | none | recent reports `[{message, count}]` and total |
 | `get_history` | none | `{ undo: [label], redo: [label] }` |
 | `undo` / `redo` | none | `{ changed, label? }`, the same history as `Ctrl+Z`/`Ctrl+Y` |
@@ -149,8 +147,7 @@ share `name`, `transform` and the flags `enabled`, `visible`, `selectable`, `dra
 | `set_transform` | `{ zone, ref, position?, rotation?, scale? }` | one transform step |
 | `set_entity_flags` | `{ zone, ref, enabled?, visible?, selectable?, draggable? }` | partial flag edit |
 | `set_actor_physics` | `{ zone, ref, mobility?, mass?, friction?, restitution?, gravityFactor? }` | actor only, validated ranges |
-| `set_availability` | `{ zone, ref, availability }` | actor or trigger |
-| `set_trigger` | `{ zone, ref, radius?, height?, interactable?, prompt?, availability? }` | trigger only |
+| `set_trigger` | `{ zone, ref, radius?, height?, interactable?, prompt? }` | trigger only |
 | `link_waypoint` | `{ zone, ref, next: ref \| null }` | waypoint only; `null` ends the chain |
 | `set_player` | `{ zone, ref \| null }` | actor ref designates the player; `null` clears |
 

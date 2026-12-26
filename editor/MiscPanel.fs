@@ -23,26 +23,6 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         if ImGui.checkbox("Live reload", &live) then
             state.Editor <- { state.Editor with LiveReload = live }
 
-        // The narrative clock (spec 104): the day and period are writable selectors, so a beat can be reached
-        // directly rather than stepped; the weekday is a read of the day number. Every write is in place — the
-        // clock is runtime state, neither authored nor on the undo history — and the panel is drawn only while
-        // editing, so there is no play HUD. `Advance period` stays for one-click stepping.
-        let mutable day = state.Clock.Day
-        do ImGui.dragInt("Day##clock", &day, 0.1f, 1, 1_000_000, "%d", 0) |> ignore
-        if day <> state.Clock.Day then
-            state.Clock <- { state.Clock with Day = day }
-        do ImGui.sameLine(0.0f, 8.0f)
-        do ImGui.textUnformatted(Clock.weekdayName (Clock.weekday state.Clock))
-
-        if ImGui.beginCombo("Period##clock", Clock.periodName state.Clock.Period, 0) then
-            for candidate in Clock.periods do
-                if ImGui.selectable(Clock.periodName candidate + "##clock" + Clock.periodName candidate) (candidate = state.Clock.Period) then
-                    state.Clock <- { state.Clock with Period = candidate }
-            do ImGui.endCombo()
-
-        if ImGui.button("Advance period", ImGui.ImVec2(0.0f, 0.0f)) then
-            state.Clock <- Clock.advance state.Clock
-
         // Texture report (spec 110 FR-005): the resident per-texture role, format, exact bytes and
         // bypass reason. Rows/lines are cached on the asset manager until the resident table changes.
         if ImGui.collapsingHeader("Texture report", 0) then

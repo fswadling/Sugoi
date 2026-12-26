@@ -57,22 +57,6 @@ let isPlayerLive (zone: Zone.Zone) : bool =
     | ValueSome handle -> zone.Actors.IsAlive handle
     | _ -> false
 
-// Whether a placement is in the world now: enabled and inside its availability window. One predicate, so
-// the body reconcile, the play-mode draw/pose filters and the cue resolvers cannot disagree. `Enabled`
-// is the author's kill-switch for a placement, as it is a trigger's story gate (spec 104).
-let actorPresent (clock: Clock.Clock) (state: ActorState) : bool =
-    state.Base.Enabled && Clock.allows clock state.Availability
-
-// Whether the player is both bound to a live actor and present. The play systems use this, so a player
-// who is disabled or scheduled out behaves exactly as when none is bound; the editor and existing
-// checks keep `isPlayerLive`, which ignores both (spec 104).
-let playerPresent (clock: Clock.Clock) (zone: Zone.Zone) : bool =
-    match zone.Player with
-    | ValueSome handle when zone.Actors.IsAlive handle ->
-        let actor = &zone.Actors.Get handle
-        actorPresent clock actor.State
-    | _ -> false
-
 // ── Systems ──
 
 // Whether the player is inside a trigger volume: within the radius horizontally, and
@@ -89,8 +73,7 @@ let private contains (trigger: Trigger) (p: Vector3) : bool =
 // Detect the player in the active zone's triggers: write each trigger's `Triggered` flag in place,
 // write the nearest enabled interactable trigger the player is inside into `closest`, and fork the
 // authored cue of any enabled non-interactable trigger the player has just entered into `cue` (spec
-// 058). A disabled trigger is never inside, one whose availability window excludes the current
-// narrative clock is never inside either, an interactable trigger fires on interaction rather than on
+// 058). A disabled trigger is never inside, an interactable trigger fires on interaction rather than on
 // entry, and with no live designated player every trigger is cleared, `closest` is set to ValueNone and
 // nothing fires. Reads the player's entity position (already synced from its body this frame), so it
 // needs no physics world and no device. The answer is a `voption` out-parameter: this runs every play
@@ -112,7 +95,7 @@ let forkTriggerCue (zone: Zone.Zone) (ref: EntityRef voption) (cue: byref<Cue>) 
         | ValueNone -> ()
     | ValueNone -> ()
 
-let updateTriggers (clock: Clock.Clock) (zone: Zone.Zone) (closest: byref<EntityRef voption>) (cue: byref<Cue>) : unit =
+let updateTriggers (zone: Zone.Zone) (closest: byref<EntityRef voption>) (cue: byref<Cue>) : unit =
     let playerPosition =
         match zone.Player with
         | ValueSome handle when zone.Actors.IsAlive handle ->
@@ -131,7 +114,7 @@ let updateTriggers (clock: Clock.Clock) (zone: Zone.Zone) (closest: byref<Entity
         let generation = slot.Generation
         let trigger = &slot.Value
         match playerPosition with
-        | ValueSome p when trigger.State.Base.Enabled && Clock.allows clock trigger.State.Availability && contains trigger p ->
+        | ValueSome p when trigger.State.Base.Enabled && contains trigger p ->
             let wasTriggered = trigger.Triggered
             trigger.Triggered <- true
 
@@ -152,8 +135,8 @@ let updateTriggers (clock: Clock.Clock) (zone: Zone.Zone) (closest: byref<Entity
 // Tank controls: A/D turn the facing and write the body's rotation; W/S write the
 // body's horizontal velocity along the facing, preserving its vertical velocity so
 // gravity still accumulates.
-let playerInput (clock: Clock.Clock) (world: Physics.World) (zone: Zone.Zone) (input: Input.Input) (dt: float32) : unit =
-    if not (playerPresent clock zone) then () else
+let playerInput (world: Physics.World) (zone: Zone.Zone) (input: Input.Input) (dt: float32) : unit =
+    if not (isPlayerLive zone) then () else
 
     let actor = &zone.Actors.Get zone.Player.Value
     if actor.State.Physics.Mobility <> Dynamic then () else
@@ -187,33 +170,12 @@ let syncActors (world: Physics.World) (zone: Zone.Zone) : unit =
         if not slot.Alive then () else
         let actor = &slot.Value
         match actor.Physics with
-        | Some attachment when Physics.isAdded world attachment.Body ->
+        | None -> ()
+        | Some attachment ->
         let offset = Entity.capsuleOffset attachment.Collider
         let struct (position, rotation) = Physics.getBodyTransform world attachment.Body
         actor.State.Base.Transform.Position <- position - offset
         actor.State.Base.Transform.Rotation <- rotation
-        | _ -> ()
-
-// Keep each placement attached exactly when she is present: add a body when she becomes present and
-// remove it when she becomes absent, changing nothing otherwise. A direct slot loop, so the per-frame
-// path allocates nothing. A re-added body is put at the actor's current transform, because the entity was
-// not synced from the body while she was away.
-let reconcileActorPresence (clock: Clock.Clock) (world: Physics.World) (zone: Zone.Zone) : unit =
-    let slots = zone.Actors.Slots
-    for i in 0 .. slots.Length - 1 do
-        let slot = &slots.[i]
-        if not slot.Alive then () else
-        let actor = &slot.Value
-        match actor.Physics with
-        | None -> ()
-        | Some attachment ->
-        let present = actorPresent clock actor.State
-        let added = Physics.isAdded world attachment.Body
-        if present && not added then
-            do Physics.setBodyTransform world attachment.Body (Zone.capsuleCenter actor.State.Base.Transform attachment.Collider) actor.State.Base.Transform.Rotation
-            do Physics.addBody world attachment.Body
-        elif not present && added then
-            do Physics.removeBody world attachment.Body
 
 
 // Third-person camera position and target for a player position and facing. Pure.
@@ -227,8 +189,8 @@ let cameraPose (position: Vector3) (yaw: float32) (follow: CameraFollow) : struc
     struct (pivot + offset, pivot)
 
 // Place the camera behind and above the player from the actor's facing.
-let cameraFollow (clock: Clock.Clock) (zone: Zone.Zone) (follow: byref<CameraFollow>) (camera: byref<Camera.Camera>) : unit =
-    if not (playerPresent clock zone) then () else
+let cameraFollow (zone: Zone.Zone) (follow: byref<CameraFollow>) (camera: byref<Camera.Camera>) : unit =
+    if not (isPlayerLive zone) then () else
 
     let actor = &zone.Actors.Get zone.Player.Value
     let yaw = yawOf actor.State.Base.Transform.Rotation
@@ -247,8 +209,8 @@ let locomotionClip (input: Input.Input) : string =
         "Idle"
 
 // Switch the player actor's animation to match the held movement keys.
-let animate (clock: Clock.Clock) (zone: Zone.Zone) (input: Input.Input) : unit =
-    if not (playerPresent clock zone) then () else
+let animate (zone: Zone.Zone) (input: Input.Input) : unit =
+    if not (isPlayerLive zone) then () else
 
     let actor = &zone.Actors.Get zone.Player.Value
     do ActorRender.playClip &actor.Renderer (locomotionClip input)

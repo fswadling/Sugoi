@@ -1,7 +1,7 @@
 module Mcp.Wire
 
 // Wire codecs for the MCP editor server (spec 108): JSON tree helpers, entity-ref strings, transforms
-// (quaternion + Euler readout), availability, physics and authored entity states. No game state and no
+// (quaternion + Euler readout), physics and authored entity states. No game state and no
 // MCP transport types live here; `mcp/Tools.fs` owns dispatch and the result/error envelope.
 
 open System
@@ -9,7 +9,6 @@ open System.Numerics
 open System.Text.Json
 open System.Text.Json.Nodes
 open Entity
-open Clock
 open Cue
 
 /// One completed tool/resource call: JSON text (a complete result/error envelope) and its error flag.
@@ -194,42 +193,7 @@ let tryTransformInput (baseTransform: Transform) (el: JsonElement) : Result<Tran
             | Error msg -> Error msg))
     withPos
 
-// ── availability and physics ──
-
-let availabilityJson (a: Availability) : JsonNode =
-    match a with
-    | Clock.Always -> jstr "Always"
-    | Clock.Only (days, periods) ->
-        jobj [
-            "days", jarr (Clock.weekdays |> List.filter days.Contains |> List.map (Clock.weekdayName >> jstr))
-            "periods", jarr (Clock.periods |> List.filter periods.Contains |> List.map (Clock.periodName >> jstr))
-        ]
-
-let tryAvailability (el: JsonElement) : Result<Availability, string> =
-    match el.ValueKind with
-    | JsonValueKind.String when el.GetString() = "Always" -> Ok Clock.Always
-    | JsonValueKind.Object ->
-        let readSet (name: string) (names: (string * 'T) list) =
-            match tryArray el name with
-            | Error msg -> Error msg
-            | Ok None -> Error (sprintf "'%s' is required" name)
-            | Ok (Some items) ->
-                let parseOne (item: JsonElement) =
-                    if item.ValueKind <> JsonValueKind.String then Error (sprintf "'%s' entries must be strings" name) else
-                    match names |> List.tryFind (fun (n, _) -> n = item.GetString()) with
-                    | Some (_, value) -> Ok value
-                    | None -> Error (sprintf "unknown %s '%s'" name (item.GetString()))
-                let rec loop i acc =
-                    if i >= items.Length then Ok (Set.ofList acc) else
-                    match parseOne items.[i] with
-                    | Ok v -> loop (i + 1) (v :: acc)
-                    | Error msg -> Error msg
-                loop 0 []
-        match readSet "days" (Clock.weekdays |> List.map (fun d -> Clock.weekdayName d, d)),
-              readSet "periods" (Clock.periods |> List.map (fun p -> Clock.periodName p, p)) with
-        | Ok days, Ok periods -> Ok (Clock.Only (days, periods))
-        | Error msg, _ | _, Error msg -> Error msg
-    | _ -> Error "availability must be \"Always\" or { days, periods }"
+// ── physics ──
 
 let actorPhysicsJson (p: ActorPhysics) : JsonNode =
     jobj [
@@ -314,8 +278,7 @@ let actorJson (ref: EntityRef) (a: ActorState) : JsonNode =
           @ baseJson a.Base
           @ [ "assetId", jstr a.AssetId
               "showCollider", jbool a.ShowCollider
-              "physics", actorPhysicsJson a.Physics
-              "availability", availabilityJson a.Availability ])
+              "physics", actorPhysicsJson a.Physics ])
 
 let propJson (ref: EntityRef) (kind: string) (p: PropState) : JsonNode =
     jobj ([ "ref", jstr (refString ref); "kind", jstr kind ]
@@ -336,8 +299,7 @@ let triggerJson (ref: EntityRef) (t: TriggerState) : JsonNode =
               "height", jfloat t.Height
               "interactable", jbool t.Interactable
               "prompt", jstr t.Prompt
-              "cue", jstr (Project.encodeCue t.Cue)
-              "availability", availabilityJson t.Availability ])
+              "cue", jstr (Project.encodeCue t.Cue) ])
 
 /// Parse the common `transform` argument over the identity transform (for spawns).
 let trySpawnTransform (args: JsonElement) : Result<Transform, string> =

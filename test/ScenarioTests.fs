@@ -106,7 +106,7 @@ let ``a captured zone is ref-free: waypoint chains become indices`` () =
     let second = Zone.spawnWaypoint zone (entity "b")
     do Zone.setWaypointNext zone first (Some second)
     do ignore (zone.Actors.Add(actor "pupil"))
-    do ignore (zone.Triggers.Add({ State = { Base = entity "area"; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin; Availability = Clock.Always }; Triggered = false }))
+    do ignore (zone.Triggers.Add({ State = { Base = entity "area"; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin }; Triggered = false }))
 
     let captured = ScenarioZone.capture zone
 
@@ -120,20 +120,6 @@ let ``a captured zone is ref-free: waypoint chains become indices`` () =
     Assert.Equal("pupil", captured.Actors.[0].Base.Name)
     Assert.Equal(1, Array.length captured.Triggers)
     Assert.Equal("area", captured.Triggers.[0].Base.Name)
-
-[<Fact>]
-let ``the capture carries actor and trigger availability windows`` () =
-    let window = Clock.Only(Set.singleton Clock.Friday, Set.singleton Clock.Evening)
-    let zone = Zone.create ()
-    let pupil = actor "pupil"
-    do ignore (zone.Actors.Add({ pupil with State = { pupil.State with Availability = window } }))
-    let area = Zone.spawnTrigger zone (entity "area")
-    do Zone.setTrigger zone area { (Zone.captureTrigger zone area) with Availability = window }
-
-    let captured = ScenarioZone.capture zone
-
-    Assert.Equal(window, captured.Actors.[0].Availability)
-    Assert.Equal(window, captured.Triggers.[0].Availability)
 
 [<Fact>]
 let ``a dangling waypoint link is captured as absent`` () =

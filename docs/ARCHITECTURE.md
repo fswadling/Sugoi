@@ -235,17 +235,6 @@ parsed from s-syntax manifests, keyed by `id`.
   consumed, so the same trigger fires again on re-entry.
 - The cue lives on the **gameplay screen**, not in `Shared_State` — a cue spans
   zones, so it cannot be a zone's, and it is not cross-screen state either.
-- The **narrative clock** (`world/Clock.fs`, `specs/104-clock-availability`) is a day number and one of four
-  periods (`Morning`/`Lunch`/`Afternoon`/`Evening`); `Evening` advances the day, and the weekday is derived
-  from the day number (`(Day - 1) % 7`, day 1 = Monday) rather than stored. It is runtime gameplay state,
-  like the cue: not authored, not persisted, not on the undo history, and not reset by a zone or scenario
-  operation. Cues move it (`AdvancePeriod`) and wait on it (`AwaitPeriod`, `AwaitClock`). An actor placement
-  is **present** when `Base.Enabled` and its `Availability` window (`Always`, or a set of weekdays × periods)
-  both allow: `Enabled` is the author's kill-switch, the window is the timetable. Presence decides whether she
-  is drawn, posed, collidable and named. A trigger's `Enabled` and availability are the same two gates for its
-  tracking, prompt and firing. Actor and trigger windows are independent; the engine neither links nor
-  arbitrates them, and a scheduled-out or disabled player simply has no control.
-
 ```mermaid
 graph TD
     SM[Screen_Manager] --> SS[Shared_State]
@@ -258,7 +247,6 @@ graph TD
     GS --> SL[Scenario_Library]
     GS --> ACTIVE["active zone"]
     GS --> C["cue: Cue"]
-    GS --> CLOCK["clock: Day + Period (spec 104)"]
     ZONES --> Z[Zone]
 
     Z --> SA["actors: Slot_Map(Actor_Entity)"]

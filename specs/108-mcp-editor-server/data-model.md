@@ -98,13 +98,11 @@ envelope (`{ "ok": true, ... }` / `{ "ok": false, "error": ... }`); `Mcp.Service
   Input may supply `rotation.quaternion` or `rotation.eulerDegrees`; both with conflicting values is
   an error; neither leaves rotation unchanged (identity on spawn). Euler conversion matches the
   engine's `eulerDegrees` convention.
-- **Availability** — `"Always"` or `{ "days": [weekday names], "periods": [period names] }` using
-  `Clock.weekdayName`/`Clock.periodName`; unknown names are errors.
 - **Actor physics** — `{ mobility: "Dynamic"|"Kinematic"|"NoPhysics", mass, friction, restitution,
   gravityFactor }` with the existing ranges (`minMass`…`maxGravityFactor`) validated.
-- **Entity kinds** — actor (`assetId`, `showCollider` read-only debug flag, `physics`, `availability`),
+- **Entity kinds** — actor (`assetId`, `showCollider` read-only debug flag, `physics`),
   prop (`assetId`, `submeshIndex`, `submeshCount`), part (environment-derived, `assetId` absent),
-  waypoint (`next`), trigger (`radius`, `height`, `interactable`, `prompt`, `cue`, `availability`); all
+  waypoint (`next`), trigger (`radius`, `height`, `interactable`, `prompt`, `cue`); all
   share `name`, `transform` and the four base flags. `showCollider` is readable but is not a spawn/edit
   argument (it is an existing direct-write debug preference, not a one-step command).
 - **Cue** — s-syntax string; read result includes `{ cue: "<s-syntax>", executing: bool }`.

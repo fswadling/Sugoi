@@ -27,15 +27,13 @@ let activate (_shared: SharedState.SharedState) (state: byref<GameplayState.Game
 //
 // It runs in *both* modes — an actor must be posed while it is being placed in the editor — and it runs
 // last in `update`, after every system and cue op that sets a clip weight or moves an actor, so the
-// seeing this frame's weights and the sway this frame's positions (spec 091, research D1). While
-// playing, an absent placement (disabled or scheduled out) is not posed (spec 104).
-let private simulateActors (clock: Clock.Clock) (dt: float32) (playing: bool) (zone: Zone.Zone) : unit =
+// blend sees this frame's weights and the sway this frame's positions (spec 091, research D1).
+let private simulateActors (dt: float32) (playing: bool) (zone: Zone.Zone) : unit =
     let slots = zone.Actors.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if not slot.Alive then () else
         let actor = &slot.Value
-        if playing && not (Systems.actorPresent clock actor.State) then () else
         let transform = actor.State.Base.Transform
         do ActorRender.simulate &actor.Renderer dt playing (Entity.modelMatrix transform) transform.Rotation
 
@@ -74,19 +72,16 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
         // field having focus too, because the editor's fields take the same keys (FR-003). The same
         // play time feeds the cue below, so a timeout and a cue wait share one clock.
         do Systems.updateDialogue (Input.isPressed Input.Key.Space frame.Input) (ImGui.wantTextInput()) playTime &state.Dialogue
-        // Presence first (spec 104): a window change from the previous frame's cue tick attaches or detaches
-        // bodies before the step simulates them.
-        do Systems.reconcileActorPresence state.Clock state.Physics zone
-        do Systems.playerInput state.Clock state.Physics zone frame.Input frame.Dt
+        do Systems.playerInput state.Physics zone frame.Input frame.Dt
         do Physics.step state.Physics frame.Dt
         do Systems.syncActors state.Physics zone
-        do Systems.updateTriggers state.Clock zone &state.InteractableTrigger &state.Cue
+        do Systems.updateTriggers zone &state.InteractableTrigger &state.Cue
         // Interaction (spec 058): the tracked interactable trigger's authored cue runs on the press edge of the
         // interact key — not on entry, and not once per frame while held.
         if Input.isPressed Input.Key.E frame.Input then
             do Systems.forkTriggerCue zone state.InteractableTrigger &state.Cue
-        do Systems.cameraFollow state.Clock zone &state.Follow &state.Camera
-        do Systems.animate state.Clock zone frame.Input
+        do Systems.cameraFollow zone &state.Follow &state.Camera
+        do Systems.animate zone frame.Input
         // The cue advances last (research D5), on play time: an op's effect is what the next frame's
         // systems see, and the clock is frozen while the editor is open, so Play resumes a cue rather
         // than leaping it forward (FR-002). There is no start — the first play tick begins whatever
@@ -98,7 +93,7 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     // blend then sees the weights the systems and the cue set, and the sway the positions
     // `Systems.syncActors` wrote. It sits outside the play gate so an actor is also posed while editing
     // (spec 091, research D1).
-    do simulateActors state.Clock frame.Dt (not state.Editing) (GameplayState.activeZone state)
+    do simulateActors frame.Dt (not state.Editing) (GameplayState.activeZone state)
 
     // Keep every present zone's panoramic residency in line with its settings (spec 112): a reference
     // change acquires/releases through the shared loader; rotation/brightness edits are no-ops here.
@@ -183,11 +178,6 @@ let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.Ga
     // Gather the static instances (CPU), then upload every per-frame buffer in copy
     // passes before the render pass.
     let zone = GameplayState.activeZone state
-    let editing = state.Editing
-    let clock = state.Clock
-    // Whether this placement is drawn and posed now: edit mode ignores the timetable and the kill-switch, so
-    // every placement is visible and selectable while authoring (spec 104).
-    let visible (a: Actor) : bool = editing || Systems.actorPresent clock a.State
     // Gather only when the static scene changed; upload only what was gathered (FR-009).
     let gathered = Zone.gatherStatic shared.Gpu.Device zone
     if gathered then do EnvironmentBatch.upload shared.Gpu.Device zone.Batch pass.Cmd
@@ -197,7 +187,7 @@ let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.Ga
 
     // Upload each actor's bone palette (copy pass) before the render pass.
     zone.Actors.IteriAlive(fun _ _ (a: Actor) ->
-        if visible a then ActorRender.upload a.Renderer pass.Cmd)
+        ActorRender.upload a.Renderer pass.Cmd)
 
     // ── scene pass ──
     let mutable depthTarget = pass.DepthTarget
@@ -231,9 +221,8 @@ let renderScene (shared: SharedState.SharedState) (state: inref<GameplayState.Ga
     let celPipeline = shared.Gpu.CelPipeline
     let outlinePipeline = shared.Gpu.OutlinePipeline
     do zone.Actors.IteriAlive(fun _ _ (a: Actor) ->
-           if visible a then
-               let model = Entity.modelMatrix a.State.Base.Transform
-               do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light)
+           let model = Entity.modelMatrix a.State.Base.Transform
+           do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light)
 
     // Editor markers + gizmos, depth-tested against the meshes drawn above.
     do DebugDraw.draw state.GizmoDraw viewProjection pass.Cmd scenePass

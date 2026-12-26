@@ -7,8 +7,6 @@
 
   <ItemGroup>
     <Compile Include="TestSupport.fs" />
-    <!-- The narrative clock and availability predicate (spec 104). -->
-    <Compile Include="ClockTests.fs" />
     <Compile Include="SlotMapTests.fs" />
     <Compile Include="LruTests.fs" />
     <Compile Include="DiagnosticsTests.fs" />
@@ -54,8 +52,6 @@
     <Compile Include="SelectionTests.fs" />
     <Compile Include="PlayerTests.fs" />
     <Compile Include="SystemsTests.fs" />
-    <!-- Time gating (spec 104): trigger windows, the reset when one closes, and the player's own availability. -->
-    <Compile Include="AvailabilityTests.fs" />
     <Compile Include="GameplayStateTests.fs" />
     <!-- Actors addressed by name (spec 072): the resolver scans the present places, a name is a label, and the
          real spawn path runs headlessly against a fabricated actor asset. -->

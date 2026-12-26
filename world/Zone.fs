@@ -420,8 +420,7 @@ let private defaultTrigger (entity: Entity) : TriggerState =
       Height = 2.0f
       Interactable = false
       Prompt = ""
-      Cue = Cue.Fin
-      Availability = Clock.Always }
+      Cue = Cue.Fin }
 
 // The authored asset binding a prop state carries. One constructor, so the fields cannot drift
 // between a spawn, a restore and an environment part (F-58).
@@ -720,14 +719,6 @@ let setActorPhysics (zone: Zone) (world: Physics.World) (assets: Assets.AssetMan
                        Body = capsuleBody world collider actor.State.Base.Transform physics }
             actor <- { actor with State = { actor.State with Physics = physics }; Physics = attachment }
             do mapBody zone attachment ref
-
-/// Set a placement's availability window (spec 104). A direct authored-state write: presence follows from
-/// the next play frame's reconcile, so the body is neither rebuilt nor detached here.
-let setActorAvailability (zone: Zone) (ref: EntityRef) (availability: Clock.Availability) : unit =
-    if ref.Kind <> EntityKind.Actor || not (zone.Actors.IsAlive(handleOf ref)) then () else
-
-    let actor = &zone.Actors.Get(handleOf ref)
-    actor <- { actor with State = { actor.State with Availability = availability } }
 
 /// A designated player is always dynamic: promote her if a restored or edited state says otherwise.
 let ensurePlayerDynamic (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) : unit =
