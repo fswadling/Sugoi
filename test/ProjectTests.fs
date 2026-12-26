@@ -57,7 +57,7 @@ module LegacyDtos =
 // does something — every shape the file must carry.
 let private authoredZone () : ScenarioZone =
     { Staging =
-        { Environment = None
+        { Layers = [||]
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
           Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 } |] }
@@ -130,7 +130,8 @@ let ``an actor record without a physics field decodes as dynamic`` () =
         { Name = "aiko"; Position = { X = 0.0f; Y = 0.0f; Z = 0.0f }; Rotation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
           Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Enabled = true; Visible = true; Selectable = true; Draggable = true }
     let staging : Project.StagingDto =
-        { Environment = None
+        { Layers = None
+          Environment = None
           Light = { Pitch = 0.0f; Yaw = 0.0f; Color = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Ambient = 0.1f }
           Skydome = { Enabled = false; Zenith = { X = 0.0f; Y = 0.0f; Z = 1.0f }; Horizon = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Mode = None; Panorama = None; Rotation = None; Brightness = None }
           Props = [||] }
@@ -483,3 +484,195 @@ let ``a cue round-trips through encodeCue and tryDecodeCue, authored and run-sta
         | Ok reloaded -> Assert.Equal(cue, reloaded)
         | Error message -> Assert.Fail message
     Assert.True((Project.tryDecodeCue "not a cue").IsError)
+
+// ── Environment layers and legacy migration (spec 114) ──
+
+let private layeredZone () : ScenarioZone =
+    let p1 = { transformIdentity with Position = Vector3(2.0f, 3.0f, 4.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let p2 =
+        { Position = Vector3(-1.0f, 0.0f, 0.0f)
+          Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f)
+          Scale = Vector3.One }
+    let s1 = { defaultLayerSettings with Visible = false; Locked = true }
+    let s2 = { defaultLayerSettings with Collision = false }
+    let linked : LayerTemplate =
+        { Name = "Linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||] }
+    let editedPart : PropState =
+        { Base = { entity "edited wall" with Transform = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) } }
+          AssetId = None
+          SubmeshIndex = 0
+          SubmeshCount = 1 }
+    let editable : LayerTemplate =
+        { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |] }
+    { Staging =
+        { Layers = [| linked; editable |]
+          Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
+          Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0 } |] }
+      Actors = [||]
+      Waypoints = [||]
+      Triggers = [||] }
+
+[<Fact>]
+let ``a v2 project round-trips ordered linked and editable layers with placement settings and parts`` () =
+    let contents = { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        let staging = (Map.find "start" reloaded.Zones).Staging
+        Assert.Equal(2, staging.Layers.Length)
+        Assert.Equal("Linked", staging.Layers.[0].Name)
+        Assert.Equal(Linked, staging.Layers.[0].Link)
+        Assert.Empty(staging.Layers.[0].Parts)
+        Assert.Equal("Edited", staging.Layers.[1].Name)
+        Assert.Equal(Editable, staging.Layers.[1].Link)
+        Assert.Equal(1, staging.Layers.[1].Parts.Length)
+        Assert.Equal("edited wall", staging.Layers.[1].Parts.[0].Base.Name)
+        Assert.Equal({ defaultLayerSettings with Collision = false }, staging.Layers.[1].Settings)
+
+let private legacyEntityDto (name: string) (x: float32) : Project.EntityDto =
+    { Name = name
+      Position = { X = x; Y = 0.0f; Z = 0.0f }
+      Rotation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+      Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f }
+      Enabled = true
+      Visible = true
+      Selectable = true
+      Draggable = true }
+
+let private legacyLight : Project.LightDto =
+    { Pitch = 30.0f; Yaw = 45.0f; Color = { X = 1.0f; Y = 0.5f; Z = 0.25f }; Ambient = 0.2f }
+
+let private legacySky : Project.SkydomeDto =
+    { Enabled = true; Zenith = { X = 0.1f; Y = 0.2f; Z = 0.3f }; Horizon = { X = 0.4f; Y = 0.5f; Z = 0.6f }
+      Mode = Some Skydome.Procedural; Panorama = None; Rotation = None; Brightness = None }
+
+let private legacyZoneWith (environment: Project.TemplateDto option) (props: Project.PropDto array) : LegacyDtos.ZoneDto =
+    { Staging =
+        { Layers = None
+          Environment = environment
+          Light = legacyLight
+          Skydome = legacySky
+          Props = props }
+      Actors = [||]
+      Waypoints = [||]
+      Triggers = [||] }
+
+let private legacyProject (zones: (string * LegacyDtos.ZoneDto) list) : LegacyDtos.Project =
+    { Version = 1
+      Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList zones; Cue = Fin } } |] }
+
+let private decodeLegacy (project: LegacyDtos.Project) : ScenarioZone =
+    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
+    let registry = Project.decode text
+    Map.find "start" (Option.get (tryContents "Legacy" registry)).Zones
+
+[<Fact>]
+let ``a v1 empty zone decodes to zero layers`` () =
+    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith None [||] ])
+    Assert.Empty(zone.Staging.Layers)
+
+[<Fact>]
+let ``a v1 single environment decodes to one editable layer preserving parts placement and prop counts`` () =
+    let part : Project.PropDto =
+        { Base = legacyEntityDto "legacy part" 1.0f
+          AssetId = None
+          SubmeshIndex = 0
+          SubmeshCount = 1 }
+    let prop : Project.PropDto =
+        { Base = legacyEntityDto "crate" 4.0f
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 0 }
+    let template : Project.TemplateDto =
+        { AssetId = "hall"
+          Base = legacyEntityDto "Hall Base" 2.0f
+          Orientation = { X = 0.0f; Y = 0.7071068f; Z = 0.0f; W = 0.7071068f }
+          Light = legacyLight
+          Skydome = legacySky
+          Parts = [| part |]
+          Props = [| prop |] }
+    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [| prop |] ])
+    Assert.Equal(1, zone.Staging.Layers.Length)
+    let layer = zone.Staging.Layers.[0]
+    Assert.Equal("Hall Base", layer.Name)
+    Assert.Equal("hall", layer.AssetId)
+    Assert.Equal({ transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }, layer.Placement)
+    Assert.Equal(defaultLayerSettings, layer.Settings)
+    Assert.Equal(Editable, layer.Link)
+    Assert.Equal(1, layer.Parts.Length)
+    Assert.Equal("legacy part", layer.Parts.[0].Base.Name)
+    Assert.Equal(0, layer.Parts.[0].SubmeshIndex)
+    Assert.Equal(1, layer.Parts.[0].SubmeshCount)
+    Assert.Equal(1, zone.Staging.Props.Length)
+    Assert.Equal("crate", zone.Staging.Props.[0].Base.Name)
+
+[<Fact>]
+let ``re-encoding a decoded v1 project writes v2 and preserves the same layer arrangement`` () =
+    let part : Project.PropDto =
+        { Base = legacyEntityDto "legacy part" 1.0f; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
+    let template : Project.TemplateDto =
+        { AssetId = "hall"
+          Base = legacyEntityDto "Hall Base" 2.0f
+          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+          Light = legacyLight
+          Skydome = legacySky
+          Parts = [| part |]
+          Props = [||] }
+    let legacy = legacyProject [ "start", legacyZoneWith (Some template) [||] ]
+    let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
+    let registry = Project.decode text
+    let upgraded = Project.encode registry
+    Assert.Contains("[Version 2]", upgraded)
+    let reloaded = Project.decode upgraded
+    let zone = Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones
+    Assert.Equal(1, zone.Staging.Layers.Length)
+    Assert.Equal("Hall Base", zone.Staging.Layers.[0].Name)
+    Assert.Equal("hall", zone.Staging.Layers.[0].AssetId)
+    Assert.Equal(Editable, zone.Staging.Layers.[0].Link)
+    Assert.Equal(1, zone.Staging.Layers.[0].Parts.Length)
+    Assert.Equal(legacyLight.Pitch, reloaded |> tryContents "Legacy" |> Option.get |> fun c -> (Map.find "start" c.Zones).Staging.Light.Pitch)
+
+[<Fact>]
+let ``a v2 project with no layers decodes to zero layers even when a legacy environment is present`` () =
+    let template : Project.TemplateDto =
+        { AssetId = "hall"
+          Base = legacyEntityDto "Hall Base" 2.0f
+          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+          Light = legacyLight
+          Skydome = legacySky
+          Parts = [||]
+          Props = [||] }
+    let zone : Project.ZoneDto =
+        { Staging =
+            { Layers = None
+              Environment = Some template
+              Light = legacyLight
+              Skydome = legacySky
+              Props = [||] }
+          Actors = [||]
+          Waypoints = [||]
+          Triggers = [||] }
+    let project : Project.Project =
+        { Version = 2
+          Scenarios = [| { Name = "V2"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
+    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
+    let registry = Project.decode text
+    let decoded = Map.find "start" (Option.get (tryContents "V2" registry)).Zones
+    Assert.Empty(decoded.Staging.Layers)
+
+[<Fact>]
+let ``legacy environment migration falls back to the asset id when the base entity has no name`` () =
+    let template : Project.TemplateDto =
+        { AssetId = "hall"
+          Base = legacyEntityDto "" 0.0f
+          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+          Light = legacyLight
+          Skydome = legacySky
+          Parts = [||]
+          Props = [||] }
+    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
+    Assert.Equal("hall", zone.Staging.Layers.[0].Name)
+    Assert.Empty(zone.Staging.Layers.[0].Parts)

@@ -784,7 +784,8 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
           Bounds = model.Bounds
           Materials = model.Materials
           SubmeshBytes = cursor.SubmeshBytes
-          TextureKeys = cursor.Keys.ToArray() }
+          TextureKeys = cursor.Keys.ToArray()
+          Revision = EnvironmentAsset.newRevision () }
 
 let private newCursor (assetId: AssetId) (modelPath: ModelPath) (payload: DecodedEnvironment) : PendingUpload =
     { AssetId = assetId
@@ -1027,20 +1028,38 @@ let pump (manager: AssetManager) (budgetMs: float) : unit =
     finish ()
 
 let isEnvironmentResident (manager: AssetManager) (assetId: AssetId) : bool =
-    match manager.Environments.TryGetValue assetId with
-    | true, asset -> EnvironmentAsset.isResident asset
-    | false, _ -> false
+    let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+    if manager.Environments.TryGetValue(assetId, &asset) then EnvironmentAsset.isResident asset
+    else false
 
 // The readout predicates (FR-007/FR-008). Allocation-free: they read `Residency` only.
 let isLoading (manager: AssetManager) (assetId: AssetId) : bool =
-    match manager.Environments.TryGetValue assetId with
-    | true, asset -> (match asset.Residency with Loading -> true | _ -> false)
-    | false, _ -> false
+    let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+    if manager.Environments.TryGetValue(assetId, &asset) then
+        match asset.Residency with Loading -> true | _ -> false
+    else false
 
 let hasFailed (manager: AssetManager) (assetId: AssetId) : bool =
-    match manager.Environments.TryGetValue assetId with
-    | true, asset -> (match asset.Residency with Failed _ -> true | _ -> false)
-    | false, _ -> false
+    let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+    if manager.Environments.TryGetValue(assetId, &asset) then
+        match asset.Residency with Failed _ -> true | _ -> false
+    else false
+
+/// The failure reason for a failed environment asset, if any (spec 114 FR-012).
+let environmentFailure (manager: AssetManager) (assetId: AssetId) : string option =
+    let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+    if manager.Environments.TryGetValue(assetId, &asset) then
+        match asset.Residency with
+        | Failed message -> Some message
+        | _ -> None
+    else None
+
+/// Evict non-pinned LRU residents while over the environment budget. Used when the active
+/// protection set narrows or ends; pinned sources are never victims.
+let evictOverBudget (manager: AssetManager) : unit =
+    let pins = manager.PinnedIds |> Seq.toList
+    for victim in evictionCandidates (Lru.keys manager.Cache) pins do
+        if manager.ResidentBytes > EnvironmentBudgetBytes then releaseEnvironment manager victim
 
 // ── audio (spec 086) ──
 

@@ -30,6 +30,10 @@ open Entity
 open SlotMap
 
 // ── batch state ──
+type LayerSnapshot =
+    { PartEpoch : uint32
+      mutable Flags : bool array }   // one per part slot of the layer, from the last visibility pass
+
 type EnvironmentBatch =
     { mutable Instances : InstanceBuffer.InstanceBuffer
       Registry : ResizeArray<LoadedSubmesh>   // dense; index = identity slot
@@ -42,9 +46,9 @@ type EnvironmentBatch =
       mutable InstanceCount : int
       mutable Dirty : bool                   // the static scene changed since the last gather
 
-      // ── spec 113 culling state ──
+      // ── spec 113 culling state / spec 114 per-layer snapshots ──
       mutable PropRetainedFlags : bool array  // one per prop slot, from the last visibility pass
-      mutable PartRetainedFlags : bool array  // one per environment-part slot
+      LayerSnapshots : ResizeArray<LayerSnapshot>
       mutable PropEligible : int
       mutable PropRetained : int
       mutable PropCulled : int
@@ -68,7 +72,7 @@ let create () : EnvironmentBatch =
       InstanceCount = 0
       Dirty = true
       PropRetainedFlags = Array.empty
-      PartRetainedFlags = Array.empty
+      LayerSnapshots = ResizeArray()
       PropEligible = 0
       PropRetained = 0
       PropCulled = 0
@@ -95,9 +99,9 @@ let reset (batch: EnvironmentBatch) : unit =
     batch.InstanceCount <- 0
     batch.Dirty <- true
     // Keep the snapshot capacity but clear every recorded decision so the next gather sees
-    // fresh membership (and no stale flags from an outgoing environment).
+    // fresh membership (and no stale flags from an outgoing layer/environment).
     for i in 0 .. batch.PropRetainedFlags.Length - 1 do batch.PropRetainedFlags.[i] <- false
-    for i in 0 .. batch.PartRetainedFlags.Length - 1 do batch.PartRetainedFlags.[i] <- false
+    batch.LayerSnapshots.Clear()
     batch.PropEligible <- 0
     batch.PropRetained <- 0
     batch.PropCulled <- 0
@@ -164,6 +168,27 @@ let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : int =
             total <- total + r.SubmeshCount
     total
 
+let private snapshotIndex (batch: EnvironmentBatch) (partEpoch: uint32) : int =
+    let mutable found = -1
+    let mutable i = 0
+    while found < 0 && i < batch.LayerSnapshots.Count do
+        if batch.LayerSnapshots.[i].PartEpoch = partEpoch then found <- i
+        i <- i + 1
+    if found < 0 then
+        batch.LayerSnapshots.Add({ PartEpoch = partEpoch; Flags = Array.empty })
+        found <- batch.LayerSnapshots.Count - 1
+    found
+
+let private ensureSnapshotCapacity (batch: EnvironmentBatch) (snapIndex: int) (needed: int) : bool =
+    let snap = batch.LayerSnapshots.[snapIndex]
+    if snap.Flags.Length < needed then
+        let capacity = max needed (max 4 (snap.Flags.Length * 2))
+        let next = Array.zeroCreate capacity
+        if snap.Flags.Length > 0 then Array.blit snap.Flags 0 next 0 snap.Flags.Length
+        snap.Flags <- next
+        true
+    else false
+
 let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (triangles: byref<int>) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
@@ -186,9 +211,9 @@ let private writeInstance (offset: int) (model: Matrix4x4) (normal: Matrix4x4) (
     rows.[4] <- normal.M21; rows.[5] <- normal.M22; rows.[6] <- normal.M23; rows.[7] <- normal.M24
     rows.[8] <- normal.M31; rows.[9] <- normal.M32; rows.[10] <- normal.M33; rows.[11] <- normal.M34
 
-let private fillInstance (batch: EnvironmentBatch) (model: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : unit =
+let private fillInstance (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : unit =
     let subs = submeshes r.Asset
-    let world = model * r.OrientationMatrix
+    let world = model * r.OrientationMatrix * layerPlacement
     let normal = normalMatrix world
     let last = r.SubmeshIndex + r.SubmeshCount - 1
     for i in r.SubmeshIndex .. last do
@@ -198,25 +223,25 @@ let private fillInstance (batch: EnvironmentBatch) (model: Matrix4x4) (r: Enviro
         batch.Cursor.[slot] <- index + 1
         do writeInstance (index * InstanceBuffer.stride) world normal batch.Instances.Staging
 
-let private fillRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) : unit =
+let private fillRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
-            do fillInstance batch (Entity.modelMatrix slot.Value.State.Base.Transform) slot.Value.Renderer
+            do fillInstance batch (Entity.modelMatrix slot.Value.State.Base.Transform) layerPlacement slot.Value.Renderer
 
-let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : Culling.Decision =
+let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : Culling.Decision =
     match frustum with
     | ValueNone -> Culling.Retain
     | ValueSome _ ->
-        let world = Gltf.transformBounds (model * r.OrientationMatrix) r.Bounds
+        let world = Gltf.transformBounds (model * r.OrientationMatrix * layerPlacement) r.Bounds
         Culling.decideBox frustum world
 
 // Walk the prop/part maps: decide visibility (writing per-slot snapshots and counting), then
 // rebuild/upload only when the content is dirty or retained membership changed. The device is
 // needed only to size the instance buffer. Parts arrive as a `voption` so an absent environment
 // allocates nothing on the hot path. Returns false when clean and membership unchanged (F-11).
-let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>) (parts: SlotMap<Prop> voption) (frustum: Camera.Frustum voption) : bool =
+let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>) (layers: EnvironmentLayer array) (layerCount: int) (frustum: Camera.Frustum voption) : bool =
     let mutable changed = false
     let mutable uncertain = 0
 
@@ -230,18 +255,6 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
         batch.PropRetainedFlags <- next
         snapshotsGrew <- true
 
-    let mutable partSlotsLength = 0
-    match parts with
-    | ValueSome ps ->
-        partSlotsLength <- ps.Slots.Length
-        if batch.PartRetainedFlags.Length < partSlotsLength then
-            let capacity = max partSlotsLength (max 4 (batch.PartRetainedFlags.Length * 2))
-            let next = Array.zeroCreate capacity
-            do Array.blit batch.PartRetainedFlags 0 next 0 batch.PartRetainedFlags.Length
-            batch.PartRetainedFlags <- next
-            snapshotsGrew <- true
-    | ValueNone -> ()
-
     // ── props visibility pass ──
     let mutable propEligible = 0
     let mutable propRetained = 0
@@ -252,7 +265,7 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
             if slot.Alive then
                 propEligible <- propEligible + 1
                 let r = slot.Value.Renderer
-                let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) r
+                let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) Matrix4x4.Identity r
                 match decision with
                 | Culling.Retain -> true
                 | Culling.RetainUncertain ->
@@ -264,39 +277,42 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
         batch.PropRetainedFlags.[i] <- keep
         if slot.Alive then
             if keep then propRetained <- propRetained + 1 else propCulled <- propCulled + 1
-    // Tail slots in an over-allocated snapshot array stay false (cleared in reset).
 
-    // ── environment parts visibility pass ──
+    // ── environment layers visibility pass ──
     let mutable partEligible = 0
     let mutable partRetained = 0
     let mutable partCulled = 0
-    match parts with
-    | ValueSome ps ->
-        let pslots = ps.Slots
-        for i in 0 .. pslots.Length - 1 do
-            let slot = &pslots.[i]
-            let keep =
+    for li in 0 .. layerCount - 1 do
+        let layer = layers.[li]
+        let si = snapshotIndex batch layer.PartEpoch
+        let pslots = layer.Parts.Slots
+        if ensureSnapshotCapacity batch si pslots.Length then snapshotsGrew <- true
+        let flags = batch.LayerSnapshots.[si].Flags
+        let visibleActive = layer.State = Active && layer.Settings.Visible
+        if visibleActive then
+            let placement = EnvironmentLayer.placementMatrix layer
+            for i in 0 .. pslots.Length - 1 do
+                let slot = &pslots.[i]
+                let keep =
+                    if slot.Alive then
+                        partEligible <- partEligible + 1
+                        let r = slot.Value.Renderer
+                        let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) placement r
+                        match decision with
+                        | Culling.Retain -> true
+                        | Culling.RetainUncertain ->
+                            uncertain <- uncertain + 1
+                            true
+                        | Culling.Cull -> false
+                    else false
+                if flags.[i] <> keep then changed <- true
+                flags.[i] <- keep
                 if slot.Alive then
-                    partEligible <- partEligible + 1
-                    let r = slot.Value.Renderer
-                    let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) r
-                    match decision with
-                    | Culling.Retain -> true
-                    | Culling.RetainUncertain ->
-                        uncertain <- uncertain + 1
-                        true
-                    | Culling.Cull -> false
-                else false
-            if batch.PartRetainedFlags.[i] <> keep then changed <- true
-            batch.PartRetainedFlags.[i] <- keep
-            if slot.Alive then
-                if keep then partRetained <- partRetained + 1 else partCulled <- partCulled + 1
-    | ValueNone ->
-        // No active environment: clear any previous part decisions so removing/switching an
-        // environment counts as a membership change.
-        for i in 0 .. batch.PartRetainedFlags.Length - 1 do
-            if batch.PartRetainedFlags.[i] then changed <- true
-            batch.PartRetainedFlags.[i] <- false
+                    if keep then partRetained <- partRetained + 1 else partCulled <- partCulled + 1
+        else
+            for i in 0 .. flags.Length - 1 do
+                if flags.[i] then changed <- true
+                flags.[i] <- false
 
     batch.PropEligible <- propEligible
     batch.PropRetained <- propRetained
@@ -311,9 +327,10 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
     // ── dirty content pass: establish registry + full-scene instance capacity ──
     if batch.Dirty || snapshotsGrew then
         let mutable sceneTotal = registerMap batch props
-        match parts with
-        | ValueSome ps -> sceneTotal <- sceneTotal + registerMap batch ps
-        | ValueNone -> ()
+        for li in 0 .. layerCount - 1 do
+            let layer = layers.[li]
+            if layer.State = Active && layer.Settings.Visible then
+                sceneTotal <- sceneTotal + registerMap batch layer.Parts
         do InstanceBuffer.ensure device &batch.Instances sceneTotal
         do InstanceBuffer.reclaim device &batch.Instances
 
@@ -323,9 +340,12 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
 
     let mutable triangles = 0
     do countRetained batch batch.PropRetainedFlags props &triangles
-    match parts with
-    | ValueSome ps -> do countRetained batch batch.PartRetainedFlags ps &triangles
-    | ValueNone -> ()
+    for li in 0 .. layerCount - 1 do
+        let layer = layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            let si = snapshotIndex batch layer.PartEpoch
+            let flags = batch.LayerSnapshots.[si].Flags
+            do countRetained batch flags layer.Parts &triangles
 
     let struct (total, groups) = planOffsets batch.Counts batch.Starts batch.Registry.Count
     do Array.blit batch.Starts 0 batch.Cursor 0 batch.Registry.Count
@@ -334,10 +354,13 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
     batch.SubmittedTriangles <- triangles
 
     do InstanceBuffer.ensure device &batch.Instances total
-    do fillRetained batch batch.PropRetainedFlags props
-    match parts with
-    | ValueSome ps -> do fillRetained batch batch.PartRetainedFlags ps
-    | ValueNone -> ()
+    do fillRetained batch batch.PropRetainedFlags props Matrix4x4.Identity
+    for li in 0 .. layerCount - 1 do
+        let layer = layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            let si = snapshotIndex batch layer.PartEpoch
+            let flags = batch.LayerSnapshots.[si].Flags
+            do fillRetained batch flags layer.Parts (EnvironmentLayer.placementMatrix layer)
 
     batch.Dirty <- false
     true

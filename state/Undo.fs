@@ -15,6 +15,21 @@ module Undo
 // names `Command`.
 
 open Command
+open Entity
+
+// Drop a part/layer selection left dangling after a layer removal/reset or an undo/redo (FR-006).
+let private dropStaleSelections (state: byref<GameplayState.GameplayState>) : unit =
+    match state.Zones.TryGetValue state.ActiveZone with
+    | false, _ -> ()
+    | true, zone ->
+        match state.Editor.Selection with
+        | Some ref when ref.Kind = EntityKind.Part && not (Zone.isAlive zone ref) ->
+            state.Editor <- { state.Editor with Selection = None; Drag = None }
+        | _ -> ()
+        match state.Editor.SelectedLayer with
+        | Some layerId when (Zone.tryLayer zone layerId).IsNone ->
+            state.Editor <- { state.Editor with SelectedLayer = None }
+        | _ -> ()
 
 // ── The runner — a command in, carried out on the state ──
 
@@ -63,6 +78,21 @@ let rec apply (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     // Retire every zone and install the fresh start (spec 084). A whole-world step: it needs the physics world, the GPU
     // device and the active place, so only this runner can carry it. The target is fixed, so the payload is only for
     // undo; the running cue is reset by a sibling `SetCue` in the same batch.
+    | LayerAdd (name, layer) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.addLayer shared &state name layer
+        else
+            skip "apply" cmd (sprintf "the place '%s' is not present" name)
+    | LayerRemove (name, _, layer) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.deleteLayer shared &state name layer.Id
+        else
+            skip "apply" cmd (sprintf "the place '%s' is not present" name)
+    | LayerReset (name, _, next) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.replaceLayer shared &state name next
+        else
+            skip "apply" cmd (sprintf "the place '%s' is not present" name)
     | ZonesClear _ ->
         GameplayState.replaceZones shared &state [ (GameplayState.startZone, Zone.emptyContents) ] GameplayState.startZone
     // A batch may mix state-level and zone-level steps (spec 061: Instantiate is a presence/active change
@@ -101,6 +131,7 @@ let rec apply (shared: SharedState.SharedState) (state: byref<GameplayState.Game
             // restored player promotion). Detach it again so an inactive zone never simulates.
             if place <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
         | false, _ -> skip "apply" cmd (sprintf "the place '%s' is not present" place)
+    do dropStaleSelections &state
 
 /// The inverse of `apply`.
 let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (cmd: Command) : unit =
@@ -129,7 +160,7 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
         else
 
         state.Zones.[name] <- Zone.create ()
-        Zone.occupyZone state.Zones.[name] state.Physics shared.Assets contents
+        Zone.occupyZoneNamed name state.Zones.[name] state.Physics shared.Assets contents
         do Zone.reconcileSky name state.Zones.[name] shared.Assets
         Zone.deactivatePhysics state.Zones.[name] state.Physics
     // Undo a presence step by removing the zone (spec 078). It is not the active one: a fork's created zone is
@@ -145,6 +176,21 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
     | ZoneStage (name, previous, _) ->
         if state.Zones.ContainsKey name then
             GameplayState.stageZone shared &state name previous
+        else
+            skip "undo" cmd (sprintf "the place '%s' is not present" name)
+    | LayerAdd (name, layer) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.deleteLayer shared &state name layer.Id
+        else
+            skip "undo" cmd (sprintf "the place '%s' is not present" name)
+    | LayerRemove (name, index, layer) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.addLayerAt shared &state name index layer
+        else
+            skip "undo" cmd (sprintf "the place '%s' is not present" name)
+    | LayerReset (name, before, _) ->
+        if state.Zones.ContainsKey name then
+            do GameplayState.replaceLayer shared &state name before
         else
             skip "undo" cmd (sprintf "the place '%s' is not present" name)
     | ZonesClear (zones, active) ->
@@ -169,6 +215,7 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
             Command.undo zone state.Physics shared.Assets cmd
             if place <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
         | false, _ -> skip "undo" cmd (sprintf "the place '%s' is not present" place)
+    do dropStaleSelections &state
 
 /// Apply a command and push it onto the one history, clearing the redo side. The editor's write path for a zone
 /// step and for an entity **delete** — a delete routes through the state-level runner where undo/redo do, so the

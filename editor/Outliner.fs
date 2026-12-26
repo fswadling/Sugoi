@@ -11,7 +11,7 @@ open Command
 
 let private entityRow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (ref: EntityRef) : unit =
     if ImGui.button(name, ImGui.ImVec2(0.0f, 0.0f)) then
-        state.Editor <- { state.Editor with Selection = Some ref }
+        state.Editor <- { state.Editor with Selection = Some ref; SelectedLayer = None }
 
     do ImGui.sameLine(0.0f, -1.0f)
 
@@ -51,15 +51,14 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         if ImGui.collapsingHeader("Zones", 0) then
             for KeyValue (name, zone) in state.Zones do
                 let marker = if name = state.ActiveZone then "* " else "  "
-                // Environment residency (spec 050; loading/failed states spec 053): `[-]` no environment,
-                // `[ ]` not loaded, `[~]` loading, `[+]` resident, `[x]` failed.
+                // Aggregate environment status (spec 114 FR-015): `[+]` ready, `[~]` loading,
+                // `[ ]` unloaded, `[x]` failed/incompatible.
                 let residency =
-                    match zone.Environment with
-                    | None -> "[-]"
-                    | Some environment when Assets.isEnvironmentResident shared.Assets environment.AssetId -> "[+]"
-                    | Some environment when Assets.hasFailed shared.Assets environment.AssetId -> "[x]"
-                    | Some environment when Assets.isLoading shared.Assets environment.AssetId -> "[~]"
-                    | Some _ -> "[ ]"
+                    match Zone.environmentStatus name zone with
+                    | EnvironmentLayer.EnvironmentReady -> "[+]"
+                    | EnvironmentLayer.EnvironmentLoading -> "[~]"
+                    | EnvironmentLayer.EnvironmentUnloaded -> "[ ]"
+                    | EnvironmentLayer.EnvironmentFailed _ -> "[x]"
                 // A click always makes the zone the Inspector's subject, whether it switches or is already active; a
                 // click that *changes* the zone is a step on the one history (spec 048).
                 if ImGui.button(sprintf "%s%s%s##zone_%s" marker residency name name, ImGui.ImVec2(0.0f, 0.0f)) then
@@ -99,15 +98,35 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             else
                 slotRows shared &state "prop" zone.Props.Slots (fun (p: Prop) -> p.State.Base.Name) propRef
 
-        if ImGui.collapsingHeader("Parts", 0) then
-            match zone.Environment with
-            | None -> do ImGui.text("(none)")
-            | Some environment ->
-
-            if environment.Parts.Count = 0u then
+        if ImGui.collapsingHeader("Layers", 0) then
+            if zone.LayerCount = 0 then
                 do ImGui.text("(none)")
             else
-                slotRows shared &state "part" environment.Parts.Slots (fun (p: Prop) -> p.State.Base.Name) (partRef environment.Epoch)
+                // Layers are children of the section and each layer's parts are children of that layer.
+                do ImGui.indent(0.0f)
+                for li in 0 .. zone.LayerCount - 1 do
+                    let layer = zone.Layers.[li]
+                    let stateText =
+                        match layer.State with
+                        | Active -> "Resident"
+                        | Unloaded -> "Unloaded"
+                        | Loading -> "Loading"
+                        | Failed _ -> "Failed"
+                        | Incompatible _ -> "Incompatible"
+                    let selected = state.Editor.SelectedLayer = Some layer.Id
+                    if ImGui.collapsingHeader(sprintf "%sLayer: %s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id, 0) then
+                        do ImGui.pushId(sprintf "layerbody_%d" layer.Id)
+                        do ImGui.indent(0.0f)
+                        if ImGui.button(sprintf "Select Layer##selectlayer_%d" layer.Id, ImGui.ImVec2(0.0f, 0.0f)) then
+                            state.Editor <- { state.Editor with SelectedLayer = Some layer.Id; Selection = None; Drag = None }
+                        if layer.Parts.Count = 0u then
+                            do ImGui.text("(no parts)")
+                        else
+                            do ImGui.textUnformatted(sprintf "Parts (%d)" layer.Parts.Count)
+                            slotRows shared &state "part" layer.Parts.Slots (fun (p: Prop) -> p.State.Base.Name) (partRef layer.PartEpoch)
+                        do ImGui.unindent(0.0f)
+                        do ImGui.popId()
+                do ImGui.unindent(0.0f)
 
         if ImGui.collapsingHeader("Triggers", 0) then
             let triggerRoom = zone.Triggers.Count < zone.Triggers.Capacity

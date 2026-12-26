@@ -45,6 +45,29 @@ let ``a pinned id is never dropped`` () =
     Assert.False(isPending q "b")
 
 [<Fact>]
+let ``a multi-source pin set protects every active source and narrowing it releases only unpinned tails`` () =
+    let q = createQueue 2
+    do request q "a" "pa" |> ignore
+    do request q "b" "pb" |> ignore
+    // Every source in the active multi-source set (including the incoming one) is protected, so an
+    // over-capacity request drops nothing even though the queue exceeds its capacity.
+    do setPinned q [ "a"; "b"; "c" ]
+    let dropped = request q "c" "pc"
+    Assert.Empty(dropped)
+    Assert.True(isPending q "a")
+    Assert.True(isPending q "b")
+    Assert.True(isPending q "c")
+
+    // Narrowing protection to only `b` makes the oldest unpinned entries droppable in LRU order.
+    do setPinned q [ "b" ]
+    let dropped2 = request q "d" "pd"
+    Assert.Equal<string list>([ "a"; "c" ], dropped2)
+    Assert.True(isPending q "b")
+    Assert.True(isPending q "d")
+    Assert.False(isPending q "a")
+    Assert.False(isPending q "c")
+
+[<Fact>]
 let ``the uploading id is never dropped`` () =
     let q = createQueue 2
     do request q "up" "pu" |> ignore

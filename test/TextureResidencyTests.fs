@@ -57,7 +57,8 @@ let private environmentAsset (id: string) (submeshBytes: int64) (keys: (Resident
               Bounds = bounds
               Materials = [||]
               SubmeshBytes = submeshBytes
-              TextureKeys = keys } }
+              TextureKeys = keys
+              Revision = EnvironmentAsset.newRevision () } }
 
 let private independentLevels (w: int) (h: int) : int =
     let mutable m = max w h

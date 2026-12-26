@@ -12,6 +12,7 @@ open Prime
 open System.Numerics
 open Command
 open Entity
+open SlotMap
 open TestSupport
 
 // A device-free shared state: a rename touches no asset and no body, so empty tables
@@ -402,3 +403,293 @@ let ``transforms merge only within one place`` () =
 
     stack <- UndoStack.push stack (Command.Transform ("Island", a, transformIdentity, t1))
     Assert.Equal(2, stack.Applied.Length)   // a different place: a step of its own
+
+// ── Layer gates, conversion, placement, reset and stale selections (spec 114) ──
+
+let private roomRig () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * uint32 * EntityRef =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let shared = headlessSharedWith assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    shared, state, zone, layerId, partRef layer.PartEpoch 0u 0u
+
+[<Fact>]
+let ``linked and locked layers refuse part delete duplicate rename and transforms while unlock succeeds`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    state.Editor <- { state.Editor with Selection = Some reference }
+
+    // Linked: every part edit is refused with a reason and leaves the selection/parts alone.
+    Selection.renameRef shared &state reference "nope"
+    Selection.deleteRef shared &state reference
+    Selection.duplicateRef shared &state reference
+    Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
+    Assert.True(Zone.isAlive zone reference)
+    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+    Assert.Equal(Some reference, state.Editor.Selection)
+    Assert.Contains("linked", Diagnostics.lastMessage())
+    Assert.False(Selection.partEditAllowed zone reference)
+
+    // Make Editable records one step; undo restores linkage and redo makes it editable again.
+    Selection.makeLayerEditable shared &state layerId
+    Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
+    do Undo.undoHistory shared &state
+    Assert.Equal(Linked, (Zone.tryLayer zone layerId).Value.Link)
+    do Undo.redoHistory shared &state
+    Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
+
+    // Locking blocks edits and removal; the unlock itself still commits.
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = true }
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Locked)
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.renameRef shared &state reference "nope"
+    Selection.deleteRef shared &state reference
+    Selection.duplicateRef shared &state reference
+    Selection.removeLayer shared &state layerId
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
+    Assert.True(Zone.isAlive zone reference)
+    Assert.Equal(1, zone.LayerCount)
+    Assert.Contains("locked", Diagnostics.lastMessage())
+
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = false }
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Locked)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Selection.renameRef shared &state reference "renamed"
+    Assert.Equal("renamed", (Zone.tryEntityAt zone reference).Value.Name)
+
+[<Fact>]
+let ``invalid layer placement is refused without recording a step or moving the layer`` () =
+    do Diagnostics.clear ()
+    let shared, initial, _zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    let before = (Zone.tryLayer (GameplayState.activeZone state) layerId).Value.Placement
+    let depth = state.Editor.Undo.Applied.Length
+
+    Selection.setLayerPlacement shared &state layerId { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }
+    Assert.Equal(before, (Zone.tryLayer (GameplayState.activeZone state) layerId).Value.Placement)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("uniform", Diagnostics.lastMessage())
+
+[<Fact>]
+let ``selections clear on layer selection and stale part or layer selections drop after removal undo and reset`` () =
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    let loadedResidency = shared.Assets.Environments.["room"].Residency
+    do Zone.setLayerLink zone layerId Editable
+    let layer = (Zone.tryLayer zone layerId).Value
+    let reference = partRef layer.PartEpoch 0u 0u
+
+    // Selecting a layer clears the entity selection.
+    state.Editor <- { state.Editor with Selection = Some reference }
+    Selection.selectLayer &state layerId
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+
+    // Removing a layer drops both stale selections; undo restores the layer but not the selection.
+    state.Editor <- { state.Editor with Selection = Some reference }
+    Selection.removeLayer shared &state layerId
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.True(state.Editor.SelectedLayer.IsNone)
+    do Undo.undoHistory shared &state
+    Assert.Equal(1, zone.LayerCount)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.True(state.Editor.SelectedLayer.IsNone)
+    // The removed source was released (no other zone referenced it); a later load brings it back.
+    shared.Assets.Environments.["room"].Residency <- loadedResidency
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+
+    // Reset keeps the layer subject selected but drops a stale part selection.
+    Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
+    Selection.selectLayer &state layerId
+    Selection.resetLayer shared &state layerId
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+    let reset = (Zone.tryLayer zone layerId).Value
+    Assert.NotEqual(layer.PartEpoch, reset.PartEpoch)
+    Assert.False(Zone.isAlive zone reference)
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = None }
+    Selection.resetLayer shared &state layerId
+    Assert.True(state.Editor.Selection.IsNone)
+
+    // Undo/redo of the reset run the stale-selection drop too.
+    state.Editor <- { state.Editor with Selection = Some reference }
+    do Undo.undoHistory shared &state
+    Assert.True(state.Editor.Selection.IsNone)
+    do Undo.redoHistory shared &state
+    Assert.True(state.Editor.Selection.IsNone)
+
+[<Fact>]
+let ``reset to source is refused for a linked layer or a non-resident source with no command recorded`` () =
+    do Diagnostics.clear ()
+    let shared, initial, _zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.resetLayer shared &state layerId
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("linked", Diagnostics.lastMessage())
+
+    // An editable layer whose source is not resident is refused as well.
+    let zone2 = Zone.create ()
+    let mutable state2 = gameplayState zone2
+    let layer = Zone.createLayer zone2 "missing-asset" "edited"
+    let parts = SlotMap<Prop>(4u)
+    let editable = { layer with Link = Editable; Parts = parts }
+    do Zone.installLayerNamed GameplayState.startZone zone2 state2.Physics (headlessShared ()).Assets editable
+    Assert.Contains("unknown environment asset", Diagnostics.lastMessage())
+    let depth2 = state2.Editor.Undo.Applied.Length
+    Selection.resetLayer shared &state2 editable.Id
+    Assert.Equal(depth2, state2.Editor.Undo.Applied.Length)
+    Assert.Contains("not resident", Diagnostics.lastMessage())
+
+// ── Refused gizmo/nudge gestures (spec 114 FR-004/FR-007, contracts/editor) ──
+
+let private gestureInput (held: Input.KeyMask) : Input.Input =
+    { MouseX = 0.0f
+      MouseY = 0.0f
+      MouseDX = 0.0f
+      MouseDY = 0.0f
+      LeftDown = false
+      LeftPressed = false
+      LeftReleased = false
+      RightDown = false
+      Held = held
+      Pressed = Input.KeyMask.zero }
+
+let private frameWith (input: Input.Input) : Screen.Frame =
+    { Dt = 1.0f / 60.0f; WindowW = 800.0f; WindowH = 600.0f; Input = input }
+
+let private refusalHistory (reference: EntityRef) : UndoStack =
+    { Applied = [ Command.Rename (GameplayState.startZone, reference, "wall", "kept") ]
+      Redo = [ Command.Rename (GameplayState.startZone, reference, "old", "wall") ] }
+
+let private checkRefusedGesture (shared: SharedState.SharedState) (zone: Zone.Zone) (reference: EntityRef) (state: byref<GameplayState.GameplayState>) : unit =
+    let before = (Zone.tryEntityAt zone reference).Value.Transform
+    let history = refusalHistory reference
+    state.Editor <- { state.Editor with Selection = Some reference; Undo = history; NudgeBefore = None; Drag = None; Tool = EditorState.Move; Snap = false }
+    do Diagnostics.clear ()
+    let held = Input.Key.mask Input.Key.LeftShift ||| Input.Key.mask Input.Key.W
+    for _ in 1 .. 5 do Editor.updateNudge state.Physics (gestureInput held) &state
+    Editor.updateNudge state.Physics (gestureInput Input.KeyMask.zero) &state
+    Assert.Equal(before, (Zone.tryEntityAt zone reference).Value.Transform)
+    Assert.Equal(history.Applied.Length, state.Editor.Undo.Applied.Length)
+    Assert.Equal(history.Redo.Length, state.Editor.Undo.Redo.Length)
+    Assert.Equal(0, Diagnostics.errorCount ())
+
+    state.Editor <- { state.Editor with Selection = Some reference; Undo = history; Drag = Some { Axis = EditorState.YAxis; Start = before; Grab = Vector3.Zero }; NudgeBefore = None }
+    do Diagnostics.clear ()
+    let down = gestureInput Input.KeyMask.zero
+    do Editor.update shared (frameWith { down with LeftDown = true }) &state |> ignore
+    do Editor.update shared (frameWith { down with LeftReleased = true }) &state |> ignore
+    Assert.Equal(before, (Zone.tryEntityAt zone reference).Value.Transform)
+    Assert.Equal(history.Applied.Length, state.Editor.Undo.Applied.Length)
+    Assert.Equal(history.Redo.Length, state.Editor.Undo.Redo.Length)
+    Assert.Equal(0, Diagnostics.errorCount ())
+
+[<Fact>]
+let ``refused drag and nudge on a linked or locked part leave transform undo history and redo untouched`` () =
+    let shared, initial, zone, _layerId, reference = roomRig ()
+    let mutable state = initial
+    // A no-op rename (the Inspector re-seeds the field every frame) must not report a refusal.
+    do Diagnostics.clear ()
+    Selection.renameRef shared &state reference "wall"
+    Assert.Equal(0, Diagnostics.errorCount ())
+    checkRefusedGesture shared zone reference &state
+
+    let shared2, initial2, zone2, layerId2, _reference = roomRig ()
+    let mutable state2 = initial2
+    do Zone.setLayerLink zone2 layerId2 Editable
+    let editable = (Zone.tryLayer zone2 layerId2).Value
+    let reference2 = partRef editable.PartEpoch 0u 0u
+    do Zone.setLayerSettings zone2 state2.Physics shared2.Assets layerId2 { defaultLayerSettings with Locked = true }
+    checkRefusedGesture shared2 zone2 reference2 &state2
+
+    // A permitted nudge still moves the part and records one Transform step.
+    let shared3, initial3, zone3, layerId3, _ = roomRig ()
+    let mutable state3 = initial3
+    do Zone.setLayerLink zone3 layerId3 Editable
+    let editable3 = (Zone.tryLayer zone3 layerId3).Value
+    let reference3 = partRef editable3.PartEpoch 0u 0u
+    state3.Editor <- { state3.Editor with Selection = Some reference3; Tool = EditorState.Move; Snap = false }
+    let before3 = (Zone.tryEntityAt zone3 reference3).Value.Transform
+    let held = Input.Key.mask Input.Key.LeftShift ||| Input.Key.mask Input.Key.W
+    Editor.updateNudge state3.Physics (gestureInput held) &state3
+    Editor.updateNudge state3.Physics (gestureInput Input.KeyMask.zero) &state3
+    Assert.NotEqual(before3, (Zone.tryEntityAt zone3 reference3).Value.Transform)
+    Assert.Equal(1, state3.Editor.Undo.Applied.Length)
+
+// ── Layer removal undo restores the original order (spec 114 FR-007/FR-008) ──
+
+let private layerNames (zone: Zone.Zone) : string list =
+    [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ]
+
+let private layerSignatures (zone: Zone.Zone) =
+    [ for i in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[i]
+        let parts = ResizeArray<string * Transform>()
+        layer.Parts.IteriAlive (fun _ _ p -> parts.Add(p.State.Base.Name, p.State.Base.Transform))
+        yield layer.Id, layer.Name, layer.PartEpoch, layer.Placement, layer.Settings, layer.Link, List.ofSeq parts ]
+
+[<Theory>]
+[<InlineData(0)>]
+[<InlineData(1)>]
+[<InlineData(2)>]
+let ``undoing layer removal restores its original index through undo redo and reopen`` (removedIndex: int) =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let shared = headlessSharedWith assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let specs =
+        [ "A", { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }, { defaultLayerSettings with Visible = false }
+          "B", { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }, { defaultLayerSettings with Collision = false }
+          "C", { transformIdentity with Position = Vector3(3.0f, 0.0f, 0.0f) }, defaultLayerSettings ]
+    let layers =
+        [ for (name, placement, settings) in specs do
+            let layer = Zone.createLayer zone "room" name
+            yield { layer with Placement = placement; Settings = settings } ]
+    for (index, layer) in List.indexed layers do
+        GameplayState.addLayer shared &state GameplayState.startZone layer
+        do Zone.setLayerLink zone layer.Id Editable
+        let installed = (Zone.tryLayer zone layer.Id).Value
+        let partReference = partRef installed.PartEpoch 0u 0u
+        do Zone.setName zone partReference ("part-" + layer.Name)
+        do Zone.setTransform zone state.Physics partReference { transformIdentity with Position = Vector3(0.0f, float32 (index + 1), 0.0f) }
+    let before = layerSignatures zone
+    let removed = layers.[removedIndex]
+    let remaining = [ for layer in layers do if layer.Id <> removed.Id then yield layer ]
+
+    Selection.removeLayer shared &state removed.Id
+    Assert.Equal<string list>([ for layer in remaining -> layer.Name ], layerNames zone)
+    Assert.True((Zone.tryLayer zone removed.Id).IsNone)
+
+    // Undo restores the layer at its original position, with identity/settings/authored parts intact.
+    do Undo.undoHistory shared &state
+    Assert.Equal<string list>([ "A"; "B"; "C" ], layerNames zone)
+    if before <> layerSignatures zone then Assert.Fail "undo must restore layer identities, settings and parts at the original order"
+
+    // Redo removes it again; a second undo restores the same order and values.
+    do Undo.redoHistory shared &state
+    Assert.Equal<string list>([ for layer in remaining -> layer.Name ], layerNames zone)
+    Assert.True((Zone.tryLayer zone removed.Id).IsNone)
+    do Undo.undoHistory shared &state
+    if before <> layerSignatures zone then Assert.Fail "second undo must restore the same order and values"
+
+    // Saving and reopening preserves the restored order and layer data.
+    let contents : ScenarioRegistry.ScenarioContents =
+        { Zones = Map.ofList [ GameplayState.startZone, ScenarioZone.capture zone ]; Cue = Cue.Fin }
+    let text = Project.encodeContents contents
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        let staging = (Map.find GameplayState.startZone reloaded.Zones).Staging
+        Assert.Equal<string list>([ "A"; "B"; "C" ], [ for layer in staging.Layers -> layer.Name ])
+        let templates = List.ofArray staging.Layers
+        for (template, (_, name, _, placement, settings, link, partStates)) in List.zip templates before do
+            Assert.Equal(name, template.Name)
+            Assert.Equal(placement, template.Placement)
+            Assert.Equal(settings, template.Settings)
+            Assert.Equal(link, template.Link)
+            if partStates <> [ for part in template.Parts -> part.Base.Name, part.Base.Transform ] then
+                Assert.Fail "saved layer parts must match the restored arrangement"

@@ -14,7 +14,9 @@ open Entity
 open EnvironmentAsset
 open Gltf
 open Physics
+open SlotMap
 open TestSupport
+open ZoneTemplate
 
 // ── Headless rigs ──
 // Only the fields the collider/render paths read are populated; a zero Device is
@@ -89,19 +91,22 @@ let ``duplicating a part spawns a copy, selects it, and pushes the reversing com
     let shared = sharedState assets
     let mutable state = gameplayState (Zone.create ())
     let zone = GameplayState.activeZone state
-    let environment = Zone.loadEnvironment zone state.Physics assets "room"
-    let source = partRef environment.Epoch 0u 0u
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    do Zone.setLayerLink zone layerId Editable
+    let layer = (Zone.tryLayer zone layerId).Value
+    let source = partRef layer.PartEpoch 0u 0u
 
     Spawning.duplicate shared &state source (entity "wall-copy")
 
-    Assert.Equal(2u, environment.Parts.Count)
+    let updated = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(2u, updated.Parts.Count)
     // The source is untouched and the copy is a distinct, live part ref.
     Assert.True(Zone.isAlive zone source)
     match state.Editor.Selection with
     | Some copy ->
         Assert.NotEqual(source, copy)
         Assert.Equal(EntityKind.Part, copy.Kind)
-        Assert.Equal(environment.Epoch, copy.Epoch)
+        Assert.Equal(layer.PartEpoch, copy.Epoch)
         Assert.True(Zone.isAlive zone copy)
         Assert.Equal("wall-copy", (Zone.tryEntityAt zone copy).Value.Name)
     | None -> Assert.Fail("duplicate did not select the copy")
@@ -110,6 +115,131 @@ let ``duplicating a part spawns a copy, selects it, and pushes the reversing com
     match state.Editor.Undo.Applied with
     | PartCreate (_, r, _) :: _ -> Assert.Equal(state.Editor.Selection.Value, r)
     | other -> Assert.Fail(sprintf "expected a PartCreate command, got %A" other)
+
+[<Fact>]
+let ``duplicating a linked or locked layer's part is refused with a reason and touches nothing`` () =
+    do Diagnostics.clear ()
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let mutable state = gameplayState (Zone.create ())
+    let zone = GameplayState.activeZone state
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    let source = partRef layer.PartEpoch 0u 0u
+    state.Editor <- { state.Editor with Selection = Some source }
+    let before = state.Editor.Undo.Applied.Length
+
+    Spawning.duplicate shared &state source (entity "copy")
+    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+    Assert.Equal(before, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Some source, state.Editor.Selection)
+    Assert.Contains("linked", Diagnostics.lastMessage())
+
+    do Zone.setLayerLink zone layerId Editable
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Locked = true }
+    Spawning.duplicate shared &state source (entity "copy")
+    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+    Assert.Equal(before, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Some source, state.Editor.Selection)
+    Assert.Contains("locked", Diagnostics.lastMessage())
+
+[<Fact>]
+let ``duplicate capacity is checked per layer and a full layer refuses without changing selection`` () =
+    do Diagnostics.clear ()
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let mutable state = gameplayState (Zone.create ())
+    let zone = GameplayState.activeZone state
+    // Build a full editable layer (capacity 1, one valid part) and a spacious editable layer.
+    let sourceLayer = installLinked zone state.Physics assets "room" "source"
+    let sample = (Zone.tryLayer zone sourceLayer).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.State
+    let small = Zone.createLayer zone "room" "small"
+    let smallParts = SlotMap<Prop>(1u)
+    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    let smallLayer = { small with Link = Editable; Parts = smallParts }
+    do Zone.installLayer zone state.Physics assets smallLayer
+    let other = Zone.createLayer zone "room" "other"
+    let otherParts = SlotMap<Prop>(4u)
+    do otherParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    let otherLayer = { other with Link = Editable; Parts = otherParts }
+    do Zone.installLayer zone state.Physics assets otherLayer
+    let smallRef = partRef smallLayer.PartEpoch 0u 0u
+    let otherRef = partRef otherLayer.PartEpoch 0u 0u
+    state.Editor <- { state.Editor with Selection = Some smallRef }
+    let depth = state.Editor.Undo.Applied.Length
+
+    Spawning.duplicate shared &state smallRef (entity "overflow")
+    Assert.Equal(1u, (Zone.tryLayer zone smallLayer.Id).Value.Parts.Count)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Some smallRef, state.Editor.Selection)
+    Assert.Contains("capacity", Diagnostics.lastMessage())
+    Assert.Contains("small", Diagnostics.lastMessage())
+
+    Spawning.duplicate shared &state otherRef (entity "fits")
+    Assert.Equal(2u, (Zone.tryLayer zone otherLayer.Id).Value.Parts.Count)
+    Assert.Equal(1u, (Zone.tryLayer zone smallLayer.Id).Value.Parts.Count)
+
+[<Fact>]
+let ``duplicate names in separate editable layers resolve and edit only their own layer`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let mutable state = gameplayState (Zone.create ())
+    let zone = GameplayState.activeZone state
+    let firstId = installLinked zone state.Physics assets "room" "first"
+    let secondId = installLinked zone state.Physics assets "room" "second"
+    do Zone.setLayerLink zone firstId Editable
+    do Zone.setLayerLink zone secondId Editable
+    // Both linked layers materialised the same part name `wall`; rename only the first layer's part.
+    let first = (Zone.tryLayer zone firstId).Value
+    let second = (Zone.tryLayer zone secondId).Value
+    let firstRef = partRef first.PartEpoch 0u 0u
+    let secondRef = partRef second.PartEpoch 0u 0u
+    Assert.Equal("wall", (Zone.tryEntityAt zone firstRef).Value.Name)
+    Assert.Equal("wall", (Zone.tryEntityAt zone secondRef).Value.Name)
+
+    Selection.renameRef shared &state firstRef "first wall"
+    Assert.Equal("first wall", (Zone.tryEntityAt zone firstRef).Value.Name)
+    Assert.Equal("wall", (Zone.tryEntityAt zone secondRef).Value.Name)
+
+    Spawning.duplicate shared &state secondRef (entity "second wall copy")
+    Assert.Equal(1u, (Zone.tryLayer zone firstId).Value.Parts.Count)
+    Assert.Equal(2u, (Zone.tryLayer zone secondId).Value.Parts.Count)
+    let copy = state.Editor.Selection.Value
+    Assert.Equal(second.PartEpoch, copy.Epoch)
+    Assert.Equal("second wall copy", (Zone.tryEntityAt zone copy).Value.Name)
+
+[<Fact>]
+let ``seventeen editable layers keep surviving edits and selection after removing the middle and adding a replacement`` () =
+    let assets = headlessAssets ()
+    let mutable state = gameplayState (Zone.create ())
+    let zone = GameplayState.activeZone state
+    let layerIds =
+        [ for i in 0 .. 16 do
+            let id = installLinked zone state.Physics assets "room" (sprintf "layer-%d" i)
+            do Zone.setLayerLink zone id Editable
+            let layer = (Zone.tryLayer zone id).Value
+            let partRefValue = partRef layer.PartEpoch 0u 0u
+            do Zone.setName zone partRefValue (sprintf "edited-%d" i)
+            do Zone.setTransform zone state.Physics partRefValue { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
+            yield id ]
+    let selectedLayerId = layerIds.[1]
+    let selectedLayer = (Zone.tryLayer zone selectedLayerId).Value
+    let selectedPart = partRef selectedLayer.PartEpoch 0u 0u
+    state.Editor <- { state.Editor with Selection = Some selectedPart }
+
+    do Zone.removeLayer zone state.Physics layerIds.[8] |> ignore
+    let replacement = Zone.createLayer zone "room" "replacement"
+    do Zone.installLayer zone state.Physics assets replacement
+    Assert.Equal(17, zone.LayerCount)
+    Assert.Equal(Some selectedPart, state.Editor.Selection)
+    Assert.True(Zone.isAlive zone selectedPart)
+    for id in layerIds do
+        if id <> layerIds.[8] then
+            let layer = (Zone.tryLayer zone id).Value
+            let reference = partRef layer.PartEpoch 0u 0u
+            Assert.True(Zone.isAlive zone reference)
+            Assert.StartsWith("edited-", (Zone.tryEntityAt zone reference).Value.Name)
+    Assert.True(Zone.isAlive zone (partRef replacement.PartEpoch 0u 0u)) // the resident replacement materialised its part
 
 [<Fact>]
 let ``duplicating a waypoint spawns a copy, selects it, and pushes the reversing command`` () =
@@ -815,9 +945,10 @@ let ``restoring onto an occupied slot reports the reused slot instead of clobber
     let assets = headlessAssets ()
     let zone = Zone.create ()
     let world = Physics.create ()
-    let environment = Zone.loadEnvironment zone world assets "room"
+    let layerId = installLinked zone world assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
     // The part's slot is live, so restoring a recorded ref that names it is a bug.
-    let ref = partRef environment.Epoch 0u 0u
+    let ref = partRef layer.PartEpoch 0u 0u
     let record = Zone.capturePart zone ref
 
     let mutable message = ""
@@ -844,13 +975,12 @@ let ``stageZone replaces the zone's props with the template's`` () =
     let shared = sharedState assets
     let mutable state = gameplayState zone
 
-    // A zone as an author leaves it: an environment loaded, and two props standing in it, one moved.
-    do Zone.loadEnvironment zone state.Physics assets "room" |> ignore
+    // A zone as an author leaves it: a layer installed, and two props standing in it, one moved.
+    do installLinked zone state.Physics assets "room" "room" |> ignore
     let lectern = Zone.spawnProp zone state.Physics assets (entity "lectern") "crate"
     let books = Zone.spawnProp zone state.Physics assets (entity "books") "crate"
     do Zone.setTransform zone state.Physics lectern { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
-    let registered = (Zone.captureTemplate zone).Value
-    let previousEnvironment = zone.Environment.Value
+    let registered = ScenarioZone.captureStaging zone
     Assert.Equal(2, registered.Props.Length)
 
     // The zone moves on: both props gone, one of its own in their place, and a waypoint and a trigger
@@ -865,11 +995,11 @@ let ``stageZone replaces the zone's props with the template's`` () =
     do Zone.setName zone desk "desk of my own"
 
     // One gesture: stage the zone from the template.
-    do GameplayState.stageZone shared &state GameplayState.startZone (ZoneTemplate.ofTemplate registered)
+    do GameplayState.stageZone shared &state GameplayState.startZone registered
 
     // The zone's props are the entry's and nothing else: same count, same names, same placement — and
     // the desk it held is gone rather than left standing beside them.
-    let after = (Zone.captureTemplate zone).Value
+    let after = ScenarioZone.captureStaging zone
     Assert.Equal(2, after.Props.Length)
     Assert.Equal<string list>(
         [ "books"; "lectern" ],
@@ -881,7 +1011,7 @@ let ``stageZone replaces the zone's props with the template's`` () =
     // props. The props are compared sorted by name because the order they come back in is not part of
     // the record — the slots they land in are the free list's business, and here they land in the order
     // the replaced ones were freed in, which is the reverse of the order they were placed.
-    let ignoringOrder (template: ZoneTemplate.ZoneTemplate) =
+    let ignoringOrder (template: ZoneStaging) =
         { template with Props = Array.sortBy (fun (prop: PropState) -> prop.Base.Name) template.Props }
     Assert.Equal(ignoringOrder registered, ignoringOrder after)
     // And nothing else in the zone moved.
@@ -896,14 +1026,14 @@ let ``a template that records no props clears the zone's`` () =
     let mutable state = gameplayState zone
 
     // Registered from a zone with nothing placed in it: a template with no props is complete, not partial.
-    do Zone.loadEnvironment zone state.Physics assets "room" |> ignore
-    let registered = (Zone.captureTemplate zone).Value
+    do installLinked zone state.Physics assets "room" "room" |> ignore
+    let registered = ScenarioZone.captureStaging zone
     Assert.Empty(registered.Props)
 
     // The zone is set out afterwards, then staged from the bare template: the template is the whole of what
     // the zone's props become, so they are cleared rather than left standing.
     let lectern = Zone.spawnProp zone state.Physics assets (entity "lectern") "crate"
-    do GameplayState.stageZone shared &state GameplayState.startZone (ZoneTemplate.ofTemplate registered)
+    do GameplayState.stageZone shared &state GameplayState.startZone registered
     Assert.Equal(0u, zone.Props.Count)
     ignore lectern
 
@@ -917,12 +1047,12 @@ let ``stageZone restores the template's light`` () =
     // An authored light, recorded with the zone (spec 043 FR-007).
     let authored = { Texture.defaultLight with Pitch = 20.0f; Yaw = 200.0f; Ambient = 0.9f }
     zone.Light <- authored
-    do Zone.loadEnvironment zone state.Physics assets "room" |> ignore
-    let registered = (Zone.captureTemplate zone).Value
+    do installLinked zone state.Physics assets "room" "room" |> ignore
+    let registered = ScenarioZone.captureStaging zone
     Assert.Equal(authored, registered.Light)
 
     // The zone moves on: a different light, then staged back from the template.
     let moved = { authored with Pitch = 80.0f; Yaw = 10.0f }
     zone.Light <- moved
-    do GameplayState.stageZone shared &state GameplayState.startZone (ZoneTemplate.ofTemplate registered)
+    do GameplayState.stageZone shared &state GameplayState.startZone registered
     Assert.Equal(authored, zone.Light)

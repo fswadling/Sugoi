@@ -86,8 +86,30 @@ type TemplateDto =
       Props : PropDto array }
 
 [<SymbolicExpansion>]
+type TransformDto =
+    { Position : Vec3Dto
+      Rotation : QuatDto
+      Scale : Vec3Dto }
+
+[<SymbolicExpansion>]
+type LayerSettingsDto =
+    { Visible : bool
+      Collision : bool
+      Locked : bool }
+
+[<SymbolicExpansion>]
+type LayerDto =
+    { Name : string
+      AssetId : string
+      Placement : TransformDto
+      Settings : LayerSettingsDto
+      Link : LayerLink
+      Parts : PropDto array }
+
+[<SymbolicExpansion>]
 type StagingDto =
-    { Environment : TemplateDto option
+    { Layers : LayerDto array option
+      Environment : TemplateDto option
       Light : LightDto
       Skydome : SkydomeDto
       Props : PropDto array }
@@ -117,7 +139,7 @@ let projectPath = "project.manifest"
 
 /// The current format version (FR-010).
 [<Literal>]
-let projectVersion = 1
+let projectVersion = 2
 
 // ── the boundary conversions ──
 
@@ -182,32 +204,60 @@ let private toPropDto (p: PropState) : PropDto =
 let private ofPropDto (p: PropDto) : PropState =
     { Base = ofEntityDto p.Base; AssetId = p.AssetId; SubmeshIndex = p.SubmeshIndex; SubmeshCount = p.SubmeshCount }
 
-let private toTemplateDto (t: ZoneTemplate) : TemplateDto =
-    { AssetId = t.AssetId
-      Base = toEntityDto t.Base
-      Orientation = toQuat t.Orientation
-      Light = toLightDto t.Light
-      Skydome = toSkydomeDto t.Skydome
-      Parts = Array.map toPropDto t.Parts
-      Props = Array.map toPropDto t.Props }
+let private toTransformDto (t: Transform) : TransformDto =
+    { Position = toVec3 t.Position; Rotation = toQuat t.Rotation; Scale = toVec3 t.Scale }
 
-let private ofTemplateDto (t: TemplateDto) : ZoneTemplate =
-    { AssetId = t.AssetId
-      Base = ofEntityDto t.Base
-      Orientation = ofQuat t.Orientation
-      Light = ofLightDto t.Light
-      Skydome = ofSkydomeDto t.Skydome
-      Parts = Array.map ofPropDto t.Parts
-      Props = Array.map ofPropDto t.Props }
+let private ofTransformDto (t: TransformDto) : Transform =
+    { Position = ofVec3 t.Position; Rotation = ofQuat t.Rotation; Scale = ofVec3 t.Scale }
+
+let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
+    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked }
+
+let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
+    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked }
+
+let private toLayerDto (l: LayerTemplate) : LayerDto =
+    { Name = l.Name
+      AssetId = l.AssetId
+      Placement = toTransformDto l.Placement
+      Settings = toLayerSettingsDto l.Settings
+      Link = l.Link
+      Parts = Array.map toPropDto l.Parts }
+
+let private ofLayerDto (l: LayerDto) : LayerTemplate =
+    { Name = l.Name
+      AssetId = l.AssetId
+      Placement = ofTransformDto l.Placement
+      Settings = ofLayerSettingsDto l.Settings
+      Link = l.Link
+      Parts = Array.map ofPropDto l.Parts }
+
+let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
+    let placement = ofEntityDto t.Base
+    { Name = (if placement.Name = "" then t.AssetId else placement.Name)
+      AssetId = t.AssetId
+      Placement = placement.Transform
+      Settings = defaultLayerSettings
+      Link = Entity.Editable
+      Parts = Array.map ofPropDto t.Parts }
 
 let private toStagingDto (s: ZoneStaging) : StagingDto =
-    { Environment = Option.map toTemplateDto s.Environment
+    { Layers = Some (Array.map toLayerDto s.Layers)
+      Environment = None
       Light = toLightDto s.Light
       Skydome = toSkydomeDto s.Skydome
       Props = Array.map toPropDto s.Props }
 
-let private ofStagingDto (s: StagingDto) : ZoneStaging =
-    { Environment = Option.map ofTemplateDto s.Environment
+let private ofStagingDto (legacy: bool) (s: StagingDto) : ZoneStaging =
+    let layers =
+        match s.Layers with
+        | Some layers -> Array.map ofLayerDto layers
+        | None when legacy ->
+            match s.Environment with
+            | Some template -> [| ofLegacyTemplate template |]
+            | None -> [||]
+        | None -> [||]
+    { Layers = layers
       Light = ofLightDto s.Light
       Skydome = ofSkydomeDto s.Skydome
       Props = Array.map ofPropDto s.Props }
@@ -252,8 +302,8 @@ let private toZoneDto (z: ScenarioZone) : ZoneDto =
       Waypoints = Array.map toWaypointDto z.Waypoints
       Triggers = Array.map toTriggerDto z.Triggers }
 
-let private ofZoneDto (z: ZoneDto) : ScenarioZone =
-    { Staging = ofStagingDto z.Staging
+let private ofZoneDto (legacy: bool) (z: ZoneDto) : ScenarioZone =
+    { Staging = ofStagingDto legacy z.Staging
       Actors = Array.map ofActorDto z.Actors
       Waypoints = Array.map ofWaypointDto z.Waypoints
       Triggers = Array.map ofTriggerDto z.Triggers }
@@ -261,8 +311,8 @@ let private ofZoneDto (z: ZoneDto) : ScenarioZone =
 let private toContentsDto (c: ScenarioContents) : ContentsDto =
     { Zones = Map.map (fun _ z -> toZoneDto z) c.Zones; Cue = c.Cue }
 
-let private ofContentsDto (c: ContentsDto) : ScenarioContents =
-    { Zones = Map.map (fun _ z -> ofZoneDto z) c.Zones; Cue = c.Cue }
+let private ofContentsDto (legacy: bool) (c: ContentsDto) : ScenarioContents =
+    { Zones = Map.map (fun _ z -> ofZoneDto legacy z) c.Zones; Cue = c.Cue }
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
@@ -275,9 +325,12 @@ let private toProject (registry: Registry) : Project =
         |> Seq.toArray }
 
 let private ofProject (project: Project) : Registry =
-    if project.Version <> projectVersion then failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion else
+    if project.Version <> 1 && project.Version <> projectVersion then
+        failwithf "project: unsupported version %d (expected %d or 1)" project.Version projectVersion
+    else
+    let legacy = project.Version = 1
     project.Scenarios
-    |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
+    |> Seq.map (fun entry -> entry.Name, Option.map (ofContentsDto legacy) entry.Contents)
     |> OMap.ofSeq1
 
 // ── the codec ──
@@ -296,7 +349,7 @@ let encodeContents (contents: ScenarioContents) : string =
 
 /// Bare scenario-contents fragment text back to contents, or the failure's message when it cannot be read.
 let tryDecodeContents (text: string) : Result<ScenarioContents, string> =
-    try Ok (scvalue<ContentsDto> text |> ofContentsDto) with ex -> Error ex.Message
+    try Ok (scvalue<ContentsDto> text |> ofContentsDto false) with ex -> Error ex.Message
 
 /// One cue value as s-syntax (the MCP cue payload, spec 108).
 let encodeCue (cue: Cue.Cue) : string =

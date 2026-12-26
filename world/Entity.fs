@@ -30,6 +30,17 @@ let modelMatrix (t: Transform) : Matrix4x4 =
     m.M43 <- t.Position.Z
     m
 
+// Compose a local transform under a parent placement (row-vector: local then parent).
+let composeTransform (parent: Transform) (local: Transform) : Transform =
+    let mutable scale = Vector3.One
+    let mutable rotation = Quaternion.Identity
+    let mutable translation = Vector3.Zero
+    let matrix = modelMatrix local * modelMatrix parent
+    if Matrix4x4.Decompose(matrix, &scale, &rotation, &translation) then
+        { Position = translation; Rotation = rotation; Scale = scale }
+    else
+        invalidOp "composeTransform: the composed matrix cannot be decomposed into TRS"
+
 // Convert a rotation quaternion to ZYX Euler angles in degrees (for display).
 let eulerDegrees (q: Quaternion) : Vector3 =
     let x, y, z, w = q.X, q.Y, q.Z, q.W
@@ -234,27 +245,46 @@ type Prop =
       mutable Physics : PhysicsAttachment<MeshCollider> option
       mutable Renderer : EnvironmentRender.EnvironmentRender }
 
-// The zone's loaded environment (optional on the zone). It owns its parts slot
-// map (one prop per mesh-bearing glTF node), so environment churn never touches
-// the zone's placed-prop or actor maps. `Epoch` identifies this environment so a
-// part ref can be checked against the current one.
-//
-// `PartsSource` (spec 053) records where the parts came from: the parse is off-thread, so an
-// asset-authored environment starts with an empty parts map that is materialised when the asset
-// lands, while a registered template or an undo/redo payload is already final. It lives here (not on
-// the zone) so it rides the `SetEnvironment`/`ZoneContents` payload.
-type PartsSource =
-    | FromAsset    // the asset's parsed parts; materialise them when it lands
-    | Authored     // final (a registered template, or an undo/redo payload)
-
+/// One environment layer's independent settings (spec 114 FR-004).
 [<Struct>]
-type Environment =
-    { Base : Entity
+type LayerSettings =
+    { Visible : bool      // render, viewport selection and visible part statistics
+      Collision : bool    // physics bodies exist for the layer's active parts
+      Locked : bool }     // editor gate: edits/removal blocked until unlocked
+
+let defaultLayerSettings : LayerSettings =
+    { Visible = true; Collision = true; Locked = false }
+
+/// Whether a layer's parts come from its source asset or are authored locally (spec 114 FR-005).
+type LayerLink =
+    | Linked
+    | Editable
+
+/// A layer's coarse runtime state (spec 114 FR-012). `Active` is the resident state and is
+/// displayed as "Resident" in the editor.
+type LayerState =
+    | Unloaded
+    | Loading
+    | Active
+    | Failed of Reason : string
+    | Incompatible of Reason : string
+
+/// One placement of an environment asset in a zone (spec 114). It owns its parts slot map
+/// (one prop per mesh-bearing glTF node), so layer churn never touches the zone's placed-prop or
+/// actor maps. `PartEpoch` scopes its part refs and is never reused within the zone.
+[<Struct>]
+type EnvironmentLayer =
+    { Id : uint32                 // stable layer identity within the zone, never reused
+      Name : string
       AssetId : string
-      Orientation : Quaternion
-      Epoch : uint32
+      Placement : Transform       // translation, rotation, positive uniform scale about asset origin
+      Settings : LayerSettings
+      Link : LayerLink
+      PartEpoch : uint32          // scopes this layer's part refs; never reused
       Parts : SlotMap<Prop>
-      PartsSource : PartsSource }
+      // The source load revision the layer's parts/layout were built from (0 before materialising).
+      SourceRevision : uint64
+      mutable State : LayerState }
 
 // A point of interest placed in a zone: where to stand (the base transform's
 // position) and which way to face (its rotation). Composes the shared base entity

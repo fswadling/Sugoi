@@ -40,8 +40,8 @@ A single editor workspace with a menu bar and dockable panels (ImGui docking):
 |-------|------|---------|
 | **Viewport** | center | 3D scene, selection, gizmos, waypoint/trigger overlays |
 | **Outliner** | left | hierarchical tree: Zone → Actors/Props/Waypoints/Triggers; tabs with Scenario and Zone Registry |
-| **Inspector** | right | the single editing surface: the selected item's properties (entity / scenario / zone entry); tabs with Cue, Advent and Miscellaneous |
-| **Asset Browser** | bottom | actors/environments/props; drag into the viewport to spawn |
+| **Inspector** | right | the single editing surface: the selected item's properties (entity / layer / scenario / zone entry); tabs with Cue, Advent and Miscellaneous |
+| **Asset Browser** | bottom | actors/props spawn at the chosen anchor; clicking an environment adds an environment layer to the active zone |
 | **Dialogue** | bottom | the dialogue state put on screen by hand — shown, kind, speaker, expression, text (spec 038) |
 | **Songs** | bottom | the global music bed — add music assets, a row each with transport, a scrub, a weight and a loop toggle over one master (spec 087) |
 
@@ -56,8 +56,9 @@ the **left** panel (alongside the Outliner) and are shown by default:
   scenario's zones, appending its entities and forking its cue, as one step on the one history (specs 070, 078, 079;
   a scenario is a plain string and the library is an ordered map since `specs/083-scenario-strings`).
 - **Zone Registry** — **retired** (`specs/079-scenario-owned-zones`): a scenario owns its zones' staging, zones are
-  addressed by **name**, and the store and its panel are gone. The active zone's environment is set in the Asset
-  Browser (a `SetEnvironment` step) and its light in the Inspector.
+  addressed by **name**, and the store and its panel are gone. Clicking an environment in the Asset Browser
+  **adds an environment layer** to the active zone as one `LayerAdd` step (spec 114); layer placement, settings,
+  link, reset and removal live in the Inspector's layer subject when a layer is selected.
 
 The **Cue** panel (spec 047) and the **Advent** panel (spec 055) are the exceptions among the
 sub-editors: they dock as tabs beside the **Inspector** in the **right** column rather than in the
@@ -141,22 +142,21 @@ undo stack. Commands store **values** (not closures):
   zone rather than whichever place is active, and a `Batch` may span places. `ZoneMove` remains a step because
   switching the active place is itself an edit the author can undo, not because undo depends on it.
 - Entity commands store an `EntityRef` (kind, index, generation, and the
-  environment epoch for parts) so undo survives entity deletion and slot reuse.
+  layer `PartEpoch` for parts) so undo survives entity deletion and slot reuse.
   Restoring a deleted entity re-occupies its recorded slot via `Occupy`, which
   raises if the slot is taken. Each kind's entities live in their own slot map —
-  actors, placed props, the current environment's parts, waypoints, and triggers —
-  and changing environments moves the `Environment` value (and its part map) rather
-  than respawning, so a recorded slot is always free when undo runs. That rests on no
-  untracked `Add` ever reusing a recorded slot, so entity creation is funnelled
-  through `editor/Spawning.fs`, which pairs every `Zone.spawn*` with the command
-  that reverses it; `AssetBrowser`/`Selection` must not call `Zone.spawn*`
+  actors, placed props, each environment layer's parts, waypoints, and triggers —
+  and layer add/remove/reset either appends/compacts the ordered layer array or
+  replaces a layer value in place, so a recorded slot is free when undo runs. That
+  rests on no untracked `Add` ever reusing a recorded slot, so entity creation is
+  funnelled through `editor/Spawning.fs`, which pairs every `Zone.spawn*` with the
+  command that reverses it; `AssetBrowser`/`Selection` must not call `Zone.spawn*`
   directly, and `Zone` checks the slot is free before building resources. A part
-  ref's epoch ties it to its environment, so a part command applied while a
-  different environment is loaded is a no-op (a delete or transform) or fails
-  loudly (a restore, which the LIFO order makes unreachable) rather than acting
-  on the wrong part. Swapping environments (a load, or undo/redo of the swap)
-  drops a part selection whose epoch no longer matches, so the inspector never
-  shows a dangling entity.
+  ref's epoch ties it to its owning layer, so a part command applied while a
+  different layer (or a reset layout) is in place is a no-op (a delete or transform)
+  or fails loudly (a restore, which the LIFO order makes unreachable) rather than
+  acting on the wrong part. Layer removal/reset and undo/redo drop stale part or
+  layer selections, so the Inspector never shows a dangling subject.
 - A create or delete carries the kind's **own authored value**: a record of its
   own holding the authored state and nothing the engine rebuilds, so no step has to
   clear a derived body or renderer to make it storable — a payload cannot hold one.
@@ -166,20 +166,20 @@ undo stack. Commands store **values** (not closures):
   is classified as authored, derived, or runtime. Recording an entity is reading
   that value, and producing a live entity from it happens in one place per kind
   (`Zone.occupy*`/`spawn*`, which rebuild the body and renderer). A payload's **type** is defined where the
-  thing it describes is — `ActorState`/`PropState`/`Environment` in `world/Entity.fs`, `LightSettings` in
+  thing it describes is — `ActorState`/`PropState`/`EnvironmentLayer` in `world/Entity.fs`, `LightSettings` in
   `render/Texture.fs`, the whole of a zone's contents (`ZoneContents`, with `captureZone`/`occupyZone`) in
   `world/Zone.fs` — so the `Command` union names them rather than owning them.
 - A command may be **several mutations that were one gesture** (`Batch`): applied forwards,
   reversed backwards, so one command stays one undo step for a gesture that has to replace a
-  zone's environment and every prop standing in it at once (`specs/035-zone-template-props`).
+  zone's layers and every prop standing in it at once (`specs/035-zone-template-props`, `specs/114-environment-layers`).
   It is not a transaction: the commands inside carry their own payloads and are commands that
   already exist, so a batch says nothing a sequence of commands could not — only that they
   were one action.
 - One step can span the whole world: **Clear World** (`specs/084`) retires every zone and installs a fresh **start**
   place, and resets the running cue, as one `Batch` — a state-level `ZonesClear` (carrying each zone's name and
   `ZoneContents`, and the active place) paired with a `SetCue` to empty. Like a zone add/delete or a cue edit it is
-  carried by `Undo`, not the zone-level runner, and it reuses the delete-time teardown (`Zone.release` plus the
-  environment unload). The camera and the scenario library are untouched.
+  carried by `Undo`, not the zone-level runner, and it reuses the delete-time teardown (`Zone.release` plus
+  reference-assessed layer-source release). The camera and the scenario library are untouched.
 - Non-entity surfaces (scenario, advent flags, cue root) store
   **name-keyed before/after snapshots** of the immutable map/set entry. The cue's has landed
   (`specs/049-cue-on-one-history`): its edits are `SetCue` steps — before/after cue values — on the one history,
@@ -304,26 +304,14 @@ them was exactly the difference between a binding and a scene edit.
 
 ## Zone registry panel (D-023, retired)
 
-The zone registry panel shows the game's **places** as a tree — one node per zone, one row per
-variant that zone declares — and each row carries two controls: one that files the active zone's
-loaded environment against that place, and one that puts a registered zone back into the active
-zone. The tree is derived from the zone union (`world/ZoneRegistry.fs`) rather than maintained
-beside it, so a new zone or a new variant needs no panel change, and two zones are free to declare
-entirely different variant sets.
-
-The two controls behave differently on purpose, for the reason D-022 gives. **Registering** is a
-direct write: a registration is one click to make again by hand, and when the undo stacks were per zone an
-entry recorded in one zone's stack was unreachable from the others and discarded when that zone was deleted
-(`specs/048-unified-undo-stack` has since made the history one). **Instantiating** is a scene edit, and is
-undoable through the command that already carries a whole environment (`SetEnvironment`), so putting
-a registered zone into the scene is one step and one Ctrl+Z like anything else placed there.
-
-An entry holds the environment asset, the environment's own settings, the environment's parts and the
-zone's placed props, each as the author left them — including a part or a prop she deleted and one she
-duplicated, because the record is a copy of the live maps rather than a reference to the asset's own
-list. Instantiating puts both back, and does it in **one** undo step however much it replaced
-(`specs/035-zone-template-props`). It does not yet hold waypoints, triggers or splat maps: those are
-the rest of `docs/ARCHITECTURE.md`'s `Zone_Registry` entry, and they join as siblings of the parts.
+The Zone Registry and its panel are **retired** (`specs/079-scenario-owned-zones`); the paragraph below
+is kept only as history for the staging record. Each zone's staging is now an ordered `Layers` array of
+`LayerTemplate` values (linked layers persist placement/settings/link only; editable layers persist their
+parts) plus the zone's light, sky and placed props (`specs/114-environment-layers`). Scene forks and the
+`ZoneStage`/`ZonePresent` step replace the whole layer set as one undo step — there is no append path and
+no single-slot `SetEnvironment` step. `LayerAdd`, `LayerRemove` and `LayerReset` are state-level commands
+so source pinning and residency are reassessed on apply and undo; placement, rename, settings and link
+changes are zone-level commands.
 
 ## Lighting section (D-024)
 
@@ -362,6 +350,12 @@ So it is a command like the zone's light (D-024): `Selection.setPlayer` records 
 the active zone's own stack, so a designation is one Ctrl+Z, and undoing a re-designation restores the
 *previous actor* rather than no player at all. Binding the actor who already is the player records
 nothing, so the control can be pressed twice without leaving an empty step behind.
+
+The Inspector's **layer subject** (`SelectedLayer`, spec 114) shows a layer's name, source, state/link/part counts,
+placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision/Locked settings, Make
+Editable and Reset to Source controls, and Remove. Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps;
+locking disables every control except unlocking. A linked or locked layer's parts are read-only in the entity subject.
+The Outliner lists layers in zone order with nested part rows and shows each zone's aggregate environment status.
 
 The Inspector's actor section also reads the designation back — the action is drawn disabled and
 labelled when the selected actor already is the player. Nothing in the editor showed it before, which

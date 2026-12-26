@@ -8,6 +8,7 @@ module ScenarioTests
 open Xunit
 open System
 open System.Collections.Generic
+open System.Numerics
 open Prime
 open Command
 open Entity
@@ -150,6 +151,70 @@ let ``a place with no narrative entities is captured as an empty scenario zone``
     Assert.Equal(0, Array.length island.Actors)
     Assert.Equal(0, Array.length island.Waypoints)
     Assert.Equal(0, Array.length island.Triggers)
+
+// ══════ layer staging capture (spec 114) ══════
+
+let private layerAssets () : Assets.AssetManager =
+    managerWith [] []
+        [ "room", roomAsset ()
+          "twin",
+          residentAsset "twin" [| triangleSubmesh (); triangleSubmesh () |]
+              [| environmentPart "left" 0 1; environmentPart "right" 1 1 |] ]
+
+[<Fact>]
+let ``staging capture keeps ordered layers with their settings link and editable parts while omitting linked parts`` () =
+    let assets = layerAssets ()
+    let zone = Zone.create ()
+    let state = stateWithZone zone
+    let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let s1 = { defaultLayerSettings with Visible = false }
+    let s2 = { defaultLayerSettings with Collision = false; Locked = true }
+    let first = let l = Zone.createLayer zone "room" "first" in { l with Placement = p1; Settings = s1 }
+    do Zone.installLayer zone state.Physics assets first
+    let second = let l = Zone.createLayer zone "twin" "second" in { l with Placement = p2; Settings = s2 }
+    do Zone.installLayer zone state.Physics assets second
+    do Zone.setLayerLink zone second.Id Editable
+    let secondLayer = (Zone.tryLayer zone second.Id).Value
+    let leftRef = partRef secondLayer.PartEpoch 0u 0u
+    let moved = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) }
+    do Zone.setName zone leftRef "edited left"
+    do Zone.setTransform zone state.Physics leftRef moved
+    let third = let l = Zone.createLayer zone "room" "empty-editable" in { l with Link = Editable }
+    do Zone.installLayer zone state.Physics assets third
+
+    let staging = ScenarioZone.captureStaging zone
+    Assert.Equal(3, staging.Layers.Length)
+    Assert.Equal<string list>([ "first"; "second"; "empty-editable" ], staging.Layers |> Array.map (fun l -> l.Name) |> Array.toList)
+    let firstTemplate = staging.Layers.[0]
+    Assert.Equal("room", firstTemplate.AssetId)
+    Assert.Equal(p1, firstTemplate.Placement)
+    Assert.Equal(s1, firstTemplate.Settings)
+    Assert.Equal(Linked, firstTemplate.Link)
+    Assert.Empty(firstTemplate.Parts)
+    let secondTemplate = staging.Layers.[1]
+    Assert.Equal("twin", secondTemplate.AssetId)
+    Assert.Equal(p2, secondTemplate.Placement)
+    Assert.Equal(s2, secondTemplate.Settings)
+    Assert.Equal(Editable, secondTemplate.Link)
+    Assert.Equal(2, secondTemplate.Parts.Length)
+    Assert.Equal("edited left", secondTemplate.Parts.[0].Base.Name)
+    Assert.Equal(moved, secondTemplate.Parts.[0].Base.Transform)
+    Assert.Equal("right", secondTemplate.Parts.[1].Base.Name)
+    let thirdTemplate = staging.Layers.[2]
+    Assert.Equal(Editable, thirdTemplate.Link)
+    Assert.Empty(thirdTemplate.Parts)
+
+    // A linked layer still awaiting its first load captures its source and placement, never its parts.
+    let loadingZone = Zone.create ()
+    let loading = { Zone.createLayer loadingZone "room" "waiting" with State = Loading }
+    loadingZone.Layers <- [| loading |]
+    loadingZone.LayerCount <- 1
+    let loadingTemplate = (ScenarioZone.captureStaging loadingZone).Layers.[0]
+    Assert.Equal("room", loadingTemplate.AssetId)
+    Assert.Equal("waiting", loadingTemplate.Name)
+    Assert.Equal(Linked, loadingTemplate.Link)
+    Assert.Empty(loadingTemplate.Parts)
 
 // ══════ register / clear / delete (FR-003, FR-004, FR-005) ══════
 

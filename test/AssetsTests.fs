@@ -119,6 +119,86 @@ let ``ensuring the same asset id twice keeps one residency entry`` () =
     requestEnvironment manager "room"
     Assert.Equal(1, Lru.count manager.Cache)
 
+// ── Multi-source pinning, eviction and failure reporting (spec 114) ──
+
+let private residentWithBytes (id: string) (bytes: int64) : EnvironmentAsset =
+    let baseAsset = residentAsset id [||] [||]
+    match baseAsset.Residency with
+    | Resident loaded -> { baseAsset with Residency = Resident { loaded with SubmeshBytes = bytes } }
+    | _ -> failwith "expected a resident fixture"
+
+let private residentManager (assets: (string * int64) list) : AssetManager =
+    let envs = Dictionary<string, EnvironmentAsset>()
+    for (id, bytes) in assets do envs.[id] <- residentWithBytes id bytes
+    let manager = TestSupport.manager 0n (Dictionary()) (Dictionary()) envs
+    manager.ResidentBytes <- assets |> List.sumBy snd
+    // The list order is oldest first: touching in order leaves the first entry at the LRU tail.
+    for (id, _) in assets do Lru.touch manager.Cache id
+    manager
+
+[<Fact>]
+let ``environmentFailure exposes the failure reason and nothing for resident or unknown assets`` () =
+    let envs = Dictionary<string, EnvironmentAsset>()
+    envs.["broken"] <- { residentAsset "broken" [||] [||] with Residency = Failed "boom" }
+    envs.["ok"] <- residentAsset "ok" [||] [||]
+    let manager = TestSupport.manager 0n (Dictionary()) (Dictionary()) envs
+    Assert.Equal(Some "boom", environmentFailure manager "broken")
+    Assert.Equal(None, environmentFailure manager "ok")
+    Assert.Equal(None, environmentFailure manager "missing")
+
+[<Fact>]
+let ``requesting a resident source touches its LRU entry without loading`` () =
+    let manager = residentManager [ "a", 10L; "b", 10L ]
+    Assert.Equal<string list>([ "b"; "a" ], Lru.keys manager.Cache)
+    requestEnvironment manager "a"
+    Assert.Equal<string list>([ "a"; "b" ], Lru.keys manager.Cache)
+    Assert.True(manager.Pool.IsNone)
+    Assert.True(isEnvironmentResident manager "a")
+
+[<Fact>]
+let ``evictOverBudget frees tail-first non-pinned residents only until back under budget`` () =
+    let manager = residentManager [ "old", 10L; "new", 10L ]
+    manager.ResidentBytes <- EnvironmentBudgetBytes + 5L
+    evictOverBudget manager
+    Assert.True(isEnvironmentResident manager "new")
+    Assert.False(isEnvironmentResident manager "old")
+    Assert.Equal(EnvironmentBudgetBytes - 5L, manager.ResidentBytes)
+    Assert.Equal<string list>([ "new" ], Lru.keys manager.Cache)
+
+[<Fact>]
+let ``evictOverBudget keeps the pinned active set even when over budget then evicts it once unpinned`` () =
+    let manager = residentManager [ "old", 10L; "new", 10L ]
+    setPinned manager [ "old" ]
+    manager.ResidentBytes <- EnvironmentBudgetBytes + 5L
+    evictOverBudget manager
+    Assert.True(isEnvironmentResident manager "old")
+    Assert.False(isEnvironmentResident manager "new")
+    Assert.Equal(EnvironmentBudgetBytes - 5L, manager.ResidentBytes)
+
+    // Even alone over budget, a pinned source stays resident.
+    manager.ResidentBytes <- EnvironmentBudgetBytes + 100L
+    evictOverBudget manager
+    Assert.True(isEnvironmentResident manager "old")
+
+    // Once protection ends, the asset returns to normal eviction.
+    setPinned manager []
+    manager.ResidentBytes <- EnvironmentBudgetBytes + 5L
+    evictOverBudget manager
+    Assert.False(isEnvironmentResident manager "old")
+    Assert.Equal(EnvironmentBudgetBytes - 5L, manager.ResidentBytes)
+
+[<Fact>]
+let ``setPinned replaces the active set with distinct ids and keeps the manager pin set in step`` () =
+    let manager = residentManager [ "a", 10L; "b", 10L ]
+    setPinned manager [ "a"; "b" ]
+    Assert.Equal(2, manager.PinnedIds.Count)
+    Assert.True(manager.PinnedIds.Contains "a")
+    Assert.True(manager.PinnedIds.Contains "b")
+    setPinned manager [ "b" ]
+    Assert.Equal(1, manager.PinnedIds.Count)
+    Assert.True(manager.PinnedIds.Contains "b")
+    Assert.False(manager.PinnedIds.Contains "a")
+
 // ── Metadata-only startup (spec 050 FR-010, SC-005) ──
 
 [<Fact>]
@@ -237,9 +317,9 @@ let ``a manifest declaring Morphs is reported and other manifests still scan`` (
             report.Message.Contains("'other'") && report.Message.Contains("no model path"))))
 
 [<Theory>]
-[<InlineData("Akane", 8, 0)>]
+[<InlineData("Akane", 57, 19)>]
 [<InlineData("Shinji", 8, 0)>]
-[<InlineData("Natsuki", 57, 1)>]
+[<InlineData("Natsuki", 57, 20)>]
 [<InlineData("Rei", 57, 19)>]
 let ``shipped cast models carry embedded morph libraries without sidecars`` (name: string) (count: int) (automatic: int) =
     let directory = Path.Combine("assets", "actors", name)

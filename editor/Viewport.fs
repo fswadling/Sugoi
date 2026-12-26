@@ -153,13 +153,14 @@ let buildLines (state: byref<GameplayState.GameplayState>) : unit =
         let c = if isSelected then selectedColor else white
         DebugDraw.wireframeBox &dd p.State.Base.Transform.Position halfExtent c)
 
-    match zone.Environment with
-    | Some environment ->
-        environment.Parts.IteriAlive(fun i gen p ->
-            let isSelected = selection = Some (partRef environment.Epoch i gen)
-            let c = if isSelected then selectedColor else white
-            DebugDraw.wireframeBox &dd p.State.Base.Transform.Position halfExtent c)
-    | None -> ()
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            layer.Parts.IteriAlive(fun i gen p ->
+                let isSelected = selection = Some (partRef layer.PartEpoch i gen)
+                let c = if isSelected then selectedColor else white
+                let worldTransform = Entity.composeTransform layer.Placement p.State.Base.Transform
+                DebugDraw.wireframeBox &dd worldTransform.Position halfExtent c)
 
     zone.Waypoints.IteriAlive(fun i gen w ->
         let isSelected = selection = Some (waypointRef i gen)
@@ -229,20 +230,55 @@ let pick (assets: Assets.AssetManager) (physics: Physics.World) (state: Gameplay
             | Some (_, best) when best <= distance -> ()
             | _ -> nearestActor <- Some (actorRef i gen, distance))
 
-    // The physics hit covers props, environment parts, and body-backed actors.
+    // The physics hit covers props, environment parts, and body-backed actors. Hidden-layer
+    // parts are excluded so visibility gates viewport selection independently of collision.
     let physicsHit =
         match Physics.raycast physics r.Origin (r.Dir * pickDistance) with
         | None -> None
         | Some (bodyId, fraction) ->
             match zone.BodyToEntity.TryGetValue bodyId with
-            | true, ref -> Some (ref, fraction * pickDistance)
+            | true, ref ->
+                let hidden =
+                    if ref.Kind = EntityKind.Part then
+                        match Zone.tryLayerForPart zone ref with
+                        | ValueSome layer -> not layer.Settings.Visible
+                        | ValueNone -> true
+                    else false
+                if hidden then None else Some (ref, fraction * pickDistance)
             | false, _ -> None
 
-    match nearestActor, physicsHit with
-    | Some (actor, actorDistance), Some (other, physicsDistance) -> Some (if actorDistance <= physicsDistance then actor else other)
-    | Some (actor, _), None -> Some actor
-    | None, Some (other, _) -> Some other
-    | None, None -> None
+    // Visible-layer geometry picking: independent of collision bodies, using the same world
+    // matrix as rendering. Also covers standalone props so a hidden body cannot hide them.
+    let mutable geometryHit : (EntityRef * float32) option = None
+    let consider (ref: EntityRef) (distance: float32) =
+        match geometryHit with
+        | Some (_, best) when best <= distance -> ()
+        | _ -> geometryHit <- Some (ref, distance)
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            let placement = EnvironmentLayer.placementMatrix layer
+            layer.Parts.IteriAlive(fun i gen p ->
+                let rnd = p.Renderer
+                let world = Entity.modelMatrix p.State.Base.Transform * rnd.OrientationMatrix * placement
+                let bounds = Gltf.transformBounds world rnd.Bounds
+                match rayBoxDistance r bounds.Min bounds.Max with
+                | Some d -> consider (partRef layer.PartEpoch i gen) d
+                | None -> ())
+    zone.Props.IteriAlive(fun i gen p ->
+        let rnd = p.Renderer
+        let world = Entity.modelMatrix p.State.Base.Transform * rnd.OrientationMatrix
+        let bounds = Gltf.transformBounds world rnd.Bounds
+        match rayBoxDistance r bounds.Min bounds.Max with
+        | Some d -> consider (propRef i gen) d
+        | None -> ())
+
+    let best =
+        let candidates = [ nearestActor; physicsHit; geometryHit ] |> List.choose id
+        match candidates with
+        | [] -> None
+        | _ -> candidates |> List.minBy snd |> Some
+    best |> Option.map fst
 
 // Which gizmo axis (if any) the screen ray hits at the given center.
 let gizmoAxisAt (state: GameplayState.GameplayState) (r: Ray) (center: Vector3) : GizmoAxis option =

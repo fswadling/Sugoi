@@ -57,7 +57,31 @@ let residentAsset (id: string) (submeshes: LoadedSubmesh array) (parts: Environm
               Bounds = bounds
               Materials = [||]
               SubmeshBytes = 0L
-              TextureKeys = [||] } }
+              TextureKeys = [||]
+              Revision = newRevision () } }
+
+/// An environment asset in the loaded shape derived from a parsed glTF model (GPU handles defaulted).
+let residentAssetFromModel (id: string) (model: Gltf.Model) : EnvironmentAsset =
+    let submeshes =
+        model.Submeshes
+        |> Array.map (fun s ->
+            { LoadedSubmesh.Positions = s.Positions
+              Normals = s.Normals
+              Uvs = s.Uvs
+              Indices = s.Indices
+              MaterialIndex = s.Material
+              Mesh = Unchecked.defaultof<StaticMesh.StaticMesh>
+              Material = Unchecked.defaultof<Texture.Material> })
+    let parts =
+        model.Parts
+        |> Array.map (fun p ->
+            { EnvironmentPart.Name = p.Name
+              HierarchyPath = p.HierarchyPath
+              World = p.World
+              Bounds = model.Bounds
+              SubmeshIndex = p.SubmeshIndex
+              SubmeshCount = p.SubmeshCount })
+    residentAsset id submeshes parts
 
 /// The one-triangle room, with a single `wall` part covering its only submesh.
 let roomAsset () : EnvironmentAsset =
@@ -443,9 +467,16 @@ let populatedClassroom () : Assets.AssetManager * GameplayState.GameplayState * 
     let assets = managerWith [] [ "crate", crateAsset () ] [ "room", roomAsset () ]
     let state = stateWithZone (Zone.create ())
     let zone = GameplayState.activeZone state
-    do Zone.loadEnvironment zone state.Physics assets "room" |> ignore
+    let room = Zone.createLayer zone "room" "room"
+    do Zone.installLayer zone state.Physics assets room
     do Zone.spawnProp zone state.Physics assets (entity "crate") "crate" |> ignore
     assets, state, zone
+
+/// Install a fresh linked layer for `assetId` into a zone and return its layer id.
+let installLinked (zone: Zone.Zone) (physics: Physics.World) (assets: Assets.AssetManager) (assetId: string) (name: string) : uint32 =
+    let layer = Zone.createLayer zone assetId name
+    do Zone.installLayer zone physics assets layer
+    layer.Id
 
 // ── assertions ──
 

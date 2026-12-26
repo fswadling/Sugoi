@@ -1,15 +1,15 @@
 module ZoneTests
 
 // Zone-level `EntityRef` semantics: each kind's entities live in their own slot map
-// (actors, placed props, the current environment's parts), so a ref names a specific
+// (actors, placed props, each environment layer's parts), so a ref names a specific
 // slot incarnation — a deleted entity is rejected even after another reuses its
-// index, and undo revives the original ref. A part ref carries its environment's
-// epoch, so a ref from a previous environment cannot resolve against a same-index
-// part in the current one.
+// index, and undo revives the original ref. A part ref carries its owning layer's
+// `PartEpoch`, so a ref from a previous layer or layout cannot resolve against a
+// same-index part in the current one.
 //
-// Early tests drive the slot maps directly; the environment-lifecycle tests at the
-// end drive the real `Zone.loadEnvironment`/`setEnvironment` through a headless
-// asset manager so body teardown and slot retention are covered for real.
+// Early tests drive the slot maps directly; the layer-lifecycle tests drive the real
+// `Zone.installLayer`/`removeLayer`/`reconcileLayers` through a headless asset manager
+// so body teardown and slot retention are covered for real.
 
 open Xunit
 open System
@@ -24,14 +24,28 @@ open Physics
 open SlotMap
 open Zone
 
-// An environment owning `parts`, installed directly (loading one needs assets).
-// The epoch scopes its part refs; tests assign it explicitly.
-let private environment (epoch: uint32) (parts: SlotMap<Prop>) : Environment =
-    { Base = entity "room"; AssetId = "room"; Orientation = Quaternion.Identity; Epoch = epoch; Parts = parts; PartsSource = Authored }
+// A layer owning `parts`, installed directly (loading one needs assets).
+// The part epoch scopes its part refs; tests assign it explicitly.
+let private environment (epoch: uint32) (parts: SlotMap<Prop>) : EnvironmentLayer =
+    { Id = epoch
+      Name = "room"
+      AssetId = "room"
+      Placement = transformIdentity
+      Settings = defaultLayerSettings
+      Link = Editable
+      PartEpoch = epoch
+      Parts = parts
+      SourceRevision = 0UL
+      State = Active }
+
+let private setEnvironment (zone: Zone) (layer: EnvironmentLayer) : unit =
+    zone.Layers <- [| layer |]
+    zone.LayerCount <- 1
+    zone.NextEpoch <- max zone.NextEpoch (max layer.Id layer.PartEpoch)
 
 // ── Headless asset fixture ──
 //
-// `Zone.loadEnvironment`/`setEnvironment` build real Jolt bodies and per-part
+// `Zone.installLayer`/`reconcileLayers` build real Jolt bodies and per-part
 // renderers, but the prop/part render path (`EnvironmentRender.create`) and the
 // collider path never touch the GPU device. A hand-built manager with a zero
 // `Device` therefore drives the whole lifecycle for real: only the fields the
@@ -44,6 +58,18 @@ let private headlessAssets (environments: (string * EnvironmentAsset.Environment
 // A one-triangle room whose single part covers submesh 0.
 let private roomAssets () : Assets.AssetManager =
     managerWith [] [] [ "room", roomAsset () ]
+
+// Two assets with different part counts for multi-layer tests.
+let private multiLayerAssets () : Assets.AssetManager =
+    let partAt (name: string) (index: int) (x: float32) : EnvironmentPart =
+        { environmentPart name index 1 with World = Matrix4x4.CreateTranslation(Vector3(x, 0.0f, 0.0f)) }
+    managerWith [] []
+        [ "room", roomAsset ()
+          "twin", residentAsset "twin" [| triangleSubmesh (); triangleSubmesh () |] [| partAt "left" 0 -1.0f; partAt "right" 1 1.0f |] ]
+
+// A device-free shared state owning `assets` (for undoable layer command tests).
+let private sharedWith (assets: Assets.AssetManager) : SharedState.SharedState =
+    headlessSharedWith assets
 
 // A device-free manager carrying one whole-model prop asset (`crate`), so
 // `Zone.spawnProp` can build a mesh collider + body without a GPU.
@@ -216,7 +242,7 @@ let ``setName renames each stored kind in place`` () =
     let waypointRef = Zone.spawnWaypoint zone (entity "start")
     let parts = SlotMap<Prop>(4u)
     let partHandle = parts.Add(part "wall")
-    zone.EnvironmentState <- Active (environment 1u parts)
+    setEnvironment zone (environment 1u parts)
     let partRef = partRef 1u partHandle.Index partHandle.Generation
 
     do Zone.setName zone actorRef "villain"
@@ -630,7 +656,7 @@ let ``environment parts use their own slot map, not the placed-prop map`` () =
     let placedHandle = zone.Props.Add(prop "crate")          // index 0 in Props
     let parts = SlotMap<Prop>(8u)
     let partHandle = parts.Add(part "wall")                  // index 0 in Parts too
-    zone.EnvironmentState <- Active (environment 1u parts)
+    setEnvironment zone (environment 1u parts)
 
     // The same index in two maps; both refs are live and resolve independently, so
     // an environment load can never take a placed prop's slot.
@@ -647,14 +673,14 @@ let ``a part ref from one environment does not resolve in another`` () =
     let zone = Zone.create ()
     let partsA = SlotMap<Prop>(8u)
     let handleA = partsA.Add(part "wall-a")
-    zone.EnvironmentState <- Active (environment 1u partsA)
+    setEnvironment zone (environment 1u partsA)
     let refA = partRef 1u handleA.Index handleA.Generation
 
     // Swap in a different environment whose part occupies the same index with the
     // same slot generation. The ref from the first must not alias it.
     let partsB = SlotMap<Prop>(8u)
     let handleB = partsB.Add(part "wall-b")
-    zone.EnvironmentState <- Active (environment 2u partsB)
+    setEnvironment zone (environment 2u partsB)
     Assert.Equal(handleA.Index, handleB.Index)
     Assert.Equal(handleA.Generation, handleB.Generation)
 
@@ -677,7 +703,7 @@ let ``removing a part frees its slot without disturbing placed props`` () =
     let placedHandle = zone.Props.Add(prop "placed")
     let parts = SlotMap<Prop>(8u)
     let partHandle = parts.Add(part "wall")
-    zone.EnvironmentState <- Active (environment 1u parts)
+    setEnvironment zone (environment 1u parts)
     let wallRef = partRef 1u partHandle.Index partHandle.Generation
 
     Zone.removePart zone world wallRef
@@ -689,17 +715,17 @@ let ``removing a part frees its slot without disturbing placed props`` () =
     Assert.Equal(1u, zone.Props.Count)
 
 [<Fact>]
-let ``removing a foreign part ref leaves the current environment's part intact`` () =
+let ``removing a foreign part ref leaves the owning layer's part intact`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let partsA = SlotMap<Prop>(8u)
     let handleA = partsA.Add(part "wall-a")
-    zone.EnvironmentState <- Active (environment 1u partsA)
+    setEnvironment zone (environment 1u partsA)
     let refA = partRef 1u handleA.Index handleA.Generation
 
     let partsB = SlotMap<Prop>(8u)
     let handleB = partsB.Add(part "wall-b")
-    zone.EnvironmentState <- Active (environment 2u partsB)
+    setEnvironment zone (environment 2u partsB)
     let refB = partRef 2u handleB.Index handleB.Generation
 
     // A ref naming environment A is a no-op while B is loaded, even though B has a
@@ -715,7 +741,7 @@ let ``setTransform updates an environment part in place`` () =
     let world = Physics.create ()
     let parts = SlotMap<Prop>(8u)
     let handle = parts.Add(part "wall")
-    zone.EnvironmentState <- Active (environment 1u parts)
+    setEnvironment zone (environment 1u parts)
     let ref = partRef 1u handle.Index handle.Generation
 
     let moved = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
@@ -730,7 +756,7 @@ let ``a captured part carries its submesh range`` () =
     let parts = SlotMap<Prop>(8u)
     let wall = part "wall"
     let handle = parts.Add({ wall with State.SubmeshIndex = 2; State.SubmeshCount = 3 })
-    zone.EnvironmentState <- Active (environment 1u parts)
+    setEnvironment zone (environment 1u parts)
     let ref = partRef 1u handle.Index handle.Generation
 
     let record = Zone.capturePart zone ref
@@ -758,112 +784,416 @@ let ``a stale actor ref does not alias the actor that reuses its slot`` () =
 // ── Environment lifecycle (headless assets, real bodies) ──
 
 [<Fact>]
-let ``loading an environment attaches a body per part mapped to its part ref`` () =
+let ``installing a linked layer attaches a body per part mapped to its part ref`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
+    let layerId = installLinked zone world assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
 
-    let environment = Zone.loadEnvironment zone world assets "room"
-
-    Assert.Equal(1u, environment.Parts.Count)
-    Assert.True((environment.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
-    let body = (environment.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
+    Assert.Equal(1u, layer.Parts.Count)
+    Assert.True((layer.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    let body = (layer.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
     Assert.True(zone.BodyToEntity.ContainsKey(body))
-    Assert.Equal<EntityRef>(partRef environment.Epoch 0u 0u, zone.BodyToEntity.[body])
+    Assert.Equal<EntityRef>(partRef layer.PartEpoch 0u 0u, zone.BodyToEntity.[body])
 
 [<Fact>]
-let ``swapping environments tears down the outgoing bodies, retains slots, and rebuilds on return`` () =
+let ``two layers keep independent parts and epochs`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-
-    let first = Zone.loadEnvironment zone world assets "room"
-    let firstRef = partRef first.Epoch 0u 0u
-    let firstBody = (first.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "room" "second"
+    let first = (Zone.tryLayer zone firstId).Value
+    let second = (Zone.tryLayer zone secondId).Value
+    Assert.NotEqual<uint32>(first.Id, second.Id)
+    Assert.NotEqual<uint32>(first.PartEpoch, second.PartEpoch)
+    let firstRef = partRef first.PartEpoch 0u 0u
+    let secondRef = partRef second.PartEpoch 0u 0u
     Assert.True(Zone.isAlive zone firstRef)
-
-    // Loading again takes a fresh epoch and deactivates `first` in place.
-    let second = Zone.loadEnvironment zone world assets "room"
-    Assert.NotEqual<uint32>(first.Epoch, second.Epoch)
-    Assert.False(zone.BodyToEntity.ContainsKey(firstBody))       // outgoing bodies destroyed
-    Assert.True((first.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)        // part cleared, slot kept
-    Assert.False(Zone.isAlive zone firstRef)                     // epoch scoping
-
-    // Swapping back (what undoing the second load does) revives the same slot.
-    Zone.setEnvironment zone world assets (Some first)
-    Assert.True(Zone.isAlive zone firstRef)
-    let revivedBody = (first.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
-    Assert.True(zone.BodyToEntity.ContainsKey(revivedBody))
-    Assert.Equal<EntityRef>(firstRef, zone.BodyToEntity.[revivedBody])
+    Assert.True(Zone.isAlive zone secondRef)
+    Assert.Equal(first.Id, (Zone.tryLayerForPart zone firstRef).Value.Id)
+    Assert.Equal(second.Id, (Zone.tryLayerForPart zone secondRef).Value.Id)
+    Assert.Equal("wall", (Zone.tryEntityAt zone firstRef).Value.Name)
 
 [<Fact>]
-let ``a part transform is inert while a different environment is loaded`` () =
+let ``removing a layer tears down only its own bodies and keeps the other layer`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "room" "second"
+    let first = (Zone.tryLayer zone firstId).Value
+    let second = (Zone.tryLayer zone secondId).Value
+    let firstRef = partRef first.PartEpoch 0u 0u
+    let secondRef = partRef second.PartEpoch 0u 0u
+    let removed = Zone.removeLayer zone world firstId
+    Assert.True(Option.isSome removed)
+    Assert.False(Zone.isAlive zone firstRef)
+    Assert.True(Zone.isAlive zone secondRef)
+    Assert.Equal(1, zone.LayerCount)
+    Assert.Equal(second.Id, zone.Layers.[0].Id)
+    // re-adding the recorded layer restores identity and its part ref
+    do Zone.installLayer zone world assets removed.Value
+    Assert.True(Zone.isAlive zone firstRef)
+    Assert.Equal(2, zone.LayerCount)
 
-    let first = Zone.loadEnvironment zone world assets "room"
-    let firstRef = partRef first.Epoch 0u 0u
-    let second = Zone.loadEnvironment zone world assets "room"
+[<Fact>]
+let ``a part transform is inert for a stale layer epoch`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let first = (Zone.tryLayer zone firstId).Value
+    let firstRef = partRef first.PartEpoch 0u 0u
+    let secondId = installLinked zone world assets "room" "second"
+    let second = (Zone.tryLayer zone secondId).Value
 
     let moved = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
     Zone.setTransform zone world firstRef moved
-
-    // The current environment's same-index part is untouched...
-    Assert.Equal(Vector3.Zero, (second.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform.Position)
-    // ...and the stale ref never reaches its own (inactive) environment's part.
-    Zone.setEnvironment zone world assets (Some first)
-    Assert.Equal(Vector3.Zero, (first.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform.Position)
+    // firstRef still belongs to first layer (both remain live), so it edits first only
+    Assert.Equal(moved.Position, ((Zone.tryLayer zone firstId).Value.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform.Position)
+    Assert.Equal(Vector3.Zero, ((Zone.tryLayer zone secondId).Value.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform.Position)
+    do Zone.removeLayer zone world firstId |> ignore
+    Assert.False(Zone.isAlive zone firstRef)
+    Assert.True(Zone.isAlive zone (partRef second.PartEpoch 0u 0u))
 
 [<Fact>]
-let ``undo and redo of an environment load route through the real lifecycle`` () =
+let ``install and remove preserve layer identity and part refs across undo`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-
-    let previous = zone.Environment
-    let environment = Zone.loadEnvironment zone world assets "room"
-    let reference = partRef environment.Epoch 0u 0u
-    let command = SetEnvironment (GameplayState.startZone, previous, Some environment)
+    let layer = Zone.createLayer zone "room" "room"
+    do Zone.installLayer zone world assets layer
+    let installed = (Zone.tryLayer zone layer.Id).Value
+    let reference = partRef installed.PartEpoch 0u 0u
     Assert.True(Zone.isAlive zone reference)
-
-    do Command.undo zone world assets command
-    Assert.True(Option.isNone zone.Environment)
+    let removed = Zone.removeLayer zone world layer.Id
+    Assert.True(Option.isSome removed)
+    Assert.Equal(0, zone.LayerCount)
     Assert.False(Zone.isAlive zone reference)
-
-    do Command.apply zone world assets command
-    Assert.True(Option.isSome zone.Environment)
+    do Zone.installLayer zone world assets removed.Value
     Assert.True(Zone.isAlive zone reference)
+    Assert.Equal(layer.Id, zone.Layers.[0].Id)
 
-// ── Deferred part materialisation (spec 053: `FromAsset` vs `Authored`, VR-010) ──
+// ── Multiple layers, placement, settings and capture (spec 114 US1/US3) ──
 
 [<Fact>]
-let ``an asset-authored environment materialises the asset's parts`` () =
+let ``multiple layers keep authored order mixed assets and independent part maps`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "twin" "second"
+    let thirdId = installLinked zone world assets "room" "third"
+
+    Assert.Equal(3, zone.LayerCount)
+    Assert.Equal<string list>([ "first"; "second"; "third" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ])
+    Assert.Equal<string list>([ "room"; "twin"; "room" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].AssetId ])
+    Assert.Equal([ 1u; 2u; 1u ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Parts.Count ])
+    let maps = [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Parts ]
+    Assert.False(obj.ReferenceEquals(maps.[0], maps.[2]))
+    Assert.Equal(512u, maps.[0].Capacity)
+    Assert.NotEqual<uint32>(zone.Layers.[0].Id, zone.Layers.[1].Id)
+    Assert.NotEqual<uint32>(zone.Layers.[1].Id, zone.Layers.[2].Id)
+    Assert.NotEqual<uint32>(zone.Layers.[0].PartEpoch, zone.Layers.[1].PartEpoch)
+    Assert.NotEqual<uint32>(zone.Layers.[1].PartEpoch, zone.Layers.[2].PartEpoch)
+    let firstRef = partRef zone.Layers.[0].PartEpoch 0u 0u
+    let secondRef = partRef zone.Layers.[1].PartEpoch 1u 0u
+    let thirdRef = partRef zone.Layers.[2].PartEpoch 0u 0u
+    Assert.Equal((Zone.tryLayerForPart zone firstRef).Value.Id, firstId)
+    Assert.Equal((Zone.tryLayerForPart zone secondRef).Value.Id, secondId)
+    Assert.Equal((Zone.tryLayerForPart zone thirdRef).Value.Id, thirdId)
+    Assert.Equal("left", (Zone.tryEntityAt zone (partRef zone.Layers.[1].PartEpoch 0u 0u)).Value.Name)
+    Assert.Equal("right", (Zone.tryEntityAt zone secondRef).Value.Name)
+
+[<Fact>]
+let ``createLayer allocates fresh ids and epochs without adding the layer`` () =
+    let zone = Zone.create ()
+    let first = Zone.createLayer zone "room" "one"
+    let second = Zone.createLayer zone "room" "two"
+    Assert.Equal(0, zone.LayerCount)
+    Assert.NotEqual<uint32>(first.Id, second.Id)
+    Assert.NotEqual<uint32>(first.PartEpoch, second.PartEpoch)
+    Assert.Equal(second.Id, second.PartEpoch)
+    Assert.Equal(second.Id, zone.NextEpoch)
+    Assert.Equal(Linked, first.Link)
+    Assert.Equal(defaultLayerSettings, first.Settings)
+    Assert.Equal(transformIdentity, first.Placement)
+
+[<Fact>]
+let ``layer placement moves only that layer's bodies and rejects invalid scales`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "twin" "second"
+    let firstLayer = (Zone.tryLayer zone firstId).Value
+    let secondLayer = (Zone.tryLayer zone secondId).Value
+    let firstBody = (firstLayer.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
+    let secondBody = (secondLayer.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
+    let beforeInvalid = firstLayer.Placement
+
+    Assert.Throws<InvalidOperationException>(fun () ->
+        Zone.setLayerPlacement zone world assets firstId { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }) |> ignore
+    Assert.Equal(beforeInvalid, (Zone.tryLayer zone firstId).Value.Placement)
+    let struct (beforePos, _) = Physics.getBodyTransform world firstBody
+    Assert.Equal(0.0f, beforePos.X)
+
+    let moved = { Position = Vector3(10.0f, 0.0f, 0.0f); Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    do Zone.setLayerPlacement zone world assets firstId moved
+    let rebuiltFirst = (Zone.tryLayer zone firstId).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.Value.Body
+    let struct (firstPos, _) = Physics.getBodyTransform world rebuiltFirst
+    let struct (secondPos, _) = Physics.getBodyTransform world secondBody
+    assertVec3 0.001f moved.Position firstPos
+    let secondLocal = (secondLayer.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform.Position
+    assertVec3 0.001f secondLocal secondPos
+    Assert.True(zone.Batch.Dirty)
+    Assert.Equal(3, zone.BodyToEntity.Count)
+    Assert.Equal(moved, (Zone.tryLayer zone firstId).Value.Placement)
+    Assert.Equal(transformIdentity, (Zone.tryLayer zone secondId).Value.Placement)
+
+[<Fact>]
+let ``collision toggling creates and destroys only that layer's bodies while visibility and lock survive`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "twin" "second"
+    let first = (Zone.tryLayer zone firstId).Value
+    let firstRef = partRef first.PartEpoch 0u 0u
+    Assert.Equal(3, zone.BodyToEntity.Count)
+
+    let off = { defaultLayerSettings with Collision = false }
+    do Zone.setLayerSettings zone world assets firstId off
+    Assert.Equal(1u, (Zone.tryLayer zone firstId).Value.Parts.Count)
+    Assert.True((Zone.tryLayer zone firstId).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsNone)
+    Assert.Equal(2, zone.BodyToEntity.Count)
+    Assert.Equal(2u, zone.Layers.[1].Parts.Count)
+
+    let hidden = { defaultLayerSettings with Visible = false; Locked = true }
+    do Zone.setLayerSettings zone world assets firstId hidden
+    Assert.True(zone.Batch.Dirty)
+    Assert.Equal(hidden, (Zone.tryLayer zone firstId).Value.Settings)
+
+    do Zone.setLayerSettings zone world assets firstId defaultLayerSettings
+    Assert.True((Zone.tryLayer zone firstId).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsSome)
+    Assert.True(Zone.isAlive zone firstRef)
+    Assert.Equal(3, zone.BodyToEntity.Count)
+
+[<Fact>]
+let ``removing the last layer leaves standalone entities and the zone's light and sky usable`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = managerWith [ "aiko", actorAsset "aiko" ] [ "crate", crateAsset () ] [ "room", roomAsset () ]
+    let layerId = installLinked zone world assets "room" "room"
+    let propsBefore = Zone.spawnProp zone world assets (entity "crate") "crate"
+    let actorBefore = Zone.spawnActor zone world assets { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
+    let waypointBefore = Zone.spawnWaypoint zone (entity "wp")
+    let triggerBefore = Zone.spawnTrigger zone (entity "area")
+    zone.Light <- { zone.Light with Pitch = 60.0f }
+    zone.Skydome <- { zone.Skydome with Mode = Skydome.Disabled }
+    let lightBefore = zone.Light
+    let skyBefore = zone.Skydome
+
+    do Zone.removeLayer zone world layerId |> ignore
+    Assert.Equal(0, zone.LayerCount)
+    Assert.Equal(2, zone.BodyToEntity.Count) // prop + actor bodies survive
+    Assert.True(Zone.isAlive zone propsBefore)
+    Assert.True(Zone.isAlive zone actorBefore)
+    Assert.True(Zone.isAlive zone waypointBefore)
+    Assert.True(Zone.isAlive zone triggerBefore)
+    Assert.Equal(lightBefore, zone.Light)
+    Assert.Equal(skyBefore, zone.Skydome)
+    Assert.Equal("crate", (Zone.tryEntityAt zone propsBefore).Value.Name)
+
+[<Fact>]
+let ``captureZone and occupyZone restore layer order ids epochs placements settings and parts`` () =
+    let source = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    do installLinked source world assets "room" "first" |> ignore
+    let secondId = installLinked source world assets "twin" "second"
+    let placed = { transformIdentity with Position = Vector3(3.0f, 4.0f, 5.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    do Zone.setLayerPlacement source world assets secondId placed
+    let settings = { defaultLayerSettings with Visible = false; Locked = true }
+    do Zone.setLayerSettings source world assets secondId settings
+    let second = (Zone.tryLayer source secondId).Value
+    let secondRef = partRef second.PartEpoch 0u 0u
+    do Zone.setName source secondRef "renamed-left"
+    let taken = Zone.captureZone source
+
+    let target = Zone.create ()
+    do Zone.occupyZone target world assets taken
+    Assert.Equal(2, target.LayerCount)
+    Assert.Equal<string list>([ "first"; "second" ], [ for i in 0 .. target.LayerCount - 1 -> target.Layers.[i].Name ])
+    Assert.Equal(source.Layers.[0].Id, target.Layers.[0].Id)
+    Assert.Equal(source.Layers.[1].Id, target.Layers.[1].Id)
+    Assert.Equal(source.Layers.[0].PartEpoch, target.Layers.[0].PartEpoch)
+    Assert.Equal(source.Layers.[1].PartEpoch, target.Layers.[1].PartEpoch)
+    Assert.Equal(placed, target.Layers.[1].Placement)
+    Assert.Equal(settings, target.Layers.[1].Settings)
+    Assert.Equal(2u, target.Layers.[1].Parts.Count)
+    Assert.Equal("renamed-left", (Zone.tryEntityAt target secondRef).Value.Name)
+    Assert.True(Zone.isAlive target (partRef source.Layers.[0].PartEpoch 0u 0u))
+    Assert.True((target.Layers.[1].Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+
+[<Fact>]
+let ``a linked layer template keeps placement and settings but omits its parts`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-    let environment = Zone.loadEnvironment zone world assets "room"
-    // `FromAsset`: the parts are materialised from the asset once it is resident (the fixture has one).
-    Assert.Equal(1u, environment.Parts.Count)
-    Assert.True(Zone.isAlive zone (partRef environment.Epoch 0u 0u))
+    let layerId = installLinked zone world assets "room" "room"
+    let placed = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
+    do Zone.setLayerPlacement zone world assets layerId placed
+    let settings = { defaultLayerSettings with Collision = false }
+    do Zone.setLayerSettings zone world assets layerId settings
+    let template = ZoneTemplate.layerTemplateOf (Zone.tryLayer zone layerId).Value
+    Assert.Equal("room", template.AssetId)
+    Assert.Equal("room", template.Name)
+    Assert.Equal(placed, template.Placement)
+    Assert.Equal(settings, template.Settings)
+    Assert.Equal(Linked, template.Link)
+    Assert.Empty(template.Parts)
 
 [<Fact>]
-let ``a registered template's parts are never filled from the asset`` () =
+let ``making an active linked layer editable keeps its parts and undo restores the link`` () =
+    let zone = Zone.create ()
+    let assets = roomAssets ()
+    let shared = sharedWith assets
+    let mutable state = stateWithZone zone
+    let world = state.Physics
+    let layerId = installLinked zone world assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    let partRefValue = partRef layer.PartEpoch 0u 0u
+
+    do Undo.apply shared &state (LayerLinkSet (GameplayState.startZone, layerId, Linked, Editable))
+    let editable = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Editable, editable.Link)
+    Assert.Equal(1u, editable.Parts.Count)
+    Assert.True(Zone.isAlive zone partRefValue)
+
+    do Undo.undo shared &state (LayerLinkSet (GameplayState.startZone, layerId, Linked, Editable))
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Linked, restored.Link)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.True(Zone.isAlive zone partRefValue)
+
+[<Fact>]
+let ``an editable layer with a missing part lookup becomes incompatible without resources and emits one diagnostic`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-    // A bare entry: an environment with no parts of its own (`Authored`). Loading it must keep it
-    // empty and never materialise the asset's parts, which a `FromAsset` value would (spec 034).
-    let template : ZoneTemplate.ZoneTemplate =
-        { AssetId = "room"
-          Base = entity "room"
-          Orientation = Quaternion.Identity
-          Light = Texture.defaultLight
-          Skydome = Skydome.defaultSettings
-          Parts = [||]
-          Props = [||] }
-    let environment = Zone.loadEnvironmentFrom zone world assets template
-    Assert.Equal(0u, environment.Parts.Count)
+    let liveId = installLinked zone world assets "room" "live"
+    let baseLayer = Zone.createLayer zone "room" "edited"
+    let parts = SlotMap<Prop>(4u)
+    let ghost = { part "ghost" with State = { (part "ghost").State with SubmeshIndex = 5; SubmeshCount = 1 } }
+    do parts.Add ghost |> ignore
+    let editable = { baseLayer with Link = Editable; Parts = parts }
+    let before = Diagnostics.errorCount()
+    try
+        do Zone.installLayerNamed "start" zone world assets editable
+        let stored = (Zone.tryLayer zone editable.Id).Value
+        match stored.State with
+        | Incompatible reason ->
+            Assert.Contains("ghost", reason)
+            Assert.Contains("room", reason)
+        | other -> Assert.Fail(sprintf "expected Incompatible, got %A" other)
+        Assert.Equal(1u, stored.Parts.Count)
+        let ghostValue = stored.Parts.Get { Index = 0u; Generation = 0u }
+        Assert.True(ghostValue.Physics.IsNone)
+        Assert.Equal(Active, (Zone.tryLayer zone liveId).Value.State)
+        Assert.Equal(before + 1, Diagnostics.errorCount())
+        let message = Diagnostics.lastMessage()
+        Assert.Contains("start", message)
+        Assert.Contains("edited", message)
+        Assert.Contains("room", message)
+        Assert.Contains("ghost", message)
+    finally
+        Diagnostics.clear ()
+
+[<Fact>]
+let ``reset to source rebuilds the source layout at the same placement bumps the epoch and undo restores the old arrangement`` () =
+    let zone = Zone.create ()
+    let assets = roomAssets ()
+    let shared = sharedWith assets
+    let mutable state = stateWithZone zone
+    let world = state.Physics
+    let baseLayer = Zone.createLayer zone "room" "edited"
+    let parts = SlotMap<Prop>(4u)
+    let ghost = { part "ghost" with State = { (part "ghost").State with SubmeshIndex = 5; SubmeshCount = 1 } }
+    do parts.Add ghost |> ignore
+    let placements = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
+    let settings = { defaultLayerSettings with Locked = false }
+    let editable = { baseLayer with Link = Editable; Parts = parts; Placement = placements; Settings = settings }
+    do Zone.installLayerNamed "start" zone world assets editable
+    let before = (Zone.tryLayer zone editable.Id).Value
+    let oldRef = partRef before.PartEpoch 0u 0u
+    Assert.True(Zone.isAlive zone oldRef)
+
+    do Selection.resetLayer shared &state editable.Id
+    let reset = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(before.Id, reset.Id)
+    Assert.NotEqual<uint32>(before.PartEpoch, reset.PartEpoch)
+    Assert.Equal(placements, reset.Placement)
+    Assert.Equal(settings, reset.Settings)
+    Assert.Equal(Editable, reset.Link)
+    Assert.Equal(1u, reset.Parts.Count)
+    Assert.Equal(Active, reset.State)
+    Assert.Equal("wall", (Zone.tryEntityAt zone (partRef reset.PartEpoch 0u 0u)).Value.Name)
+    Assert.False(Zone.isAlive zone oldRef)
+
+    do Undo.undoHistory shared &state
+    let undone = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(before.PartEpoch, undone.PartEpoch)
+    Assert.Equal(1u, undone.Parts.Count)
+    Assert.True(Zone.isAlive zone oldRef)
+    match undone.State with
+    | Incompatible _ -> ()
+    | other -> Assert.Fail(sprintf "expected the incompatible arrangement back, got %A" other)
+
+    do Undo.redoHistory shared &state
+    let redone = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(reset.PartEpoch, redone.PartEpoch)
+    Assert.Equal(Active, redone.State)
+    Assert.False(Zone.isAlive zone oldRef)
+
+[<Fact>]
+let ``an editable layer whose parts were all deleted stays empty and active`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let layer = Zone.createLayer zone "room" "empty"
+    let editable = { layer with Link = Editable; Parts = SlotMap<Prop>(4u) }
+    do Zone.installLayerNamed "start" zone world assets editable
+    let stored = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(Active, stored.State)
+    Assert.Equal(0u, stored.Parts.Count)
+    Assert.Empty((ZoneTemplate.layerTemplateOf stored).Parts)
+
+// ── Linked vs editable materialisation ──
+
+[<Fact>]
+let ``a linked layer materialises the asset's parts`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let layerId = installLinked zone world assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(1u, layer.Parts.Count)
+    Assert.True(Zone.isAlive zone (partRef layer.PartEpoch 0u 0u))
+
+[<Fact>]
+let ``an editable layer's parts are never filled from the asset`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let layer = Zone.createLayer zone "room" "room"
+    let editable = { layer with Link = Editable; Parts = SlotMap<Prop>(4u) }
+    do Zone.installLayer zone world assets editable
+    let stored = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(0u, stored.Parts.Count)
+    Assert.Equal(Editable, stored.Link)
 
 // ── Recorded state: what a command carries ──
 
@@ -962,9 +1292,10 @@ let ``delete and undo restore an environment part exactly`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-    let environment = Zone.loadEnvironment zone world assets "room"
-    let ref = partRef environment.Epoch 0u 0u
-    let live = (environment.Parts.Get(handleOf ref)).State
+    let layerId = installLinked zone world assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    let ref = partRef layer.PartEpoch 0u 0u
+    let live = (layer.Parts.Get(handleOf ref)).State
     let recorded = Zone.capturePart zone ref
     Assert.Equal(live, recorded)
 
@@ -975,9 +1306,9 @@ let ``delete and undo restore an environment part exactly`` () =
 
     do Command.undo zone world assets cmd
     Assert.True(Zone.isAlive zone ref)
-    Assert.Equal(live, (environment.Parts.Get(handleOf ref)).State)
+    Assert.Equal(live, (layer.Parts.Get(handleOf ref)).State)
     Assert.Equal("wall", (Zone.tryEntityAt zone ref).Value.Name)
-    Assert.True(Option.isSome (environment.Parts.Get(handleOf ref)).Physics)
+    Assert.True(Option.isSome (layer.Parts.Get(handleOf ref)).Physics)
 
 [<Fact>]
 let ``delete and undo restore a trigger exactly, without its runtime flag`` () =
@@ -1036,73 +1367,60 @@ let private hallAssets () : Assets.AssetManager =
           residentAsset "hall" [| triangleSubmesh (); triangleSubmesh (); triangleSubmesh () |] [| partAt "north" 0 0.0f; partAt "east" 1 1.0f; partAt "south" 2 2.0f |] ]
 
 [<Fact>]
-let ``a registered zone loads back part for part, deletions and duplicates included`` () =
+let ``an editable layer template captures moves, renames, deletions and duplicates`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = hallAssets ()
-
-    // The zone as an author leaves it.
-    let loaded = Zone.loadEnvironment zone world assets "hall"
-    Assert.Equal(3u, loaded.Parts.Count)
-    let north = partRef loaded.Epoch 0u 0u
-    let east = partRef loaded.Epoch 1u 0u
-    let south = partRef loaded.Epoch 2u 0u
+    let layerId = installLinked zone world assets "hall" "hall"
+    do Zone.setLayerLink zone layerId Editable
+    let layer = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(3u, layer.Parts.Count)
+    let north = partRef layer.PartEpoch 0u 0u
+    let east = partRef layer.PartEpoch 1u 0u
+    let south = partRef layer.PartEpoch 2u 0u
     do Zone.setTransform zone world north { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) }
     do Zone.setName zone east "east wing"
     do apply zone world assets (PartDelete (GameplayState.startZone, south, Zone.capturePart zone south))
-
-    // And one duplicated, through the real part path — what `Spawning.duplicate` does for a part. The
-    // copy is a live part of its own, so the record has to carry it and its source rather than
-    // collapsing the two.
-    let source = (loaded.Parts.Get(handleOf north)).State
+    let source = (layer.Parts.Get(handleOf north)).State
     let binding : AssetBinding = { AssetId = source.AssetId; SubmeshIndex = source.SubmeshIndex; SubmeshCount = source.SubmeshCount }
     let copied = { entity "north copy" with Transform = { transformIdentity with Position = Vector3(9.0f, 0.0f, 0.0f) } }
-    do Zone.spawnPartBinding zone world assets copied binding |> ignore
-    Assert.Equal(3u, loaded.Parts.Count)
-
-    // The record of that arrangement, taken from the live zone: the deleted part is simply not in it,
-    // and the duplicate is in it as a part of its own.
-    let template = (Zone.captureTemplate zone).Value
+    do Zone.spawnPartBinding zone world assets layer.PartEpoch copied binding |> ignore
+    let captured = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(3u, captured.Parts.Count)
+    let template = ZoneTemplate.layerTemplateOf captured
     Assert.Equal("hall", template.AssetId)
-    Assert.Equal("hall", template.Base.Name)
+    Assert.Equal("hall", template.Name)
     Assert.Equal(3, template.Parts.Length)
-
-    // Loaded into a fresh zone it comes back exactly — the asset, the settings, and the parts in the
-    // state they were left in.
-    let fresh = Zone.create ()
-    let reinstated = Zone.loadEnvironmentFrom fresh world assets template
-    Assert.Equal(template.AssetId, reinstated.AssetId)
-    Assert.Equal(template.Base, reinstated.Base)
-    Assert.Equal(template.Orientation, reinstated.Orientation)
-    Assert.Equal(template, (Zone.captureTemplate fresh).Value)
-    // Order is not what the record is for, so the names are compared sorted: what matters is that the
-    // moved, the renamed and the duplicated part are all there, and the deleted one is not.
     Assert.Equal<string list>(
         [ "east wing"; "north"; "north copy" ],
         template.Parts |> Array.map (fun (part: PropState) -> part.Base.Name) |> Array.toList |> List.sort)
-    let northPart : PropState = template.Parts.[0]
+    let northPart : PropState = Array.find (fun p -> p.Base.Name = "north") template.Parts
     Assert.Equal(Vector3(5.0f, 0.0f, 0.0f), northPart.Base.Transform.Position)
-    // The copy draws the same piece of the asset as its source, at the transform it was given.
-    let copy : PropState = Array.find (fun (part: PropState) -> part.Base.Name = "north copy") template.Parts
+    let copy : PropState = Array.find (fun p -> p.Base.Name = "north copy") template.Parts
     Assert.Equal(Vector3(9.0f, 0.0f, 0.0f), copy.Base.Transform.Position)
     Assert.Equal(northPart.SubmeshIndex, copy.SubmeshIndex)
     Assert.Equal(northPart.SubmeshCount, copy.SubmeshCount)
-    // The deleted part is gone rather than reinstated from the asset it came from.
     Assert.DoesNotContain("south", template.Parts |> Array.map (fun part -> part.Base.Name))
 
-    // And what came back is a live environment, not just a record: its parts resolve and carry bodies,
-    // which is what the activation path attaches.
-    Assert.True(Option.isSome fresh.Environment)
+    // Reinstall the template into a fresh zone as an editable layer; it comes back live with bodies.
+    let fresh = Zone.create ()
+    let baseLayer = Zone.createLayer fresh template.AssetId template.Name
+    let reinstatedLayer =
+        { baseLayer with
+            Placement = template.Placement
+            Settings = template.Settings
+            Link = template.Link
+            Parts = ZoneTemplate.layerPartsFromTemplate template.Parts }
+    do Zone.installLayer fresh world assets reinstatedLayer
+    let reinstated = (Zone.tryLayer fresh reinstatedLayer.Id).Value
     Assert.Equal(3u, reinstated.Parts.Count)
     for i in 0 .. template.Parts.Length - 1 do
         let handle : Handle = { Index = uint32 i; Generation = 0u }
         Assert.True((reinstated.Parts.Get handle).Physics.IsSome)
-        Assert.True(Zone.isAlive fresh (partRef reinstated.Epoch handle.Index handle.Generation))
+        Assert.True(Zone.isAlive fresh (partRef reinstated.PartEpoch handle.Index handle.Generation))
 
 // ── What a record takes from a zone's props (spec 035) ──
 
-// The hall's environments with the crate's props: what a test that places props in a registered zone
-// needs, composed from the two fixtures already here rather than a third copy of their shape.
 let private hallAndCrateAssets () : Assets.AssetManager =
     { hallAssets () with Props = (propAssets ()).Props }
 
@@ -1111,10 +1429,7 @@ let ``a record carries the zone's props as the author left them`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = hallAndCrateAssets ()
-    do Zone.loadEnvironment zone world assets "hall" |> ignore
-
-    // Four props and the arrangements the spec names: one moved, one renamed, one deleted, one
-    // duplicated — the duplicate through the real prop path, which is what `Spawning.duplicate` makes.
+    do installLinked zone world assets "hall" "hall" |> ignore
     let lectern = Zone.spawnProp zone world assets (entity "lectern") "crate"
     let books = Zone.spawnProp zone world assets (entity "books") "crate"
     let chair = Zone.spawnProp zone world assets (entity "chair") "crate"
@@ -1122,47 +1437,33 @@ let ``a record carries the zone's props as the author left them`` () =
     do Zone.setName zone books "book stack"
     do apply zone world assets (PropDelete (GameplayState.startZone, chair, Zone.captureProp zone chair))
     do Zone.spawnPropBinding zone world assets (entity "lectern copy") { AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0 } |> ignore
-
-    let template = (Zone.captureTemplate zone).Value
-    Assert.Equal(3, template.Props.Length)
+    let props = Zone.captureProps zone |> Array.map snd
+    Assert.Equal(3, props.Length)
     Assert.Equal<string list>(
         [ "book stack"; "lectern"; "lectern copy" ],
-        template.Props |> Array.map (fun (prop: PropState) -> prop.Base.Name) |> Array.toList |> List.sort)
-    let carried : PropState = Array.find (fun (prop: PropState) -> prop.Base.Name = "lectern") template.Props
+        props |> Array.map (fun (prop: PropState) -> prop.Base.Name) |> Array.toList |> List.sort)
+    let carried : PropState = Array.find (fun p -> p.Base.Name = "lectern") props
     Assert.Equal(Vector3(1.0f, 2.0f, 3.0f), carried.Base.Transform.Position)
-    // The deleted one is gone rather than being taken from the asset it was placed from.
-    Assert.DoesNotContain("chair", template.Props |> Array.map (fun (prop: PropState) -> prop.Base.Name))
-
-    // A prop names the asset it stands from and a part names a piece of the environment, which is the
-    // whole of what tells them apart and what stops one being drawn as the other.
-    for prop in template.Props do
-        Assert.True(prop.AssetId.IsSome, sprintf "prop '%s' names no asset" prop.Base.Name)
-    for part in template.Parts do
-        Assert.True(part.AssetId.IsNone)
+    for prop in props do Assert.True(prop.AssetId.IsSome)
+    let layer = (Zone.tryLayer zone zone.Layers.[0].Id).Value
+    let template = ZoneTemplate.layerTemplateOf layer
+    for part in template.Parts do Assert.True(part.AssetId.IsNone)
 
 [<Fact>]
 let ``capturing a zone is a copy, and a zone with no props is a complete entry`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = hallAndCrateAssets ()
-    do Zone.loadEnvironment zone world assets "hall" |> ignore
+    do installLinked zone world assets "hall" "hall" |> ignore
     let crate = Zone.spawnProp zone world assets (entity "crate") "crate"
-
-    let taken = (Zone.captureTemplate zone).Value
-    // Taking a record does not disturb the zone...
-    Assert.Equal(taken, (Zone.captureTemplate zone).Value)
-
-    // ...and the zone moving on afterwards does not reach it.
-    do Zone.setName zone crate "crate moved on"
-    do apply zone world assets (PropDelete (GameplayState.startZone, crate, Zone.captureProp zone crate))
+    let taken = Zone.captureZone zone
     Assert.Equal(1, taken.Props.Length)
-    Assert.Equal("crate", taken.Props.[0].Base.Name)
-
-    // No props at all is a complete entry rather than a partial one, and it is the state every entry
-    // registered before props were recorded is in.
+    do Zone.setName zone crate "crate moved on"
+    Assert.Equal(1, taken.Props.Length)
+    Assert.Equal("crate", (snd taken.Props.[0]).Base.Name)
     let bare = Zone.create ()
-    do Zone.loadEnvironment bare world assets "hall" |> ignore
-    Assert.Empty((Zone.captureTemplate bare).Value.Props)
+    do installLinked bare world assets "hall" "hall" |> ignore
+    Assert.Empty((Zone.captureZone bare).Props)
 
 [<Fact>]
 let ``the zone's light is set by the command and put back by its undo`` () =
@@ -1216,14 +1517,11 @@ let ``the player designation is set by the command and put back by its undo`` ()
     Assert.Equal(ValueSome b, zone.Player)
 
 [<Fact>]
-let ``a registered zone records its light`` () =
-    // What an entry carries is the live authored value, whole — the zone's light is part of the
-    // record a registration is (spec 043 FR-007).
+let ``a zone capture records its light`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
-    do Zone.loadEnvironment zone world assets "room" |> ignore
-
+    do installLinked zone world assets "room" "room" |> ignore
     let authored = { Texture.defaultLight with Pitch = 20.0f; Yaw = 200.0f; Ambient = 0.9f }
     zone.Light <- authored
-    Assert.Equal(authored, (Zone.captureTemplate zone).Value.Light)
+    Assert.Equal(authored, (Zone.captureZone zone).Light)

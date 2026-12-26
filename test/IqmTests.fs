@@ -23,15 +23,15 @@ let private findAkane () : string =
 [<Fact>]
 let ``load parses the Akane IQM model`` () =
     let m = Iqm.load (findAkane ())
-    Assert.Equal(20005, m.Positions.Length / 3)
-    Assert.Equal(29397, m.Triangles.Length / 3)
-    Assert.Equal(166, m.Joints.Length)
-    Assert.Equal(166, m.Poses.Length)
-    Assert.Equal(2, m.Anims.Length)
-    Assert.Equal(1063, m.NumFrameChannels)
+    Assert.Equal(40793, m.Positions.Length / 3)
+    Assert.Equal(58346, m.Triangles.Length / 3)
+    Assert.Equal(161, m.Joints.Length)
+    Assert.Equal(161, m.Poses.Length)
+    Assert.Equal(51, m.Anims.Length)
+    Assert.Equal(1051, m.NumFrameChannels)
     // F-35: frame channels are narrowed to `uint16` and the retained fields still address their data.
     let channels : uint16 array = m.FrameChannels
-    Assert.Equal(208 * 1063, channels.Length)
+    Assert.Equal(6960 * 1051, channels.Length)
     Assert.Equal(m.Poses.Length, m.PoseChannelOffsets.Length)
     for mesh in m.Meshes do
         Assert.True(mesh.FirstTriangle >= 0 && mesh.NumTriangles > 0)
@@ -43,20 +43,20 @@ let ``load parses the Akane IQM model`` () =
     Assert.True(Option.isSome m.BlendIndices)
     Assert.True(Option.isSome m.BlendWeights)
 
-    // Blend indices/weights are raw ubyte arrays (20005 vertices * 4 influences).
+    // Blend indices/weights are raw ubyte arrays (40793 vertices * 4 influences).
     let indices = Option.get m.BlendIndices
     let weights = Option.get m.BlendWeights
-    Assert.Equal(20005 * 4, indices.Length)
-    Assert.Equal(20005 * 4, weights.Length)
+    Assert.Equal(40793 * 4, indices.Length)
+    Assert.Equal(40793 * 4, weights.Length)
 
-    // The model splits into 13 meshes; each IQM `material` field is a texture
+    // The model splits into 20 meshes; each IQM `material` field is a texture
     // name (not an index), naming the albedo PNG for that mesh.
-    Assert.Equal(13, m.Meshes.Length)
-    Assert.Equal("_10.png", m.Meshes.[0].Material)
-    Assert.Equal("_16.png", m.Meshes.[12].Material)
-    Assert.Equal("Body", m.Meshes.[0].Name)
-    Assert.Equal("Face", m.Meshes.[5].Name)
-    Assert.Equal("Hair", m.Meshes.[12].Name)
+    Assert.Equal(20, m.Meshes.Length)
+    Assert.Equal("uniform00.png", m.Meshes.[0].Material)
+    Assert.Equal("uniform19.png", m.Meshes.[19].Material)
+    Assert.Equal("Face", m.Meshes.[0].Name)
+    Assert.Equal("Body", m.Meshes.[7].Name)
+    Assert.Equal("Hair", m.Meshes.[15].Name)
 
 [<Fact>]
 let ``load rejects a non-IQM file`` () =
@@ -193,5 +193,5 @@ let ``the shipped Akane model carries one SUGM extension and still decodes`` () 
     Assert.Equal(sugmFourCC, extensions.[0].Name)
     Assert.Equal(0, extensions.[0].Offset % 16)
     let m = Iqm.decode bytes
-    Assert.Equal(20005, m.Positions.Length / 3)
-    Assert.Equal(2, m.Anims.Length)
+    Assert.Equal(40793, m.Positions.Length / 3)
+    Assert.Equal(51, m.Anims.Length)

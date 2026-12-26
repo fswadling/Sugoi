@@ -2,7 +2,7 @@ module AssetBrowser
 
 // Bottom panel: lists the discovered actors, environments, and props in named
 // sections. Clicking an actor/prop spawns it into the active zone and selects
-// it; clicking an environment loads it into the zone's single environment slot.
+// it; clicking an environment appends a fresh environment layer to the active zone (spec 114).
 
 open Command
 
@@ -49,11 +49,8 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do ImGui.text("Environments")
                 for asset in assets.Environments.Values |> Seq.sortBy (fun a -> a.Id) do
                     if ImGui.button(asset.Name, ImGui.ImVec2(0.0f, 0.0f)) then
-                        let previous = zone.Environment
-                        let next = Zone.loadEnvironment zone state.Physics assets asset.Id
-                        // A carried-over part selection no longer resolves; drop it.
-                        do Selection.dropStalePartSelection &state
-                        do Undo.commit shared &state (SetEnvironment (state.ActiveZone, previous, Some next))
+                        let layer = Zone.createLayer zone asset.Id asset.Name
+                        do Undo.commit shared &state (LayerAdd (state.ActiveZone, layer))
 
             // ── Props ──
             if assets.Props.Count > 0 then

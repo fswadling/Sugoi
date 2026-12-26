@@ -298,7 +298,7 @@ gets **its own history, beside it on the screen**: a second stack with a second 
 mechanism. `docs/EDITOR_DESIGN.md` (D-011) already anticipates a stack for the cue root; the correction is the
 scope — **the screen's**, not the project's, since the cue does not outlive the screen.
 
-The command carries **the whole tree, before and after**, exactly as `SetEnvironment`/`SetLight`/`SetPlayer` do:
+The command carries **the whole tree, before and after**, exactly as `LayerSettingsSet`/`SetLight`/`SetPlayer` do:
 
 ```fsharp
 type CueEdit = SetCue of Before : Cue option * After : Cue option

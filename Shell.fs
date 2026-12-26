@@ -293,9 +293,12 @@ let run (args: string array) : int =
                     (phaseFrameMs / phaseFrames) dtMs phases (perFrame (Array.sum phaseNs))
                     (int zone.Actors.Count)
                     (int zone.Props.Count)
-                    (match zone.Environment with
-                     | Some environment -> int environment.Parts.Count
-                     | _ -> 0)
+                    (let mutable total = 0
+                     for i in 0 .. zone.LayerCount - 1 do
+                         let layer = zone.Layers.[i]
+                         if layer.State = Entity.LayerState.Active && layer.Settings.Visible then
+                             total <- total + int layer.Parts.Count
+                     total)
                     zone.Batch.DrawCalls
                     zone.Batch.InstanceCount
                 do Array.fill phaseNs 0 phaseNs.Length 0.0

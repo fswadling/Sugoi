@@ -65,6 +65,8 @@ The `.fsproj` compile list is ordered like this (abridged):
   <!-- the cue is listed before Entity.fs: a trigger owns a cue (spec 058) -->
   <Compile Include="world/Cue.fs" />
   <Compile Include="world/Entity.fs" />
+  <!-- pure layer helpers: placement validation/composition, part validation, status aggregation (spec 114) -->
+  <Compile Include="world/EnvironmentLayer.fs" />
   <Compile Include="world/ZoneTemplate.fs" />
   <Compile Include="world/Zone.fs" />
   <Compile Include="world/ScenarioZone.fs" />
@@ -153,10 +155,11 @@ Sugoi/
 │   ├── Music.fs                #   the mix model (rows/weights/loop/master) + its pure edits + the deck rack (spec 087)
 │   └── Sound.fs                #   the one-shot voice pool (fixed tracks reused round-robin) + play/stop/release (spec 089)
 ├── world/                      # the game domain: entities, zones, assets, and their renderers
-│   ├── Entity.fs               #   entity kinds, EntityRef, transform, base
-│   ├── ZoneTemplate.fs         #   a registered zone's authored record
-│   ├── Zone.fs                 #   zone + an Environment owning its parts map; owns its batch; the authored
-│   │                           #     contents a delete carries, `ZoneContents` (spec 048)
+│   ├── Entity.fs               #   entity kinds, EntityRef, transform, base, layer types (`EnvironmentLayer`) (spec 114)
+│   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, zone status (spec 114)
+│   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
+│   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map); owns its batch; the authored
+│   │                           #     contents a delete carries, `ZoneContents` (spec 048, layers by spec 114)
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
@@ -170,12 +173,12 @@ Sugoi/
 │   ├── Assets.fs               #   asset manager + manifests
 │   ├── ActorRender.fs          #   skinned actor rendering
 │   ├── EnvironmentRender.fs    #   static environment + prop rendering
-│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, frustum-filtered with full-scene capacity (spec 113)
+│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, multi-layer placement/culling with per-layer snapshots (specs 113/114)
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`) at the launch working directory (spec 095); its reference `Store` owns the watch state (spec 105)
+│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`, version 2 with layers and v1 migration) at the launch working directory (specs 095/114); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents

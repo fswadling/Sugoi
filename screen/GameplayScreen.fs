@@ -50,21 +50,13 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     let zone = GameplayState.activeZone state
     let transition = Editor.update shared frame &state
 
-    // Async environment loading (spec 053): on the render thread, refresh the pin set to the active
-    // zone's environment (never dropped, never evicted), drain decoded payloads and advance the
-    // budgeted GPU build, then finish an environment that landed for the active zone. Runs every
-    // frame, in edit and play alike.
-    let pinned =
-        match (GameplayState.activeZone state).EnvironmentState with
-        | Zone.Active environment | Zone.Awaiting environment -> ValueSome environment.AssetId
-        | Zone.NoEnvironment -> ValueNone
-    if pinned <> state.PinnedEnvironment then
-        match pinned with
-        | ValueSome assetId -> do Assets.setPinned shared.Assets [ assetId ]
-        | ValueNone -> do Assets.setPinned shared.Assets []
-        state.PinnedEnvironment <- pinned
+    // Async environment loading (spec 053/114): on the render thread, refresh the active zone's
+    // distinct layer-source pin set (never dropped, never evicted), drain decoded payloads and
+    // advance the budgeted GPU build, then reconcile the active zone's layers. Runs every frame,
+    // in edit and play alike; pinning rebuilds only when the zone or its layer membership changes.
+    do GameplayState.refreshPinned shared &state
     do Assets.pump shared.Assets Assets.UploadBudgetMs
-    do Zone.reconcileEnvironment (GameplayState.activeZone state) state.Physics shared.Assets
+    do Zone.reconcileLayers state.ActiveZone (GameplayState.activeZone state) state.Physics shared.Assets
 
     if not state.Editing then
         let playTime = state.PlayTime + float frame.Dt

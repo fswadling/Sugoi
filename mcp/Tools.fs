@@ -72,6 +72,24 @@ let private tryLiveRef (zone: Zone) (ref: EntityRef) : Result<EntityRef, string>
     | Some _ -> Ok ref
     | None -> Error (sprintf "entity '%s' is not live in the active zone" (refString ref))
 
+let private partEditRefusal (zone: Zone) (ref: EntityRef) : string option =
+    if ref.Kind <> EntityKind.Part then None else
+    match Zone.tryLayerForPart zone ref with
+    | ValueNone -> Some (sprintf "entity '%s' is not live in the active zone" (refString ref))
+    | ValueSome layer when layer.Link <> Editable ->
+        Some (sprintf "part edit refused: layer '%s' is linked; make it editable first" layer.Name)
+    | ValueSome layer when layer.Settings.Locked ->
+        Some (sprintf "part edit refused: layer '%s' is locked" layer.Name)
+    | ValueSome _ -> None
+
+let private tryEditableLiveRef (zone: Zone) (ref: EntityRef) : Result<EntityRef, string> =
+    match tryLiveRef zone ref with
+    | Error message -> Error message
+    | Ok ref ->
+    match partEditRefusal zone ref with
+    | Some message -> Error message
+    | None -> Ok ref
+
 let private withZone (zoneName: string) (node: JsonNode) : JsonNode =
     let o = node.AsObject()
     o.["zone"] <- jstr zoneName
@@ -100,13 +118,12 @@ let private collectEntities (zone: Zone) : (EntityRef * Entity) list =
     for i in 0 .. triggers.Length - 1 do
         let slot = &triggers.[i]
         if slot.Alive then items.Add(triggerRef (uint32 i) slot.Generation, slot.Value.State.Base)
-    match zone.Environment with
-    | Some environment ->
-        let parts = environment.Parts.Slots
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        let parts = layer.Parts.Slots
         for i in 0 .. parts.Length - 1 do
             let slot = &parts.[i]
-            if slot.Alive then items.Add(partRef environment.Epoch (uint32 i) slot.Generation, slot.Value.State.Base)
-    | None -> ()
+            if slot.Alive then items.Add(partRef layer.PartEpoch (uint32 i) slot.Generation, slot.Value.State.Base)
     List.ofSeq items
 
 let private findEntityByName (zone: Zone) (kind: EntityKind option) (name: string) : Result<EntityRef, string> =
@@ -181,6 +198,36 @@ let private playerRefJson (zone: Zone) : JsonNode =
     | ValueSome handle -> jstr (refString (actorRef handle.Index handle.Generation))
     | ValueNone -> jnull
 
+let private layerStateName (state: LayerState) : string =
+    match state with
+    | Active -> "Resident"
+    | Unloaded -> "Unloaded"
+    | Loading -> "Loading"
+    | Failed _ -> "Failed"
+    | Incompatible _ -> "Incompatible"
+
+let private layerJson (layer: EnvironmentLayer) : JsonNode =
+    jobj [
+        "id", jint (int layer.Id)
+        "name", jstr layer.Name
+        "assetId", jstr layer.AssetId
+        "source", jstr layer.AssetId
+        "state", jstr (layerStateName layer.State)
+        "link", jstr (match layer.Link with Linked -> "Linked" | Editable -> "Editable")
+        "visible", jbool layer.Settings.Visible
+        "collision", jbool layer.Settings.Collision
+        "locked", jbool layer.Settings.Locked
+        "placement", transformJson layer.Placement
+        "position", vec3Json layer.Placement.Position
+        "rotation", rotationJson layer.Placement.Rotation
+        "scale", vec3Json layer.Placement.Scale
+        "partCount", jint (int layer.Parts.Count)
+        "partCapacity", jint (int layer.Parts.Capacity)
+    ]
+
+let private layersJson (zone: Zone) : JsonNode =
+    [ for i in 0 .. zone.LayerCount - 1 -> layerJson zone.Layers.[i] ] |> jarr
+
 let private zoneSummary (zoneName: string) (zone: Zone) (active: string) : JsonNode =
     jobj [
         "name", jstr zoneName
@@ -189,7 +236,8 @@ let private zoneSummary (zoneName: string) (zone: Zone) (active: string) : JsonN
         "propCount", jint (int zone.Props.Count)
         "waypointCount", jint (int zone.Waypoints.Count)
         "triggerCount", jint (int zone.Triggers.Count)
-        "environment", match zone.Environment with Some e -> jstr e.AssetId | None -> jnull
+        "layers", layersJson zone
+        "environment", jnull
         "player", playerRefJson zone
     ]
 
@@ -215,7 +263,8 @@ let private zoneJson (zoneName: string) (zone: Zone) (active: string) : Result<J
     Ok (jobj [
         "name", jstr zoneName
         "active", jbool (zoneName = active)
-        "environment", match zone.Environment with Some e -> jstr e.AssetId | None -> jnull
+        "layers", layersJson zone
+        "environment", jnull
         "light", lightJson zone.Light
         "skydome", skydomeJson zone.Skydome
         "player", playerRefJson zone
@@ -363,11 +412,10 @@ let private setZoneEnvironment (shared: SharedState.SharedState) (state: byref<G
         | Error message -> fail message
         | Ok zone ->
             if not (shared.Assets.Environments.ContainsKey assetId) then fail (sprintf "unknown environment '%s'" assetId) else
-            let previous = zone.Environment
-            let next = Zone.loadEnvironment zone state.Physics shared.Assets assetId
-            do Selection.dropStalePartSelection &state
-            do Undo.commit shared &state (Command.SetEnvironment (state.ActiveZone, previous, Some next))
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "environment", jstr assetId ]
+            let asset = shared.Assets.Environments.[assetId]
+            let layer = Zone.createLayer zone assetId asset.Name
+            do Undo.commit shared &state (Command.LayerAdd (state.ActiveZone, layer))
+            okOutcome [ "changed", jbool true; "persisted", jbool false; "environment", jstr assetId; "layerId", jint (int layer.Id) ]
     | Error message, _ | _, Error message -> fail message
 
 let private setZoneLight (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
@@ -612,7 +660,7 @@ let private deleteEntity (shared: SharedState.SharedState) (state: byref<Gamepla
     match parseRef args with
     | Error message -> fail message
     | Ok ref ->
-    match tryLiveRef zone ref with
+    match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
         do Selection.deleteRef shared &state ref
@@ -627,14 +675,18 @@ let private duplicateEntity (shared: SharedState.SharedState) (state: byref<Game
         match parseRef args with
         | Error message -> fail message
         | Ok ref ->
-        match Zone.tryEntityAt zone ref with
-        | None -> fail (sprintf "entity '%s' is not live in the active zone" (refString ref))
-        | Some entity ->
+        match tryEditableLiveRef zone ref with
+        | Error message -> fail message
+        | Ok ref ->
+            let entity = (Zone.tryEntityAt zone ref).Value
             let fits =
                 match ref.Kind with
                 | EntityKind.Actor -> zone.Actors.Count < zone.Actors.Capacity
                 | EntityKind.Prop -> zone.Props.Count < zone.Props.Capacity
-                | EntityKind.Part -> match zone.Environment with Some e -> e.Parts.Count < e.Parts.Capacity | None -> false
+                | EntityKind.Part ->
+                    match Zone.tryLayerForPart zone ref with
+                    | ValueSome layer -> layer.Parts.Count < layer.Parts.Capacity
+                    | ValueNone -> false
                 | EntityKind.Waypoint -> zone.Waypoints.Count < zone.Waypoints.Capacity
                 | EntityKind.Trigger -> zone.Triggers.Count < zone.Triggers.Capacity
                 | EntityKind.Environment -> false
@@ -658,7 +710,7 @@ let private renameEntity (shared: SharedState.SharedState) (state: byref<Gamepla
         match parseRef args with
         | Error message -> fail message
         | Ok ref ->
-        match tryLiveRef zone ref with
+        match tryEditableLiveRef zone ref with
         | Error message -> fail message
         | Ok ref ->
             let before = (Zone.tryEntityAt zone ref).Value.Name
@@ -676,7 +728,7 @@ let private setTransform (shared: SharedState.SharedState) (state: byref<Gamepla
     match parseRef args with
     | Error message -> fail message
     | Ok ref ->
-    match tryLiveRef zone ref with
+    match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
         let before = (Zone.tryEntityAt zone ref).Value.Transform
@@ -699,7 +751,7 @@ let private setEntityFlags (shared: SharedState.SharedState) (state: byref<Gamep
     match parseRef args with
     | Error message -> fail message
     | Ok ref ->
-    match tryLiveRef zone ref with
+    match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
         let before = Zone.captureFlags zone ref

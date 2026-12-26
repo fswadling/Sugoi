@@ -13,6 +13,7 @@ open System.Collections.Generic
 open System.Numerics
 open Command
 open Entity
+open SlotMap
 open ZoneTemplate
 
 [<Struct>]
@@ -64,9 +65,11 @@ type GameplayState =
       // runtime-only: a zone switch does not touch it, and it is never authored, persisted, or a step
       // on the undo history. The cue ops FadeOut/FadeIn will drive it when they arrive.
       mutable Fade : float32
-      // The active environment whose assets are pinned. Cached so an unchanged environment performs no
-      // pin-set clear, refill or lock (FR-013): only an actual change reaches `Assets.setPinned`.
-      mutable PinnedEnvironment : string voption
+      // The active zone's distinct layer sources are pinned. Cached against the zone name and its
+      // layer-membership revision so an unchanged set performs no pin refill.
+      mutable PinnedZone : string
+      mutable PinnedRevision : uint64
+      mutable PinnedSources : string array
       // Last-completed-frame culling statistics (spec 113); counts written by renderScene, timing by Shell.
       mutable FrameStats : FrameStats.FrameStats }
 
@@ -95,14 +98,16 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Cue = Cue.Fin
       PlayTime = 0.0
       Fade = 0.0f
-      PinnedEnvironment = ValueNone
+      PinnedZone = ""
+      PinnedRevision = System.UInt64.MaxValue
+      PinnedSources = [||]
       FrameStats = FrameStats.empty }
 
 // The active zone (one dictionary lookup).
 let activeZone (state: GameplayState) : Zone.Zone =
-    match state.Zones.TryGetValue state.ActiveZone with
-    | true, zone -> zone
-    | false, _ -> invalidOp (sprintf "activeZone: '%s' is not present" state.ActiveZone)
+    let mutable zone = Unchecked.defaultof<Zone.Zone>
+    if state.Zones.TryGetValue(state.ActiveZone, &zone) then zone
+    else invalidOp (sprintf "activeZone: '%s' is not present" state.ActiveZone)
 
 // ── The runtime cast (spec 072, spec 075) ──
 
@@ -116,8 +121,11 @@ let private enterZone (state: byref<GameplayState>) : unit =
     state.Editor <-
         { state.Editor with
             Selection = None
+            SelectedLayer = None
             Drag = None
             NudgeBefore = None
+            LayerNameEditing = false
+            LayerNameEditLayer = None
             SkyGesture = None
             SkyUiZone = None
             SkyPickError = None
@@ -135,17 +143,36 @@ let private enterZone (state: byref<GameplayState>) : unit =
 
 // Detach the outgoing zone's bodies, make `next` active, attach its bodies, then
 // swap the view state.
+let private requestZoneLayers (shared: SharedState.SharedState) (zone: Zone.Zone) : unit =
+    for i in 0 .. zone.LayerCount - 1 do
+        let assetId = zone.Layers.[i].AssetId
+        if shared.Assets.Environments.ContainsKey assetId then do Assets.requestEnvironment shared.Assets assetId
+
+/// Refresh the active pin set when the active zone or its layer membership changed.
+let refreshPinned (shared: SharedState.SharedState) (state: byref<GameplayState>) : unit =
+    let zone = activeZone state
+    if state.PinnedZone <> state.ActiveZone || state.PinnedRevision <> zone.LayersRevision then
+        let sources = HashSet<string>()
+        for i in 0 .. zone.LayerCount - 1 do
+            sources.Add zone.Layers.[i].AssetId |> ignore
+        let pinned = List.ofSeq sources
+        do Assets.setPinned shared.Assets pinned
+        do Assets.evictOverBudget shared.Assets
+        state.PinnedZone <- state.ActiveZone
+        state.PinnedRevision <- zone.LayersRevision
+        state.PinnedSources <- Array.ofList pinned
+
 let private swapZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (outgoing: string) (next: string) : unit =
-    // Request the incoming environment. This never blocks: the switch completes in-frame and the
-    // environment pops in when it lands (FR-004). The pin set is a gameplay-layer concern, refreshed
-    // to the active environment every frame (`GameplayScreen.update`), so it is not touched here.
-    match state.Zones.[next].Environment with
-    | Some environment -> do Assets.requestEnvironment shared.Assets environment.AssetId
-    | None -> ()
+    // Request the incoming zone's layers. This never blocks: the switch completes in-frame and
+    // layers pop in when they land. The pin set is refreshed against the new active zone on the next
+    // update pass (or immediately when the zone/layer revision changes).
+    do requestZoneLayers shared state.Zones.[next]
     do Zone.deactivatePhysics state.Zones.[outgoing] state.Physics
     state.ActiveZone <- next
+    do Zone.reconcileLayers next state.Zones.[next] state.Physics shared.Assets
     do Zone.activatePhysics state.Zones.[next] state.Physics
     do Zone.ensurePlayerDynamic state.Zones.[next] state.Physics shared.Assets
+    do refreshPinned shared &state
     enterZone &state
 
 // Make a present place active. A no-op when it already is; an absent place is a bug.
@@ -173,19 +200,132 @@ let addZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (nam
     state.Zones.[name] <- Zone.create ()
     swapZone shared &state outgoing name
 
-// Apply a zone's staging (spec 079): free its placed props, set its environment (loading the recipe's when it has
-// one, clearing it when not), its light and its placed props. `Physics.createBody` joins the simulation as it
-// runs, so a zone that is not the active one has what it built detached at once.
+let private referencedSources (state: GameplayState) : HashSet<string> =
+    let referenced = HashSet<string>()
+    for KeyValue (_, zone) in state.Zones do
+        for i in 0 .. zone.LayerCount - 1 do
+            referenced.Add zone.Layers.[i].AssetId |> ignore
+    referenced
+
+let private releaseUnreferenced (shared: SharedState.SharedState) (state: GameplayState) (sources: HashSet<string>) : unit =
+    let referenced = referencedSources state
+    for source in sources do
+        if not (referenced.Contains source) && shared.Assets.Environments.ContainsKey source then
+            do Assets.releaseEnvironment shared.Assets source
+
+let private addLayerInternal (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (index: int option) (layer: EnvironmentLayer) : unit =
+    match state.Zones.TryGetValue zoneName with
+    | true, zone ->
+        // Pin an active zone's incoming source before install requests it, so a full queue cannot drop it.
+        if zoneName = state.ActiveZone then
+            let sources = HashSet<string>()
+            for i in 0 .. zone.LayerCount - 1 do sources.Add zone.Layers.[i].AssetId |> ignore
+            sources.Add layer.AssetId |> ignore
+            do Assets.setPinned shared.Assets (List.ofSeq sources)
+        match index with
+        | Some at -> Zone.installLayerNamedAt zoneName at zone state.Physics shared.Assets layer
+        | None -> Zone.installLayerNamed zoneName zone state.Physics shared.Assets layer
+        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+    | false, _ -> ()
+    do refreshPinned shared &state
+
+/// State-level layer add (LayerAdd apply / LayerRemove undo).
+let addLayer (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (layer: EnvironmentLayer) : unit =
+    addLayerInternal shared &state zoneName None layer
+
+/// State-level layer insert at an existing index (LayerRemove undo), preserving the original order.
+let addLayerAt (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (index: int) (layer: EnvironmentLayer) : unit =
+    addLayerInternal shared &state zoneName (Some index) layer
+
+/// State-level layer remove (LayerAdd undo / LayerRemove apply), releasing unreferenced sources.
+let deleteLayer (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (layerId: uint32) : unit =
+    let mutable released = None
+    match state.Zones.TryGetValue zoneName with
+    | true, zone ->
+        match Zone.removeLayer zone state.Physics layerId with
+        | Some removed -> released <- Some removed.AssetId
+        | None -> ()
+        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+    | false, _ -> ()
+    match released with
+    | Some source ->
+        let sources = HashSet<string>()
+        sources.Add source |> ignore
+        do releaseUnreferenced shared state sources
+    | None -> ()
+    do refreshPinned shared &state
+
+/// State-level layer replacement (LayerReset apply/undo).
+let replaceLayer (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (layer: EnvironmentLayer) : unit =
+    match state.Zones.TryGetValue zoneName with
+    | true, zone ->
+        do Zone.replaceLayerNamed zoneName zone state.Physics shared.Assets layer
+        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+    | false, _ -> ()
+    do refreshPinned shared &state
+
+/// Request every layer source and reconcile the active zone's layers (used after edits and switches).
+let reconcileZoneLayers (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) : unit =
+    match state.Zones.TryGetValue zoneName with
+    | true, zone ->
+        do requestZoneLayers shared zone
+        do Zone.reconcileLayers zoneName zone state.Physics shared.Assets
+        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+    | false, _ -> ()
+    do refreshPinned shared &state
+
+// Validate a staging recipe before touching a zone: every layer placement must be valid and the
+// placed props must fit the zone's fixed map. Returns false after reporting the reason.
+let private validateStaging (name: string) (staging: ZoneStaging) : bool =
+    let mutable ok = true
+    for t in staging.Layers do
+        match EnvironmentLayer.validatePlacement t.Placement with
+        | Ok () -> ()
+        | Error reason ->
+            do Diagnostics.reportf "staging '%s' layer '%s': %s" name t.Name reason
+            ok <- false
+    if staging.Props.Length > int Zone.PropsCapacity then
+        do Diagnostics.reportf "staging '%s': %d props exceed capacity %d" name staging.Props.Length Zone.PropsCapacity
+        ok <- false
+    ok
+
+// Apply a zone's staging (spec 079/114): free its placed props, replace its layer set with the recipe's
+// layers, set its light/sky and placed props. `Physics.createBody` joins the simulation as it runs,
+// so a zone that is not the active one has what it built detached at once.
 let private applyStaging (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+    if not (validateStaging name staging) then () else
+
     let zone = state.Zones.[name]
     let physics = state.Physics
+    let oldSources = HashSet<string>()
+    for i in 0 .. zone.LayerCount - 1 do oldSources.Add zone.Layers.[i].AssetId |> ignore
 
     for (ref, prop) in Zone.captureProps zone do
         do Command.apply zone physics shared.Assets (Command.PropDelete (name, ref, prop))
 
-    match staging.Environment with
-    | Some template -> do ignore (Zone.loadEnvironmentFrom zone physics shared.Assets template)
-    | None -> do Zone.setEnvironment zone physics shared.Assets None
+    while zone.LayerCount > 0 do
+        let layerId = zone.Layers.[0].Id
+        do ignore (Zone.removeLayer zone physics layerId)
+
+    // Pin the incoming active sources before their requests are issued.
+    if name = state.ActiveZone then
+        let sources = HashSet<string>()
+        for template in staging.Layers do sources.Add template.AssetId |> ignore
+        do Assets.setPinned shared.Assets (List.ofSeq sources)
+
+    for template in staging.Layers do
+        let baseLayer = Zone.createLayer zone template.AssetId template.Name
+        let parts =
+            match template.Link with
+            | Linked -> SlotMap.SlotMap<Prop>(ZoneTemplate.PartsCapacity)
+            | Editable -> ZoneTemplate.layerPartsFromTemplate template.Parts
+        let layer =
+            { baseLayer with
+                Placement = template.Placement
+                Settings = template.Settings
+                Link = template.Link
+                Parts = parts }
+        do Zone.installLayerNamed name zone physics shared.Assets layer
 
     zone.Light <- staging.Light
     zone.Skydome <- staging.Skydome
@@ -199,13 +339,16 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
         let binding = { AssetId = Some assetId; SubmeshIndex = prop.SubmeshIndex; SubmeshCount = prop.SubmeshCount }
         do ignore (Zone.spawnPropBinding zone physics shared.Assets prop.Base binding)
 
+    do releaseUnreferenced shared state oldSources
     if name <> state.ActiveZone then Zone.deactivatePhysics zone physics
+    do refreshPinned shared &state
 
 // Make an absent zone present, staged from `staging`, and leave the active zone, the camera and the selection
 // untouched (spec 062, 079): a cue *prepares* a zone here, and `switchZone` is what enters it. A zone already
 // present is a bug — the cue, or a fork, guards it — so this raises.
 let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "presentZone: '%s' is already present" name) else
+    if not (validateStaging name staging) then () else
     state.Zones.[name] <- Zone.create ()
     do applyStaging shared &state name staging
 
@@ -213,19 +356,18 @@ let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) 
 // unless another present place still uses that environment (spec 061 FR-010). The active place cannot be
 // made absent — the author switches first (FR-011), which also covers a lone present place.
 let deleteZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) : unit =
-    if not (state.Zones.ContainsKey name) then invalidOp (sprintf "deleteZone: '%s' is not present" (name)) else
-    if name = state.ActiveZone then invalidOp (sprintf "deleteZone: '%s' is the active place — switch away first" (name)) else
+    if not (state.Zones.ContainsKey name) then invalidOp (sprintf "deleteZone: '%s' is not present" name) else
+    if name = state.ActiveZone then invalidOp (sprintf "deleteZone: '%s' is the active place — switch away first" name) else
 
     let zone = state.Zones.[name]
+    let sources = HashSet<string>()
+    for i in 0 .. zone.LayerCount - 1 do sources.Add zone.Layers.[i].AssetId |> ignore
     do Zone.releaseSky zone shared.Assets
     do Zone.release zone state.Physics shared.Gpu.Device
     state.Zones.Remove name |> ignore
 
-    // The environment is the asset manager's, shared by id: unload it only when no still-present place uses it.
-    match zone.Environment with
-    | Some environment when not (state.Zones.Values |> Seq.exists (fun other -> match other.Environment with Some e -> e.AssetId = environment.AssetId | None -> false)) ->
-        do Assets.releaseEnvironment shared.Assets environment.AssetId
-    | _ -> ()
+    // Shared by asset id: unload only sources no still-present zone's layer references.
+    do releaseUnreferenced shared state sources
 
 // Replace a present zone's staging (spec 079). The one restager — a fork into an existing zone and the
 // `ZoneStage` command both come through here. `Zone.Player` is not staging and is left alone.
@@ -242,25 +384,32 @@ let stageZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (n
 // from the simulation before destroying it), unlike `deleteZone`, which requires an inactive one.
 let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>) (zones: (string * Zone.ZoneContents) list) (active: string) : unit =
     // ── retire the present world ──
-    let environments = HashSet<string>()
+    let oldSources = HashSet<string>()
     for KeyValue (_, zone) in state.Zones do
-        match zone.Environment with
-        | Some environment -> environments.Add environment.AssetId |> ignore
-        | None -> ()
+        for i in 0 .. zone.LayerCount - 1 do oldSources.Add zone.Layers.[i].AssetId |> ignore
         do Zone.releaseSky zone shared.Assets
         do Zone.release zone state.Physics shared.Gpu.Device
-    // Nothing references them any more, so unload each distinct environment once.
-    for assetId in environments do do Assets.releaseEnvironment shared.Assets assetId
     state.Zones.Clear()
 
     // ── bring the new world up ──
+    // Pin the incoming active sources before their layer requests are issued.
+    match zones |> List.tryFind (fun (name, _) -> name = active) with
+    | Some (_, contents) ->
+        let sources = HashSet<string>()
+        for layer in contents.Layers do sources.Add layer.AssetId |> ignore
+        do Assets.setPinned shared.Assets (List.ofSeq sources)
+    | None -> ()
     for (name, contents) in zones do
         state.Zones.[name] <- Zone.create ()
-        do Zone.occupyZone state.Zones.[name] state.Physics shared.Assets contents
+        do Zone.occupyZoneNamed name state.Zones.[name] state.Physics shared.Assets contents
         do Zone.reconcileSky name state.Zones.[name] shared.Assets
         if name <> active then do Zone.deactivatePhysics state.Zones.[name] state.Physics
+
+    // Release retired sources no incoming layer references.
+    do releaseUnreferenced shared state oldSources
 
     if not (state.Zones.ContainsKey active) then invalidOp (sprintf "replaceZones: '%s' is not among the zones it installs" active)
     state.ActiveZone <- active
     state.InteractableTrigger <- ValueNone
-    state.Editor <- { state.Editor with Selection = None; Drag = None; NudgeBefore = None }
+    state.Editor <- { state.Editor with Selection = None; SelectedLayer = None; Drag = None; NudgeBefore = None }
+    do refreshPinned shared &state

@@ -87,6 +87,12 @@ extern void separator()
 [<DllImport("cimgui", EntryPoint = "igCollapsingHeader_TreeNodeFlags", CallingConvention = CallingConvention.Cdecl)>]
 extern bool collapsingHeader(string label, int flags)
 
+[<DllImport("cimgui", EntryPoint = "igIndent", CallingConvention = CallingConvention.Cdecl)>]
+extern void indent(float32 width)
+
+[<DllImport("cimgui", EntryPoint = "igUnindent", CallingConvention = CallingConvention.Cdecl)>]
+extern void unindent(float32 width)
+
 [<DllImport("cimgui", EntryPoint = "igDockSpaceOverViewport", CallingConvention = CallingConvention.Cdecl)>]
 extern uint32 dockSpaceOverViewport(uint32 dockspaceId, nativeint viewport, int flags, nativeint windowClass)
 

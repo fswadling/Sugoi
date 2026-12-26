@@ -47,6 +47,7 @@
     <Compile Include="SwayTests.fs" />
     <Compile Include="PhysicsTests.fs" />
     <Compile Include="ZoneTests.fs" />
+    <Compile Include="EnvironmentLayerTests.fs" />
     <Compile Include="ActorPhysicsTests.fs" />
     <Compile Include="SpawningTests.fs" />
     <Compile Include="SelectionTests.fs" />
@@ -136,5 +137,11 @@
   <ItemGroup>
     <ProjectReference Include="../Sugoi.fsproj" />
   </ItemGroup>
+
+  <!-- The native ImGui backend, so the context-safe ImGui guards resolve when headless editor
+       tests call Editor/HUD paths. Matches the app's own copy target. -->
+  <Target Name="CopyImGuiBackend" AfterTargets="Build" Condition="Exists('../native/libcimgui.so')">
+    <Copy SourceFiles="../native/libcimgui.so" DestinationFolder="$(OutDir)" />
+  </Target>
 
 </Project>

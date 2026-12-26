@@ -6,7 +6,10 @@ module ViewportTests
 // accumulator the grid writes into (`Data`/`Count`); its GPU handles are never dereferenced on this path
 // (the `test/TestSupport.fs` device-free-fixture precedent).
 
+open System.Numerics
 open Xunit
+open Entity
+open TestSupport
 
 // The grid's own accumulator, without a device. `Data` is generously larger than the grid's ~5,600 floats;
 // the accumulator's exact floats-per-vertex stride is private to `render/DebugDraw.fs`, so it is not mirrored.
@@ -61,3 +64,56 @@ let ``the reference grid matches the pre-feature grid while editing`` () =
     Viewport.drawGrid &state
     Assert.Equal(reference.Count, state.DebugDraw.Count)
     Assert.True(Array.forall2 (=) reference.Data state.DebugDraw.Data, "the restored grid must match the reference")
+
+// ── layer markers and picking (spec 114 US1) ──
+
+let private layerState () : Assets.AssetManager * GameplayState.GameplayState * Zone.Zone * EntityRef =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let zone = Zone.create ()
+    let mutable state = newState (gridDraw ())
+    state.Zones.[GameplayState.startZone] <- zone
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    assets, state, zone, partRef layer.PartEpoch 0u 0u
+
+let private xRay (x: float32) : Raycast.Ray =
+    { Origin = Vector3(x - 1.0f, 0.5f, 0.5f); Dir = Vector3.UnitX }
+
+let private zRay (x: float32) : Raycast.Ray =
+    { Origin = Vector3(x, 0.5f, -1.0f); Dir = Vector3.UnitZ }
+
+[<Fact>]
+let ``markers and picking use the layer placement and hidden layers are excluded`` () =
+    let assets, initial, zone, partRefValue = layerState ()
+    let mutable state = initial
+    let layerId = zone.Layers.[0].Id
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.True(state.GizmoDraw.Count > 0)
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
+
+    do Zone.setLayerPlacement zone state.Physics assets layerId { transformIdentity with Position = Vector3(10.0f, 0.0f, 0.0f) }
+    Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 10.5f))
+
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 10.5f))
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.Equal(0, state.GizmoDraw.Count)
+
+[<Fact>]
+let ``a visible collision-disabled layer stays pickable with no bodies while a hidden collision-enabled layer keeps its body but cannot be picked`` () =
+    let assets, initial, zone, partRefValue = layerState ()
+    let mutable state = initial
+    let layerId = zone.Layers.[0].Id
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Collision = false }
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True((Zone.tryLayer zone layerId).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsNone)
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (xRay 0.0f))
+
+    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    Assert.Equal(1, zone.BodyToEntity.Count) // hidden collision-enabled bodies remain in physics
+    Assert.Equal(None, Viewport.pick assets state.Physics state (xRay 0.0f))

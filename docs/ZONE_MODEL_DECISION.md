@@ -10,6 +10,16 @@ also taken: 070's Phase 6 gave a scenario its own ref-free type rather than reus
 types named below have since moved on: `Place` and `ZoneRegistry` are **gone**; `ZoneContents` remains the delete's
 snapshot.
 
+**Superseded in part by `specs/114-environment-layers`**: the single `Environment`/`PartsSource` encoding is
+retired. A zone now owns an ordered, growable array of `EnvironmentLayer` values (`world/Entity.fs`), each with its
+own `PartEpoch`, parts `SlotMap`, placement, settings, `Linked`/`Editable` link and derived `State`; pure layer
+helpers live in `world/EnvironmentLayer.fs`. `ZoneTemplate` is now a staging recipe carrying `Layers :
+LayerTemplate array` plus light/sky/props, and `ZoneContents` records the live layer array so delete/undo restores
+layer order, ids, epochs and part slots. Placement/link/settings/name operate by layer id, and source residency is
+shared per asset id and pinned by the active zone's distinct layer sources. The historical discussion below of
+one live environment vs one authored template is retained for context only — there is no longer a single
+environment slot to converge or duplicate.
+
 **Evidence**: the types themselves — `world/Zone.fs` (`Zone`, `ZoneContents` and the `capture*`/`occupy*`
 readers), `world/ZoneTemplate.fs`, `world/ScenarioZone.fs`, and `world/Entity.fs` (`Environment`, `PartsSource`).
 The consumers are

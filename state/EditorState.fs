@@ -156,6 +156,11 @@ type EditorState =
       // The Outliner's add-zone name field (spec 079): a zone is named rather than chosen from a closed vocabulary,
       // so the name is typed into a reused buffer.
       ZoneNameBuffer : byte[]
+      // The selected environment layer (spec 114), mutually exclusive with `Selection`; transient editor state.
+      SelectedLayer : uint32 option
+      LayerNameBuffer : byte[]
+      LayerNameEditLayer : uint32 option
+      LayerNameEditing : bool
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
       // so it is typed into a reused buffer, as the add-zone field is.
       AdventNameBuffer : byte[]
@@ -233,6 +238,10 @@ let create () : EditorState =
       ComboFilter = Array.zeroCreate cueTextBufferSize
       CueRefocus = false
       ZoneNameBuffer = Array.zeroCreate entityNameBufferSize
+      SelectedLayer = None
+      LayerNameBuffer = Array.zeroCreate entityNameBufferSize
+      LayerNameEditLayer = None
+      LayerNameEditing = false
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize
       TriggerCueSelection = None

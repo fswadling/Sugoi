@@ -8,9 +8,11 @@ module EnvironmentBatchTests
 open System
 open System.Collections.Generic
 open System.Numerics
+open System.Runtime.InteropServices
 open Xunit
 open EnvironmentBatch
 open EnvironmentAsset
+open Entity
 open GameplayState
 open TestSupport
 open Zone
@@ -105,20 +107,20 @@ let ``switching environments resets the batch, so no previous registration survi
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
 
-    do loadEnvironment zone state.Physics assets "a" |> ignore
+    do installLinked zone state.Physics assets "a" "a" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone)
     Assert.True(zone.Batch.Lookup.ContainsKey 1n)
     Assert.Equal(1, zone.Batch.Registry.Count)
 
-    do loadEnvironment zone state.Physics assets "b" |> ignore
-    // The swap reset the batch (clearing the registry and lookup) before activating the incoming one.
+    do installLinked zone state.Physics assets "b" "b" |> ignore
+    // Adding a layer reset the batch (clearing the registry and lookup) before activating the incoming one.
     Assert.True(zone.Batch.Dirty)
     Assert.Equal(0, zone.Batch.Registry.Count)
     Assert.Equal(0, zone.Batch.Lookup.Count)
 
     Assert.True(gatherStatic 0n zone ValueNone)
-    Assert.Equal(1, zone.Batch.Registry.Count)
-    Assert.False(zone.Batch.Lookup.ContainsKey 1n)
+    Assert.Equal(2, zone.Batch.Registry.Count)
+    Assert.True(zone.Batch.Lookup.ContainsKey 1n)
     Assert.True(zone.Batch.Lookup.ContainsKey 2n)
 
 [<Fact>]
@@ -188,7 +190,7 @@ let private manyPartsScene () : Assets.AssetManager * GameplayState.GameplayStat
     let assets = managerWith [] [] [ "many", residentAsset "many" [| triangleSubmesh () |] parts ]
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
-    do loadEnvironment zone state.Physics assets "many" |> ignore
+    do installLinked zone state.Physics assets "many" "many" |> ignore
     assets, state, zone
 
 [<Fact>]
@@ -246,7 +248,7 @@ let ``a membership-changing camera sweep across two groups reuses full-scene cap
     let assets = managerWith [] [] [ "two-groups", asset ]
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
-    do loadEnvironment zone state.Physics assets "two-groups" |> ignore
+    do installLinked zone state.Physics assets "two-groups" "two-groups" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     let back = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
 
@@ -275,7 +277,7 @@ let ``an equal-count membership swap rebuilds with the new object selected`` () 
     let assets = managerWith [] [] [ "two-groups", asset ]
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
-    do loadEnvironment zone state.Physics assets "two-groups" |> ignore
+    do installLinked zone state.Physics assets "two-groups" "two-groups" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     let back = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
     Assert.True(gatherStatic 0n zone front)
@@ -333,3 +335,150 @@ let ``an empty scene has zero counts and zero draws`` () =
     Assert.Equal(0, zone.Batch.InstanceCount)
     Assert.Equal(0, zone.Batch.SubmittedTriangles)
     Assert.False(gatherStatic 0n zone frustum)
+
+// ── spec 114 multi-layer gather, culling, hidden layers and zero allocations ──
+
+let private instanceFloats (batch: EnvironmentBatch) (index: int) : float32 array =
+    let span = MemoryMarshal.Cast<byte, float32>(batch.Instances.Staging.AsSpan(index * InstanceBuffer.stride, 64))
+    span.ToArray()
+
+let private singlePartAsset (id: string) (vertexBuffer: nativeint) (z: float32) : EnvironmentAsset =
+    let part = partAt "part" 0 (Vector3(0.0f, 0.0f, z))
+    residentAsset id [| subWithIdentity vertexBuffer |] [| part |]
+
+let private multiLayerRig () : Assets.AssetManager * GameplayState.GameplayState * Zone.Zone =
+    let assets =
+        managerWith [] []
+            [ "a", singlePartAsset "a" 31n -5.0f
+              "b", singlePartAsset "b" 32n -5.0f ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    assets, state, zone
+
+[<Fact>]
+let ``two layers with different placements render independent instances and culling follows placement`` () =
+    let assets, state, zone = multiLayerRig ()
+    let firstId = installLinked zone state.Physics assets "a" "first"
+    let secondId = installLinked zone state.Physics assets "a" "second"
+    let thirdId = installLinked zone state.Physics assets "b" "third"
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.Equal(3, zone.Batch.PartEligible)
+    Assert.Equal(3, zone.Batch.PartRetained)
+    Assert.Equal(3, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.DrawCalls) // a's two layers share one group, b another
+    let firstInstance = instanceFloats zone.Batch 0
+    Assert.Equal(-5.0f, firstInstance.[14]) // z=-5, same as the second layer
+
+    let placed = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    do Zone.setLayerPlacement zone state.Physics assets firstId placed
+    Assert.True(zone.Batch.Dirty)
+    Assert.True(gatherStatic 0n zone ValueNone)
+    let movedInstance = instanceFloats zone.Batch 0
+    Assert.Equal(1.0f, movedInstance.[12])
+    Assert.Equal(-10.0f, movedInstance.[14])
+    Assert.Equal(2.0f, movedInstance.[0]) // uniform layer scale in the model matrix
+    Assert.Equal(-5.0f, (instanceFloats zone.Batch 1).[14])
+    Assert.Equal(-5.0f, (instanceFloats zone.Batch 2).[14])
+    Assert.Equal(transformIdentity, (Zone.tryLayer zone secondId).Value.Placement)
+    Assert.Equal(transformIdentity, (Zone.tryLayer zone thirdId).Value.Placement)
+
+    // A layer moved behind the camera is culled; the other two remain eligible and retained.
+    let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
+    ignore (gatherStatic 0n zone front)
+    Assert.Equal(3, zone.Batch.PartRetained)
+    let behind = { transformIdentity with Position = Vector3(0.0f, 0.0f, 20.0f) }
+    do Zone.setLayerPlacement zone state.Physics assets firstId behind
+    Assert.True(gatherStatic 0n zone front)
+    Assert.Equal(3, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.PartRetained)
+    Assert.Equal(1, zone.Batch.PartCulled)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+
+[<Fact>]
+let ``hiding a layer excludes it from eligible retained counts draw calls and instances then restores`` () =
+    let assets, state, zone = multiLayerRig ()
+    let firstId = installLinked zone state.Physics assets "a" "first"
+    do installLinked zone state.Physics assets "b" "second" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+
+    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Visible = false }
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.Equal(1, zone.Batch.PartEligible)
+    Assert.Equal(1, zone.Batch.PartRetained)
+    Assert.Equal(0, zone.Batch.PartCulled)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(1, zone.Batch.DrawCalls)
+    Assert.Equal(1, zone.Batch.SubmittedTriangles)
+    Assert.False(gatherStatic 0n zone ValueNone)
+
+    do Zone.setLayerSettings zone state.Physics assets firstId defaultLayerSettings
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+
+[<Fact>]
+let ``a clean multi-layer camera sweep returns false and allocates nothing`` () =
+    let assets, state, zone = multiLayerRig ()
+    do installLinked zone state.Physics assets "a" "first" |> ignore
+    do installLinked zone state.Physics assets "b" "second" |> ignore
+    let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
+    let shifted = cameraFrustum (Vector3(0.1f, 0.0f, 0.0f)) (Vector3(0.1f, 0.0f, -1.0f))
+    Assert.True(gatherStatic 0n zone front)
+    TestSupport.assertAllocatesNothing 50 600 (fun () ->
+        let mutable i = 0
+        while i < 2 do
+            let frustum = if i % 2 = 0 then front else shifted
+            if gatherStatic 0n zone frustum then failwith "a clean multi-layer sweep gathered"
+            i <- i + 1)
+
+[<Fact>]
+let ``reset clears layer snapshots and every aggregate counter`` () =
+    let assets, state, zone = multiLayerRig ()
+    do installLinked zone state.Physics assets "a" "first" |> ignore
+    do installLinked zone state.Physics assets "b" "second" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(zone.Batch.LayerSnapshots.Count > 0)
+    reset zone.Batch
+    Assert.Equal(0, zone.Batch.LayerSnapshots.Count)
+    Assert.Equal(0, zone.Batch.PartEligible)
+    Assert.Equal(0, zone.Batch.PartRetained)
+    Assert.Equal(0, zone.Batch.PropEligible)
+    Assert.True(zone.Batch.Dirty)
+    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.Equal(2, zone.Batch.PartRetained)
+
+[<Fact>]
+let ``seventeen layers survive removing the middle and adding a replacement with zero-allocation traversal`` () =
+    let assetList =
+        [ for i in 0 .. 17 -> sprintf "layer-asset-%d" i, singlePartAsset (sprintf "layer-asset-%d" i) (nativeint (100 + i)) -5.0f ]
+    let assets = managerWith [] [] assetList
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    for i in 0 .. 16 do
+        let id = installLinked zone state.Physics assets (sprintf "layer-asset-%d" i) (sprintf "layer-%d" i)
+        let placed = { transformIdentity with Position = Vector3(float32 i * 0.1f, 0.0f, 0.0f) }
+        do Zone.setLayerPlacement zone state.Physics assets id placed
+    Assert.Equal(17, zone.LayerCount)
+    let survivors =
+        [ for i in 0 .. zone.LayerCount - 1 do
+            if i <> 8 then
+                let layer = zone.Layers.[i]
+                yield layer.Id, layer.PartEpoch, layer.Placement, partRef layer.PartEpoch 0u 0u ]
+    let middleId = zone.Layers.[8].Id
+    do Zone.removeLayer zone state.Physics middleId |> ignore
+    let replacement = Zone.createLayer zone "layer-asset-17" "layer-17"
+    do Zone.installLayer zone state.Physics assets replacement
+    Assert.Equal(17, zone.LayerCount)
+    for (id, epoch, placement, reference) in survivors do
+        match Zone.tryLayer zone id with
+        | ValueSome layer ->
+            Assert.Equal(epoch, layer.PartEpoch)
+            Assert.Equal(placement, layer.Placement)
+        | ValueNone -> Assert.Fail(sprintf "surviving layer %d disappeared" id)
+        Assert.True(Zone.isAlive zone reference)
+    Assert.True(gatherStatic 0n zone ValueNone)
+    TestSupport.assertAllocatesNothing 20 600 (fun () ->
+        if gatherStatic 0n zone ValueNone then failwith "a clean seventeen-layer gather allocated or rebuilt")

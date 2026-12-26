@@ -67,7 +67,7 @@ let private captureWaypoints (zone: Zone) : ScenarioWaypoint array =
 /// The staging a zone would be captured as (spec 079): its environment (`None` when it has none), its light and
 /// its placed props. `capture` files one, and a fork compares a live zone's staging with a scenario's.
 let captureStaging (zone: Zone) : ZoneStaging =
-    { Environment = Zone.captureTemplate zone
+    { Layers = Zone.captureLayers zone |> Array.map ZoneTemplate.layerTemplateOf
       Light = zone.Light
       Skydome = zone.Skydome
       Props = Zone.captureProps zone |> Array.map snd }

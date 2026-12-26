@@ -214,16 +214,107 @@ let private drawMorphs (editor: byref<EditorState.EditorState>) (zone: Zone.Zone
             Array.Clear(editor.MorphFilterBuffer, 0, editor.MorphFilterBuffer.Length)
             editor <- { editor with MorphOwnership = EditorState.AllControls; MorphActiveOnly = false }
 
-// The active zone's environment (a zone has at most one): its name, read-only, shown above the
-// zone's lighting. Both are the zone's own settings and the Inspector draws them together when
-// nothing is selected, the environment saying where the scene comes from and the lighting how it is
-// lit. The Outliner lists places and entities, not zone settings, so the readout lives here.
-let private drawEnvironment (zone: Zone.Zone) : unit =
-    let name =
-        match zone.Environment with
-        | None -> "(none)"
-        | Some environment -> environment.Base.Name
-    do ImGui.textUnformatted (sprintf "Environment: %s" name)
+// The active zone's aggregate environment status (spec 114 FR-015), shown above lighting when
+// nothing else is selected. Failed entries identify zone/layer/source/reason.
+let private drawEnvironment (zoneName: string) (zone: Zone.Zone) : unit =
+    match Zone.environmentStatus zoneName zone with
+    | EnvironmentLayer.EnvironmentReady -> do ImGui.textUnformatted "Environment: Ready"
+    | EnvironmentLayer.EnvironmentLoading -> do ImGui.textUnformatted "Environment: Loading"
+    | EnvironmentLayer.EnvironmentUnloaded -> do ImGui.textUnformatted "Environment: Unloaded"
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        do ImGui.textUnformatted "Environment: Failed"
+        for failure in failures do
+            do ImGui.textUnformatted (sprintf "  %s / %s (%s): %s" failure.Zone failure.Layer failure.Source failure.Reason)
+
+let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (layerId: uint32) : unit =
+    match Zone.tryLayer zone layerId with
+    | ValueNone -> do ImGui.text("(layer not found)")
+    | ValueSome layer ->
+
+    // ── Name (committed text field with re-seed rule; disabled while locked) ──
+    do ImGui.beginDisabled(layer.Settings.Locked)
+    let editing = state.Editor.LayerNameEditing && state.Editor.LayerNameEditLayer = Some layerId
+    if not editing then do ImGui.seedText state.Editor.LayerNameBuffer EditorState.entityNameMaxChars layer.Name
+    let submitted = ImGui.inputText("Layer Name", state.Editor.LayerNameBuffer, unativeint state.Editor.LayerNameBuffer.Length, ImGui.enterReturnsTrue ||| ImGui.autoSelectAll, IntPtr.Zero, IntPtr.Zero)
+    let finished = submitted || ImGui.isItemDeactivatedAfterEdit()
+    if finished then
+        let name = (ImGui.bufferText state.Editor.LayerNameBuffer).Trim()
+        if name <> "" && name <> layer.Name then do Selection.renameLayer shared &state layerId name
+    state.Editor <- { state.Editor with LayerNameEditLayer = Some layerId; LayerNameEditing = ImGui.isItemActive() }
+    do ImGui.endDisabled()
+
+    do ImGui.textUnformatted (sprintf "Source: %s" layer.AssetId)
+    let stateText =
+        match layer.State with
+        | Active -> "Resident"
+        | Unloaded -> "Unloaded"
+        | Loading -> "Loading"
+        | Failed reason -> "Failed: " + reason
+        | Incompatible reason -> "Incompatible: " + reason
+    do ImGui.textUnformatted (sprintf "State: %s" stateText)
+    do ImGui.textUnformatted (sprintf "Link: %s" (match layer.Link with Linked -> "Linked" | Editable -> "Editable"))
+    do ImGui.textUnformatted (sprintf "Parts: %d / %d" layer.Parts.Count layer.Parts.Capacity)
+
+    // ── Placement (validated, one step per released drag) ──
+    let mutable pos = layer.Placement.Position
+    let euler = eulerDegrees layer.Placement.Rotation
+    let mutable rot = euler
+    let mutable scale = layer.Placement.Scale.X
+    do ImGui.beginDisabled(layer.Settings.Locked)
+    let mutable v = pos.X
+    do ImGui.dragFloat("Pos X", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
+    pos <- Vector3(v, pos.Y, pos.Z)
+    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
+    v <- pos.Y
+    do ImGui.dragFloat("Pos Y", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
+    pos <- Vector3(pos.X, v, pos.Z)
+    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
+    v <- pos.Z
+    do ImGui.dragFloat("Pos Z", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
+    pos <- Vector3(pos.X, pos.Y, v)
+    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
+    let mutable e = rot.X
+    do ImGui.dragFloat("Rot X", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
+    rot <- Vector3(e, rot.Y, rot.Z)
+    if ImGui.isItemDeactivatedAfterEdit() then
+        let deg = System.MathF.PI / 180.0f
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
+    e <- rot.Y
+    do ImGui.dragFloat("Rot Y", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
+    rot <- Vector3(rot.X, e, rot.Z)
+    if ImGui.isItemDeactivatedAfterEdit() then
+        let deg = System.MathF.PI / 180.0f
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
+    e <- rot.Z
+    do ImGui.dragFloat("Rot Z", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
+    rot <- Vector3(rot.X, rot.Y, e)
+    if ImGui.isItemDeactivatedAfterEdit() then
+        let deg = System.MathF.PI / 180.0f
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
+    do ImGui.dragFloat("Scale", &scale, 0.01f, 0.001f, 1000.0f, "%.3f", 0) |> ignore
+    if ImGui.isItemDeactivatedAfterEdit() && scale <> layer.Placement.Scale.X then
+        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Scale = Vector3(scale, scale, scale) }
+
+    // ── Settings ──
+    let mutable visible = layer.Settings.Visible
+    if ImGui.checkbox("Visible", &visible) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Visible = visible }
+    let mutable collision = layer.Settings.Collision
+    if ImGui.checkbox("Collision", &collision) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Collision = collision }
+    do ImGui.endDisabled()
+    let mutable locked = layer.Settings.Locked
+    if ImGui.checkbox("Locked", &locked) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Locked = locked }
+
+    // ── Link / compatibility actions (blocked while locked) ──
+    do ImGui.beginDisabled(layer.Settings.Locked)
+    if layer.Link = Linked && layer.State = Active then
+        if ImGui.button("Make Editable", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.makeLayerEditable shared &state layerId
+    if layer.Link = Editable then
+        if ImGui.button("Reset to Source", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.resetLayer shared &state layerId
+    if ImGui.button("Remove Layer", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.removeLayer shared &state layerId
+    do ImGui.endDisabled()
 
 // The active zone's lighting (spec 043, FR-003): the Inspector's fallback subject, drawn when no
 // entity is selected. Each control commits one `SetLight` step when it is released or left — the
@@ -413,7 +504,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             | None -> do ImGui.text("(no selection)")
             | Some e ->
 
-            // ── Name (editable) ──
+            // ── Name (editable; disabled for a linked/locked layer's part) ──
             // One buffer serves every selected entity, and `NameEditRef` records the entity its
             // text belongs to. The buffer is re-seeded — which is also what re-points that ref —
             // only while the field is *not* live: overwriting a field that is being edited would
@@ -421,12 +512,27 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             // applied to the old one. The panels draw outliner-first, so changing the selection
             // with the field live is one click away, and that ordering is what used to rename the
             // previous selection to the new one's name.
+            let partEditable, refusal =
+                if ref.Kind <> EntityKind.Part then true, None else
+                match Zone.tryLayerForPart zone ref with
+                | ValueSome layer when layer.Link <> Editable ->
+                    false, Some (sprintf "Read-only: layer '%s' is linked; make it editable first" layer.Name)
+                | ValueSome layer when layer.Settings.Locked ->
+                    false, Some (sprintf "Read-only: layer '%s' is locked" layer.Name)
+                | ValueSome _ -> true, None
+                | ValueNone -> false, Some "Read-only: this part's layer is not loaded"
+            do ImGui.beginDisabled(not partEditable)
             let owner, commit, editing =
                 committedText "Name" state.Editor.NameBuffer EditorState.entityNameMaxChars state.Editor.NameEditRef state.Editor.NameEditing ref e.Name
             match commit with
-            | Some (target, name) -> Selection.renameRef shared &state target name
-            | None -> ()
+            | Some (target, name) when Selection.partEditAllowedQuiet zone target ->
+                Selection.renameRef shared &state target name
+            | _ -> () // the read-only reason is shown below; do not spam diagnostics from the panel
             state.Editor <- { state.Editor with NameEditRef = owner; NameEditing = editing }
+            do ImGui.endDisabled()
+            match refusal with
+            | Some reason -> do ImGui.textUnformatted reason
+            | None -> ()
 
             let position, rotation, scale = transformLines &state.Editor e.Transform
             do ImGui.textUnformatted position
@@ -542,10 +648,14 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do drawAnimations zone ref
                 do drawMorphs &state.Editor zone ref
         | None ->
-            // No entity selected: the Inspector falls back to the active zone, whose environment and
-            // lighting are the zone-level settings it edits (spec 043, FR-003).
-            do drawEnvironment zone
-            do drawLighting shared &state zone
-            do drawSkydome shared &state state.ActiveZone zone
+            match state.Editor.SelectedLayer with
+            | Some layerId ->
+                do drawLayer shared &state zone layerId
+            | None ->
+                // No entity or layer selected: the Inspector falls back to the active zone's aggregate
+                // environment status and lighting/sky (spec 043, spec 114).
+                do drawEnvironment state.ActiveZone zone
+                do drawLighting shared &state zone
+                do drawSkydome shared &state state.ActiveZone zone
 
     do ImGui.endWindow()

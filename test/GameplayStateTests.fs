@@ -9,6 +9,7 @@ module GameplayStateTests
 open Xunit
 open System
 open System.Collections.Generic
+open System.IO
 open Prime
 open System.Numerics
 open Command
@@ -71,20 +72,23 @@ let ``presentZone makes an absent place present with its template and leaves the
     let cameraBefore = state.Camera
 
     let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
-    let template : ZoneTemplate.ZoneTemplate =
-        { AssetId = "room"; Base = entity "room"; Orientation = Quaternion.Identity
-          Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Parts = [| part |]; Props = [||] }
+    let layerTemplate : ZoneTemplate.LayerTemplate =
+        { Name = "room"; AssetId = "room"; Placement = transformIdentity
+          Settings = defaultLayerSettings; Link = Editable; Parts = [| part |] }
+    let staging : ZoneTemplate.ZoneStaging =
+        { Layers = [| layerTemplate |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
 
-    GameplayState.presentZone shared &state atriumPlace (ZoneTemplate.ofTemplate template)
+    GameplayState.presentZone shared &state atriumPlace staging
 
     Assert.True(state.Zones.ContainsKey atriumPlace)
     Assert.Equal(activeBefore, state.ActiveZone) // an add prepares; it does not enter
     Assert.Equal(cameraBefore, state.Camera)
     let zone = state.Zones.[atriumPlace]
-    Assert.Equal(Some "room", zone.Environment |> Option.map (fun environment -> environment.AssetId))
+    Assert.Equal(1, zone.LayerCount)
+    Assert.Equal("room", zone.Layers.[0].AssetId)
     // The new zone is inactive, so its body was built and then detached: it must not simulate.
     let mutable added = false
-    zone.Environment.Value.Parts.IteriAlive (fun _ _ p ->
+    zone.Layers.[0].Parts.IteriAlive (fun _ _ p ->
         match p.Physics with
         | Some physics -> added <- added || Physics.isAdded state.Physics physics.Body
         | None -> ())
@@ -160,14 +164,14 @@ let ``loading an environment changes only the active zone`` () =
     GameplayState.addZone shared &state classroomPlace
 
     let classroom = GameplayState.activeZone state
-    let environment = Zone.loadEnvironment classroom state.Physics assets "room"
-    Assert.True(Option.isSome classroom.Environment)
-    Assert.Equal(environment.Epoch, classroom.Environment.Value.Epoch)
+    let layerId = installLinked classroom state.Physics assets "room" "room"
+    Assert.Equal(1, classroom.LayerCount)
+    Assert.Equal(layerId, classroom.Layers.[0].Id)
 
     let main = state.Zones.[mainPlace]
-    Assert.True(Option.isNone main.Environment)
+    Assert.Equal(0, main.LayerCount)
     GameplayState.switchZone shared &state mainPlace
-    Assert.True(Option.isSome classroom.Environment)
+    Assert.Equal(1, classroom.LayerCount)
 
 // ── Delete ──
 
@@ -447,32 +451,43 @@ let ``adding a zone and undoing it leaves the zones and the active zone as they 
     Assert.True(state.Zones.ContainsKey atriumPlace)
     Assert.Equal(atriumPlace, state.ActiveZone)
 
-// ── A zone naming an unknown environment asset fails loudly (spec 053 FR-004 supersedes 050 FR-017) ──
+// ── A zone naming an unknown environment asset reports a failed layer without halting (spec 114) ──
 
 [<Fact>]
-let ``a switch to a zone naming an unknown environment asset fails loudly`` () =
+let ``a switch to a zone naming an unknown environment asset reports a failed layer without halting`` () =
     let shared = sharedState (propAssets ())
     let mutable state = newState ()
 
-    // The zone names an environment asset the manager does not hold. This is an authoring bug, not a
-    // recoverable async failure: `requestEnvironment` raises on an unregistered id. (A *registered*
-    // asset whose model file is missing now fails asynchronously and the switch completes — FR-004.)
-    let absent : Environment =
-        { Base = entity "room"
+    let absent : EnvironmentLayer =
+        { Id = 1u
+          Name = "room"
           AssetId = "missing"
-          Orientation = Quaternion.Identity
-          Epoch = 1u
+          Placement = transformIdentity
+          Settings = defaultLayerSettings
+          Link = Linked
+          PartEpoch = 1u
           Parts = SlotMap<Prop>(4u)
-          PartsSource = Authored }
-    state.Zones.[mainPlace].EnvironmentState <- Zone.Active absent
+          SourceRevision = 0UL
+          State = Active }
+    let mainZone = state.Zones.[mainPlace]
+    mainZone.Layers <- [| absent |]
+    mainZone.LayerCount <- 1
+    mainZone.NextEpoch <- 1u
 
     GameplayState.addZone shared &state classroomPlace
     Assert.Equal(classroomPlace, state.ActiveZone)
-    let raised =
-        try GameplayState.switchZone shared &state mainPlace; false
-        with _ -> true
-    Assert.True raised
-    Assert.Equal(classroomPlace, state.ActiveZone)
+    GameplayState.switchZone shared &state mainPlace
+    Assert.Equal(mainPlace, state.ActiveZone)
+    let layer = (Zone.tryLayer mainZone absent.Id).Value
+    match layer.State with
+    | LayerState.Failed reason -> Assert.Contains("unknown environment asset", reason)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+    match Zone.environmentStatus mainPlace mainZone with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        Assert.Equal("room", failures.[0].Layer)
+        Assert.Equal("missing", failures.[0].Source)
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
 
 [<Fact>]
 let ``deleting a zone and undoing restores its entities, environment and light`` () =
@@ -484,8 +499,8 @@ let ``deleting a zone and undoing restores its entities, environment and light``
 
     GameplayState.addZone shared &state classroomPlace
     let classroom = GameplayState.activeZone state
-    let environment = Zone.loadEnvironment classroom state.Physics shared.Assets "room"
-    let partRef' = partRef environment.Epoch 0u 0u
+    let layerId = installLinked classroom state.Physics shared.Assets "room" "room"
+    let partRef' = partRef (Zone.tryLayer classroom layerId).Value.PartEpoch 0u 0u
     let propRef' = Zone.spawnProp classroom state.Physics shared.Assets (entity "crate") "crate"
     let waypointRef' = Zone.spawnWaypoint classroom (entity "path")
     let triggerRef' = Zone.spawnTrigger classroom (entity "area")
@@ -720,8 +735,8 @@ let ``clearing the world retires every zone and resets the cue, to one empty act
     // A second zone with an environment, a placed prop, a waypoint, a trigger and a non-default light.
     GameplayState.addZone shared &state classroomPlace
     let classroom = GameplayState.activeZone state
-    let environment = Zone.loadEnvironment classroom state.Physics shared.Assets "room"
-    let partRef' = partRef environment.Epoch 0u 0u
+    let layerId = installLinked classroom state.Physics shared.Assets "room" "room"
+    let partRef' = partRef (Zone.tryLayer classroom layerId).Value.PartEpoch 0u 0u
     let propRef' = Zone.spawnProp classroom state.Physics shared.Assets (entity "crate") "crate"
     let waypointRef' = Zone.spawnWaypoint classroom (entity "path")
     let triggerRef' = Zone.spawnTrigger classroom (entity "area")
@@ -742,7 +757,7 @@ let ``clearing the world retires every zone and resets the cue, to one empty act
     Assert.Equal(0u, fresh.Props.Count)
     Assert.Equal(0u, fresh.Waypoints.Count)
     Assert.Equal(0u, fresh.Triggers.Count)
-    Assert.True(Option.isNone fresh.Environment)
+    Assert.Equal(0, fresh.LayerCount)
     Assert.Equal(Texture.defaultLight, fresh.Light)
     Assert.True(ValueOption.isNone fresh.Player)
 
@@ -764,8 +779,8 @@ let ``undoing a clear restores every zone and the cue, and redo clears again`` (
 
     GameplayState.addZone shared &state classroomPlace
     let classroom = GameplayState.activeZone state
-    let environment = Zone.loadEnvironment classroom state.Physics shared.Assets "room"
-    let partRef' = partRef environment.Epoch 0u 0u
+    let layerId = installLinked classroom state.Physics shared.Assets "room" "room"
+    let partRef' = partRef (Zone.tryLayer classroom layerId).Value.PartEpoch 0u 0u
     let propRef' = Zone.spawnProp classroom state.Physics shared.Assets (entity "crate") "crate"
     let waypointRef' = Zone.spawnWaypoint classroom (entity "path")
     let triggerRef' = Zone.spawnTrigger classroom (entity "area")
@@ -809,13 +824,465 @@ let ``two created gameplay states own independent editor caches and pinned envir
 
     Assert.False(obj.ReferenceEquals(first.Editor.CueRows, second.Editor.CueRows))
     Assert.False(obj.ReferenceEquals(first.Project, second.Project))
-    Assert.Equal(ValueNone, first.PinnedEnvironment)
-    Assert.Equal(ValueNone, second.PinnedEnvironment)
+    Assert.Equal("", first.PinnedZone)
+    Assert.Equal(0, first.PinnedSources.Length)
+    Assert.Equal("", second.PinnedZone)
+    Assert.Equal(0, second.PinnedSources.Length)
 
     first.Editor.CueRows.["cue"] <- (Cue.Fin, [])
     first.Editor.TransformCache <- ValueSome transformIdentity
-    first.PinnedEnvironment <- ValueSome "room"
+    first.PinnedZone <- "room"
+    first.PinnedSources <- [| "room" |]
 
     Assert.False(second.Editor.CueRows.ContainsKey "cue")
     Assert.Equal(ValueNone, second.Editor.TransformCache)
-    Assert.Equal(ValueNone, second.PinnedEnvironment)
+    Assert.Equal("", second.PinnedZone)
+    Assert.Equal(0, second.PinnedSources.Length)
+
+// ── Layer residency orchestration (spec 114 US2) ──
+
+let private loadedRoom (shared: SharedState.SharedState) =
+    match shared.Assets.Environments.["room"].Residency with
+    | EnvironmentAsset.Resident loaded -> loaded
+    | _ -> failwith "room fixture is not resident"
+
+let private roomAndTwinAssets () : Assets.AssetManager =
+    managerWith [] []
+        [ "room", roomAsset ()
+          "twin", residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] ]
+
+let private placedLayer (zone: Zone.Zone) (assetId: string) (name: string) (position: Vector3) : EnvironmentLayer =
+    let layer = Zone.createLayer zone assetId name
+    { layer with Placement = { transformIdentity with Position = position } }
+
+let private partNames (layer: EnvironmentLayer) : string list =
+    let names = ResizeArray<string>()
+    layer.Parts.IteriAlive (fun _ _ p -> names.Add p.State.Base.Name)
+    List.ofSeq names
+
+let private findAsset (relative: string) : string =
+    let rec up (dir: DirectoryInfo) (depth: int) : string option =
+        if depth > 8 then None
+        else
+        let candidate = Path.Combine(dir.FullName, relative)
+        if File.Exists(candidate) then Some candidate
+        else if dir.Parent = null then None
+        else up dir.Parent (depth + 1)
+    match up (DirectoryInfo(AppContext.BaseDirectory)) 0 with
+    | Some path -> path
+    | None -> failwithf "%s not found relative to the test output directory" relative
+
+[<Fact>]
+let ``active pin cache refreshes only on layer revision changes and preserves then releases shared sources`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let first = Zone.createLayer zone "room" "first"
+    GameplayState.addLayer shared &state mainPlace first
+    Assert.Equal(mainPlace, state.PinnedZone)
+    Assert.Equal([| "room" |], state.PinnedSources)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.Equal(1UL, zone.LayersRevision)
+
+    // An unchanged cache does no work and allocates nothing.
+    Assert.Equal(1UL, state.PinnedRevision)
+    let pinnedRef = state.PinnedSources
+    for _ in 1 .. 100 do GameplayState.refreshPinned shared &state
+    let before = GC.GetAllocatedBytesForCurrentThread()
+    for _ in 1 .. 1000 do GameplayState.refreshPinned shared &state
+    let after = GC.GetAllocatedBytesForCurrentThread()
+    Assert.True(obj.ReferenceEquals(pinnedRef, state.PinnedSources))
+    Assert.Equal(before, after)
+    Assert.Equal(1UL, zone.LayersRevision)
+
+    // A repeated source in one zone is pinned once; removing one owner keeps it resident.
+    GameplayState.addLayer shared &state mainPlace (Zone.createLayer zone "room" "second")
+    Assert.Equal(1, state.PinnedSources.Length)
+    Assert.Equal(1, shared.Assets.PinnedIds.Count)
+    GameplayState.deleteLayer shared &state mainPlace first.Id
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.Equal(1, state.PinnedSources.Length)
+    let last = zone.Layers.[0].Id
+    GameplayState.deleteLayer shared &state mainPlace last
+    Assert.Equal(0, state.PinnedSources.Length)
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+    Assert.False(Assets.isEnvironmentResident shared.Assets "room")
+
+[<Fact>]
+let ``twenty direct switches between zones sharing a loaded source keep it protected and placements distinct`` () =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let p1 = Vector3(1.0f, 0.0f, 0.0f)
+    let p2 = Vector3(2.0f, 0.0f, 0.0f)
+    GameplayState.addLayer shared &state mainPlace (placedLayer main "room" "main-room" p1)
+    GameplayState.addZone shared &state "other"
+    let other = state.Zones.["other"]
+    GameplayState.addLayer shared &state "other" (placedLayer other "room" "other-room" p2)
+
+    for i in 1 .. 20 do
+        let next = if i % 2 = 0 then mainPlace else "other"
+        GameplayState.switchZone shared &state next
+        Assert.True(shared.Assets.PinnedIds.Contains "room")
+        Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+        Assert.True(shared.Assets.Pool.IsNone) // resident source was touched, never loaded again
+    Assert.Equal(1u, main.Layers.[0].Parts.Count)
+    Assert.Equal(1u, other.Layers.[0].Parts.Count)
+    Assert.Equal({ transformIdentity with Position = p1 }, main.Layers.[0].Placement)
+    Assert.Equal({ transformIdentity with Position = p2 }, other.Layers.[0].Placement)
+    Assert.Equal(LayerState.Active, main.Layers.[0].State)
+    Assert.Equal(LayerState.Active, other.Layers.[0].State)
+
+[<Fact>]
+let ``zone delete and world replacement release only sources no remaining present layer references`` () =
+    let shared = sharedState (roomAndTwinAssets ())
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    GameplayState.addLayer shared &state mainPlace (Zone.createLayer main "room" "main-room")
+    GameplayState.addZone shared &state "other"
+    let other = state.Zones.["other"]
+    GameplayState.addLayer shared &state "other" (Zone.createLayer other "twin" "other-room")
+    GameplayState.switchZone shared &state mainPlace
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "twin")
+
+    GameplayState.deleteZone shared &state "other"
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.False(Assets.isEnvironmentResident shared.Assets "twin")
+    Assert.Equal([| "room" |], state.PinnedSources)
+
+    // Deleting one of two owners keeps the shared source resident while the final owner releases it.
+    let sharedOnly = sharedState (roomAssets ())
+    let mutable state2 = newState ()
+    let main2 = GameplayState.activeZone state2
+    GameplayState.addLayer sharedOnly &state2 mainPlace (Zone.createLayer main2 "room" "main-room")
+    GameplayState.addZone sharedOnly &state2 "other"
+    let other2 = state2.Zones.["other"]
+    GameplayState.addLayer sharedOnly &state2 "other" (Zone.createLayer other2 "room" "other-room")
+    GameplayState.switchZone sharedOnly &state2 mainPlace
+    GameplayState.deleteZone sharedOnly &state2 "other"
+    Assert.True(Assets.isEnvironmentResident sharedOnly.Assets "room")
+    Assert.True(sharedOnly.Assets.PinnedIds.Contains "room")
+
+    // World clear/replace keeps incoming sources and releases retired ones.
+    GameplayState.addZone shared &state "other"
+    let other3 = state.Zones.["other"]
+    GameplayState.addLayer shared &state "other" (Zone.createLayer other3 "twin" "other-room")
+    GameplayState.switchZone shared &state mainPlace
+    let contents = Zone.captureZone main
+    GameplayState.replaceZones shared &state [ (mainPlace, contents) ] mainPlace
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.False(Assets.isEnvironmentResident shared.Assets "twin")
+    Assert.Equal([| "room" |], state.PinnedSources)
+
+[<Fact>]
+let ``eviction deactivates the layer and its return restores parts placement and collision without duplicates`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let placed = { transformIdentity with Position = Vector3(2.0f, 3.0f, 4.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let layer = placedLayer zone "room" "room" Vector3.Zero
+    let layer = { layer with Placement = placed }
+    GameplayState.addLayer shared &state mainPlace layer
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    let loaded = loadedRoom shared
+
+    // The source is evicted/loading while the layer still says Active: reconcile tears down resources.
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let evicted = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Loading, evicted.State)
+    Assert.Equal(1u, evicted.Parts.Count)
+    Assert.True((evicted.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True(zone.Batch.Dirty)
+
+    // The source returns: placement/settings/parts restore once, with no duplicate bodies or refs.
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.Equal(placed, restored.Placement)
+    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.True(Zone.isAlive zone (partRef restored.PartEpoch 0u 0u))
+
+[<Fact>]
+let ``removing a loading layer drops its selection and a replacement receives a fresh epoch`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let layer = Zone.createLayer zone "room" "room"
+    GameplayState.addLayer shared &state mainPlace layer
+    let oldLayer = (Zone.tryLayer zone layer.Id).Value
+    let oldRef = partRef oldLayer.PartEpoch 0u 0u
+    let loaded = loadedRoom shared
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    state.Editor <- { state.Editor with Selection = Some oldRef }
+
+    Selection.removeLayer shared &state layer.Id
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(0, zone.LayerCount)
+
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    GameplayState.addLayer shared &state mainPlace (Zone.createLayer zone "room" "room")
+    let replacement = zone.Layers.[0]
+    Assert.NotEqual<uint32>(oldLayer.Id, replacement.Id)
+    Assert.NotEqual<uint32>(oldLayer.PartEpoch, replacement.PartEpoch)
+    Assert.Equal(LayerState.Active, replacement.State)
+    Assert.Equal(1u, replacement.Parts.Count)
+    Assert.True(Zone.isAlive zone (partRef replacement.PartEpoch 0u 0u))
+    Assert.False(Zone.isAlive zone oldRef)
+
+[<Fact>]
+let ``an unknown source becomes a failed layer preserving its settings while other layers remain usable`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let live = Zone.createLayer zone "room" "live"
+    GameplayState.addLayer shared &state mainPlace live
+    let settings = { defaultLayerSettings with Visible = false; Collision = false; Locked = true }
+    let placement = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
+    let broken = Zone.createLayer zone "missing" "broken"
+    let broken = { broken with Placement = placement; Settings = settings }
+    GameplayState.addLayer shared &state mainPlace broken
+
+    let stored = (Zone.tryLayer zone broken.Id).Value
+    match stored.State with
+    | LayerState.Failed reason -> Assert.Contains("unknown environment asset", reason)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+    Assert.Equal(placement, stored.Placement)
+    Assert.Equal(settings, stored.Settings)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone live.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer zone live.Id).Value.Parts.Count)
+    match Zone.environmentStatus mainPlace zone with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        let failure = failures.[0]
+        Assert.Equal(mainPlace, failure.Zone)
+        Assert.Equal("broken", failure.Layer)
+        Assert.Equal("missing", failure.Source)
+        Assert.Contains("unknown environment asset", failure.Reason)
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
+
+    // A failed layer is report-only: zone switching still completes normally.
+    GameplayState.addZone shared &state "other"
+    GameplayState.switchZone shared &state mainPlace
+    Assert.Equal(mainPlace, state.ActiveZone)
+
+[<Fact>]
+let ``seventeen layers from distinct resident sources become active and survive replacing the middle`` () =
+    let assets =
+        managerWith [] []
+            [ for i in 0 .. 17 ->
+                sprintf "asset-%d" i, residentAsset (sprintf "asset-%d" i) [| triangleSubmesh () |] [| environmentPart "p" 0 1 |] ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let ids =
+        [ for i in 0 .. 16 do
+            let layer = placedLayer zone (sprintf "asset-%d" i) (sprintf "layer-%d" i) (Vector3(float32 i * 0.1f, 0.0f, 0.0f))
+            GameplayState.addLayer shared &state mainPlace layer
+            yield layer.Id ]
+    Assert.Equal(17, zone.LayerCount)
+    for i in 0 .. zone.LayerCount - 1 do
+        Assert.Equal(LayerState.Active, zone.Layers.[i].State)
+        Assert.Equal(1u, zone.Layers.[i].Parts.Count)
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+    let survivors =
+        [ for i in 0 .. zone.LayerCount - 1 do
+            if i <> 8 then
+                let layer = zone.Layers.[i]
+                yield layer.Id, layer.PartEpoch, layer.Placement, partRef layer.PartEpoch 0u 0u ]
+
+    GameplayState.deleteLayer shared &state mainPlace ids.[8]
+    GameplayState.addLayer shared &state mainPlace (placedLayer zone "asset-17" "layer-17" Vector3.Zero)
+    Assert.Equal(17, zone.LayerCount)
+    for (id, epoch, placement, reference) in survivors do
+        let layer = (Zone.tryLayer zone id).Value
+        Assert.Equal(epoch, layer.PartEpoch)
+        Assert.Equal(placement, layer.Placement)
+        Assert.Equal(LayerState.Active, layer.State)
+        Assert.True(Zone.isAlive zone reference)
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+
+[<Fact>]
+let ``linked layers in two rooms refresh to a revised source layout at their own placements`` () =
+    let assets = managerWith [] [] [ "grounds", residentAsset "grounds" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let mainZone = GameplayState.activeZone state
+    let p1 = { transformIdentity with Position = Vector3(0.0f, 0.0f, 0.0f) }
+    let p2 = { transformIdentity with Position = Vector3(8.0f, 0.0f, 0.0f) }
+    let s1 = defaultLayerSettings
+    let s2 = { defaultLayerSettings with Visible = false }
+    let roomA = { placedLayer mainZone "grounds" "room-a" p1.Position with Placement = p1; Settings = s1 }
+    GameplayState.addLayer shared &state mainPlace roomA
+    GameplayState.addZone shared &state "other"
+    let otherZone = state.Zones.["other"]
+    let roomB = { placedLayer otherZone "grounds" "room-b" p2.Position with Placement = p2; Settings = s2 }
+    GameplayState.addLayer shared &state "other" roomB
+    GameplayState.switchZone shared &state mainPlace
+    let beforeA = (Zone.tryLayer mainZone roomA.Id).Value
+    let beforeB = (Zone.tryLayer otherZone roomB.Id).Value
+    Assert.Equal(1u, beforeA.Parts.Count)
+    Assert.Equal(1u, beforeB.Parts.Count)
+    Assert.Equal<string list>([ "wall" ], partNames beforeA)
+    Assert.Equal<string list>([ "wall" ], partNames beforeB)
+
+    // Evict the source while room A is active: its resources tear down but its layout is retained.
+    shared.Assets.Environments.["grounds"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace mainZone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer mainZone roomA.Id).Value.State)
+
+    // A revised source (with a building added) becomes resident while room B stays inactive.
+    let revised = residentAsset "grounds"
+                    [| triangleSubmesh (); triangleSubmesh () |]
+                    [| environmentPart "wall" 0 1; environmentPart "building" 1 1 |]
+    shared.Assets.Environments.["grounds"].Residency <- revised.Residency
+    do Zone.reconcileLayers mainPlace mainZone state.Physics shared.Assets
+    let refreshedA = (Zone.tryLayer mainZone roomA.Id).Value
+    Assert.Equal(LayerState.Active, refreshedA.State)
+    Assert.Equal(2u, refreshedA.Parts.Count)
+    Assert.Equal<string list>([ "wall"; "building" ], partNames refreshedA)
+    Assert.Equal(roomA.Id, refreshedA.Id)
+    Assert.Equal(beforeA.PartEpoch, refreshedA.PartEpoch)
+    Assert.Equal(p1, refreshedA.Placement)
+    Assert.Equal(s1, refreshedA.Settings)
+    Assert.Equal(2, mainZone.BodyToEntity.Count)
+
+    // Switching to the inactive room refreshes it too, keeping its distinct offset and settings.
+    GameplayState.switchZone shared &state "other"
+    let refreshedB = (Zone.tryLayer otherZone roomB.Id).Value
+    Assert.Equal(LayerState.Active, refreshedB.State)
+    Assert.Equal(2u, refreshedB.Parts.Count)
+    Assert.Equal<string list>([ "wall"; "building" ], partNames refreshedB)
+    Assert.Equal(roomB.Id, refreshedB.Id)
+    Assert.Equal(beforeB.PartEpoch, refreshedB.PartEpoch)
+    Assert.Equal(p2, refreshedB.Placement)
+    Assert.Equal(s2, refreshedB.Settings)
+    Assert.Equal(p1, (Zone.tryLayer mainZone roomA.Id).Value.Placement)
+
+[<Fact>]
+let ``supplied classroom and school grounds install as two ordered layers with 348 plus 341 owned parts`` () =
+    let classroomModel = Gltf.load (findAsset "assets/environments/Classroom/Classroom.gltf")
+    let schoolModel = Gltf.load (findAsset "assets/environments/SchoolGrounds/SchoolGrounds.gltf")
+    Assert.Equal(348, classroomModel.Parts.Length)
+    Assert.False(classroomModel.Parts |> Array.exists (fun part -> part.Name = "SummerCity"))
+    Assert.Equal(341, schoolModel.Parts.Length)
+    let assets =
+        managerWith [] [ "crate", crateAsset () ]
+            [ "classroom", residentAssetFromModel "classroom" classroomModel
+              "schoolgrounds", residentAssetFromModel "schoolgrounds" schoolModel ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let standalone = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
+    let noCollision = { defaultLayerSettings with Collision = false }
+    let classroom = { placedLayer zone "classroom" "classroom" Vector3.Zero with Settings = noCollision }
+    let grounds = { placedLayer zone "schoolgrounds" "grounds" (Vector3(12.0f, 0.0f, 0.0f)) with Settings = noCollision }
+    GameplayState.addLayer shared &state mainPlace classroom
+    GameplayState.addLayer shared &state mainPlace grounds
+    Assert.Equal(2, zone.LayerCount)
+    Assert.Equal<string list>([ "classroom"; "grounds" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ])
+    let classroomStored = (Zone.tryLayer zone classroom.Id).Value
+    let groundsStored = (Zone.tryLayer zone grounds.Id).Value
+    Assert.Equal(LayerState.Active, classroomStored.State)
+    Assert.Equal(LayerState.Active, groundsStored.State)
+    Assert.Equal(348u, classroomStored.Parts.Count)
+    Assert.Equal(341u, groundsStored.Parts.Count)
+
+    // Ownership: every part resolves to its own layer and no part is shared between them.
+    let ownCount (layer: EnvironmentLayer) : int =
+        let mutable count = 0
+        layer.Parts.IteriAlive (fun index generation _ ->
+            let reference = partRef layer.PartEpoch index generation
+            Assert.True(Zone.isAlive zone reference)
+            match Zone.tryLayerForPart zone reference with
+            | ValueSome owner -> Assert.Equal(layer.Id, owner.Id)
+            | ValueNone -> Assert.Fail(sprintf "part %d of layer '%s' has no owning layer" index layer.Name)
+            count <- count + 1)
+        count
+    Assert.Equal(348, ownCount classroomStored)
+    Assert.Equal(341, ownCount groundsStored)
+
+    // Standalone props stay outside the layers.
+    Assert.True(Zone.isAlive zone standalone)
+    Assert.Equal("crate", (Zone.tryEntityAt zone standalone).Value.Name)
+    Assert.Equal(1u, zone.Props.Count)
+
+    // Placement isolation: moving one layer leaves the other's placement and part locals untouched.
+    let classroomPartBefore = (classroomStored.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform
+    let groundsPartBefore = (groundsStored.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform
+    let moved = { groundsStored.Placement with Position = Vector3(20.0f, 0.0f, 0.0f) }
+    do Zone.setLayerPlacement zone state.Physics assets groundsStored.Id moved
+    let classroomAfter = (Zone.tryLayer zone classroom.Id).Value
+    let groundsAfter = (Zone.tryLayer zone grounds.Id).Value
+    Assert.Equal(classroomStored.Placement, classroomAfter.Placement)
+    Assert.Equal(moved, groundsAfter.Placement)
+    Assert.Equal(348u, classroomAfter.Parts.Count)
+    Assert.Equal(341u, groundsAfter.Parts.Count)
+    Assert.Equal(classroomPartBefore, (classroomAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
+    Assert.Equal(groundsPartBefore, (groundsAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
+    Assert.True(Zone.isAlive zone standalone)
+
+[<Fact>]
+let ``SC-007 failed and loading layers report status while cue simulation and switching keep running`` () =
+    let assets = managerWith [] [] [ "room", roomAsset (); "pending", residentAsset "pending" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    GameplayState.addLayer shared &state mainPlace (Zone.createLayer zone "room" "room")
+    GameplayState.addLayer shared &state mainPlace (Zone.createLayer zone "pending" "pending")
+    let pendingLayer = zone.Layers.[1]
+    shared.Assets.Environments.["pending"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone pendingLayer.Id).Value.State)
+    Assert.Equal(EnvironmentLayer.EnvironmentLoading, Zone.environmentStatus mainPlace zone)
+
+    let broken = Zone.createLayer zone "missing" "broken"
+    GameplayState.addLayer shared &state mainPlace broken
+    match Zone.environmentStatus mainPlace zone with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        Assert.Equal("broken", failures.[0].Layer)
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
+
+    // Cue ticking, simulation and zone switching complete without waiting or halting.
+    state.Cue <- Cue.Wait 0.0
+    do CueEngine.tick shared &state 0.0
+    Assert.True state.Cue.IsFin
+    do Physics.step state.Physics (1.0f / 60.0f)
+    GameplayState.addZone shared &state "other"
+    Assert.Equal("other", state.ActiveZone)
+    GameplayState.switchZone shared &state mainPlace
+    Assert.Equal(mainPlace, state.ActiveZone)
+
+    // Removing the failed layer leaves the loading status, then removing it leaves ready.
+    GameplayState.deleteLayer shared &state mainPlace broken.Id
+    Assert.Equal(EnvironmentLayer.EnvironmentLoading, Zone.environmentStatus mainPlace zone)
+    GameplayState.deleteLayer shared &state mainPlace pendingLayer.Id
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+
+[<Fact>]
+let ``reconcileLayers with active layers allocates nothing after warmup`` () =
+    let assets =
+        managerWith [] []
+            [ for i in 0 .. 16 ->
+                sprintf "asset-%d" i, residentAsset (sprintf "asset-%d" i) [| triangleSubmesh () |] [| environmentPart "p" 0 1 |] ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    for i in 0 .. 16 do
+        let layer = placedLayer zone (sprintf "asset-%d" i) (sprintf "layer-%d" i) (Vector3(float32 i * 0.1f, 0.0f, 0.0f))
+        GameplayState.addLayer shared &state mainPlace layer
+    Assert.Equal(17, zone.LayerCount)
+    let physics = state.Physics
+    let manager = shared.Assets
+    for _ in 1 .. 50 do Zone.reconcileLayers mainPlace zone physics manager
+    TestSupport.assertAllocatesNothing 50 1000 (fun () -> Zone.reconcileLayers mainPlace zone physics manager)

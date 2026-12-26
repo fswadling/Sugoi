@@ -299,7 +299,7 @@ let private scenarioZoneWith (staging: ZoneTemplate.ZoneStaging) : ScenarioZone 
       Triggers = [||] }
 
 let private envLessStaging (sky: Skydome.Settings) : ZoneTemplate.ZoneStaging =
-    { Environment = None; Light = Texture.defaultLight; Skydome = sky; Props = [||] }
+    { Layers = [||]; Light = Texture.defaultLight; Skydome = sky; Props = [||] }
 
 let private legacyZone (enabled: bool) : LegacySkyDtos.ZoneDto =
     { Staging =
@@ -342,16 +342,15 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
     let sharedSky = panoramicSky "skies/city.png" 135.0f 0.5f
     let otherSky = panoramicSky "skies/other.png" 270.0f 1.5f
     let start = scenarioZoneWith (envLessStaging sharedSky)
-    let template : ZoneTemplate.ZoneTemplate =
-        { AssetId = "island-env"
-          Base = entity "island"
-          Orientation = Quaternion.Identity
-          Light = Texture.defaultLight
-          Skydome = otherSky
-          Parts = [||]
-          Props = [||] }
+    let layer : ZoneTemplate.LayerTemplate =
+        { Name = "island"
+          AssetId = "island-env"
+          Placement = Entity.transformIdentity
+          Settings = Entity.defaultLayerSettings
+          Link = Entity.Linked
+          Parts = [||] }
     let islandStaging : ZoneTemplate.ZoneStaging =
-        { Environment = Some template; Light = Texture.defaultLight; Skydome = otherSky; Props = [||] }
+        { Layers = [| layer |]; Light = Texture.defaultLight; Skydome = otherSky; Props = [||] }
     let contents : ScenarioContents =
         { Zones = Map.ofList [ "start", start; "island", scenarioZoneWith islandStaging ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
@@ -361,7 +360,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
     let reloadedIsland = (Map.find "island" zones).Staging
     Assert.Equal(sharedSky, reloadedStart)
     Assert.Equal(otherSky, reloadedIsland.Skydome)
-    Assert.Equal(otherSky, (Option.get reloadedIsland.Environment).Skydome)
+    Assert.Equal("island-env", reloadedIsland.Layers.[0].AssetId)
     // The live capture carries the same full value into staging too.
     let live = Zone.create ()
     live.Skydome <- sharedSky

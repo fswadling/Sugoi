@@ -7,6 +7,12 @@
 > now **one loaded unit**, evicted and reloaded together, so the one budget bounds RAM and VRAM.
 > `specs/050-environment-lru-cache/` is the authoritative, current design; the **As implemented**
 > section at the end records what shipped. Sections 1–7 are kept for the rationale they capture.
+>
+> **Also superseded in part by `specs/114-environment-layers`.** A zone no longer holds one
+> `Environment`; it holds an ordered array of environment layers, each referencing an asset id.
+> Residency is still keyed by asset id and shared, but the active zone's distinct layer sources
+> form the pin set and all present zones' layer sources are references for release decisions.
+> The `loadEnvironment`/`setEnvironment` names below are historical.
 
 Decouple "a zone exists" from "a zone's assets are loaded".
 

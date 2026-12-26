@@ -122,7 +122,7 @@ let private assetAnchorTransform (zone: Zone.Zone) (camera: Camera.Camera) (anch
 // Push the command that reverses a freshly-created entity, and select it.
 let private commit (state: byref<GameplayState.GameplayState>) (cmd: Command) (ref: EntityRef) : unit =
     let undo = UndoStack.push state.Editor.Undo cmd
-    state.Editor <- { state.Editor with Selection = Some ref; Undo = undo }
+    state.Editor <- { state.Editor with Selection = Some ref; SelectedLayer = None; Undo = undo }
 
 // Refuse a create that would exceed a kind's fixed capacity, reporting why (spec 080, US5). The creation
 // surfaces gate on room first; `SlotMap.Add` would otherwise raise on a full map.
@@ -239,9 +239,18 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         | EntityKind.Actor -> hasRoom "actor" state.ActiveZone zone.Actors
         | EntityKind.Prop -> hasRoom "prop" state.ActiveZone zone.Props
         | EntityKind.Part ->
-            match zone.Environment with
-            | Some environment -> hasRoom "part" state.ActiveZone environment.Parts
-            | None -> false
+            match Zone.tryLayerForPart zone source with
+            | ValueSome layer when layer.Link = Editable && not layer.Settings.Locked ->
+                if layer.Parts.Count < layer.Parts.Capacity then true else
+                do Diagnostics.reportf "duplicate refused: layer '%s' in zone '%s' is at part capacity (%d)" layer.Name state.ActiveZone layer.Parts.Capacity
+                false
+            | ValueSome layer when layer.Link <> Editable ->
+                do Diagnostics.reportf "duplicate refused: layer '%s' is linked; make it editable first" layer.Name
+                false
+            | ValueSome layer ->
+                do Diagnostics.reportf "duplicate refused: layer '%s' is locked" layer.Name
+                false
+            | ValueNone -> false
         | EntityKind.Waypoint -> hasRoom "waypoint" state.ActiveZone zone.Waypoints
         | EntityKind.Trigger -> hasRoom "trigger" state.ActiveZone zone.Triggers
         | EntityKind.Environment -> true // not duplicable: falls to the `invalidOp` below
@@ -260,7 +269,7 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     | EntityKind.Part ->
         let original = Zone.capturePart zone source
         let binding = { AssetId = original.AssetId; SubmeshIndex = original.SubmeshIndex; SubmeshCount = original.SubmeshCount }
-        let ref = Zone.spawnPartBinding zone state.Physics shared.Assets entity binding
+        let ref = Zone.spawnPartBinding zone state.Physics shared.Assets source.Epoch entity binding
         do commit &state (PartCreate (state.ActiveZone, ref, Zone.capturePart zone ref)) ref
     | EntityKind.Waypoint ->
         // The captured value carries the original's link, so the copy links to the same

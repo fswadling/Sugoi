@@ -7,8 +7,8 @@ module EnvironmentAsset
 // eviction drops the geometry with the buffers (a reload re-parses it).
 //
 // One type serves both kinds: a prop asset is a static model with identity orientation and no
-// parts, while an environment also carries its parts (one per glTF node with a mesh), which
-// `Zone.setEnvironment` turns into props.
+// parts, while an environment also carries its parts (one per glTF node with a mesh), which a
+// linked environment layer materialises from the source into its own props map (spec 114).
 
 open System.Numerics
 open StaticMesh
@@ -49,7 +49,10 @@ type EnvironmentLoaded =
       SubmeshBytes : int64
       // Each acquisition pairs the resident key with the material role that acquired it, so release
       // can retract that role from the report when its last user unloads.
-      TextureKeys : (TextureCompression.ResidentKey * TextureCompression.MaterialRole) array }
+      TextureKeys : (TextureCompression.ResidentKey * TextureCompression.MaterialRole) array
+      // Fresh per resident unit, so a linked layer can tell a reloaded source layout from the one it
+      // materialised without retaining the previous unit (spec 114 SC-003).
+      Revision : uint64 }
 
 // The asset's coarse lifecycle (spec 053), single-writer on the render thread. `Resident` is the one
 // state the accessors read; `Loading` is coarse because the fine phases are derived on the manager.
@@ -71,6 +74,18 @@ type EnvironmentAsset =
 // The unit is reached only where it must be present; a render or physics path over a not-loaded
 // asset is a bug that fails loudly rather than reading a freed handle (spec 050 FR-011).
 
+let private revisionCounter : int64 array = [| 0L |]
+
+/// A fresh source-load revision (monotonic, never reused).
+let newRevision () : uint64 =
+    System.Threading.Interlocked.Increment(&revisionCounter.[0]) |> uint64
+
+/// The resident unit's load revision, or 0 when the asset is not resident.
+let revision (asset: EnvironmentAsset) : uint64 =
+    match asset.Residency with
+    | Resident loaded -> loaded.Revision
+    | _ -> 0UL
+
 let isResident (asset: EnvironmentAsset) : bool =
     match asset.Residency with
     | Resident _ -> true
@@ -90,4 +105,12 @@ let parts (asset: EnvironmentAsset) : EnvironmentPart array =
 let bounds (asset: EnvironmentAsset) : Gltf.Bounds =
     match asset.Residency with
     | Resident loaded -> loaded.Bounds
+    | _ -> invalidOp (sprintf "environment asset '%s' is not loaded" asset.Id)
+
+/// The loaded part covering a submesh range, or None when the asset does not define one.
+let tryPart (asset: EnvironmentAsset) (submeshIndex: int) (submeshCount: int) : EnvironmentPart option =
+    match asset.Residency with
+    | Resident loaded ->
+        loaded.Parts
+        |> Array.tryFind (fun p -> p.SubmeshIndex = submeshIndex && p.SubmeshCount = submeshCount)
     | _ -> invalidOp (sprintf "environment asset '%s' is not loaded" asset.Id)

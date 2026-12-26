@@ -24,6 +24,15 @@ open ZoneTemplate
 let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents) : bool =
     let room (map: SlotMap<'T>) (need: int) : bool = int map.Capacity - int map.Count >= need
     let roomFixed (capacity: uint32) (need: int) : bool = int capacity >= need
+    let stagingFits (staging: ZoneStaging) : bool =
+        let mutable ok = true
+        for layer in staging.Layers do
+            match EnvironmentLayer.validatePlacement layer.Placement with
+            | Ok () -> ()
+            | Error reason ->
+                do Diagnostics.reportf "scenario staging layer '%s': %s" layer.Name reason
+                ok <- false
+        ok
     let mutable fits = true
     for KeyValue (name, scenarioZone) in contents.Zones do
         if fits then
@@ -32,18 +41,19 @@ let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents
             let needTriggers = Array.length scenarioZone.Triggers
             let needProps = Array.length scenarioZone.Staging.Props
             let ok =
-                match zones.TryGetValue name with
-                | true, zone ->
-                    room zone.Actors needActors
-                    && room zone.Waypoints needWaypoints
-                    && room zone.Triggers needTriggers
-                    && int zone.Props.Capacity >= needProps
-                | false, _ ->
-                    // A fresh zone has the same fixed capacities `Zone.create` uses, without being built (F-44).
-                    roomFixed Zone.ActorsCapacity needActors
-                    && roomFixed Zone.WaypointsCapacity needWaypoints
-                    && roomFixed Zone.TriggersCapacity needTriggers
-                    && int Zone.PropsCapacity >= needProps
+                stagingFits scenarioZone.Staging
+                && (match zones.TryGetValue name with
+                    | true, zone ->
+                        room zone.Actors needActors
+                        && room zone.Waypoints needWaypoints
+                        && room zone.Triggers needTriggers
+                        && int zone.Props.Capacity >= needProps
+                    | false, _ ->
+                        // A fresh zone has the same fixed capacities `Zone.create` uses, without being built (F-44).
+                        roomFixed Zone.ActorsCapacity needActors
+                        && roomFixed Zone.WaypointsCapacity needWaypoints
+                        && roomFixed Zone.TriggersCapacity needTriggers
+                        && int Zone.PropsCapacity >= needProps)
             if not ok then fits <- false
     fits
 

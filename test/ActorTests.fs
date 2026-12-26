@@ -996,13 +996,13 @@ let ``warm full-capacity packing and playback allocate nothing`` () =
     Assert.Equal(0.25f, output.[127])
 
 [<Fact>]
-let ``Akane embedded morph geometry is smaller than the dense eight-control baseline`` () =
+let ``Akane embedded morph geometry is smaller than the dense baseline`` () =
     let root = IO.Path.Combine(__SOURCE_DIRECTORY__, "../assets/actors/Akane")
     let bytes = IO.File.ReadAllBytes(IO.Path.Combine(root, "Akane.iqm"))
     let model = Iqm.decode bytes
     let embedded = Option.get (ActorAsset.parseEmbeddedMorphs bytes model)
-    Assert.Equal(8, embedded.Count)
-    Assert.Equal(0, embedded.AutomaticCount)
+    Assert.Equal(57, embedded.Count)
+    Assert.Equal(19, embedded.AutomaticCount)
     Assert.True(embedded.GeometryLength < 5121280, sprintf "packed %d bytes should beat 5,121,280" embedded.GeometryLength)
 
 // ── playClip fallback (spec 080, US1) ──

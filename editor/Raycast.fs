@@ -67,6 +67,28 @@ let raySegmentDistance (ray: Ray) (a: Vector3) (b: Vector3) : float32 =
     else
         dist (ray.Origin + dir * s) (segPoint t)
 
+// Distance along a ray at which it first enters an axis-aligned box, or None if it misses.
+let rayBoxDistance (ray: Ray) (minV: Vector3) (maxV: Vector3) : float32 option =
+    let mutable tmin = 0.0f
+    let mutable tmax = Single.PositiveInfinity
+    let mutable misses = false
+    let slab (origin: float32) (dir: float32) (lo: float32) (hi: float32) =
+        if abs dir < 1e-8f then
+            if origin < lo || origin > hi then misses <- true
+        else
+            let mutable t1 = (lo - origin) / dir
+            let mutable t2 = (hi - origin) / dir
+            if t1 > t2 then
+                let tmp = t1
+                t1 <- t2
+                t2 <- tmp
+            if t1 > tmin then tmin <- t1
+            if t2 < tmax then tmax <- t2
+    slab ray.Origin.X ray.Dir.X minV.X maxV.X
+    slab ray.Origin.Y ray.Dir.Y minV.Y maxV.Y
+    slab ray.Origin.Z ray.Dir.Z minV.Z maxV.Z
+    if misses || tmax < tmin || tmax < 0.0f then None else Some tmin
+
 // Distance along a ray at which it first enters a vertical capsule, or None. Used for
 // editor picking of actors whose runtime mode has no body to raycast.
 let rayCapsuleDistance (ray: Ray) (center: Vector3) (halfHeight: float32) (radius: float32) : float32 option =

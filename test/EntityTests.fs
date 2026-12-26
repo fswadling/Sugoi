@@ -20,10 +20,21 @@ let ``Actor composes the shared Entity base`` () =
     Assert.True(actor.State.Base.Enabled)
 
 [<Fact>]
-let ``Environment composes the shared Entity base`` () =
-    let environment : Environment = { Base = baseEntity "forest"; AssetId = "forest"; Orientation = Quaternion.Identity; Epoch = 1u; Parts = SlotMap<Prop>(1u); PartsSource = Authored }
-    Assert.Equal("forest", environment.Base.Name)
-    Assert.True(environment.Base.Visible)
+let ``EnvironmentLayer carries identity, placement and settings`` () =
+    let layer : EnvironmentLayer =
+        { Id = 1u
+          Name = "forest"
+          AssetId = "forest"
+          Placement = transformIdentity
+          Settings = defaultLayerSettings
+          Link = Linked
+          PartEpoch = 1u
+          Parts = SlotMap<Prop>(1u)
+          SourceRevision = 0UL
+          State = Unloaded }
+    Assert.Equal("forest", layer.Name)
+    Assert.True(layer.Settings.Visible)
+    Assert.Equal(1u, layer.Id)
 
 [<Fact>]
 let ``Prop composes the shared Entity base`` () =

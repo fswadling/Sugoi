@@ -46,12 +46,16 @@ let private selectedTransform (state: GameplayState.GameplayState) : (Vector3 * 
     let entity = Zone.tryEntityAt (GameplayState.activeZone state) ref
     Option.map (fun e -> (e.Transform.Position, e.Transform)) entity
 
-// Write a transform back to the selected entity.
+// Write a transform back to the selected entity when the edit is permitted and the value changes.
 let private setSelectedTransform (physics: Physics.World) (t: Transform) (state: byref<GameplayState.GameplayState>) : unit =
     match state.Editor.Selection with
     | None -> ()
     | Some ref ->
-    Zone.setTransform (GameplayState.activeZone state) physics ref t
+    let zone = GameplayState.activeZone state
+    match Zone.tryEntityAt zone ref with
+    | Some e when e.Transform <> t && Selection.partEditAllowedQuiet zone ref ->
+        do Zone.setTransform zone physics ref t
+    | _ -> ()
 
 
 // Focus the camera on the selection (re-centre the target, preserve the offset).
@@ -125,8 +129,9 @@ let private finishDrag (state: byref<GameplayState.GameplayState>) : unit =
         | Some ref, Some d ->
             let entity = Zone.tryEntityAt (GameplayState.activeZone state) ref
             match entity with
-            | Some e -> UndoStack.push state.Editor.Undo (Transform (state.ActiveZone, ref, d.Start, e.Transform))
-            | None -> state.Editor.Undo
+            | Some e when e.Transform <> d.Start ->
+                UndoStack.push state.Editor.Undo (Transform (state.ActiveZone, ref, d.Start, e.Transform))
+            | _ -> state.Editor.Undo
         | _ -> state.Editor.Undo
     state.Editor <- { state.Editor with Drag = None; Undo = undo }
 
@@ -208,21 +213,26 @@ let updateNudge (physics: Physics.World) (input: Input.Input) (state: byref<Game
 
     match dirs with
     | _ :: _ ->
-        // First frame of a hold: capture the pre-nudge transform as the "before".
-        match state.Editor.NudgeBefore with
-        | Some _ -> ()
-        | None ->
-        match selectedTransform state with
-        | None -> ()
-        | Some (_, t) ->
-        state.Editor <- { state.Editor with NudgeBefore = Some t }
+        let allowed =
+            match state.Editor.Selection with
+            | Some ref -> Selection.partEditAllowedQuiet (GameplayState.activeZone state) ref
+            | None -> false
+        if allowed then
+            // First frame of a hold: capture the pre-nudge transform as the "before".
+            match state.Editor.NudgeBefore with
+            | Some _ -> ()
+            | None ->
+            match selectedTransform state with
+            | None -> ()
+            | Some (_, t) ->
+            state.Editor <- { state.Editor with NudgeBefore = Some t }
 
-        match selectedTransform state with
-        | None -> ()
-        | Some (_, t) ->
+            match selectedTransform state with
+            | None -> ()
+            | Some (_, t) ->
 
-        let newT = nudgeTransform state.Camera state.Editor.Tool state.Editor.Snap t dirs
-        setSelectedTransform physics newT &state
+            let newT = nudgeTransform state.Camera state.Editor.Tool state.Editor.Snap t dirs
+            setSelectedTransform physics newT &state
     | [] ->
         // No nudge key held: push one Transform command for the whole hold.
         match state.Editor.NudgeBefore with
@@ -236,8 +246,9 @@ let updateNudge (physics: Physics.World) (input: Input.Input) (state: byref<Game
 
             let entity = Zone.tryEntityAt (GameplayState.activeZone state) ref
             match entity with
-            | Some e -> UndoStack.push state.Editor.Undo (Transform (state.ActiveZone, ref, before, e.Transform))
-            | None -> state.Editor.Undo
+            | Some e when e.Transform <> before ->
+                UndoStack.push state.Editor.Undo (Transform (state.ActiveZone, ref, before, e.Transform))
+            | _ -> state.Editor.Undo
 
         state.Editor <- { state.Editor with NudgeBefore = None; Undo = undo }
 
@@ -316,12 +327,18 @@ let private beginDragOrPick (assets: Assets.AssetManager) (physics: Physics.Worl
     let r = Viewport.ray state.Camera viewportW viewportH input.MouseX input.MouseY
     let sel = selectedTransform state
     match sel with
-    | None -> state.Editor <- { state.Editor with Selection = Viewport.pick assets physics state r }
+    | None -> state.Editor <- { state.Editor with Selection = Viewport.pick assets physics state r; SelectedLayer = None }
     | Some (center, transform) ->
 
     match Viewport.gizmoAxisAt state r center with
-    | None -> state.Editor <- { state.Editor with Selection = Viewport.pick assets physics state r }
+    | None -> state.Editor <- { state.Editor with Selection = Viewport.pick assets physics state r; SelectedLayer = None }
     | Some axis ->
+
+    let allowed =
+        match state.Editor.Selection with
+        | Some ref -> Selection.partEditAllowedQuiet (GameplayState.activeZone state) ref
+        | None -> true
+    if not allowed then () else
 
     let normal = if state.Editor.Tool = Rotate then Viewport.axisDir axis else Camera.forward state.Camera
     let grab = match planeIntersect r center normal with Some p -> p | None -> center

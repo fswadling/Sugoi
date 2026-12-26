@@ -127,7 +127,7 @@ let private scenarioContents () : ScenarioRegistry.ScenarioContents =
           Physics = dynamicPhysics }
     let zone : ScenarioZone.ScenarioZone =
         { Staging =
-            { Environment = None
+            { Layers = [||]
               Light = Texture.defaultLight
               Skydome = Skydome.defaultSettings
               Props = [||] }
@@ -156,16 +156,15 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1 }
-    let template : ZoneTemplate.ZoneTemplate =
-        { AssetId = "room"
-          Base = entity "room"
-          Orientation = Quaternion.Identity
-          Light = light
-          Skydome = sky
-          Parts = [||]
-          Props = [| propState |] }
+    let layer : ZoneTemplate.LayerTemplate =
+        { Name = "room"
+          AssetId = "room"
+          Placement = transformIdentity
+          Settings = defaultLayerSettings
+          Link = Linked
+          Parts = [||] }
     let staging : ZoneTemplate.ZoneStaging =
-        { Environment = Some template
+        { Layers = [| layer |]
           Light = light
           Skydome = sky
           Props = [| propState |] }
@@ -572,7 +571,7 @@ let ``zone staging edits require the active zone and undo in one step`` () =
     Assert.Equal(depth, undoDepth state)
     do ignore (callOk shared &state "switch_zone" """{"zone":"start"}""")
 
-    // Environment: one SetEnvironment step, staging the resident asset's parts.
+    // Environment layers: set_zone_environment adds one layer and stages the resident asset's parts.
     let depth = undoDepth state
     let env = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
     Assert.True(boolOf env "changed")
@@ -580,14 +579,15 @@ let ``zone staging edits require the active zone and undo in one step`` () =
     Assert.Equal("room", str env "environment")
     Assert.Equal(depth + 1, undoDepth state)
     let zone = GameplayState.activeZone state
-    Assert.Equal(Some "room", zone.Environment |> Option.map (fun e -> e.AssetId))
-    Assert.Equal(1u, zone.Environment.Value.Parts.Count)
+    Assert.Equal(1, zone.LayerCount)
+    Assert.Equal("room", zone.Layers.[0].AssetId)
+    Assert.Equal(1u, zone.Layers.[0].Parts.Count)
     Assert.Contains("unknown environment", callErr shared &state "set_zone_environment" """{"zone":"start","assetId":"nope"}""")
     Assert.Equal(1, arrLen ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "parts")
     do ignore (callOk shared &state "undo" "{}")
-    Assert.True((GameplayState.activeZone state).Environment.IsNone)
+    Assert.Equal(0, (GameplayState.activeZone state).LayerCount)
     do ignore (callOk shared &state "redo" "{}")
-    Assert.True((GameplayState.activeZone state).Environment.IsSome)
+    Assert.Equal(1, (GameplayState.activeZone state).LayerCount)
 
     // Light: a partial edit keeps the other fields and is one SetLight step.
     let depth = undoDepth state
@@ -903,8 +903,13 @@ let ``environment parts are addressable, editable and epoch-scoped`` () =
     let shared, initial = withRoom ()
     let mutable state = initial
     let zone = GameplayState.activeZone state
-    let env = zone.Environment.Value
-    let partRefText = refString (partRef env.Epoch 0u 0u)
+    let layer = zone.Layers.[0]
+    let partRefText = refString (partRef layer.PartEpoch 0u 0u)
+
+    // A linked layer refuses part edits until made editable.
+    Assert.Contains("linked", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"Nope"}""" partRefText))
+    do Selection.makeLayerEditable shared &state layer.Id
+    Assert.Equal(Editable, (GameplayState.activeZone state).Layers.[0].Link)
 
     let listed = callOk shared &state "list_entities" """{"zone":"start","kind":"part"}"""
     Assert.Equal(1, arrLen listed "entities")
@@ -934,7 +939,7 @@ let ``environment parts are addressable, editable and epoch-scoped`` () =
     let copyRef = str dup "ref"
     Assert.False(boolOf dup "persisted")
     Assert.Equal(depth + 4, undoDepth state)
-    Assert.Equal(2u, env.Parts.Count)
+    Assert.Equal(2u, layer.Parts.Count)
     Assert.Equal(Some (refOf copyRef), state.Editor.Selection)
     let copy = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)).GetProperty "entity"
     Assert.Equal("Wall Copy", str copy "name")
@@ -943,14 +948,94 @@ let ``environment parts are addressable, editable and epoch-scoped`` () =
     Assert.Equal(4.0f, copy.GetProperty("transform").GetProperty("position").GetProperty("x").GetSingle())
     let deleted = callOk shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)
     Assert.True(boolOf deleted "changed")
-    Assert.Equal(1u, env.Parts.Count)
+    Assert.Equal(1u, layer.Parts.Count)
 
-    // A reload takes a new epoch; the old part ref is stale everywhere.
+    // A second environment adds another layer with its own part epoch; older layers and refs stay live.
     do ignore (callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}""")
-    Assert.Equal(1u, (GameplayState.activeZone state).Environment.Value.Parts.Count)
-    Assert.Contains("not live", callErr shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":1,"y":0,"z":0}}""" partRefText))
-    Assert.Contains("not live", callErr shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText))
-    Assert.Contains("not live", callErr shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText))
+    let zone = GameplayState.activeZone state
+    Assert.Equal(2, zone.LayerCount)
+    Assert.NotEqual(zone.Layers.[0].PartEpoch, zone.Layers.[1].PartEpoch)
+    Assert.Equal(1u, zone.Layers.[1].Parts.Count)
+    do Selection.makeLayerEditable shared &state zone.Layers.[1].Id
+    let secondPartRefText = refString (partRef zone.Layers.[1].PartEpoch 0u 0u)
+    Assert.NotEqual(partRefText, secondPartRefText)
+    let moved = callOk shared &state "set_transform" (sprintf """{"zone":"start","ref":"%s","position":{"x":1,"y":0,"z":0}}""" secondPartRefText)
+    Assert.True(boolOf moved "changed")
+    let deleted = callOk shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" secondPartRefText)
+    Assert.True(boolOf deleted "changed")
+    Assert.Equal(0u, zone.Layers.[1].Parts.Count)
+    Assert.Equal(1u, zone.Layers.[0].Parts.Count)
+
+[<Fact>]
+let ``zones expose ordered layers and MCP edits respect linked locked and capacity gates`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let first = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+    let firstId = intOf first "layerId"
+    let second = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+    let secondId = intOf second "layerId"
+    Assert.NotEqual(firstId, secondId)
+    Assert.Equal("room", str second "environment")
+    let zone = GameplayState.activeZone state
+    Assert.Equal(2, zone.LayerCount)
+
+    // Ordered layer JSON in the zone summary and detail, with states/settings/part counts.
+    let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+    let layerItems = arrItems summary "layers"
+    Assert.Equal(2, List.length layerItems)
+    Assert.Equal(firstId, intOf layerItems.[0] "id")
+    Assert.Equal(secondId, intOf layerItems.[1] "id")
+    Assert.Equal("room", str layerItems.[0] "assetId")
+    Assert.Equal("Resident", str layerItems.[0] "state")
+    Assert.Equal("Linked", str layerItems.[0] "link")
+    Assert.True(boolOf layerItems.[0] "visible")
+    Assert.True(boolOf layerItems.[0] "collision")
+    Assert.False(boolOf layerItems.[0] "locked")
+    Assert.Equal(1, intOf layerItems.[0] "partCount")
+    let zoneJson = (callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")
+    Assert.Equal(2, arrLen zoneJson "layers")
+    Assert.Equal(2, arrLen zoneJson "parts")
+    let listedParts = arrItems (callOk shared &state "list_entities" """{"zone":"start","kind":"part"}""") "entities"
+    Assert.Equal(2, List.length listedParts)
+    let firstRefText = str listedParts.[0] "ref"
+    let secondRefText = str listedParts.[1] "ref"
+    Assert.NotEqual(firstRefText, secondRefText)
+    Assert.Equal(zone.Layers.[0].PartEpoch, (refOf firstRefText).Epoch)
+    Assert.Equal(zone.Layers.[1].PartEpoch, (refOf secondRefText).Epoch)
+
+    // Linked layer parts refuse MCP edits with a reason.
+    for (tool, args) in
+        [ "rename_entity", sprintf """{"zone":"start","ref":"%s","name":"nope"}""" firstRefText
+          "set_transform", sprintf """{"zone":"start","ref":"%s","position":{"x":1,"y":0,"z":0}}""" firstRefText
+          "set_entity_flags", sprintf """{"zone":"start","ref":"%s","visible":false}""" firstRefText
+          "delete_entity", sprintf """{"zone":"start","ref":"%s"}""" firstRefText
+          "duplicate_entity", sprintf """{"zone":"start","ref":"%s"}""" firstRefText ] do
+        Assert.Contains("linked", callErr shared &state tool args)
+    Assert.Equal(1u, zone.Layers.[0].Parts.Count)
+    Assert.Equal("wall", (Zone.tryEntityAt zone (refOf firstRefText)).Value.Name)
+
+    // Make editable, then lock: edits are refused with a locked reason until unlocked.
+    do Selection.makeLayerEditable shared &state zone.Layers.[0].Id
+    do Zone.setLayerSettings zone state.Physics shared.Assets zone.Layers.[0].Id { defaultLayerSettings with Locked = true }
+    Assert.Contains("locked", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"nope"}""" firstRefText))
+    Assert.Contains("locked", callErr shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" firstRefText))
+    do Zone.setLayerSettings zone state.Physics shared.Assets zone.Layers.[0].Id defaultLayerSettings
+    let renamed = callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"renamed"}""" firstRefText)
+    Assert.True(boolOf renamed "changed")
+    Assert.Equal("renamed", (Zone.tryEntityAt zone (refOf firstRefText)).Value.Name)
+
+    // Capacity refusal on duplicate uses the owning layer's capacity and leaves it unchanged.
+    let sample = (zone.Layers.[0].Parts.Get { Index = 0u; Generation = 0u }).State
+    let baseLayer = Zone.createLayer zone "room" "small"
+    let smallParts = SlotMap.SlotMap<Prop>(1u)
+    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    let smallLayer = { baseLayer with Link = Editable; Parts = smallParts }
+    do Zone.installLayerNamed "start" zone state.Physics shared.Assets smallLayer
+    let smallRef = partRef smallLayer.PartEpoch 0u 0u
+    let beforeParts = (Zone.tryLayer zone smallLayer.Id).Value.Parts.Count
+    let duplicateErr = callErr shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s"}""" (refString smallRef))
+    Assert.Contains("capacity", duplicateErr)
+    Assert.Equal(beforeParts, (Zone.tryLayer zone smallLayer.Id).Value.Parts.Count)
 
 [<Fact>]
 let ``reads may inspect any present zone while mutations require the active one`` () =

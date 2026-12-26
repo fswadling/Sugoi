@@ -51,8 +51,15 @@ type Command =
     | ActorPhysicsSet of ZoneId : string * Ref : EntityRef * Before : ActorPhysics * After : ActorPhysics
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
     | LinkSpawn of ZoneId : string * From : EntityRef * Before : EntityRef option * Ref : EntityRef * Waypoint : Waypoint
-    // Zone-level rather than an entity: swapping the loaded environment.
-    | SetEnvironment of ZoneId : string * Previous : Environment option * Next : Environment option
+    // Environment layers (spec 114). Add/remove/reset are state-level because they reassess
+    // source residency across every present zone; the rest carry before/after values for a layer id.
+    | LayerAdd of ZoneId : string * Layer : EnvironmentLayer
+    | LayerRemove of ZoneId : string * Index : int * Layer : EnvironmentLayer
+    | LayerTransform of ZoneId : string * LayerId : uint32 * Before : Transform * After : Transform
+    | LayerRename of ZoneId : string * LayerId : uint32 * Before : string * After : string
+    | LayerSettingsSet of ZoneId : string * LayerId : uint32 * Before : LayerSettings * After : LayerSettings
+    | LayerLinkSet of ZoneId : string * LayerId : uint32 * Before : LayerLink * After : LayerLink
+    | LayerReset of ZoneId : string * Before : EnvironmentLayer * Next : EnvironmentLayer
     // Zone-level rather than an entity: the authored light (spec 043). Pushed by the Inspector's
     // committed edits and carried by an instantiate, so a light change is reversible like any other.
     | SetLight of ZoneId : string * Previous : LightSettings * Next : LightSettings
@@ -143,11 +150,17 @@ let placeOf (cmd: Command) : string option =
     | TriggerSet (place, _, _, _)
     | ActorPhysicsSet (place, _, _, _)
     | LinkSpawn (place, _, _, _, _)
-    | SetEnvironment (place, _, _)
+    | LayerTransform (place, _, _, _)
+    | LayerRename (place, _, _, _)
+    | LayerSettingsSet (place, _, _, _)
+    | LayerLinkSet (place, _, _, _)
     | SetLight (place, _, _)
     | SetSkydome (place, _, _)
     | SetPlayer (place, _, _) ->
         Some place
+    | LayerAdd _
+    | LayerRemove _
+    | LayerReset _
     | Batch _
     | ZoneMove _
     | ZoneAdd _
@@ -206,8 +219,14 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
     | LinkSpawn (_, from, _, r, waypoint) ->
         occupyWaypoint zone r waypoint
         setWaypointNext zone from (Some r)
-    | SetEnvironment (_, _, next) ->
-        setEnvironment zone physics assets next
+    | LayerTransform (_, layerId, _, after) ->
+        setLayerPlacement zone physics assets layerId after
+    | LayerRename (_, layerId, _, after) ->
+        renameLayer zone layerId after
+    | LayerSettingsSet (_, layerId, _, after) ->
+        setLayerSettings zone physics assets layerId after
+    | LayerLinkSet (_, layerId, _, after) ->
+        setLayerLink zone layerId after
     | SetLight (_, _, next) ->
         zone.Light <- next
     | SetSkydome (_, _, next) ->
@@ -261,8 +280,14 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
     | LinkSpawn (_, from, before, r, _) ->
         setWaypointNext zone from before
         removeWaypoint zone r
-    | SetEnvironment (_, previous, _) ->
-        setEnvironment zone physics assets previous
+    | LayerTransform (_, layerId, before, _) ->
+        setLayerPlacement zone physics assets layerId before
+    | LayerRename (_, layerId, before, _) ->
+        renameLayer zone layerId before
+    | LayerSettingsSet (_, layerId, before, _) ->
+        setLayerSettings zone physics assets layerId before
+    | LayerLinkSet (_, layerId, before, _) ->
+        setLayerLink zone layerId before
     | SetLight (_, previous, _) ->
         zone.Light <- previous
     | SetSkydome (_, previous, _) ->

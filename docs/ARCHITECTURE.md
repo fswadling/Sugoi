@@ -40,14 +40,15 @@ heap-allocated per entity.
 
 ## Entity model
 
-- `Entity_Kind` discriminates `Actor | Environment | Prop | Part | Waypoint | Trigger`.
+- `Entity_Kind` discriminates `Actor | Environment | Prop | Part | Waypoint | Trigger`
+  (`Environment` is retained as a legacy kind value; environment parts now live on layers).
 - `Entity_Ref { kind, index, generation, epoch }` is a lightweight handle (not a
   pointer). Deleting bumps the slot generation, so a stale ref fails lookup
   instead of aliasing a reused slot. `epoch` scopes a Part ref to the environment
-  that produced it (0 for other kinds): each environment's parts map starts its
-  generations at 0, so without it a part ref could resolve against a same-index
-  part in a different environment. Absence is `EntityRef option` in the F# port,
-  not Odin's `NO_ENTITY` sentinel.
+  **layer** that produced it (0 for other kinds): each layer owns a `PartEpoch` and
+  its own parts map, so without it a part ref could resolve against a same-index
+  part in another layer. Absence is `EntityRef option` in the F# port, not Odin's
+  `NO_ENTITY` sentinel.
 - `Entity` is the shared base: `name`, `transform`, `enabled`, `visible`,
   `selectable`, `draggable`.
 - Specialized entities compose the base (Odin uses `using entity: Entity`):
@@ -58,25 +59,35 @@ heap-allocated per entity.
     cue movement is shape-cast against geometry; `NoPhysics` has no body. New
     placements default to `Kinematic`, and a record without the field (an older
     project) is `Dynamic`.
-  - `Environment_Entity` — its own `parts` slot map (the imported glTF parts),
-    mesh indices, renderer, splat/grass pointers.
+  - `EnvironmentLayer` (`specs/114-environment-layers`) — one placed copy of an
+    environment asset: stable `Id`, name, `AssetId`, `Placement` (translation,
+    rotation, positive uniform scale), `Settings` (`Visible`, `Collision`, `Locked`),
+    `Link` (`Linked` or `Editable`), `PartEpoch`, its own `Parts : SlotMap<Prop>`
+    (the imported glTF parts), and derived `State` (`Unloaded | Loading | Active |
+    Failed | Incompatible`). A zone holds an ordered compact array of layers.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
     params. Environment parts reuse the same shape.
   - `Waypoint`, `Trigger` — compose the base like the rest, carrying no renderer,
     collider, or asset binding. A waypoint adds the ref of the waypoint its chain
     continues at; a trigger adds its volume, prompt, and flags.
-- A part is addressed by `EntityKind.Part` into the current environment's own
-  parts map, scoped by the ref's `epoch`, so environment churn never touches the
-  zone's placed props/actors and a stale part ref can't alias another
-  environment's part.
+- A part is addressed by `EntityKind.Part` into its owning layer's parts map,
+  scoped by the ref's `epoch` against the layer's `PartEpoch`, so layer churn never
+  touches the zone's placed props/actors and a stale part ref cannot alias another
+  layer's part. Linked layers materialise their parts from the source asset;
+  editable layers keep authored part edits and are validated against the source
+  (becoming `Incompatible` when a part lookup fails).
 
 ## Zone = world container
 
-`Zone` owns one playable area: `actors`, `environment` (which owns its own
-`parts`), `waypoints`, `triggers`, plus inline global settings (wind, lighting,
-skydome, ocean). Zones are heap-allocated; their entity collections are
-fixed-size inline arrays. A zone's authored **light** (`specs/043-zone-light-settings`)
-and **sky** (`specs/092-zone-skydome`) are set today; wind and ocean are still to come.
+`Zone` owns one playable area: `actors`, ordered environment `Layers` (each owning
+its own `Parts` map), `waypoints`, `triggers`, plus inline global settings (wind,
+lighting, skydome, ocean). Zones are heap-allocated; their entity collections are
+fixed-size inline arrays, while the layer array grows on demand. A zone's authored
+**light** (`specs/043-zone-light-settings`) and **sky** (`specs/092-zone-skydome`) are
+set today; wind and ocean are still to come. Layer commands (`LayerAdd`, `LayerRemove`,
+`LayerTransform`, `LayerRename`, `LayerSettingsSet`, `LayerLinkSet`, `LayerReset`) are
+undoable; add/remove/reset are state-level so source pinning and residency are
+reassessed on both directions (`specs/114-environment-layers`).
 
 Two zone containers exist on purpose:
 
@@ -96,8 +107,9 @@ slot map buys nothing). Only the active zone's bodies are attached to the one sh
 physics world: a switch detaches the outgoing zone with `BodyInterface.RemoveBody`
 and re-attaches the incoming one with `AddBody`, then re-optimises the broadphase, so
 inactive zones neither collide nor integrate without rebuilding any shape or body.
-Deleting a zone destroys its bodies and releases its GPU resources, unloading its environment through
-the asset manager unless another present zone still uses that environment. The player
+Deleting a zone destroys its bodies and releases its GPU resources, unloading each layer source through
+the asset manager unless another present zone still references that asset id. The active zone's
+distinct layer sources are pinned; inactive zones' sources remain referenced but LRU-evictable. The player
 designation is held per zone; the **undo history is one**, on the gameplay screen
 (`specs/048-unified-undo-stack`), because a zone move, an add and a delete are steps on the same timeline
 as an entity edit — and a command names the **zone** it acts on (`specs/077-commands-carry-zone`), so a step
@@ -250,10 +262,11 @@ graph TD
     ZONES --> Z[Zone]
 
     Z --> SA["actors: Slot_Map(Actor_Entity)"]
-    Z --> ENV["environment: Environment_Entity"]
+    Z --> LAYERS["layers: EnvironmentLayer array"]
     Z --> SW["waypoints: Slot_Map(Waypoint)"]
     Z --> ST["triggers: Slot_Map(Trigger)"]
 
+    LAYERS --> ENV["layer: EnvironmentLayer (Id, AssetId, Placement, Settings, Link, PartEpoch, State)"]
     ENV --> SP["parts: Slot_Map(Prop_Entity)"]
 
     C --> CQ["the vocabulary and the run — one type"]

@@ -54,13 +54,18 @@ let private light = { Texture.defaultLight with Pitch = 42.0f }
 // A non-default sky, so a staging round-trip's sky is distinguishable from `Skydome.defaultSettings`.
 let private sky = { Skydome.defaultSettings with Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = Some "skies/island.png"; Rotation = 42.0f; Brightness = 0.5f }
 
-let private template () : ZoneTemplate =
-    { AssetId = "island-env"
-      Base = entity "island"
-      Orientation = Quaternion.Identity
+let private layerTemplate () : LayerTemplate =
+    { Name = "island"
+      AssetId = "island-env"
+      Placement = transformIdentity
+      Settings = defaultLayerSettings
+      Link = Linked
+      Parts = [||] }
+
+let private staging () : ZoneStaging =
+    { Layers = [| layerTemplate () |]
       Light = light
       Skydome = sky
-      Parts = [||]
       Props = [||] }
 
 // ══════ US1 — the cue op (FR-001, FR-002, FR-003, FR-006, FR-009; SC-001) ══════
@@ -245,13 +250,13 @@ let ``ZonePresent makes a zone present from its staging, and undo removes it`` (
     let shared = sharedState ()
     let mutable state = newState ()
 
-    do Undo.apply shared &state (ZonePresent ("Island", ZoneTemplate.ofTemplate (template ())))
+    do Undo.apply shared &state (ZonePresent ("Island", staging ()))
     Assert.True(state.Zones.ContainsKey "Island")
-    Assert.True(state.Zones.["Island"].Environment.IsSome) // its staging's environment streamed in
+    Assert.Equal(1, state.Zones.["Island"].LayerCount) // its staging's layer streamed in
     Assert.Equal(light, state.Zones.["Island"].Light) // and its light
     Assert.NotEqual<string>("Island", state.ActiveZone) // presence, not entry
 
-    do Undo.undo shared &state (ZonePresent ("Island", ZoneTemplate.ofTemplate (template ())))
+    do Undo.undo shared &state (ZonePresent ("Island", staging ()))
     Assert.False(state.Zones.ContainsKey "Island")
 
 [<Fact>]
@@ -283,11 +288,11 @@ let ``pruneCueSteps drops a fork's cue step but keeps its entity commands`` () =
 let ``an absent zone is created from the scenario's staging, or empty when it carries none`` () =
     let shared = sharedState ()
     let mutable state = newState ()
-    do register shared &state (contents [ "Island", { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ "Island", { emptyZone with Staging = staging () } ] Cue.Fin)
 
     do ScenarioPanel.fork shared &state "Intro"
     Assert.True(state.Zones.ContainsKey "Island")
-    Assert.True(state.Zones.["Island"].Environment.IsSome)
+    Assert.Equal(1, state.Zones.["Island"].LayerCount)
     Assert.Equal(light, state.Zones.["Island"].Light)
     Assert.Equal(sky, state.Zones.["Island"].Skydome)
 
@@ -308,11 +313,11 @@ let ``a fork restages a present zone and leaves its player alone`` () =
     let player = ValueSome (start.Actors.Add({ State = { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }))
     start.Player <- player
 
-    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = staging () } ] Cue.Fin)
     do ScenarioPanel.fork shared &state "Intro"
 
     Assert.Equal(light, start.Light) // the scenario's staging replaced the zone's look
-    Assert.True(start.Environment.IsSome)
+    Assert.Equal(1, start.LayerCount)
     Assert.Equal(sky, start.Skydome) // and its sky
     Assert.Equal(player, start.Player) // the player is not staging and is untouched
 
@@ -358,12 +363,13 @@ let ``a full target zone refuses the whole fork and creates no place`` () =
 let ``a fork brings a created zone up with its environment and light from the scenario`` () =
     let shared = sharedState ()
     let mutable state = newState ()
-    do register shared &state (contents [ "Moon", { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ "Moon", { emptyZone with Staging = staging () } ] Cue.Fin)
 
     do ScenarioPanel.fork shared &state "Intro"
 
     let created = state.Zones.["Moon"]
-    Assert.Equal(Some "island-env", created.Environment |> Option.map (fun e -> e.AssetId))
+    Assert.Equal(1, created.LayerCount)
+    Assert.Equal("island-env", created.Layers.[0].AssetId)
     Assert.Equal(light, created.Light)
     Assert.Equal(sky, created.Skydome)
 
@@ -376,7 +382,7 @@ let ``an environment-less zone carries a sky through register and fork`` () =
     do ScenarioPanel.fork shared &state "Intro"
 
     Assert.True(state.Zones.ContainsKey "Void")
-    Assert.True(state.Zones.["Void"].Environment.IsNone)
+    Assert.Equal(0, state.Zones.["Void"].LayerCount)
     Assert.Equal(sky, state.Zones.["Void"].Skydome)
 
 [<Fact>]
@@ -386,12 +392,12 @@ let ``a fork reuses a present zone and replaces its staging, without duplicating
     let start = GameplayState.activeZone state
     start.Light <- { start.Light with Pitch = 90.0f } // a look the scenario will replace
     let zonesBefore = state.Zones.Count
-    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = staging () } ] Cue.Fin)
 
     do ScenarioPanel.fork shared &state "Intro"
 
     Assert.Equal(zonesBefore, state.Zones.Count) // reused, never duplicated
-    Assert.True(start.Environment.IsSome)
+    Assert.Equal(1, start.LayerCount)
     Assert.Equal(light, start.Light) // the scenario's staging won
     Assert.Equal(sky, start.Skydome)
 
@@ -400,13 +406,13 @@ let ``a restage is skipped when the zone's staging already matches`` () =
     let shared = sharedState ()
     let mutable state = newState ()
     let start = GameplayState.activeZone state
-    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = staging () } ] Cue.Fin)
 
     do ScenarioPanel.fork shared &state "Intro"
-    let epoch = start.Environment.Value.Epoch // the environment the first fork loaded
+    let epoch = start.Layers.[0].PartEpoch // the layer the first fork loaded
     do ScenarioPanel.fork shared &state "Intro"
 
-    Assert.Equal(epoch, start.Environment.Value.Epoch) // the second fork did not reload it
+    Assert.Equal(epoch, start.Layers.[0].PartEpoch) // the second fork did not reload it
     Assert.Equal(light, start.Light)
 
 [<Fact>]
@@ -418,7 +424,7 @@ let ``the editor fork's one step round-trips a restage`` () =
     // so the round-trip restores it exactly rather than resetting it to the default.
     start.Light <- { start.Light with Pitch = 90.0f }
     let lightBefore = start.Light
-    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate (template ()) } ] Cue.Fin)
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = staging () } ] Cue.Fin)
 
     do ScenarioPanel.fork shared &state "Intro"
     Assert.Equal(light, start.Light) // restaged to the scenario's
@@ -438,7 +444,7 @@ let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone'
     do GameplayState.switchZone shared &state GameplayState.startZone // Hall is now inactive
 
     let previous = ScenarioZone.captureStaging state.Zones.["Hall"]
-    do Undo.apply shared &state (ZoneStage ("Hall", previous, ZoneTemplate.ofTemplate (template ())))
+    do Undo.apply shared &state (ZoneStage ("Hall", previous, staging ()))
 
     let hall = state.Zones.["Hall"]
     Assert.Equal(light, hall.Light)
@@ -450,7 +456,7 @@ let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone'
         | None -> Assert.Fail "expected a body"
     | None -> Assert.Fail "expected the actor"
 
-    do Undo.undo shared &state (ZoneStage ("Hall", previous, ZoneTemplate.ofTemplate (template ())))
+    do Undo.undo shared &state (ZoneStage ("Hall", previous, staging ()))
     Assert.Equal(Texture.defaultLight, hall.Light)
 
 [<Fact>]
@@ -469,8 +475,183 @@ let ``a fork refuses a target whose props the scenario's staging would not fit``
     let bigProps =
         Array.init (int start.Props.Capacity + 1) (fun i ->
             { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 })
-    let c = contents [ GameplayState.startZone, { emptyZone with Staging = ZoneTemplate.ofTemplate ({ (template ()) with Props = bigProps }) } ] Cue.Fin
+    let c = contents [ GameplayState.startZone, { emptyZone with Staging = { (staging ()) with Props = bigProps } } ] Cue.Fin
     do register shared &state c
 
     Assert.True((ScenarioFork.materialise shared &state c).IsNone) // the props do not fit
     Assert.Equal(Texture.defaultLight, start.Light) // nothing changed at all
+
+// ── Layer staging, fork and delete/restore (spec 114 US3) ──
+
+let private layerShared () : SharedState.SharedState =
+    headlessSharedWith (
+        managerWith [] []
+            [ "room", roomAsset ()
+              "twin", residentAsset "twin" [| triangleSubmesh (); triangleSubmesh () |] [| environmentPart "left" 0 1; environmentPart "right" 1 1 |] ])
+
+let private editablePart (name: string) (x: float32) : PropState =
+    { Base = { entity name with Transform = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) } }
+      AssetId = None
+      SubmeshIndex = 0
+      SubmeshCount = 1 }
+
+let private requireSome (value: 'T option) : 'T =
+    match value with
+    | Some v -> v
+    | None -> failwith "expected Some"
+
+[<Fact>]
+let ``forking an absent zone materializes ordered linked and editable layers exactly once`` () =
+    let shared = layerShared ()
+    let mutable state = newState ()
+    let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let s1 = { defaultLayerSettings with Visible = false }
+    let s2 = { defaultLayerSettings with Collision = false }
+    let linked : LayerTemplate =
+        { Name = "linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||] }
+    let editable : LayerTemplate =
+        { Name = "edited"; AssetId = "room"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editablePart "edited wall" 3.0f |] }
+    let zoneStaging : ZoneStaging =
+        { Layers = [| linked; editable |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
+
+    let commands = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.NotEmpty(commands)
+    let moon = state.Zones.["Moon"]
+    Assert.Equal(2, moon.LayerCount)
+    Assert.Equal<string list>([ "linked"; "edited" ], [ for i in 0 .. moon.LayerCount - 1 -> moon.Layers.[i].Name ])
+    let linkedLayer = moon.Layers.[0]
+    Assert.Equal("room", linkedLayer.AssetId)
+    Assert.Equal(p1, linkedLayer.Placement)
+    Assert.Equal(s1, linkedLayer.Settings)
+    Assert.Equal(Linked, linkedLayer.Link)
+    Assert.Equal(1u, linkedLayer.Parts.Count)
+    let editableLayer = moon.Layers.[1]
+    Assert.Equal("room", editableLayer.AssetId)
+    Assert.Equal(p2, editableLayer.Placement)
+    Assert.Equal(s2, editableLayer.Settings)
+    Assert.Equal(Editable, editableLayer.Link)
+    Assert.Equal(1u, editableLayer.Parts.Count)
+    Assert.Equal("edited wall", (Zone.tryEntityAt moon (partRef editableLayer.PartEpoch 0u 0u)).Value.Name)
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging moon)
+
+    // A second fork of identical staging restages nothing and appends no duplicate layers.
+    let identities : (uint32 * uint32 * EntityRef) list =
+        [ for i in 0 .. moon.LayerCount - 1 -> moon.Layers.[i].Id, moon.Layers.[i].PartEpoch, partRef moon.Layers.[i].PartEpoch 0u 0u ]
+    let commands2 = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.Empty(commands2)
+    Assert.Equal(2, moon.LayerCount)
+    let identitiesAfter : (uint32 * uint32 * EntityRef) list =
+        [ for i in 0 .. moon.LayerCount - 1 -> moon.Layers.[i].Id, moon.Layers.[i].PartEpoch, partRef moon.Layers.[i].PartEpoch 0u 0u ]
+    Assert.Equal<(uint32 * uint32 * EntityRef) list>(identities, identitiesAfter)
+    Assert.True(Zone.isAlive moon (partRef editableLayer.PartEpoch 0u 0u))
+
+[<Fact>]
+let ``forking into a present zone replaces its layers once and undo restores the previous staging`` () =
+    let shared = layerShared ()
+    let mutable state = newState ()
+    let start = GameplayState.activeZone state
+    let p0 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    GameplayState.addLayer shared &state GameplayState.startZone (let l = Zone.createLayer start "room" "original" in { l with Placement = p0 })
+
+    let p2 = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
+    let linked : LayerTemplate =
+        { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+    let newStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
+
+    let commands = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.True(commands |> List.exists (fun cmd -> match cmd with ZoneStage _ -> true | _ -> false))
+    do Undo.commit shared &state (Batch commands)
+    Assert.Equal(1, start.LayerCount) // replaced, never appended
+    Assert.Equal("restaged", start.Layers.[0].Name)
+    Assert.Equal("twin", start.Layers.[0].AssetId)
+    Assert.Equal(p2, start.Layers.[0].Placement)
+    Assert.Equal(newStaging, ScenarioZone.captureStaging start)
+
+    do Undo.undoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal("original", start.Layers.[0].Name)
+    Assert.Equal("room", start.Layers.[0].AssetId)
+    Assert.Equal(p0, start.Layers.[0].Placement)
+
+    do Undo.redoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal("restaged", start.Layers.[0].Name)
+    Assert.Equal(p2, start.Layers.[0].Placement)
+
+[<Fact>]
+let ``invalid staging placement is refused before clearing the existing layers and selection`` () =
+    do Diagnostics.clear ()
+    let shared = layerShared ()
+    let mutable state = newState ()
+    let start = GameplayState.activeZone state
+    let p0 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    GameplayState.addLayer shared &state GameplayState.startZone (let l = Zone.createLayer start "room" "original" in { l with Placement = p0 })
+    let original = start.Layers.[0]
+    let reference = partRef original.PartEpoch 0u 0u
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some original.Id }
+    let depth = state.Editor.Undo.Applied.Length
+
+    let invalid : LayerTemplate =
+        { Name = "broken"; AssetId = "room"; Placement = { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }
+          Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+    let badStaging : ZoneStaging = { Layers = [| invalid |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ GameplayState.startZone, { emptyZone with Staging = badStaging } ] Cue.Fin
+
+    Assert.True((ScenarioFork.materialise shared &state c).IsNone)
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal(original.Id, start.Layers.[0].Id)
+    Assert.Equal(original.PartEpoch, start.Layers.[0].PartEpoch)
+    Assert.Equal(p0, start.Layers.[0].Placement)
+    Assert.Equal(Some reference, state.Editor.Selection)
+    Assert.Equal(Some original.Id, state.Editor.SelectedLayer)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.True(Diagnostics.recent() |> List.exists (fun report -> report.Message.Contains "uniform"))
+
+[<Fact>]
+let ``deleting a zone and undoing restores its layers ids epochs parts and placement while shared sources stay resident`` () =
+    let shared = layerShared ()
+    let mutable state = newState ()
+    // Main keeps the shared `room` source referenced while Hall is deleted.
+    let main = GameplayState.activeZone state
+    GameplayState.addLayer shared &state GameplayState.startZone (Zone.createLayer main "room" "main-room")
+    GameplayState.addZone shared &state "Hall"
+    let hall = state.Zones.["Hall"]
+    let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
+    let s2 = { defaultLayerSettings with Visible = false; Locked = true }
+    let linked = let l = Zone.createLayer hall "room" "linked-room" in { l with Placement = p1 }
+    GameplayState.addLayer shared &state "Hall" linked
+    let editableDraft = let l = Zone.createLayer hall "room" "edited-room" in { l with Placement = p2; Settings = s2 }
+    GameplayState.addLayer shared &state "Hall" editableDraft
+    do Zone.setLayerLink hall editableDraft.Id Editable
+    let editable = (Zone.tryLayer hall editableDraft.Id).Value
+    let editedRef = partRef editable.PartEpoch 0u 0u
+    let editedState = { (Zone.capturePart hall editedRef) with Base = { (Zone.capturePart hall editedRef).Base with Name = "kept edit"; Transform = { transformIdentity with Position = Vector3(7.0f, 0.0f, 0.0f) } } }
+    do Zone.setName hall editedRef editedState.Base.Name
+    do Zone.setTransform hall state.Physics editedRef editedState.Base.Transform
+    let identities : (uint32 * string * uint32 * Transform * LayerSettings * LayerLink) list =
+        [ for i in 0 .. hall.LayerCount - 1 ->
+            let l = hall.Layers.[i]
+            l.Id, l.Name, l.PartEpoch, l.Placement, l.Settings, l.Link ]
+    let contents' = Zone.captureZone hall
+    do GameplayState.switchZone shared &state GameplayState.startZone
+
+    do Undo.apply shared &state (ZoneDelete (GameplayState.startZone, "Hall", contents'))
+    Assert.False(state.Zones.ContainsKey "Hall")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room") // main still references it
+
+    do Undo.undo shared &state (ZoneDelete (GameplayState.startZone, "Hall", contents'))
+    Assert.True(state.Zones.ContainsKey "Hall")
+    let restored = state.Zones.["Hall"]
+    Assert.Equal(2, restored.LayerCount)
+    let identitiesAfter : (uint32 * string * uint32 * Transform * LayerSettings * LayerLink) list =
+        [ for i in 0 .. restored.LayerCount - 1 ->
+            let l = restored.Layers.[i]
+            l.Id, l.Name, l.PartEpoch, l.Placement, l.Settings, l.Link ]
+    Assert.Equal<(uint32 * string * uint32 * Transform * LayerSettings * LayerLink) list>(identities, identitiesAfter)
+    Assert.True(Zone.isAlive restored editedRef)
+    Assert.Equal(editedState, Zone.capturePart restored editedRef)
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
