@@ -175,7 +175,7 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
         if state.Editor.FrustumCulling then ValueSome (Camera.frustum viewProjection)
         else ValueNone
     // Gather only when the static scene or retained membership changed; upload only what was gathered (FR-005/FR-009).
-    let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt
+    let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt state.Camera.Position
     if gathered then do EnvironmentBatch.upload shared.Gpu.Device zone.Batch pass.Cmd
     do DebugDraw.upload state.DebugDraw pass.Cmd
     do DebugDraw.upload state.GizmoDraw pass.Cmd
@@ -267,6 +267,10 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
             let a = &slot.Value
             let model = Entity.modelMatrix a.State.Base.Transform
             do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light
+
+    // Blended static geometry after all opaque geometry and actors: depth-tested against opaque
+    // depth, no depth write, sorted back-to-front by EnvironmentBatch.
+    do EnvironmentBatch.renderTransparent zone.Batch scenePass pass.Cmd shared.Gpu.StaticBlendPipeline viewProjection light cameraPos
 
     // Editor markers + gizmos, depth-tested against the meshes drawn above.
     do DebugDraw.draw state.GizmoDraw viewProjection pass.Cmd scenePass

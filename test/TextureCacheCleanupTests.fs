@@ -261,3 +261,36 @@ let ``SharedState loadAssets runs cache cleanup before Assets.scan`` () =
         let manager = SharedState.loadAssets 0n Audio.unavailable root cacheDir
         Assert.Equal(0, manager.Actors.Count)
         Assert.False(File.Exists cacheFile))
+
+[<Fact>]
+let ``cleanup removes v2 headers and invalid alpha codes but keeps v3 entries`` () =
+    withTempDir (fun dir ->
+        let root = Path.Combine(dir, "assets")
+        let cacheDir = Path.Combine(dir, "cache")
+        let source = Path.Combine(root, "textures", "alpha.png")
+        writeSource source [| 1uy; 2uy; 3uy; 4uy |]
+        let prepared = preparedFor source Display
+        let cacheFile = store cacheDir prepared
+        let valid = File.ReadAllBytes cacheFile
+        // Version 2 (previous header) is malformed stale under v3.
+        let v2 = Array.copy valid
+        v2.[4] <- 2uy
+        v2.[5] <- 0uy; v2.[6] <- 0uy; v2.[7] <- 0uy
+        do File.WriteAllBytes(cacheFile, v2)
+        Assert.True((tryReadCache cacheDir prepared.Key).IsNone)
+        do File.WriteAllBytes(cacheFile, v2)
+        let v2Report = pruneStaleCache root cacheDir
+        Assert.Equal(1, v2Report.RemovedEntries)
+        Assert.False(File.Exists cacheFile)
+        // Invalid alpha code in version 3 is malformed stale.
+        let badAlpha = Array.copy valid
+        badAlpha.[10] <- 9uy
+        do File.WriteAllBytes(cacheFile, badAlpha)
+        let badAlphaReport = pruneStaleCache root cacheDir
+        Assert.Equal(1, badAlphaReport.RemovedEntries)
+        Assert.False(File.Exists cacheFile)
+        // A valid v3 entry survives cleanup.
+        do storeCache cacheDir prepared
+        let validReport = pruneStaleCache root cacheDir
+        Assert.Equal(0, validReport.RemovedEntries)
+        Assert.True(File.Exists cacheFile))

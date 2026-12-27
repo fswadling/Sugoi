@@ -36,7 +36,24 @@ let transformBounds (m : Matrix4x4) (b : Bounds) : Bounds =
     { Min = Vector3(c.X - hx, c.Y - hy, c.Z - hz)
       Max = Vector3(c.X + hx, c.Y + hy, c.Z + hz) }
 
+/// Local-space AABB of a flat position array (empty arrays yield an invalid box).
+let boundsOfPositions (positions: float32 array) : Bounds =
+    let mutable minV = Vector3(Single.PositiveInfinity, Single.PositiveInfinity, Single.PositiveInfinity)
+    let mutable maxV = Vector3(Single.NegativeInfinity, Single.NegativeInfinity, Single.NegativeInfinity)
+    for i in 0 .. positions.Length / 3 - 1 do
+        let x = positions.[i * 3]
+        let y = positions.[i * 3 + 1]
+        let z = positions.[i * 3 + 2]
+        minV <- Vector3(min minV.X x, min minV.Y y, min minV.Z z)
+        maxV <- Vector3(max maxV.X x, max maxV.Y y, max maxV.Z z)
+    { Min = minV; Max = maxV }
+
 type TextureRef = { Uri : string }
+
+type AlphaMode =
+    | Opaque
+    | Mask
+    | Blend
 
 type Material =
     { BaseColor : Vector4
@@ -46,7 +63,9 @@ type Material =
       AlbedoTexture : TextureRef option
       MetallicRoughnessTexture : TextureRef option
       NormalTexture : TextureRef option
-      EmissiveTexture : TextureRef option }
+      EmissiveTexture : TextureRef option
+      AlphaMode : AlphaMode
+      AlphaCutoff : float32 }
 
 type Submesh =
     { Name : string
@@ -234,12 +253,26 @@ let load (path: string) : Model =
 
     let materials =
         optArray root "materials"
-        |> Array.map (fun m ->
+        |> Array.mapi (fun index m ->
+            let name = optString m "name"
             let pbr = match m.TryGetProperty("pbrMetallicRoughness") with | true, p -> p | false, _ -> m
             let baseColor = floatList pbr "baseColorFactor" 4 [| 1.0f; 1.0f; 1.0f; 1.0f |]
             let metallic = match pbr.TryGetProperty("metallicFactor") with | true, f -> f.GetSingle() | false, _ -> 1.0f
             let roughness = match pbr.TryGetProperty("roughnessFactor") with | true, f -> f.GetSingle() | false, _ -> 1.0f
             let emissive = floatList m "emissiveFactor" 3 [| 0.0f; 0.0f; 0.0f |]
+            let alphaMode =
+                match m.TryGetProperty("alphaMode") with
+                | false, _ -> Opaque
+                | true, v ->
+                    match v.GetString() with
+                    | "OPAQUE" -> Opaque
+                    | "MASK" -> Mask
+                    | "BLEND" -> Blend
+                    | other -> failwithf "gltf: '%s': material %d ('%s') has unsupported alphaMode '%s'" path index name other
+            let alphaCutoff =
+                match m.TryGetProperty("alphaCutoff") with
+                | true, v -> v.GetSingle()
+                | false, _ -> 0.5f
             let texRef (block: JsonElement) (name: string) : TextureRef option =
                 match block.TryGetProperty(name) with
                 | true, t -> Some (textureRef (reqInt t "index"))
@@ -251,7 +284,9 @@ let load (path: string) : Model =
               AlbedoTexture = texRef pbr "baseColorTexture"
               MetallicRoughnessTexture = texRef pbr "metallicRoughnessTexture"
               NormalTexture = texRef m "normalTexture"
-              EmissiveTexture = texRef m "emissiveTexture" })
+              EmissiveTexture = texRef m "emissiveTexture"
+              AlphaMode = alphaMode
+              AlphaCutoff = alphaCutoff })
 
     let nodes =
         optArray root "nodes"

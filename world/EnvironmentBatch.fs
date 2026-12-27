@@ -34,6 +34,13 @@ type LayerSnapshot =
     { PartEpoch : uint32
       mutable Flags : bool array }   // one per part slot of the layer, from the last visibility pass
 
+[<Struct>]
+type TransparentInstance =
+    { Slot : int
+      World : Matrix4x4
+      Normal : Matrix4x4
+      Center : Vector3 }   // world-space centre of the submesh bounds
+
 type EnvironmentBatch =
     { mutable Instances : InstanceBuffer.InstanceBuffer
       Registry : ResizeArray<LoadedSubmesh>   // dense; index = identity slot
@@ -45,6 +52,15 @@ type EnvironmentBatch =
       mutable DrawCalls : int
       mutable InstanceCount : int
       mutable Dirty : bool                   // the static scene changed since the last gather
+
+      // ── blended static instances (spec 116) ──
+      mutable TransparentBuffer : InstanceBuffer.InstanceBuffer
+      mutable TransparentItems : TransparentInstance array
+      mutable TransparentCount : int
+      mutable TransparentDrawCalls : int
+      mutable LastCameraPos : Vector3
+      mutable OpaqueUploadDirty : bool
+      mutable TransparentUploadDirty : bool
 
       // ── spec 113 culling state / spec 114 per-layer snapshots ──
       mutable PropRetainedFlags : bool array  // one per prop slot, from the last visibility pass
@@ -71,6 +87,13 @@ let create () : EnvironmentBatch =
       DrawCalls = 0
       InstanceCount = 0
       Dirty = true
+      TransparentBuffer = InstanceBuffer.create ()
+      TransparentItems = Array.empty
+      TransparentCount = 0
+      TransparentDrawCalls = 0
+      LastCameraPos = Vector3.Zero
+      OpaqueUploadDirty = false
+      TransparentUploadDirty = false
       PropRetainedFlags = Array.empty
       LayerSnapshots = ResizeArray()
       PropEligible = 0
@@ -97,6 +120,11 @@ let reset (batch: EnvironmentBatch) : unit =
     batch.Cursor <- Array.empty
     batch.DrawCalls <- 0
     batch.InstanceCount <- 0
+    batch.TransparentCount <- 0
+    batch.TransparentDrawCalls <- 0
+    batch.LastCameraPos <- Vector3.Zero
+    batch.OpaqueUploadDirty <- false
+    batch.TransparentUploadDirty <- false
     batch.Dirty <- true
     // Keep the snapshot capacity but clear every recorded decision so the next gather sees
     // fresh membership (and no stale flags from an outgoing layer/environment).
@@ -152,10 +180,11 @@ let private slotFor (batch: EnvironmentBatch) (sub: LoadedSubmesh) : int =
     slot
 
 /// Full-scene registration over a map: every live object's submesh identities are registered and
-/// its instance count is added to the scene total. Runs only when content is dirty (or snapshots
-/// grew), so camera-only membership changes never register or grow.
-let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : int =
-    let mutable total = 0
+/// its opaque and blended instance counts are added to the scene totals. Runs only when content is
+/// dirty (or snapshots grew), so camera-only membership changes never register or grow.
+let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : struct (int * int) =
+    let mutable opaque = 0
+    let mutable transparent = 0
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
@@ -164,9 +193,43 @@ let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : int =
             let subs = submeshes r.Asset
             let last = r.SubmeshIndex + r.SubmeshCount - 1
             for si in r.SubmeshIndex .. last do
-                do ignore (slotFor batch subs.[si])
-            total <- total + r.SubmeshCount
-    total
+                let sub = subs.[si]
+                do ignore (slotFor batch sub)
+                if sub.Material.AlphaMode = Gltf.Blend then transparent <- transparent + 1 else opaque <- opaque + 1
+    struct (opaque, transparent)
+
+let private ensureTransparentItems (batch: EnvironmentBatch) (needed: int) : unit =
+    if needed > batch.TransparentItems.Length then
+        let capacity = max needed (max 4 (batch.TransparentItems.Length * 2))
+        let next = Array.zeroCreate<TransparentInstance> capacity
+        if batch.TransparentItems.Length > 0 then Array.blit batch.TransparentItems 0 next 0 batch.TransparentItems.Length
+        batch.TransparentItems <- next
+
+/// Stable insertion sort back-to-front by squared distance to the camera. Returns true iff any two
+/// items swapped (the order changed).
+let sortTransparent (items: TransparentInstance array) (count: int) (cameraPos: Vector3) : bool =
+    let mutable moved = false
+    for i in 1 .. count - 1 do
+        let item = items.[i]
+        let depth = Vector3.DistanceSquared(cameraPos, item.Center)
+        let mutable j = i - 1
+        while j >= 0 && Vector3.DistanceSquared(cameraPos, items.[j].Center) < depth do
+            items.[j + 1] <- items.[j]
+            j <- j - 1
+            moved <- true
+        items.[j + 1] <- item
+    moved
+
+let private countTransparentRuns (items: TransparentInstance array) (count: int) : int =
+    let mutable runs = 0
+    let mutable i = 0
+    while i < count do
+        runs <- runs + 1
+        let slot = items.[i].Slot
+        i <- i + 1
+        while i < count && items.[i].Slot = slot do
+            i <- i + 1
+    runs
 
 let private snapshotIndex (batch: EnvironmentBatch) (partEpoch: uint32) : int =
     let mutable found = -1
@@ -189,7 +252,7 @@ let private ensureSnapshotCapacity (batch: EnvironmentBatch) (snapIndex: int) (n
         true
     else false
 
-let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (triangles: byref<int>) : unit =
+let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (triangles: byref<int>) (transparent: byref<int>) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
@@ -200,7 +263,8 @@ let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: Sl
             for si in r.SubmeshIndex .. last do
                 let sub = subs.[si]
                 let s = batch.Lookup.[sub.Mesh.VertexBuffer]
-                batch.Counts.[s] <- batch.Counts.[s] + 1
+                if sub.Material.AlphaMode = Gltf.Blend then transparent <- transparent + 1
+                else batch.Counts.[s] <- batch.Counts.[s] + 1
                 triangles <- triangles + sub.Indices.Length / 3
 
 // One instance = the model matrix's four rows then the normal matrix's three rows.
@@ -211,24 +275,35 @@ let private writeInstance (offset: int) (model: Matrix4x4) (normal: Matrix4x4) (
     rows.[4] <- normal.M21; rows.[5] <- normal.M22; rows.[6] <- normal.M23; rows.[7] <- normal.M24
     rows.[8] <- normal.M31; rows.[9] <- normal.M32; rows.[10] <- normal.M33; rows.[11] <- normal.M34
 
-let private fillInstance (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : unit =
+let private writeTransparentStaging (batch: EnvironmentBatch) : unit =
+    for i in 0 .. batch.TransparentCount - 1 do
+        let item = batch.TransparentItems.[i]
+        writeInstance (i * InstanceBuffer.stride) item.World item.Normal batch.TransparentBuffer.Staging
+
+let private fillEntity (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) (transparentIndex: byref<int>) : unit =
     let subs = submeshes r.Asset
     let world = model * r.OrientationMatrix * layerPlacement
     let normal = normalMatrix world
     let last = r.SubmeshIndex + r.SubmeshCount - 1
     for i in r.SubmeshIndex .. last do
+        let sub = subs.[i]
         // Every identity was registered by the dirty full-scene pass, so the slot is a plain lookup here.
-        let slot = batch.Lookup.[subs.[i].Mesh.VertexBuffer]
-        let index = batch.Cursor.[slot]
-        batch.Cursor.[slot] <- index + 1
-        do writeInstance (index * InstanceBuffer.stride) world normal batch.Instances.Staging
+        let slot = batch.Lookup.[sub.Mesh.VertexBuffer]
+        if sub.Material.AlphaMode = Gltf.Blend then
+            let center = Vector3.Transform((sub.Bounds.Min + sub.Bounds.Max) * 0.5f, world)
+            batch.TransparentItems.[transparentIndex] <- { Slot = slot; World = world; Normal = normal; Center = center }
+            transparentIndex <- transparentIndex + 1
+        else
+            let index = batch.Cursor.[slot]
+            batch.Cursor.[slot] <- index + 1
+            writeInstance (index * InstanceBuffer.stride) world normal batch.Instances.Staging
 
-let private fillRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) : unit =
+let private fillRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) (transparentIndex: byref<int>) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
-            do fillInstance batch (Entity.modelMatrix slot.Value.State.Base.Transform) layerPlacement slot.Value.Renderer
+            do fillEntity batch (Entity.modelMatrix slot.Value.State.Base.Transform) layerPlacement slot.Value.Renderer &transparentIndex
 
 let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : Culling.Decision =
     match frustum with
@@ -238,10 +313,11 @@ let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) 
         Culling.decideBox frustum world
 
 // Walk the prop/part maps: decide visibility (writing per-slot snapshots and counting), then
-// rebuild/upload only when the content is dirty or retained membership changed. The device is
-// needed only to size the instance buffer. Parts arrive as a `voption` so an absent environment
-// allocates nothing on the hot path. Returns false when clean and membership unchanged (F-11).
-let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>) (layers: EnvironmentLayer array) (layerCount: int) (frustum: Camera.Frustum voption) : bool =
+// rebuild/upload only when the content is dirty or retained membership changed. A camera-only move
+// with blended instances re-sorts transparent items and rewrites only their staging. The device is
+// needed only to size instance buffers. Parts arrive as a `voption` so an absent environment
+// allocates nothing on the hot path. Returns false when clean and nothing needed uploading.
+let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>) (layers: EnvironmentLayer array) (layerCount: int) (frustum: Camera.Frustum voption) (cameraPos: Vector3) : bool =
     let mutable changed = false
     let mutable uncertain = 0
 
@@ -322,58 +398,105 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
     batch.PartCulled <- partCulled
     batch.Uncertain <- uncertain
 
-    if not batch.Dirty && not changed && not snapshotsGrew then false else
+    let contentChanged = batch.Dirty || changed || snapshotsGrew
+    let cameraMoved = batch.LastCameraPos <> cameraPos
+    if not contentChanged && (not cameraMoved || batch.TransparentCount = 0) then
+        batch.LastCameraPos <- cameraPos
+        false
+    elif not contentChanged then
+        let reordered = sortTransparent batch.TransparentItems batch.TransparentCount cameraPos
+        batch.LastCameraPos <- cameraPos
+        if reordered then
+            do writeTransparentStaging batch
+            batch.TransparentUploadDirty <- true
+            batch.TransparentDrawCalls <- countTransparentRuns batch.TransparentItems batch.TransparentCount
+            true
+        else false
+    else
 
     // ── dirty content pass: establish registry + full-scene instance capacity ──
     if batch.Dirty || snapshotsGrew then
-        let mutable sceneTotal = registerMap batch props
+        let mutable opaqueTotal = 0
+        let mutable transparentTotal = 0
+        let struct (op, tr) = registerMap batch props
+        opaqueTotal <- opaqueTotal + op
+        transparentTotal <- transparentTotal + tr
         for li in 0 .. layerCount - 1 do
             let layer = layers.[li]
             if layer.State = Active && layer.Settings.Visible then
-                sceneTotal <- sceneTotal + registerMap batch layer.Parts
-        do InstanceBuffer.ensure device &batch.Instances sceneTotal
+                let struct (layerOpaque, layerTransparent) = registerMap batch layer.Parts
+                opaqueTotal <- opaqueTotal + layerOpaque
+                transparentTotal <- transparentTotal + layerTransparent
+        do InstanceBuffer.ensure device &batch.Instances opaqueTotal
         do InstanceBuffer.reclaim device &batch.Instances
+        do InstanceBuffer.ensure device &batch.TransparentBuffer transparentTotal
+        do InstanceBuffer.reclaim device &batch.TransparentBuffer
+        ensureTransparentItems batch transparentTotal
 
     // ── retained-only count → offsets → fill ──
     for slot in 0 .. batch.Registry.Count - 1 do
         batch.Counts.[slot] <- 0
 
     let mutable triangles = 0
-    do countRetained batch batch.PropRetainedFlags props &triangles
+    let mutable transparentCount = 0
+    do countRetained batch batch.PropRetainedFlags props &triangles &transparentCount
     for li in 0 .. layerCount - 1 do
         let layer = layers.[li]
         if layer.State = Active && layer.Settings.Visible then
             let si = snapshotIndex batch layer.PartEpoch
             let flags = batch.LayerSnapshots.[si].Flags
-            do countRetained batch flags layer.Parts &triangles
+            do countRetained batch flags layer.Parts &triangles &transparentCount
 
     let struct (total, groups) = planOffsets batch.Counts batch.Starts batch.Registry.Count
     do Array.blit batch.Starts 0 batch.Cursor 0 batch.Registry.Count
     batch.InstanceCount <- total
-    batch.DrawCalls <- groups
+    batch.TransparentCount <- transparentCount
     batch.SubmittedTriangles <- triangles
 
     do InstanceBuffer.ensure device &batch.Instances total
-    do fillRetained batch batch.PropRetainedFlags props Matrix4x4.Identity
+    do InstanceBuffer.ensure device &batch.TransparentBuffer transparentCount
+    ensureTransparentItems batch transparentCount
+    let mutable transparentIndex = 0
+    do fillRetained batch batch.PropRetainedFlags props Matrix4x4.Identity &transparentIndex
     for li in 0 .. layerCount - 1 do
         let layer = layers.[li]
         if layer.State = Active && layer.Settings.Visible then
             let si = snapshotIndex batch layer.PartEpoch
             let flags = batch.LayerSnapshots.[si].Flags
-            do fillRetained batch flags layer.Parts (EnvironmentLayer.placementMatrix layer)
+            do fillRetained batch flags layer.Parts (EnvironmentLayer.placementMatrix layer) &transparentIndex
+    if transparentIndex <> transparentCount then
+        invalidOp (sprintf "environment batch: filled %d transparent instances, expected %d" transparentIndex transparentCount)
 
+    if transparentCount > 0 then
+        ignore (sortTransparent batch.TransparentItems transparentCount cameraPos)
+        do writeTransparentStaging batch
+        batch.TransparentUploadDirty <- true
+        batch.TransparentDrawCalls <- countTransparentRuns batch.TransparentItems transparentCount
+    else
+        batch.TransparentUploadDirty <- false
+        batch.TransparentDrawCalls <- 0
+
+    batch.OpaqueUploadDirty <- true
+    batch.DrawCalls <- groups + batch.TransparentDrawCalls
+    batch.LastCameraPos <- cameraPos
     batch.Dirty <- false
     true
 
 // ── upload ──
 
 let upload (device: Gpu.Device) (batch: EnvironmentBatch) (cmd: Gpu.CommandBuffer) : unit =
-    InstanceBuffer.upload device batch.Instances cmd (batch.InstanceCount * InstanceBuffer.stride)
+    if batch.OpaqueUploadDirty then
+        InstanceBuffer.upload device batch.Instances cmd (batch.InstanceCount * InstanceBuffer.stride)
+        batch.OpaqueUploadDirty <- false
+    if batch.TransparentUploadDirty then
+        InstanceBuffer.upload device batch.TransparentBuffer cmd (batch.TransparentCount * InstanceBuffer.stride)
+        batch.TransparentUploadDirty <- false
 
 // Free this batch's instance-buffer GPU memory. Called when the owning zone is
 // released (or at shutdown), before the device is destroyed.
 let release (device: Gpu.Device) (batch: EnvironmentBatch) : unit =
     InstanceBuffer.release device &batch.Instances
+    InstanceBuffer.release device &batch.TransparentBuffer
 
 // ── draw ──
 
@@ -392,3 +515,24 @@ let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.Comm
             let sub = batch.Registry.[slot]
             let binding = InstanceBuffer.binding batch.Instances batch.Starts.[slot]
             do StaticMesh.drawInstanced sub.Mesh renderPass cmd binding (uint32 count) light cameraPos sub.Material
+
+// Bind the blended pipeline, push viewProj, then draw sorted runs of consecutive same-slot
+// transparent instances. No-op when there are no blended instances.
+let renderTransparent (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
+    if batch.TransparentCount = 0 then () else
+
+    do writeMatrix batch.ViewProjBytes 0 viewProjection
+    do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 64u)
+    do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
+
+    let items = batch.TransparentItems
+    let count = batch.TransparentCount
+    let mutable i = 0
+    while i < count do
+        let slot = items.[i].Slot
+        let mutable j = i + 1
+        while j < count && items.[j].Slot = slot do j <- j + 1
+        let sub = batch.Registry.[slot]
+        let binding = InstanceBuffer.binding batch.TransparentBuffer i
+        do StaticMesh.drawInstanced sub.Mesh renderPass cmd binding (uint32 (j - i)) light cameraPos sub.Material
+        i <- j

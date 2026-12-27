@@ -41,6 +41,11 @@ type BypassReason =
     | NoMemorySaving
     | OutOfScope
 
+type AlphaClass =
+    | AlphaOpaque
+    | AlphaBinary
+    | AlphaPartial
+
 [<Struct>]
 type ResidentKey =
     { Path : string
@@ -64,7 +69,8 @@ type PreparedTexture =
       Format : TextureFormat
       Payload : TexturePayload
       Bytes : int64
-      Bypass : BypassReason option }
+      Bypass : BypassReason option
+      Alpha : AlphaClass }
 
 [<Struct>]
 type CacheEntryAttribution =
@@ -306,7 +312,26 @@ let decodeLevel (format: TextureFormat) (level: EncodedLevel) : byte array =
 
 // ── pixel-level preparation ──
 
+let analyzeAlpha (width: int) (height: int) (pixels: byte array) : AlphaClass =
+    if width <= 0 || height <= 0 then invalidArg "width" "texture dimensions must be positive"
+    if pixels.Length <> width * height * 4 then
+        invalidArg "pixels" (sprintf "expected %d RGBA bytes, got %d" (width * height * 4) pixels.Length)
+    let count = width * height
+    let mutable hasZero = false
+    let mutable hasPartial = false
+    let mutable index = 3
+    while index < count * 4 && not hasPartial do
+        let alpha = pixels.[index]
+        if alpha <> 255uy then
+            if alpha = 0uy then hasZero <- true
+            else hasPartial <- true
+        index <- index + 4
+    if hasPartial then AlphaPartial
+    elif hasZero then AlphaBinary
+    else AlphaOpaque
+
 let preparePixels (key: ResidentKey) (width: int) (height: int) (pixels: byte array) : PreparedTexture =
+    let alpha = analyzeAlpha width height pixels
     let format, bypass = selectFormat key.Interpretation width height (fun () -> pixels)
     match format with
     | Bc7Srgb | Bc7Linear | Bc5Linear ->
@@ -318,10 +343,9 @@ let preparePixels (key: ResidentKey) (width: int) (height: int) (pixels: byte ar
           Format = format
           Payload = CompressedLevels levels
           Bytes = compressedChainBytes width height
-          Bypass = None }
+          Bypass = None
+          Alpha = alpha }
     | Rgba8Srgb | Rgba8Linear ->
-        if pixels.Length <> width * height * 4 then
-            invalidArg "pixels" (sprintf "expected %d RGBA bytes, got %d" (width * height * 4) pixels.Length)
         { Key = key
           Width = width
           Height = height
@@ -329,7 +353,8 @@ let preparePixels (key: ResidentKey) (width: int) (height: int) (pixels: byte ar
           Format = format
           Payload = RawPixels pixels
           Bytes = uncompressedChainBytes width height
-          Bypass = bypass }
+          Bypass = bypass
+          Alpha = alpha }
 
 // ── source revisions ──
 
@@ -345,7 +370,7 @@ let revisionOfFile (path: string) : string =
 [<Literal>]
 let CodecVersion = "bc7enc-f66c2e4/uber0-p64/rgbcx-bc5/v3"
 
-let private cacheFormatVersion = 2u
+let private cacheFormatVersion = 3u
 let private cacheRevisionLength = 64
 let private cacheMaxSourcePathLength = 32768
 let private cacheFixedHeaderLength = 48
@@ -379,6 +404,19 @@ let private interpretationOfCode (code: byte) : TextureInterpretation option =
     | 0uy -> Some Display
     | 1uy -> Some Numeric
     | 2uy -> Some Normal
+    | _ -> None
+
+let private alphaCode (alpha: AlphaClass) : byte =
+    match alpha with
+    | AlphaOpaque -> 0uy
+    | AlphaBinary -> 1uy
+    | AlphaPartial -> 2uy
+
+let private alphaOfCode (code: byte) : AlphaClass option =
+    match code with
+    | 0uy -> Some AlphaOpaque
+    | 1uy -> Some AlphaBinary
+    | 2uy -> Some AlphaPartial
     | _ -> None
 
 let private formatMatchesInterpretation (format: TextureFormat) (interpretation: TextureInterpretation) : bool =
@@ -439,7 +477,8 @@ type private ParsedCacheHeader =
       MipLevels : int
       LevelLengths : int array
       HeaderLength : int
-      FileLength : int64 }
+      FileLength : int64
+      Alpha : AlphaClass }
 
 let private parseCacheHeader (stream: Stream) : ParsedCacheHeader option =
     let fileLength = stream.Length
@@ -452,7 +491,8 @@ let private parseCacheHeader (stream: Stream) : ParsedCacheHeader option =
     let version = readU32 fixedBytes 4
     let format = formatOfCode fixedBytes.[8]
     let interpretation = interpretationOfCode fixedBytes.[9]
-    let reservedOk = fixedBytes.[10] = 0uy && fixedBytes.[11] = 0uy
+    let alpha = alphaOfCode fixedBytes.[10]
+    let reservedOk = fixedBytes.[11] = 0uy
     let width = int (readU32 fixedBytes 12)
     let height = int (readU32 fixedBytes 16)
     let mipLevels = int (readU32 fixedBytes 20)
@@ -461,7 +501,7 @@ let private parseCacheHeader (stream: Stream) : ParsedCacheHeader option =
     let sourceTicks = BinaryPrimitives.ReadInt64LittleEndian(ReadOnlySpan<byte>(fixedBytes, 36, 8))
     let sourcePathLength = int (readU32 fixedBytes 44)
     if not magicOk || version <> cacheFormatVersion || not reservedOk then None
-    elif format.IsNone || interpretation.IsNone then None
+    elif format.IsNone || interpretation.IsNone || alpha.IsNone then None
     elif not (formatMatchesInterpretation format.Value interpretation.Value) then None
     elif width <= 0 || height <= 0 || mipLevels <= 0 || levelCount <> mipLevels then None
     elif mipLevels <> mipLevelsOf width height then None
@@ -504,7 +544,8 @@ let private parseCacheHeader (stream: Stream) : ParsedCacheHeader option =
           MipLevels = mipLevels
           LevelLengths = levelLengths
           HeaderLength = headerLength
-          FileLength = fileLength }
+          FileLength = fileLength
+          Alpha = alpha.Value }
 
 let tryReadCache (cacheDir: string) (key: ResidentKey) : PreparedTexture option =
     let cachePath = Path.Combine(cacheDir, cacheKeyFileName key)
@@ -533,7 +574,8 @@ let tryReadCache (cacheDir: string) (key: ResidentKey) : PreparedTexture option 
                       Format = header.Format
                       Payload = CompressedLevels levels
                       Bytes = compressedChainBytes header.Width header.Height
-                      Bypass = None })
+                      Bypass = None
+                      Alpha = header.Alpha })
         with error -> Error error
     match readResult with
     | Ok (Some prepared) -> Some prepared
@@ -579,9 +621,10 @@ let storeCache (cacheDir: string) (prepared: PreparedTexture) : unit =
         do bytes.[1] <- 0x47uy
         do bytes.[2] <- 0x54uy
         do bytes.[3] <- 0x43uy
-        do writeU32 4 2
+        do writeU32 4 (int cacheFormatVersion)
         do bytes.[8] <- formatCode prepared.Format
         do bytes.[9] <- interpretation
+        do bytes.[10] <- alphaCode prepared.Alpha
         do writeU32 12 prepared.Width
         do writeU32 16 prepared.Height
         do writeU32 20 prepared.MipLevels

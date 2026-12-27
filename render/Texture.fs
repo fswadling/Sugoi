@@ -82,7 +82,22 @@ type Material =
       HasMetallicRoughness : bool
       HasEmissive : bool
       NormalTwoComponent : bool
-      Bindings : SDL.GPUTextureSamplerBinding array }
+      Bindings : SDL.GPUTextureSamplerBinding array
+      AlphaMode : Gltf.AlphaMode
+      AlphaCutoff : float32 }
+
+/// Effective runtime opacity of a glTF material given its albedo texture's alpha summary.
+let effectiveAlphaMode (m: Gltf.Material) (albedoAlpha: AlphaClass option) : Gltf.AlphaMode =
+    match m.AlphaMode with
+    | Gltf.Opaque -> Gltf.Opaque
+    | Gltf.Mask -> Gltf.Mask
+    | Gltf.Blend ->
+        let factor = max 0.0f (min 1.0f m.BaseColor.W)
+        if factor < 1.0f then Gltf.Blend else
+        match albedoAlpha with
+        | None | Some AlphaOpaque -> Gltf.Opaque
+        | Some AlphaBinary -> Gltf.Mask
+        | Some AlphaPartial -> Gltf.Blend
 
 /// The shared linear-mipmap sampler. The address mode is the one thing callers differ on:
 /// textures repeat, the glyph atlas clamps to an edge so one glyph cannot bleed into its neighbour.
@@ -274,7 +289,9 @@ let makeMaterial
     (albedo: Texture option)
     (normal: Texture option)
     (metallicRoughness: Texture option)
-    (emissiveTex: Texture option) : Material =
+    (emissiveTex: Texture option)
+    (alphaMode: Gltf.AlphaMode)
+    (alphaCutoff: float32) : Material =
     let pick (t: Texture option) : Texture * bool =
         match t with Some x -> (x, true) | None -> (white, false)
     let (a, hasA) = pick albedo
@@ -299,8 +316,10 @@ let makeMaterial
       HasMetallicRoughness = hasMR
       HasEmissive = hasE
       NormalTwoComponent = normalTwoComponent
-      Bindings = bindings }
+      Bindings = bindings
+      AlphaMode = alphaMode
+      AlphaCutoff = alphaCutoff }
 
 // A default dielectric material (no maps, sensible roughness).
 let defaultMaterial (white: Texture) (baseColor: Vector4) : Material =
-    makeMaterial white baseColor 0.0f 0.8f Vector3.Zero None None None None
+    makeMaterial white baseColor 0.0f 0.8f Vector3.Zero None None None None Gltf.Opaque 0.5f

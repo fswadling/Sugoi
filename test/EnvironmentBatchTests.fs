@@ -52,7 +52,7 @@ let ``register keys on submesh identity, not index`` () =
 let ``a clean batch performs no gather and no upload for a thousand frames`` () =
     let _, _, zone = populatedClassroom ()
     // The first gather is the one that builds the scene.
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.False(zone.Batch.Dirty)
     let draws = zone.Batch.DrawCalls
     let instances = zone.Batch.InstanceCount
@@ -60,7 +60,7 @@ let ``a clean batch performs no gather and no upload for a thousand frames`` () 
     let mutable gathers = 0
     let mutable uploads = 0
     let frame () =
-        if gatherStatic 0n zone ValueNone then
+        if gatherStatic 0n zone ValueNone Vector3.Zero then
             gathers <- gathers + 1
             uploads <- uploads + 1 // the caller uploads only when gather returned true
 
@@ -75,18 +75,18 @@ let ``a clean batch performs no gather and no upload for a thousand frames`` () 
 [<Fact>]
 let ``a clean gather allocates nothing`` () =
     let _, _, zone = populatedClassroom ()
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     TestSupport.assertAllocatesNothing 50 1000 (fun () ->
-        if gatherStatic 0n zone ValueNone then failwith "a clean batch gathered")
+        if gatherStatic 0n zone ValueNone Vector3.Zero then failwith "a clean batch gathered")
 
 [<Fact>]
 let ``markDirty makes the next gather rebuild`` () =
     let _, _, zone = populatedClassroom ()
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     markDirty zone.Batch
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.False(zone.Batch.Dirty)
-    Assert.False(gatherStatic 0n zone ValueNone)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
 // ── environment switching (F-05) ──
 
@@ -108,7 +108,7 @@ let ``switching environments resets the batch, so no previous registration survi
     let zone = activeZone state
 
     do installLinked zone state.Physics assets "a" "a" |> ignore
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.Lookup.ContainsKey 1n)
     Assert.Equal(1, zone.Batch.Registry.Count)
 
@@ -118,7 +118,7 @@ let ``switching environments resets the batch, so no previous registration survi
     Assert.Equal(0, zone.Batch.Registry.Count)
     Assert.Equal(0, zone.Batch.Lookup.Count)
 
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.Registry.Count)
     Assert.True(zone.Batch.Lookup.ContainsKey 1n)
     Assert.True(zone.Batch.Lookup.ContainsKey 2n)
@@ -126,7 +126,7 @@ let ``switching environments resets the batch, so no previous registration survi
 [<Fact>]
 let ``reset clears every derived count and forces a gather`` () =
     let _, _, zone = populatedClassroom ()
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.Registry.Count > 0)
     Assert.True(zone.Batch.DrawCalls > 0)
 
@@ -136,7 +136,7 @@ let ``reset clears every derived count and forces a gather`` () =
     Assert.Equal(0, zone.Batch.DrawCalls)
     Assert.Equal(0, zone.Batch.InstanceCount)
     Assert.True(zone.Batch.Dirty)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
 
 // ── buffer growth (F-25) ──
 
@@ -144,7 +144,7 @@ let ``reset clears every derived count and forces a gather`` () =
 let ``the instance buffer grows geometrically rather than per added prop`` () =
     let assets, state, zone = populatedClassroom ()
     let buffer () = zone.Batch.Instances
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     // One crate prop plus the room's one part: the first allocation is still at least four.
     Assert.Equal(4, (buffer ()).Capacity)
     Assert.Equal(4 * InstanceBuffer.stride, (buffer ()).Staging.Length)
@@ -152,12 +152,12 @@ let ``the instance buffer grows geometrically rather than per added prop`` () =
     // Six instances (five more crates) exceed four, so the buffer doubles to eight.
     for i in 1 .. 4 do
         do ignore (spawnProp zone state.Physics assets (entity (sprintf "crate%d" i)) "crate")
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(8, (buffer ()).Capacity)
 
     // A seventh instance fits the existing capacity: no reallocation.
     do ignore (spawnProp zone state.Physics assets (entity "crate5") "crate")
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(8, (buffer ()).Capacity)
 
 // ── spec 113 frustum filtering ──
@@ -197,7 +197,7 @@ let private manyPartsScene () : Assets.AssetManager * GameplayState.GameplayStat
 let ``frustum filtering keeps 100 of 400 identical parts in one shared draw with 75 percent fewer triangles`` () =
     let _, _, zone = manyPartsScene ()
     let frustum = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(400, zone.Batch.PartEligible)
     Assert.Equal(400, zone.Batch.PartRetained)
     Assert.Equal(0, zone.Batch.PartCulled)
@@ -205,7 +205,7 @@ let ``frustum filtering keeps 100 of 400 identical parts in one shared draw with
     Assert.Equal(400, zone.Batch.SubmittedTriangles)
     Assert.Equal(400, zone.Batch.Instances.Capacity)
 
-    Assert.True(gatherStatic 0n zone frustum)
+    Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
     Assert.Equal(400, zone.Batch.PartEligible)
     Assert.Equal(100, zone.Batch.PartRetained)
     Assert.Equal(300, zone.Batch.PartCulled)
@@ -219,14 +219,14 @@ let ``facing away from all static objects draws nothing and returning rebuilds``
     let _, _, zone = manyPartsScene ()
     let lookAway = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
     let lookBack = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone lookAway)
+    Assert.True(gatherStatic 0n zone lookAway Vector3.Zero)
     Assert.Equal(400, zone.Batch.PartEligible)
     Assert.Equal(0, zone.Batch.PartRetained)
     Assert.Equal(400, zone.Batch.PartCulled)
     Assert.Equal(0, zone.Batch.DrawCalls)
     Assert.Equal(0, zone.Batch.InstanceCount)
     Assert.Equal(0, zone.Batch.SubmittedTriangles)
-    Assert.True(gatherStatic 0n zone lookBack)
+    Assert.True(gatherStatic 0n zone lookBack Vector3.Zero)
     Assert.Equal(100, zone.Batch.PartRetained)
     Assert.Equal(1, zone.Batch.DrawCalls)
     Assert.Equal(100, zone.Batch.SubmittedTriangles)
@@ -235,9 +235,9 @@ let ``facing away from all static objects draws nothing and returning rebuilds``
 let ``clean camera membership reuse allocates nothing and uploads nothing`` () =
     let _, _, zone = manyPartsScene ()
     let frustum = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone frustum)
+    Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
     TestSupport.assertAllocatesNothing 50 1000 (fun () ->
-        if gatherStatic 0n zone frustum then failwith "a clean filtered batch gathered")
+        if gatherStatic 0n zone frustum Vector3.Zero then failwith "a clean filtered batch gathered")
     Assert.Equal(100, zone.Batch.PartRetained)
 
 [<Fact>]
@@ -252,7 +252,7 @@ let ``a membership-changing camera sweep across two groups reuses full-scene cap
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     let back = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
 
-    Assert.True(gatherStatic 0n zone front)
+    Assert.True(gatherStatic 0n zone front Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartRetained)
     Assert.Equal(1, zone.Batch.PartCulled)
     Assert.Equal(1, zone.Batch.DrawCalls)
@@ -261,9 +261,9 @@ let ``a membership-changing camera sweep across two groups reuses full-scene cap
 
     TestSupport.assertAllocatesNothing 50 1000 (fun () ->
         let mutable i = 0
-        if gatherStatic 0n zone front then ()
+        if gatherStatic 0n zone front Vector3.Zero then ()
         while i < 2 do
-            let changed = gatherStatic 0n zone (if i % 2 = 0 then back else front)
+            let changed = gatherStatic 0n zone (if i % 2 = 0 then back else front) Vector3.Zero
             if not changed then failwith "membership change did not rebuild"
             i <- i + 1)
     Assert.Equal(capacity, zone.Batch.Instances.Capacity)
@@ -280,13 +280,13 @@ let ``an equal-count membership swap rebuilds with the new object selected`` () 
     do installLinked zone state.Physics assets "two-groups" "two-groups" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     let back = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
-    Assert.True(gatherStatic 0n zone front)
+    Assert.True(gatherStatic 0n zone front Vector3.Zero)
     Assert.Equal(1, zone.Batch.InstanceCount)
-    Assert.True(gatherStatic 0n zone back)
+    Assert.True(gatherStatic 0n zone back Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartRetained)
     Assert.Equal(1, zone.Batch.PartCulled)
     Assert.Equal(1, zone.Batch.InstanceCount)
-    Assert.False(gatherStatic 0n zone back)
+    Assert.False(gatherStatic 0n zone back Vector3.Zero)
 
 [<Fact>]
 let ``same-slot prop replacement marked dirty rebuilds`` () =
@@ -294,13 +294,13 @@ let ``same-slot prop replacement marked dirty rebuilds`` () =
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
     let first = spawnProp zone state.Physics assets (entity "first") "crate"
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PropRetained)
     let index = first.Index
     removeProp zone state.Physics first
     let second = spawnProp zone state.Physics assets (entity "second") "crate"
     Assert.Equal(index, second.Index)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PropEligible)
     Assert.Equal(1, zone.Batch.PropRetained)
     Assert.Equal(1, zone.Batch.DrawCalls)
@@ -310,31 +310,31 @@ let ``same-slot prop replacement marked dirty rebuilds`` () =
 let ``toggling culling off and on rebuilds once per transition then stays clean`` () =
     let _, _, zone = manyPartsScene ()
     let frustum = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone frustum)
+    Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
     Assert.Equal(100, zone.Batch.PartRetained)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(400, zone.Batch.PartRetained)
     Assert.Equal(0, zone.Batch.PartCulled)
-    Assert.False(gatherStatic 0n zone ValueNone)
-    Assert.True(gatherStatic 0n zone frustum)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
     Assert.Equal(100, zone.Batch.PartRetained)
-    Assert.False(gatherStatic 0n zone frustum)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.False(gatherStatic 0n zone frustum Vector3.Zero)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(400, zone.Batch.PartRetained)
-    Assert.False(gatherStatic 0n zone ValueNone)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
 [<Fact>]
 let ``an empty scene has zero counts and zero draws`` () =
     let state = stateWithZone (Zone.create ())
     let zone = activeZone state
     let frustum = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone frustum)
+    Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
     Assert.Equal(0, zone.Batch.PropEligible)
     Assert.Equal(0, zone.Batch.PartEligible)
     Assert.Equal(0, zone.Batch.DrawCalls)
     Assert.Equal(0, zone.Batch.InstanceCount)
     Assert.Equal(0, zone.Batch.SubmittedTriangles)
-    Assert.False(gatherStatic 0n zone frustum)
+    Assert.False(gatherStatic 0n zone frustum Vector3.Zero)
 
 // ── spec 114 multi-layer gather, culling, hidden layers and zero allocations ──
 
@@ -361,7 +361,7 @@ let ``two layers with different placements render independent instances and cull
     let firstId = installLinked zone state.Physics assets "a" "first"
     let secondId = installLinked zone state.Physics assets "a" "second"
     let thirdId = installLinked zone state.Physics assets "b" "third"
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(3, zone.Batch.PartEligible)
     Assert.Equal(3, zone.Batch.PartRetained)
     Assert.Equal(3, zone.Batch.InstanceCount)
@@ -372,7 +372,7 @@ let ``two layers with different placements render independent instances and cull
     let placed = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
     do Zone.setLayerPlacement zone state.Physics assets firstId placed
     Assert.True(zone.Batch.Dirty)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     let movedInstance = instanceFloats zone.Batch 0
     Assert.Equal(1.0f, movedInstance.[12])
     Assert.Equal(-10.0f, movedInstance.[14])
@@ -384,11 +384,11 @@ let ``two layers with different placements render independent instances and cull
 
     // A layer moved behind the camera is culled; the other two remain eligible and retained.
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
-    ignore (gatherStatic 0n zone front)
+    ignore (gatherStatic 0n zone front Vector3.Zero)
     Assert.Equal(3, zone.Batch.PartRetained)
     let behind = { transformIdentity with Position = Vector3(0.0f, 0.0f, 20.0f) }
     do Zone.setLayerPlacement zone state.Physics assets firstId behind
-    Assert.True(gatherStatic 0n zone front)
+    Assert.True(gatherStatic 0n zone front Vector3.Zero)
     Assert.Equal(3, zone.Batch.PartEligible)
     Assert.Equal(2, zone.Batch.PartRetained)
     Assert.Equal(1, zone.Batch.PartCulled)
@@ -399,22 +399,22 @@ let ``hiding a layer excludes it from eligible retained counts draw calls and in
     let assets, state, zone = multiLayerRig ()
     let firstId = installLinked zone state.Physics assets "a" "first"
     do installLinked zone state.Physics assets "b" "second" |> ignore
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.PartEligible)
     Assert.Equal(2, zone.Batch.InstanceCount)
 
     do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Visible = false }
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
     Assert.Equal(1, zone.Batch.PartRetained)
     Assert.Equal(0, zone.Batch.PartCulled)
     Assert.Equal(1, zone.Batch.InstanceCount)
     Assert.Equal(1, zone.Batch.DrawCalls)
     Assert.Equal(1, zone.Batch.SubmittedTriangles)
-    Assert.False(gatherStatic 0n zone ValueNone)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
     do Zone.setLayerSettings zone state.Physics assets firstId defaultLayerSettings
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.PartEligible)
     Assert.Equal(2, zone.Batch.InstanceCount)
     Assert.Equal(2, zone.Batch.DrawCalls)
@@ -426,12 +426,12 @@ let ``a clean multi-layer camera sweep returns false and allocates nothing`` () 
     do installLinked zone state.Physics assets "b" "second" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     let shifted = cameraFrustum (Vector3(0.1f, 0.0f, 0.0f)) (Vector3(0.1f, 0.0f, -1.0f))
-    Assert.True(gatherStatic 0n zone front)
+    Assert.True(gatherStatic 0n zone front Vector3.Zero)
     TestSupport.assertAllocatesNothing 50 600 (fun () ->
         let mutable i = 0
         while i < 2 do
             let frustum = if i % 2 = 0 then front else shifted
-            if gatherStatic 0n zone frustum then failwith "a clean multi-layer sweep gathered"
+            if gatherStatic 0n zone frustum Vector3.Zero then failwith "a clean multi-layer sweep gathered"
             i <- i + 1)
 
 [<Fact>]
@@ -439,7 +439,7 @@ let ``reset clears layer snapshots and every aggregate counter`` () =
     let assets, state, zone = multiLayerRig ()
     do installLinked zone state.Physics assets "a" "first" |> ignore
     do installLinked zone state.Physics assets "b" "second" |> ignore
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.LayerSnapshots.Count > 0)
     reset zone.Batch
     Assert.Equal(0, zone.Batch.LayerSnapshots.Count)
@@ -447,7 +447,7 @@ let ``reset clears layer snapshots and every aggregate counter`` () =
     Assert.Equal(0, zone.Batch.PartRetained)
     Assert.Equal(0, zone.Batch.PropEligible)
     Assert.True(zone.Batch.Dirty)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.PartRetained)
 
 [<Fact>]
@@ -479,6 +479,203 @@ let ``seventeen layers survive removing the middle and adding a replacement with
             Assert.Equal(placement, layer.Placement)
         | ValueNone -> Assert.Fail(sprintf "surviving layer %d disappeared" id)
         Assert.True(Zone.isAlive zone reference)
-    Assert.True(gatherStatic 0n zone ValueNone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     TestSupport.assertAllocatesNothing 20 600 (fun () ->
-        if gatherStatic 0n zone ValueNone then failwith "a clean seventeen-layer gather allocated or rebuilt")
+        if gatherStatic 0n zone ValueNone Vector3.Zero then failwith "a clean seventeen-layer gather allocated or rebuilt")
+
+// ── spec 116 transparency: split, ordering, culling, stats, reset and allocation ──
+
+let private subWithMode (vertexBuffer: nativeint) (mode: Gltf.AlphaMode) : LoadedSubmesh =
+    let baseSub = triangleSubmesh ()
+    { baseSub with
+        Mesh = { Unchecked.defaultof<StaticMesh.StaticMesh> with VertexBuffer = vertexBuffer }
+        Material = { baseSub.Material with AlphaMode = mode } }
+
+let private mixedAsset (id: string) : EnvironmentAsset =
+    let part =
+        { Name = "mix"
+          HierarchyPath = "mix"
+          World = Matrix4x4.Identity
+          Bounds = bounds
+          SubmeshIndex = 0
+          SubmeshCount = 2 }
+    residentAsset id [| subWithMode 101n Gltf.Opaque; subWithMode 102n Gltf.Blend |] [| part |]
+
+let private transparentPanesAsset () : EnvironmentAsset =
+    let parts =
+        [| partAt "far" 0 (Vector3(0.0f, 0.0f, -5.0f))
+           partAt "near" 0 (Vector3(0.0f, 0.0f, -1.0f)) |]
+    residentAsset "panes" [| subWithMode 111n Gltf.Blend |] parts
+
+let private transparentSingleAsset () : EnvironmentAsset =
+    let part = partAt "pane" 0 (Vector3(0.0f, 0.0f, -5.0f))
+    residentAsset "pane" [| subWithMode 121n Gltf.Blend |] [| part |]
+
+let private transparentItem (slot: int) (center: Vector3) : TransparentInstance =
+    { Slot = slot
+      World = Matrix4x4.Identity
+      Normal = Matrix4x4.Identity
+      Center = center }
+
+[<Fact>]
+let ``blended submeshes split from opaque groups and count as transparent draws`` () =
+    let assets = managerWith [] [] [ "mix", mixedAsset "mix" ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "mix" "mix" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.Registry.Count)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(1, zone.Batch.TransparentCount)
+    Assert.Equal(1, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+    Assert.Equal(2, zone.Batch.SubmittedTriangles)
+    let opaqueSlot = zone.Batch.Lookup.[101n]
+    let transparentSlot = zone.Batch.Lookup.[102n]
+    Assert.Equal(1, zone.Batch.Counts.[opaqueSlot])
+    Assert.Equal(0, zone.Batch.Counts.[transparentSlot])
+    Assert.True(zone.Batch.TransparentItems.Length >= 1)
+    Assert.Equal(transparentSlot, zone.Batch.TransparentItems.[0].Slot)
+
+[<Fact>]
+let ``sortTransparent orders far to near stably and reports whether order changed`` () =
+    let items =
+        [| transparentItem 1 (Vector3(0.0f, 0.0f, -1.0f))
+           transparentItem 2 (Vector3(0.0f, 0.0f, -5.0f))
+           transparentItem 1 (Vector3(0.0f, 0.0f, -3.0f)) |]
+    Assert.True(sortTransparent items 3 Vector3.Zero)
+    Assert.Equal(2, items.[0].Slot)
+    Assert.Equal(-3.0f, items.[1].Center.Z)
+    Assert.Equal(-1.0f, items.[2].Center.Z)
+    Assert.False(sortTransparent items 3 Vector3.Zero)
+    let ties =
+        [| transparentItem 10 (Vector3(0.0f, 0.0f, -2.0f))
+           transparentItem 20 (Vector3(0.0f, 0.0f, -2.0f)) |]
+    Assert.False(sortTransparent ties 2 Vector3.Zero)
+    Assert.Equal(10, ties.[0].Slot)
+    Assert.Equal(20, ties.[1].Slot)
+
+[<Fact>]
+let ``camera movement reorders transparent instances without touching opaque upload state`` () =
+    let assets = managerWith [] [] [ "panes", transparentPanesAsset () ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "panes" "panes" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.TransparentCount)
+    Assert.Equal(1, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
+    Assert.Equal(-1.0f, zone.Batch.TransparentItems.[1].Center.Z)
+    // Simulate the caller's upload clearing the flags.
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+    // Looking from the other side reverses the back-to-front order.
+    Assert.True(gatherStatic 0n zone ValueNone (Vector3(0.0f, 0.0f, -10.0f)))
+    Assert.Equal(-1.0f, zone.Batch.TransparentItems.[0].Center.Z)
+    Assert.Equal(-5.0f, zone.Batch.TransparentItems.[1].Center.Z)
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.True(zone.Batch.TransparentUploadDirty)
+    zone.Batch.TransparentUploadDirty <- false
+    // A camera move that keeps the order does no upload work.
+    Assert.False(gatherStatic 0n zone ValueNone (Vector3(0.0f, 0.0f, -9.0f)))
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+
+[<Fact>]
+let ``transparent instances are excluded by frustum culling and hidden layers`` () =
+    let assets = managerWith [] [] [ "pane", transparentSingleAsset () ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = installLinked zone state.Physics assets "pane" "pane"
+    let lookAway = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
+    Assert.True(gatherStatic 0n zone lookAway Vector3.Zero)
+    Assert.Equal(0, zone.Batch.TransparentCount)
+    Assert.Equal(0, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(0, zone.Batch.DrawCalls)
+    Assert.Equal(0, zone.Batch.SubmittedTriangles)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.TransparentCount)
+    Assert.Equal(1, zone.Batch.TransparentDrawCalls)
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(0, zone.Batch.TransparentCount)
+    Assert.Equal(0, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(0, zone.Batch.PartRetained)
+    Assert.Equal(0, zone.Batch.DrawCalls)
+    Assert.Equal(0, zone.Batch.SubmittedTriangles)
+
+[<Fact>]
+let ``mask and opaque submeshes stay on the opaque path`` () =
+    let part = partAt "cut" 0 (Vector3(0.0f, 0.0f, -5.0f))
+    let assets = managerWith [] [] [ "cut", residentAsset "cut" [| subWithMode 131n Gltf.Mask |] [| part |] ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "cut" "cut" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(0, zone.Batch.TransparentCount)
+    Assert.Equal(0, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(1, zone.Batch.DrawCalls)
+    Assert.Equal(1, zone.Batch.SubmittedTriangles)
+
+[<Fact>]
+let ``transparent clean frames and camera reordering allocate nothing and reset clears state`` () =
+    let assets = managerWith [] [] [ "panes", transparentPanesAsset () ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "panes" "panes" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    let camA = Vector3.Zero
+    let camB = Vector3(0.0f, 0.0f, -10.0f)
+    TestSupport.assertAllocatesNothing 20 200 (fun () ->
+        ignore (gatherStatic 0n zone ValueNone camA)
+        ignore (gatherStatic 0n zone ValueNone camB))
+    reset zone.Batch
+    Assert.Equal(0, zone.Batch.TransparentCount)
+    Assert.Equal(0, zone.Batch.TransparentDrawCalls)
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+    Assert.True(zone.Batch.Dirty)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.TransparentCount)
+
+[<Fact>]
+let ``environment release and reload clears and restores transparent state`` () =
+    let asset = transparentSingleAsset ()
+    let assets = managerWith [] [] [ "pane", asset ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "pane" "pane" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.TransparentCount)
+    let original = asset.Residency
+    asset.Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(0, zone.Batch.TransparentCount)
+    Assert.Equal(0, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(0, zone.Batch.DrawCalls)
+    Assert.Equal(0, zone.Batch.SubmittedTriangles)
+    asset.Residency <- original
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.TransparentCount)
+    Assert.Equal(1, zone.Batch.TransparentDrawCalls)
+
+[<Fact>]
+let ``opaque-only scene clean camera movement does no work and sets no upload flags`` () =
+    let _, _, zone = populatedClassroom ()
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    let mutable i = 0
+    TestSupport.assertAllocatesNothing 20 200 (fun () ->
+        let camera = if i % 2 = 0 then Vector3.Zero else Vector3(1.0f, 0.0f, 0.0f)
+        i <- i + 1
+        if gatherStatic 0n zone ValueNone camera then failwith "an opaque-only camera move gathered")
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+    Assert.Equal(0, zone.Batch.TransparentCount)

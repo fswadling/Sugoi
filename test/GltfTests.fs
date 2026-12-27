@@ -201,3 +201,56 @@ let ``transformBounds matches corner min-max for rotation non-uniform and negati
           Matrix4x4.CreateScale(-1.0f, 2.0f, 0.5f) * Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, 1.1f) ]
     for m in cases do
         assertBoundsNear (cornerBounds m b) (Gltf.transformBounds m b)
+
+// ── material alpha parsing (spec 116) ──
+
+let private withTempGltf (json: string) (body: string -> unit) : unit =
+    let tmp = Directory.CreateTempSubdirectory "sugoi-gltf-alpha-"
+    try
+        let path = Path.Combine(tmp.FullName, "test.gltf")
+        File.WriteAllText(path, json)
+        body path
+    finally
+        tmp.Delete(recursive = true)
+
+[<Fact>]
+let ``load parses alpha mode default blend and base colour alpha`` () =
+    let json =
+        """{"asset":{"version":"2.0"},"materials":[
+            {"name":"opaque","pbrMetallicRoughness":{"baseColorFactor":[0.2,0.3,0.4,0.5]}},
+            {"name":"glass","alphaMode":"BLEND"}]}"""
+    withTempGltf json (fun path ->
+        let m = Gltf.load path
+        Assert.Equal(2, m.Materials.Length)
+        let opaqueMat = m.Materials.[0]
+        Assert.Equal(Opaque, opaqueMat.AlphaMode)
+        Assert.Equal(0.5f, opaqueMat.BaseColor.W)
+        Assert.Equal(0.5f, opaqueMat.AlphaCutoff)
+        let glassMat = m.Materials.[1]
+        Assert.Equal(Blend, glassMat.AlphaMode)
+        Assert.Equal(1.0f, glassMat.BaseColor.W)
+        Assert.Equal(0.5f, glassMat.AlphaCutoff))
+
+[<Fact>]
+let ``load parses mask alpha mode cutoff and rejects unknown alpha mode`` () =
+    let maskJson =
+        """{"asset":{"version":"2.0"},"materials":[
+            {"name":"cut","alphaMode":"MASK","alphaCutoff":0.25},
+            {"name":"maskdefault","alphaMode":"MASK"}]}"""
+    withTempGltf maskJson (fun path ->
+        let m = Gltf.load path
+        Assert.Equal(Mask, m.Materials.[0].AlphaMode)
+        Assert.Equal(0.25f, m.Materials.[0].AlphaCutoff)
+        Assert.Equal(Mask, m.Materials.[1].AlphaMode)
+        Assert.Equal(0.5f, m.Materials.[1].AlphaCutoff))
+    let badJson =
+        """{"asset":{"version":"2.0"},"materials":[{"name":"badmaterial","alphaMode":"SORT_OF_BLEND"}]}"""
+    withTempGltf badJson (fun path ->
+        let message =
+            try
+                Gltf.load path |> ignore
+                failwith "unsupported alphaMode should fail"
+            with ex -> ex.Message
+        Assert.Contains("badmaterial", message)
+        Assert.Contains("SORT_OF_BLEND", message)
+        Assert.Contains("unsupported alphaMode", message))

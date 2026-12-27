@@ -359,6 +359,40 @@ unchanged.
 (FR-010).
 - **Deferred (not this spec):** FXAA/TAA and variable sample counts.
 
+## 16. Alpha transparency for static materials (spec 116)
+
+Static environment/prop materials support three runtime opacity modes: opaque, hard
+cutout (`Mask`) and alpha-blended (`Blend`). The glTF parser reads `alphaMode`
+(default `OPAQUE`; unknown values fail loudly) and `alphaCutoff` (default `0.5`).
+`Texture.effectiveAlphaMode` classifies a material from its declared mode, clamped
+base-colour alpha and the albedo texture's `AlphaClass`: an exactly opaque `BLEND`
+material stays opaque (and writes depth), a binary-alpha texture with full factor alpha
+becomes a cutout, and near-opaque partial alpha (for example `glass02`) blends at its
+authored alpha. `TextureCompression` stores the alpha class on `PreparedTexture` and in
+the derived-cache header (format v3, byte 10; old v2 entries miss and clean up).
+
+The static fragment shader (`shaders/static.frag`) samples the albedo as `vec4`,
+computes `alpha = texel.a * uBaseColor.a`, discards below `uFactors.z` (cutoff) in
+`Mask` mode, and outputs `uFactors.w`-selected alpha (`2 = Blend`, otherwise 1.0).
+`StaticMesh.drawInstanced` packs `uFactors = (metallic, roughness, cutoff, mode)` in the
+existing 128-byte uniform (no layout growth).
+
+`Gpu.StaticBlendPipeline` shares the static vertex/fragment shaders and vertex layout but
+disables depth writes and enables source-over blending (`SrcAlpha` / `OneMinusSrcAlpha` /
+`Add`, same as the 2D layer); depth testing remains `LessOrEqual` against opaque depth.
+Opaque and mask materials keep `Gpu.StaticPipeline` and depth writes.
+
+`EnvironmentBatch` splits blended submeshes into a separate grow-only instance buffer and
+`TransparentInstance` list (pre-sized from the content-dirty full-scene registration pass).
+Blended instances are sorted back-to-front by squared distance from the camera to the
+submesh's world-space bounds centre using an in-place stable insertion sort; a clean
+camera move re-sorts and rewrites only transparent staging when the order changes, leaving
+opaque staging/buffers untouched. `renderTransparent` draws consecutive same-slot runs
+through `StaticMesh.drawInstanced` after opaque static geometry and actors, before editor
+markers and the 2D UI. `DrawCalls`/`SubmittedTriangles` include transparent runs and
+triangles. Per-instance bounds-centre ordering is an approximation for intersecting/large
+surfaces; refraction/transmission and OIT are out of scope.
+
 ## 17. Larger morph libraries (spec 107)
 
 Actors now support 0–128 logical controls. The vertex shader (`shaders/mesh.vert`) reads

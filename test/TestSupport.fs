@@ -19,6 +19,21 @@ open EnvironmentAsset
 let bounds : Gltf.Bounds =
     { Min = Vector3.Zero; Max = Vector3.One }
 
+// A device-free opaque material for data-only fixtures (never dereferenced on headless paths).
+let opaqueMaterial () : Texture.Material =
+    { BaseColor = Vector4.One
+      Metallic = 0.0f
+      Roughness = 0.8f
+      Emissive = Vector3.Zero
+      HasAlbedo = false
+      HasNormal = false
+      HasMetallicRoughness = false
+      HasEmissive = false
+      NormalTwoComponent = false
+      Bindings = [||]
+      AlphaMode = Gltf.Opaque
+      AlphaCutoff = 0.5f }
+
 // A submesh with data-only geometry and defaulted GPU handles (never read on these paths).
 let loadedSubmesh (positions: float32 array) (indices: int array) : LoadedSubmesh =
     { LoadedSubmesh.Positions = positions
@@ -27,7 +42,8 @@ let loadedSubmesh (positions: float32 array) (indices: int array) : LoadedSubmes
       Indices = indices
       MaterialIndex = -1
       Mesh = Unchecked.defaultof<StaticMesh.StaticMesh>
-      Material = Unchecked.defaultof<Texture.Material> }
+      Material = opaqueMaterial ()
+      Bounds = Gltf.boundsOfPositions positions }
 
 /// One triangle: the geometry every headless room/prop fixture uses.
 let triangleSubmesh () : LoadedSubmesh =
@@ -71,7 +87,8 @@ let residentAssetFromModel (id: string) (model: Gltf.Model) : EnvironmentAsset =
               Indices = s.Indices
               MaterialIndex = s.Material
               Mesh = Unchecked.defaultof<StaticMesh.StaticMesh>
-              Material = Unchecked.defaultof<Texture.Material> })
+              Material = opaqueMaterial ()
+              Bounds = Gltf.boundsOfPositions s.Positions })
     let parts =
         model.Parts
         |> Array.map (fun p ->

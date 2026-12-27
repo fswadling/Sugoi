@@ -416,11 +416,16 @@ let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (preparedO
 
     try
         let albedo = tex m.AlbedoTexture MaterialRole.Albedo
+        let albedoAlpha =
+            match m.AlbedoTexture with
+            | None -> None
+            | Some rr -> Some (preparedOf (Path.Combine(gltfDir, rr.Uri)) MaterialRole.Albedo).Alpha
         let normal = tex m.NormalTexture MaterialRole.Normal
         let metallicRoughness = tex m.MetallicRoughnessTexture MaterialRole.MetallicRoughness
         let emissive = tex m.EmissiveTexture MaterialRole.Emissive
+        let alphaMode = Texture.effectiveAlphaMode m albedoAlpha
         let material =
-            Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive
+            Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive alphaMode m.AlphaCutoff
         material, List.ofSeq acquired, added
     with _ ->
         // A missing/corrupt texture partway through, or a failed material build, must not leak the
@@ -490,7 +495,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
                 else Some (loadTracked (Path.Combine(textureDir, mesh.Material)) MaterialRole.Albedo)
             { FirstIndex = mesh.FirstTriangle * 3
               IndexCount = mesh.NumTriangles * 3
-              Material = Texture.makeMaterial loader'.White (Vector4(1.0f, 1.0f, 1.0f, 1.0f)) 0.0f 0.8f Vector3.Zero albedo None None None
+              Material = Texture.makeMaterial loader'.White (Vector4(1.0f, 1.0f, 1.0f, 1.0f)) 0.0f 0.8f Vector3.Zero albedo None None None Gltf.Opaque 0.5f
               IsFace = Mesh.isFaceMeshName mesh.Name })
 
     // Actor bounds from the model's positions, for the capsule collider.
@@ -763,7 +768,8 @@ let private advanceCursor (loader: Loader) (device: Gpu.Device) (cursor: Pending
               Indices = s.Indices
               MaterialIndex = s.Material
               Mesh = mesh
-              Material = material }
+              Material = material
+              Bounds = Gltf.boundsOfPositions s.Positions }
         cursor.NextSubmesh <- cursor.NextSubmesh + 1
     if cursor.NextSubmesh < model.Submeshes.Length then None else
 

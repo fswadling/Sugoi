@@ -25,7 +25,8 @@ type LoadedSubmesh =
       Indices : int array
       MaterialIndex : int
       Mesh : StaticMesh             // GPU vertex/index buffers
-      Material : Texture.Material } // GPU material bindings
+      Material : Texture.Material   // GPU material bindings
+      Bounds : Gltf.Bounds }        // local-space AABB of this submesh
 
 // One glTF node with a mesh, ready to become a prop. `World` is the node's accumulated
 // transform (applied as the prop's entity transform); `SubmeshIndex`/`SubmeshCount` slice the

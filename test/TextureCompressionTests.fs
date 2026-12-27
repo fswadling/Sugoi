@@ -359,3 +359,80 @@ let ``raw and excluded payloads are not written to the cache`` () =
         Assert.Equal(Rgba8Linear, prepared.Format)
         do storeCache dir prepared
         Assert.False(File.Exists(Path.Combine(dir, cacheKeyFileName key))))
+
+// ── alpha classification and cache (spec 116) ──
+
+let private gltfMaterial (mode: Gltf.AlphaMode) (factorAlpha: float32) (cutoff: float32) : Gltf.Material =
+    { BaseColor = System.Numerics.Vector4(1.0f, 1.0f, 1.0f, factorAlpha)
+      Metallic = 0.0f
+      Roughness = 0.8f
+      Emissive = System.Numerics.Vector3.Zero
+      AlbedoTexture = None
+      MetallicRoughnessTexture = None
+      NormalTexture = None
+      EmissiveTexture = None
+      AlphaMode = mode
+      AlphaCutoff = cutoff }
+
+[<Fact>]
+let ``analyzeAlpha classifies opaque partial and binary pixels`` () =
+    Assert.Equal(AlphaOpaque, analyzeAlpha 4 4 (solid 4 4 10uy 20uy 30uy 255uy))
+    let partial = solid 4 4 10uy 20uy 30uy 255uy
+    partial.[7] <- 128uy
+    Assert.Equal(AlphaPartial, analyzeAlpha 4 4 partial)
+    let nearOpaque = solid 4 4 10uy 20uy 30uy 255uy
+    nearOpaque.[3] <- 250uy
+    Assert.Equal(AlphaPartial, analyzeAlpha 4 4 nearOpaque)
+    let binary = solid 4 4 10uy 20uy 30uy 255uy
+    binary.[3] <- 0uy
+    Assert.Equal(AlphaBinary, analyzeAlpha 4 4 binary)
+    Assert.Equal(AlphaBinary, analyzeAlpha 4 4 (solid 4 4 0uy 0uy 0uy 0uy))
+    Assert.Throws<ArgumentException>(fun () -> analyzeAlpha 4 4 (Array.zeroCreate<byte> 15) |> ignore) |> ignore
+
+[<Fact>]
+let ``alpha class round-trips through the cache and rejects invalid codes`` () =
+    withTempDir (fun dir ->
+        let key : ResidentKey = { Path = Path.Combine(dir, "glass.png"); Revision = revisionOf 'a'; Interpretation = Display }
+        let pixels = solid 4 4 10uy 20uy 30uy 255uy
+        pixels.[7] <- 100uy
+        let prepared = preparePixels key 4 4 pixels
+        Assert.Equal(AlphaPartial, prepared.Alpha)
+        do storeCache dir prepared
+        match tryReadCache dir key with
+        | Some loaded -> Assert.Equal(AlphaPartial, loaded.Alpha)
+        | None -> failwith "cache hit expected"
+        let cacheFile = Path.Combine(dir, cacheKeyFileName key)
+        let valid = File.ReadAllBytes cacheFile
+        valid.[10] <- 9uy
+        do File.WriteAllBytes(cacheFile, valid)
+        Assert.True((tryReadCache dir key).IsNone)
+        do storeCache dir prepared
+        let again = File.ReadAllBytes cacheFile
+        again.[11] <- 1uy
+        do File.WriteAllBytes(cacheFile, again)
+        Assert.True((tryReadCache dir key).IsNone))
+
+[<Fact>]
+let ``effectiveAlphaMode renders factor and texture glass as blend`` () =
+    let factorGlass = gltfMaterial Gltf.Blend 0.16f 0.5f
+    let textureGlass = gltfMaterial Gltf.Blend 1.0f 0.5f
+    let opaque = gltfMaterial Gltf.Opaque 1.0f 0.5f
+    Assert.Equal(Gltf.Blend, Texture.effectiveAlphaMode factorGlass None)
+    Assert.Equal(Gltf.Blend, Texture.effectiveAlphaMode textureGlass (Some AlphaPartial))
+    Assert.Equal(Gltf.Opaque, Texture.effectiveAlphaMode opaque (Some AlphaPartial))
+
+[<Fact>]
+let ``effectiveAlphaMode applies the full classification table`` () =
+    let mode (mode: Gltf.AlphaMode) (factor: float32) (alpha: AlphaClass option) =
+        Texture.effectiveAlphaMode (gltfMaterial mode factor 0.5f) alpha
+    Assert.Equal(Gltf.Opaque, mode Gltf.Opaque 0.2f (Some AlphaPartial))
+    Assert.Equal(Gltf.Mask, mode Gltf.Mask 0.2f (Some AlphaPartial))
+    Assert.Equal(Gltf.Blend, mode Gltf.Blend 0.5f None)
+    Assert.Equal(Gltf.Blend, mode Gltf.Blend 0.5f (Some AlphaOpaque))
+    Assert.Equal(Gltf.Blend, mode Gltf.Blend 0.5f (Some AlphaBinary))
+    Assert.Equal(Gltf.Opaque, mode Gltf.Blend 1.0f None)
+    Assert.Equal(Gltf.Opaque, mode Gltf.Blend 1.0f (Some AlphaOpaque))
+    Assert.Equal(Gltf.Mask, mode Gltf.Blend 1.0f (Some AlphaBinary))
+    Assert.Equal(Gltf.Blend, mode Gltf.Blend 1.0f (Some AlphaPartial))
+    Assert.Equal(Gltf.Opaque, mode Gltf.Blend 1.5f (Some AlphaOpaque))
+    Assert.Equal(Gltf.Blend, mode Gltf.Blend 0.98f (Some AlphaOpaque))

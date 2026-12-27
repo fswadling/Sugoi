@@ -78,7 +78,12 @@ let release (m: StaticMesh) : unit =
 // bound/pushed once per static block by the caller (see world/EnvironmentBatch.fs).
 let drawInstanced (m: StaticMesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (instanceBinding: SDL.GPUBufferBinding) (instanceCount: uint32) (light: Light) (cameraPos: Vector3) (material: Material) : unit =
     do writeVector4 m.MaterialUniformBytes 0 material.BaseColor
-    do writeVector4 m.MaterialUniformBytes 16 (Vector4(material.Metallic, material.Roughness, 0.0f, 0.0f))
+    let alphaModeCode =
+        match material.AlphaMode with
+        | Gltf.Opaque -> 0.0f
+        | Gltf.Mask -> 1.0f
+        | Gltf.Blend -> 2.0f
+    do writeVector4 m.MaterialUniformBytes 16 (Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, alphaModeCode))
     do writeVector4 m.MaterialUniformBytes 32 (Vector4(material.Emissive, 0.0f))
     let hasAlbedo = if material.HasAlbedo then 1.0f else 0.0f
     let normalMode = if material.HasNormal then (if material.NormalTwoComponent then 2.0f else 1.0f) else 0.0f

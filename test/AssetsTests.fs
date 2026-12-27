@@ -451,3 +451,17 @@ let ``stale or truncated cache entries are treated as misses and can be regenera
         Assert.True((TextureCompression.tryReadCache dir key).IsSome)
         do File.WriteAllBytes(cacheFile, [| 0uy; 1uy; 2uy |])
         Assert.True((TextureCompression.tryReadCache dir key).IsNone))
+
+[<Fact>]
+let ``an unsupported alpha mode reports the asset material and value`` () =
+    withTempDir (fun dir ->
+        let modelPath = Path.Combine(dir, "model.gltf")
+        let json = """{"asset":{"version":"2.0"},"materials":[{"name":"badglass","alphaMode":"SORT_OF_BLEND"}]}"""
+        do File.WriteAllText(modelPath, json)
+        match AssetLoad.decodeEnvironment "alpha-asset" modelPath with
+        | AssetLoad.LoadFailed (assetId, message) ->
+            Assert.Equal("alpha-asset", assetId)
+            Assert.Contains("badglass", message)
+            Assert.Contains("SORT_OF_BLEND", message)
+            Assert.Contains("unsupported alphaMode", message)
+        | AssetLoad.Decoded _ -> failwith "unsupported alphaMode must fail")

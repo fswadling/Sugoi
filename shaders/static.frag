@@ -15,7 +15,7 @@ layout(set = 2, binding = 3) uniform sampler2D uEmissiveMap;
 // Fragment uniform slot 0 (set = 3 in SDL_gpu's convention).
 layout(set = 3, binding = 0) uniform MaterialUniform {
     vec4 uBaseColor;    // rgb + alpha
-    vec4 uFactors;      // x = metallic, y = roughness
+    vec4 uFactors;      // x = metallic, y = roughness, z = alpha cutoff, w = alpha mode (0 opaque, 1 mask, 2 blend)
     vec4 uEmissive;     // rgb emissive
     vec4 uFlags;        // x = hasAlbedo, y = normal mode (0 none, 1 full RGB, 2 BC5 two-component), z = hasMetallicRoughness, w = hasEmissive
     vec4 uLightDir;     // xyz toward the sun
@@ -46,9 +46,13 @@ float G_Smith(float NdotV, float NdotL, float roughness) {
 
 void main() {
     // Display-role samplers use sRGB GPU formats, so sampled albedo/emissive are already linear.
-    vec3 albedo = mat.uFlags.x > 0.5
-        ? texture(uAlbedoMap, vUV).rgb * mat.uBaseColor.rgb
-        : mat.uBaseColor.rgb;
+    vec4 sampled = mat.uFlags.x > 0.5
+        ? texture(uAlbedoMap, vUV)
+        : vec4(1.0);
+    float alpha = sampled.a * mat.uBaseColor.a;
+    float alphaMode = mat.uFactors.w;   // 0 opaque, 1 mask/cutout, 2 blend
+    if (alphaMode > 0.5 && alphaMode < 1.5 && alpha < mat.uFactors.z) discard;
+    vec3 albedo = sampled.rgb * mat.uBaseColor.rgb;
 
     vec3 N = normalize(vWorldNormal);
     if (mat.uFlags.y > 0.5) {
@@ -99,5 +103,5 @@ void main() {
 
     vec3 color = direct + ambient + emissive;
     color = pow(color, vec3(1.0 / 2.2));
-    outColor = vec4(color, mat.uBaseColor.a);
+    outColor = vec4(color, alphaMode > 1.5 ? alpha : 1.0);
 }

@@ -647,7 +647,7 @@ let private createActorPipelines (device: Device) (swapchainFormat: SDL.GPUTextu
 // Depth-tested triangle pipeline for static position/normal/uv geometry (no
 // blend attributes, no bone storage buffer). Used by environments and props,
 // which must not pay the skinning cost of the actor mesh pipeline.
-let createStaticPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+let private createStaticPipelineWith (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) : Pipeline =
     let vertexShader = loadShader device SDL.GPUShaderStage.Vertex "shaders/static.vert.spv" 1u 0u 0u
     let fragmentShader = loadShader device SDL.GPUShaderStage.Fragment "shaders/static.frag.spv" 1u 0u 4u
 
@@ -711,11 +711,14 @@ let createStaticPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat
 
     let mutable depth = SDL.GPUDepthStencilState()
     depth.EnableDepthTest <- true
-    depth.EnableDepthWrite <- true
+    depth.EnableDepthWrite <- depthWrite
     depth.CompareOp <- SDL.GPUCompareOp.LessOrEqual
 
     let mutable colorTarget = SDL.GPUColorTargetDescription()
     colorTarget.Format <- swapchainFormat
+    match blend with
+    | ValueSome state -> colorTarget.BlendState <- state
+    | ValueNone -> ()
 
     let colorTargets = [| colorTarget |]
 
@@ -725,6 +728,22 @@ let createStaticPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat
     do SDL.ReleaseGPUShader(device, vertexShader)
     do SDL.ReleaseGPUShader(device, fragmentShader)
     pipeline
+
+let createStaticPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+    createStaticPipelineWith device swapchainFormat depthFormat ValueNone true
+
+// Blended static pipeline for translucent materials: depth-tested against opaque geometry but writing no
+// depth, source-over colour and alpha blending matching the 2D layer.
+let createStaticBlendPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
+    let mutable blend = SDL.GPUColorTargetBlendState()
+    blend.EnableBlend <- true
+    blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
+    blend.DstColorBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
+    blend.ColorBlendOp <- SDL.GPUBlendOp.Add
+    blend.SrcAlphaBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
+    blend.DstAlphaBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
+    blend.AlphaBlendOp <- SDL.GPUBlendOp.Add
+    createStaticPipelineWith device swapchainFormat depthFormat (ValueSome blend) false
 
 // ── the skydome pipeline (spec 092) ──
 
@@ -795,6 +814,7 @@ type Gpu =
       CelPipeline : Pipeline
       OutlinePipeline : Pipeline
       StaticPipeline : Pipeline
+      StaticBlendPipeline : Pipeline
       SkydomePipeline : Pipeline
       SkydomePanoramicPipeline : Pipeline
       mutable MsaaTexture : Texture
@@ -817,6 +837,7 @@ let create (device: Device) (swapchainFormat: SDL.GPUTextureFormat) : Gpu =
       CelPipeline = celPipeline
       OutlinePipeline = outlinePipeline
       StaticPipeline = createStaticPipeline device swapchainFormat depthFormat
+      StaticBlendPipeline = createStaticBlendPipeline device swapchainFormat depthFormat
       SkydomePipeline = createSkydomePipeline device swapchainFormat depthFormat
       SkydomePanoramicPipeline = createSkydomePanoramicPipeline device swapchainFormat depthFormat
       MsaaTexture = IntPtr.Zero
@@ -889,6 +910,8 @@ let destroy (g: Gpu) : unit =
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.OutlinePipeline)
     if g.StaticPipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.StaticPipeline)
+    if g.StaticBlendPipeline <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.StaticBlendPipeline)
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then
