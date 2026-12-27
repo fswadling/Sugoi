@@ -88,6 +88,24 @@ let ``BC5 preserves normal directions within five degrees for at least ninety fi
     Assert.True(fraction >= 0.95, sprintf "only %.3f of normals within 5 degrees" fraction)
 
 [<Fact>]
+let ``BC7 preserves opaque and constant alpha within one LSB`` () =
+    for alpha in [ 255uy; 128uy ] do
+        let w, h = 32, 32
+        let pixels = Array.zeroCreate<byte> (w * h * 4)
+        for y in 0 .. h - 1 do
+            for x in 0 .. w - 1 do
+                let r = byte ((40 + x * 5) % 180)
+                let g = byte ((60 + y * 3) % 150)
+                let b = byte ((100 + (x + y) * 2) % 100)
+                do setPixel pixels w x y r g b alpha
+        let levels = encodeCompressed Bc7Srgb w h pixels
+        let decoded = decodeLevel Bc7Srgb levels.[0]
+        for i in 0 .. w * h - 1 do
+            let a = int decoded.[i * 4 + 3]
+            Assert.True(abs (a - int alpha) <= 1, sprintf "texel %d alpha %d -> %d (source %d)" i (int alpha) a (int alpha))
+            if alpha = 255uy then Assert.True(a >= 128, sprintf "opaque texel %d became %d" i a)
+
+[<Fact>]
 let ``normal eligibility rejects signed depth varying alpha and more than two percent outliers`` () =
     let matching = normalImage 8 8 (fun _ _ -> (128uy, 128uy, 255uy, 255uy))
     Assert.True(normalEligible 8 8 matching)

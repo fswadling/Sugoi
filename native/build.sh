@@ -15,6 +15,7 @@ cd "$SCRIPT_DIR"
 
 CIMGUI_URL="https://github.com/cimgui/cimgui.git"
 CIMGUI_BRANCH="docking_inter"
+CC="${CC:-gcc}"
 CXX="${CXX:-g++}"
 
 # Vendor cimgui (with its imgui docking submodule) if not already present.
@@ -39,3 +40,16 @@ echo "Building libcimgui.so ..."
     -o libcimgui.so
 
 echo "Built libcimgui.so"
+
+echo "Building libtexcodec.so ..."
+
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+
+# Portable baseline flags: no -march=native or machine-specific instructions.
+"$CC" -O3 -fPIC -c bc7enc/bc7enc.c -Ibc7enc -o "$BUILD_DIR/bc7enc.o"
+"$CXX" -O3 -fPIC -std=c++17 -pthread -Ibc7enc -c texture_codec.cpp -o "$BUILD_DIR/texture_codec.o"
+"$CXX" -O3 -fPIC -std=c++17 -pthread -Ibc7enc -c bc7enc/bc7decomp.cpp -o "$BUILD_DIR/bc7decomp.o"
+"$CXX" -shared -pthread "$BUILD_DIR/bc7enc.o" "$BUILD_DIR/texture_codec.o" "$BUILD_DIR/bc7decomp.o" -o libtexcodec.so
+
+echo "Built libtexcodec.so"

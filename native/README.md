@@ -26,6 +26,15 @@ headers (`/usr/include/SDL3/SDL.h`, `SDL_gpu.h`).
 The result is `native/libcimgui.so`. The project's `.fsproj` copies it next to
 the apphost at build time so `DllImport("cimgui")` resolves it.
 
+## Texture codec library (`libtexcodec.so`)
+
+`build.sh` also builds `native/libtexcodec.so` from `texture_codec.cpp` and the vendored
+sources under `native/bc7enc/` (provenance, commit and license: `native/bc7enc/README.md` and
+`native/bc7enc/LICENSE`). The library exposes a small C ABI for BC7/BC5 encode and decode and owns
+the shared CPU compression worker pool (capped at the machine's logical core count); see
+`specs/115-fast-bc7-encoding/contracts/native-codec.md`. The project's `.fsproj` copies it next to
+the apphost and test binaries so `DllImport("texcodec")` resolves it.
+
 ## Vendored SDL3_ttf (the game's text)
 
 `libSDL3_ttf.so` is vendored into `native/` from the `ppy.sdl3_ttf-cs` NuGet

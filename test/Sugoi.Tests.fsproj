@@ -144,4 +144,9 @@
     <Copy SourceFiles="../native/libcimgui.so" DestinationFolder="$(OutDir)" />
   </Target>
 
+  <!-- Native texture codec library (spec 115), built by native/build.sh. -->
+  <Target Name="CopyTextureCodec" AfterTargets="Build" Condition="Exists('../native/libtexcodec.so')">
+    <Copy SourceFiles="../native/libtexcodec.so" DestinationFolder="$(OutDir)" />
+  </Target>
+
 </Project>

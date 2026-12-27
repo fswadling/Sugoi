@@ -189,6 +189,12 @@
     <Copy SourceFiles="native/libcimgui.so" DestinationFolder="$(OutDir)" />
   </Target>
 
+  <!-- Native texture codec library (spec 115), built by native/build.sh. Copied next to the
+       apphost so `DllImport("texcodec")` resolves it at runtime. -->
+  <Target Name="CopyTextureCodec" AfterTargets="Build" Condition="Exists('native/libtexcodec.so')">
+    <Copy SourceFiles="native/libtexcodec.so" DestinationFolder="$(OutDir)" />
+  </Target>
+
   <!-- Vendored SDL3_image native library (from ppy.sdl3_image-cs) plus its
        libjbig dependency. `DllImport("SDL3_image")` resolves libSDL3_image.so
        from the app dir; libjbig.so.0 is preloaded in Texture.fs before the first
@@ -218,7 +224,6 @@
   </Target>
 
   <ItemGroup>
-    <PackageReference Include="BCnEncoder.Net" Version="2.2.1" />
     <PackageReference Include="JoltPhysicsSharp" Version="2.22.0" />
     <PackageReference Include="JoltPhysics.Native" Version="1.1.0" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />

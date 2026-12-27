@@ -45,12 +45,13 @@ Linux `.so` files).
   package supplies the managed bindings, not the native library.
 - **A GPU/driver with a supported SDL_gpu backend** (Vulkan on Linux). The compiled SPIR-V
   shaders are committed, so no shader toolchain is needed to run.
-- **`libcimgui.so`**, built locally with `native/build.sh` (not committed).
+- **`libcimgui.so`** and **`libtexcodec.so`** (the native BC7/BC5 texture codec used for texture
+  preparation), built locally with `native/build.sh` (not committed).
 
-Building `libcimgui.so` additionally needs:
+Building the native libraries additionally needs:
 
 - `git` and network access (the script shallow-clones cimgui on first run)
-- a C++17 compiler (`g++` or `clang++`)
+- a C compiler (`gcc`) and a C++17 compiler (`g++` or `clang++`), plus `pthread`
 - SDL3 development headers (e.g. `/usr/include/SDL3/SDL.h`)
 
 The SDL3_image, SDL3_ttf, and SDL3_mixer native libraries (plus `libjbig.so.0`) are vendored
@@ -62,7 +63,7 @@ in `native/` and copied next to the app at build time. The default text font is 
 From the repository root:
 
 ```sh
-# One-time: build the native Dear ImGui + SDL3/SDL_gpu backend library.
+# One-time: build the native Dear ImGui + SDL3/SDL_gpu backend and texture codec libraries.
 ./native/build.sh
 
 # Build the F# application.
@@ -278,6 +279,7 @@ defined above it.
 | Symptom | Fix |
 |---|---|
 | `DllNotFoundException: cimgui` | Build the native shim with `./native/build.sh` |
+| `DllNotFoundException: texcodec` | Build the native texture codec library with `./native/build.sh` |
 | `SDL_Init failed` / no window | Install the SDL3 runtime and check that a display/GPU driver is available |
 | No assets appear | Run from the repository root so `assets/` resolves |
 | No audio | Expected on machines without an audio device; the game continues |

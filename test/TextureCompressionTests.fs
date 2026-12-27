@@ -2,9 +2,22 @@ module TextureCompressionTests
 
 open System
 open System.IO
+open System.Runtime.InteropServices
+open System.Security.Cryptography
+open System.Text
+open System.Threading.Tasks
 open Xunit
 open TextureCompression
 open TestSupport
+
+[<DllImport("texcodec", EntryPoint = "sugoi_bc7_encode", CallingConvention = CallingConvention.Cdecl)>]
+extern int testBc7Encode(byte[] rgba, int width, int height, byte[] outBlocks, int threads)
+[<DllImport("texcodec", EntryPoint = "sugoi_bc5_encode", CallingConvention = CallingConvention.Cdecl)>]
+extern int testBc5Encode(byte[] rgba, int width, int height, byte[] outBlocks, int threads)
+[<DllImport("texcodec", EntryPoint = "sugoi_bc7_decode", CallingConvention = CallingConvention.Cdecl)>]
+extern int testBc7Decode(byte[] blocks, int width, int height, byte[] outRgba)
+[<DllImport("texcodec", EntryPoint = "sugoi_bc5_decode", CallingConvention = CallingConvention.Cdecl)>]
+extern int testBc5Decode(byte[] blocks, int width, int height, byte[] outRgba)
 
 // ── helpers ──
 
@@ -57,6 +70,16 @@ let private assertBytesEqual (expected: byte array) (actual: byte array) : unit 
     Assert.Equal(expected.Length, actual.Length)
     for i in 0 .. expected.Length - 1 do
         Assert.Equal(expected.[i], actual.[i])
+
+let private encodeNativeBc7 (w: int) (h: int) (pixels: byte array) (threads: int) : byte array =
+    let out = Array.zeroCreate<byte> (int (compressedLevelBytes w h))
+    Assert.Equal(0, testBc7Encode(pixels, w, h, out, threads))
+    out
+
+let private encodeNativeBc5 (w: int) (h: int) (pixels: byte array) (threads: int) : byte array =
+    let out = Array.zeroCreate<byte> (int (compressedLevelBytes w h))
+    Assert.Equal(0, testBc5Encode(pixels, w, h, out, threads))
+    out
 
 // ── byte math and mip geometry ──
 
@@ -187,6 +210,88 @@ let ``preparePixels returns exact bytes levels and bypass for edge sizes`` () =
     Assert.Equal(Some NoMemorySaving, prepared1x1.Bypass)
     Assert.Equal(1, prepared1x1.MipLevels)
 
+// ── native decode edge cases and BC5 fill ──
+
+[<Fact>]
+let ``native decode crops padded blocks to logical dimensions and BC5 fills red green only`` () =
+    for (w, h) in [ (3, 7); (1, 1) ] do
+        let pixels = solid w h 10uy 20uy 30uy 255uy
+        let levels = encodeCompressed Bc7Srgb w h pixels
+        let decoded = decodeLevel Bc7Srgb levels.[0]
+        Assert.Equal(w * h * 4, decoded.Length)
+        for i in 0 .. w * h - 1 do
+            let o = i * 4
+            Assert.InRange(int decoded.[o], 8, 12)
+            Assert.InRange(int decoded.[o + 1], 18, 22)
+            Assert.InRange(int decoded.[o + 2], 28, 32)
+            Assert.InRange(int decoded.[o + 3], 253, 255)
+    let pixels5 = solid 4 4 50uy 100uy 0uy 255uy
+    let levels5 = encodeCompressed Bc5Linear 4 4 pixels5
+    let decoded5 = decodeLevel Bc5Linear levels5.[0]
+    Assert.Equal(4 * 4 * 4, decoded5.Length)
+    for i in 0 .. 15 do
+        let o = i * 4
+        Assert.InRange(int decoded5.[o], 48, 52)
+        Assert.InRange(int decoded5.[o + 1], 98, 102)
+        Assert.Equal(0uy, decoded5.[o + 2])
+        Assert.Equal(255uy, decoded5.[o + 3])
+
+// ── native determinism, concurrency budget and error paths ──
+
+[<Fact>]
+let ``native encode is byte-identical across thread counts and concurrent preparations`` () =
+    let pixels = Array.init (64 * 64 * 4) (fun i -> byte ((i * 37 + 11) % 256))
+    let bc7One = encodeNativeBc7 64 64 pixels 1
+    let bc7All = encodeNativeBc7 64 64 pixels 0
+    assertBytesEqual bc7One bc7All
+    let levels7 = encodeCompressed Bc7Srgb 64 64 pixels
+    assertBytesEqual bc7All levels7.[0].Data
+    let bc5One = encodeNativeBc5 64 64 pixels 1
+    let bc5All = encodeNativeBc5 64 64 pixels 0
+    assertBytesEqual bc5One bc5All
+    let levels5 = encodeCompressed Bc5Linear 64 64 pixels
+    assertBytesEqual bc5All levels5.[0].Data
+    let key : ResidentKey = { Path = "concurrent.png"; Revision = "r"; Interpretation = Display }
+    let results = Array.zeroCreate<byte array> 8
+    do Parallel.For(0, results.Length, fun i ->
+        let prepared = preparePixels key 64 64 pixels
+        results.[i] <-
+            match prepared.Payload with
+            | CompressedLevels levels -> levels.[0].Data
+            | RawPixels _ -> failwith "64x64 display should compress") |> ignore
+    for i in 1 .. results.Length - 1 do
+        assertBytesEqual results.[0] results.[i]
+
+[<Fact>]
+let ``shared codec pool never exceeds its worker budget`` () =
+    Assert.True(codecWorkerCount() >= 1)
+    let pixels = Array.init (128 * 128 * 4) (fun i -> byte ((i * 13 + 7) % 256))
+    let results = Array.zeroCreate<byte array> 4
+    do Parallel.For(0, results.Length, fun i ->
+        let prepared = preparePixels { Path = "budget.png"; Revision = "r"; Interpretation = Display } 128 128 pixels
+        results.[i] <-
+            match prepared.Payload with
+            | CompressedLevels levels -> levels.[0].Data
+            | RawPixels _ -> failwith "128x128 display should compress") |> ignore
+    for i in 1 .. results.Length - 1 do
+        assertBytesEqual results.[0] results.[i]
+    let peak = codecPeakActiveWorkers()
+    Assert.InRange(peak, 1, codecWorkerCount())
+
+[<Fact>]
+let ``native codec rejects invalid arguments and wrapper rejects invalid inputs`` () =
+    let pixels = Array.zeroCreate<byte> (4 * 4 * 4)
+    let outBlocks = Array.zeroCreate<byte> 16
+    Assert.NotEqual(0, testBc7Encode(pixels, 3, 4, outBlocks, 0))
+    Assert.NotEqual(0, testBc7Encode(pixels, 4, 4, outBlocks, -1))
+    Assert.NotEqual(0, testBc7Encode(pixels, 0, 4, outBlocks, 0))
+    Assert.NotEqual(0, testBc5Encode(pixels, 4, 6, outBlocks, 0))
+    Assert.NotEqual(0, testBc7Decode([||], 0, 1, pixels))
+    Assert.NotEqual(0, testBc5Decode(outBlocks, 4, 0, pixels))
+    Assert.Throws<ArgumentException>(fun () -> encodeCompressed Bc7Srgb 0 4 (Array.zeroCreate<byte> 0) |> ignore) |> ignore
+    let badLevel : EncodedLevel = { Width = 4; Height = 4; Data = Array.zeroCreate<byte> 8 }
+    Assert.ThrowsAny<Exception>(fun () -> decodeLevel Bc7Srgb badLevel |> ignore) |> ignore
+
 // ── derived-data cache ──
 
 [<Fact>]
@@ -224,6 +329,27 @@ let ``cache round-trips compressed payloads and treats corruption or key changes
         let tempKey = { key with Revision = revisionOf 'c' }
         do File.WriteAllBytes(Path.Combine(dir, cacheKeyFileName tempKey + ".tmp-dead"), originalBytes)
         Assert.True((tryReadCache dir tempKey).IsNone))
+
+[<Fact>]
+let ``cache entries from the previous codec version are not served`` () =
+    withTempDir (fun dir ->
+        let sourcePath = Path.Combine(dir, "legacy.png")
+        let key : ResidentKey = { Path = sourcePath; Revision = revisionOf 'a'; Interpretation = Display }
+        let prepared = preparePixels key 4 4 (solid 4 4 10uy 20uy 30uy 255uy)
+        do storeCache dir prepared
+        let currentFile = Path.Combine(dir, cacheKeyFileName key)
+        let validBytes = File.ReadAllBytes currentFile
+        let legacyMaterial =
+            String.concat "\0" [ Path.GetFullPath sourcePath; key.Revision; interpretationTag key.Interpretation; "bcnencoder-2.2.1/balanced/v2" ]
+        let legacyHash =
+            SHA256.HashData(Encoding.UTF8.GetBytes legacyMaterial) |> Convert.ToHexString |> fun s -> s.ToLowerInvariant()
+        let legacyFile = Path.Combine(dir, legacyHash + ".texcache")
+        do File.WriteAllBytes(legacyFile, validBytes)
+        do File.Delete currentFile
+        Assert.True((tryReadCache dir key).IsNone)
+        do storeCache dir prepared
+        Assert.True(File.Exists currentFile)
+        Assert.True((tryReadCache dir key).IsSome))
 
 [<Fact>]
 let ``raw and excluded payloads are not written to the cache`` () =

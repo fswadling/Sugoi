@@ -3,3 +3,4 @@ cimgui/
 
 # Build output
 libcimgui.so
+libtexcodec.so

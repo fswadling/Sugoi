@@ -1,19 +1,17 @@
 module TextureCompression
 
-// Device-free texture compression primitives (spec 110): role/interpretation selection, exact
-// mip/block byte math, clamp-to-edge block padding, CPU mip generation, normal eligibility,
-// BC7/BC5 encoding via BCnEncoder.Net, content revisions and the derived-data disk cache.
-// SDL image decoding and path-level orchestration live in `render/Texture.fs`; this module only
-// consumes already-decoded level-0 RGBA pixels.
+// Device-free texture compression primitives (spec 110; fast codec spec 115): role/interpretation
+// selection, exact mip/block byte math, clamp-to-edge block padding, CPU mip generation, normal
+// eligibility, BC7/BC5 encoding via the vendored native codec (`libtexcodec.so`), content revisions
+// and the derived-data disk cache. SDL image decoding and path-level orchestration live in
+// `render/Texture.fs`; this module only consumes already-decoded level-0 RGBA pixels.
 
 open System
 open System.Buffers.Binary
 open System.IO
+open System.Runtime.InteropServices
 open System.Security.Cryptography
 open System.Text
-open BCnEncoder.Encoder
-open BCnEncoder.Shared
-open BCnEncoder.Decoder
 
 // ── types ──
 
@@ -254,46 +252,56 @@ let selectFormat (interpretation: TextureInterpretation) (width: int) (height: i
         elif saves then Bc5Linear, None
         else Rgba8Linear, Some NoMemorySaving
 
-// ── encoding / decoding ──
+// ── encoding / decoding (vendored native codec) ──
 
-let private compressionFormatOf (format: TextureFormat) : CompressionFormat =
-    match format with
-    | Bc7Srgb | Bc7Linear -> CompressionFormat.Bc7
-    | Bc5Linear -> CompressionFormat.Bc5
-    | Rgba8Srgb | Rgba8Linear -> invalidArg "format" "uncompressed format cannot be block-encoded"
+module private Native =
+    [<DllImport("texcodec", EntryPoint = "sugoi_bc7_encode", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiBc7Encode(byte[] rgba, int width, int height, byte[] outBlocks, int threads)
+    [<DllImport("texcodec", EntryPoint = "sugoi_bc5_encode", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiBc5Encode(byte[] rgba, int width, int height, byte[] outBlocks, int threads)
+    [<DllImport("texcodec", EntryPoint = "sugoi_bc7_decode", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiBc7Decode(byte[] blocks, int width, int height, byte[] outRgba)
+    [<DllImport("texcodec", EntryPoint = "sugoi_bc5_decode", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiBc5Decode(byte[] blocks, int width, int height, byte[] outRgba)
+    [<DllImport("texcodec", EntryPoint = "sugoi_codec_worker_count", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiCodecWorkerCount()
+    [<DllImport("texcodec", EntryPoint = "sugoi_codec_peak_active_workers", CallingConvention = CallingConvention.Cdecl)>]
+    extern int sugoiCodecPeakActiveWorkers()
+
+let codecWorkerCount () : int = Native.sugoiCodecWorkerCount()
+let codecPeakActiveWorkers () : int = Native.sugoiCodecPeakActiveWorkers()
 
 let encodeCompressed (format: TextureFormat) (width: int) (height: int) (pixels: byte array) : EncodedLevel array =
-    let compressionFormat = compressionFormatOf format
-    let encoder = BcEncoder(compressionFormat)
-    encoder.OutputOptions.GenerateMipMaps <- false
-    encoder.OutputOptions.Quality <- CompressionQuality.Balanced
     let levels = mipChain width height pixels
     levels
     |> List.map (fun (levelWidth, levelHeight, levelPixels) ->
         let paddedWidth, paddedHeight, padded = padToBlocks levelWidth levelHeight levelPixels
-        let mutable mipWidth = 0
-        let mutable mipHeight = 0
-        let data = encoder.EncodeToRawBytes(ReadOnlySpan<byte>(padded), paddedWidth, paddedHeight, PixelFormat.Rgba32, 0, &mipWidth, &mipHeight)
         let expected = compressedLevelBytes levelWidth levelHeight
-        if int64 data.Length <> expected then
-            failwithf "texture compression: encoded %d bytes for %dx%d level, expected %d" data.Length levelWidth levelHeight expected
+        let data = Array.zeroCreate<byte> (int expected)
+        let status =
+            match format with
+            | Bc7Srgb | Bc7Linear -> Native.sugoiBc7Encode(padded, paddedWidth, paddedHeight, data, 0)
+            | Bc5Linear -> Native.sugoiBc5Encode(padded, paddedWidth, paddedHeight, data, 0)
+            | Rgba8Srgb | Rgba8Linear -> invalidArg "format" "uncompressed format cannot be block-encoded"
+        if status <> 0 then
+            failwithf "texture compression: native encode failed (status %d) for %A %dx%d level" status format levelWidth levelHeight
         { Width = levelWidth; Height = levelHeight; Data = data })
     |> List.toArray
 
 let decodeLevel (format: TextureFormat) (level: EncodedLevel) : byte array =
-    let compressionFormat = compressionFormatOf format
-    let decoder = BcDecoder()
-    let colors = decoder.DecodeRaw(level.Data, level.Width, level.Height, compressionFormat)
-    if colors.Length <> level.Width * level.Height then
-        failwithf "texture compression: decoded %d texels for %dx%d level" colors.Length level.Width level.Height
-    let output = Array.zeroCreate<byte> (colors.Length * 4)
-    for i in 0 .. colors.Length - 1 do
-        let color = colors.[i]
-        let o = i * 4
-        output.[o] <- color.r
-        output.[o + 1] <- color.g
-        output.[o + 2] <- color.b
-        output.[o + 3] <- color.a
+    if level.Width <= 0 || level.Height <= 0 then
+        invalidArg "level" (sprintf "texture compression: invalid level dimensions %dx%d" level.Width level.Height)
+    let expectedBlocks = compressedLevelBytes level.Width level.Height
+    if int64 level.Data.Length <> expectedBlocks then
+        failwithf "texture compression: %d block bytes for %dx%d level, expected %d" level.Data.Length level.Width level.Height expectedBlocks
+    let output = Array.zeroCreate<byte> (level.Width * level.Height * 4)
+    let status =
+        match format with
+        | Bc7Srgb | Bc7Linear -> Native.sugoiBc7Decode(level.Data, level.Width, level.Height, output)
+        | Bc5Linear -> Native.sugoiBc5Decode(level.Data, level.Width, level.Height, output)
+        | Rgba8Srgb | Rgba8Linear -> invalidArg "format" "uncompressed format cannot be block-decoded"
+    if status <> 0 then
+        failwithf "texture compression: native decode failed (status %d) for %A %dx%d level" status format level.Width level.Height
     output
 
 // ── pixel-level preparation ──
@@ -335,7 +343,7 @@ let revisionOfFile (path: string) : string =
 // ── derived-data cache ──
 
 [<Literal>]
-let CodecVersion = "bcnencoder-2.2.1/balanced/v2"
+let CodecVersion = "bc7enc-f66c2e4/uber0-p64/rgbcx-bc5/v3"
 
 let private cacheFormatVersion = 2u
 let private cacheRevisionLength = 64
