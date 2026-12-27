@@ -177,8 +177,8 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
     // Gather only when the static scene or retained membership changed; upload only what was gathered (FR-005/FR-009).
     let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt state.Camera.Position
     if gathered then do EnvironmentBatch.upload shared.Gpu.Device zone.Batch pass.Cmd
-    do DebugDraw.upload state.DebugDraw pass.Cmd
-    do DebugDraw.upload state.GizmoDraw pass.Cmd
+    state.DebugDraw <- DebugDraw.upload state.DebugDraw pass.Cmd
+    state.GizmoDraw <- DebugDraw.upload state.GizmoDraw pass.Cmd
     do Ui.upload state.Ui pass.Cmd
 
     // Actor visibility pass (spec 113): decide before the copy pass so rejected actors pay no

@@ -24,7 +24,22 @@ let private gridDraw () : DebugDraw.DebugDraw =
       Data = Array.zeroCreate 65536
       StagingBytes = Unchecked.defaultof<_>
       UniformBytes = Unchecked.defaultof<_>
+      BufferCapacity = 0
       Count = 0 }
+
+[<Fact>]
+let ``debug draw accumulator grows past the initial capacity instead of overflowing`` () =
+    let mutable dd =
+        { gridDraw () with
+            Data = Array.zeroCreate 7
+            StagingBytes = Array.zeroCreate 28 }
+    let color : DebugDraw.Color = { R = 1.0f; G = 1.0f; B = 1.0f; A = 1.0f }
+    // 40,000 lines = 80,000 vertices, beyond the original 65,536-vertex fixed capacity.
+    for i in 1 .. 40000 do
+        DebugDraw.line &dd Vector3.Zero (Vector3(float32 i, 0.0f, 0.0f)) color
+    Assert.Equal(80000, dd.Count)
+    Assert.True(dd.Data.Length >= 80000 * 7)
+    Assert.Equal(float32 40000, dd.Data.[(80000 - 1) * 7])
 
 let private newState (debugDraw: DebugDraw.DebugDraw) : GameplayState.GameplayState =
     GameplayState.create

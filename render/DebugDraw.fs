@@ -23,7 +23,7 @@ type Color =
 
 // 7 floats per vertex (position.xyz + color.rgba) = 28 bytes.
 let private floatsPerVertex = 7
-let private capacity = 65536
+let private initialCapacity = 65536
 
 [<Struct>]
 type DebugDraw =
@@ -31,12 +31,13 @@ type DebugDraw =
       Pipeline : Gpu.Pipeline
       VertexShader : Gpu.Shader
       FragmentShader : Gpu.Shader
-      VertexBuffer : Gpu.Buffer
-      TransferBuffer : Gpu.TransferBuffer
+      mutable VertexBuffer : Gpu.Buffer
+      mutable TransferBuffer : Gpu.TransferBuffer
       Bindings : SDL.GPUBufferBinding array
-      Data : float32 array
-      StagingBytes : byte array
+      mutable Data : float32 array
+      mutable StagingBytes : byte array
       UniformBytes : byte array
+      mutable BufferCapacity : int
       mutable Count : int }
 
 // ── GPU resource construction ──
@@ -97,7 +98,7 @@ let create (device: Gpu.Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFo
     let pipeline =
         Gpu.createGraphicsPipeline device vertexShader fragmentShader SDL.GPUPrimitiveType.LineList vbufDescs attrs colorTargets raster ms depthStencil depthFormat
 
-    let byteSize = uint32 (capacity * floatsPerVertex * 4)
+    let byteSize = uint32 (initialCapacity * floatsPerVertex * 4)
 
     let mutable bufInfo = SDL.GPUBufferCreateInfo()
     bufInfo.Usage <- SDL.GPUBufferUsageFlags.Vertex
@@ -118,9 +119,10 @@ let create (device: Gpu.Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFo
       VertexBuffer = vertexBuffer
       TransferBuffer = transferBuffer
       Bindings = Array.zeroCreate<SDL.GPUBufferBinding> 1
-      Data = Array.zeroCreate<float32> (capacity * floatsPerVertex)
-      StagingBytes = Array.zeroCreate<byte> (capacity * floatsPerVertex * 4)
+      Data = Array.zeroCreate<float32> (initialCapacity * floatsPerVertex)
+      StagingBytes = Array.zeroCreate<byte> (initialCapacity * floatsPerVertex * 4)
       UniformBytes = Array.zeroCreate<byte> 64
+      BufferCapacity = initialCapacity
       Count = 0 }
 
 // ── CPU accumulator ──
@@ -128,9 +130,22 @@ let create (device: Gpu.Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFo
 let clear (dd: DebugDraw) : DebugDraw =
     { dd with Count = 0 }
 
+let private cpuCapacity (dd: DebugDraw) : int =
+    dd.Data.Length / floatsPerVertex
+
+let private ensureCpuCapacity (dd: byref<DebugDraw>) (needed: int) : unit =
+    let current = cpuCapacity dd
+    if needed <= current then () else
+    let capacity = max needed (max 256 (current * 2))
+    let data = Array.zeroCreate<float32> (capacity * floatsPerVertex)
+    if dd.Count > 0 then Array.blit dd.Data 0 data 0 (dd.Count * floatsPerVertex)
+    dd.Data <- data
+    dd.StagingBytes <- Array.zeroCreate<byte> (capacity * floatsPerVertex * 4)
+
 // Append one vertex through a byref: a primitive that emits many vertices must not copy the
 // whole record for every vertex. `Count` is the only mutable field; `Data` is a shared array.
 let private appendVertex (dd: byref<DebugDraw>) (p: Vector3) (c: Color) : unit =
+    ensureCpuCapacity &dd (dd.Count + 1)
     let i = dd.Count * floatsPerVertex
     dd.Data.[i] <- p.X
     dd.Data.[i + 1] <- p.Y
@@ -281,29 +296,57 @@ let drawGrid (dd: byref<DebugDraw>) : unit =
 
 // ── GPU upload + draw ──
 
+// Grow the GPU buffers to match the CPU accumulator's capacity. Growth is rare (a scene many
+// layers deep), so wait for in-flight frames before releasing the superseded buffers rather than
+// keeping a retirement queue.
+let private ensureGpuCapacity (dd: byref<DebugDraw>) (needed: int) : unit =
+    if needed <= dd.BufferCapacity then () else
+    let capacity = max needed (max 256 (dd.BufferCapacity * 2))
+    let byteSize = uint32 (capacity * floatsPerVertex * 4)
+    let mutable bufInfo = SDL.GPUBufferCreateInfo()
+    bufInfo.Usage <- SDL.GPUBufferUsageFlags.Vertex
+    bufInfo.Size <- byteSize
+    bufInfo.Props <- 0u
+    let vertexBuffer = SDL.CreateGPUBuffer(dd.Device, &bufInfo)
+    let mutable tfInfo = SDL.GPUTransferBufferCreateInfo()
+    tfInfo.Usage <- SDL.GPUTransferBufferUsage.Upload
+    tfInfo.Size <- byteSize
+    tfInfo.Props <- 0u
+    let transferBuffer = SDL.CreateGPUTransferBuffer(dd.Device, &tfInfo)
+    if dd.VertexBuffer <> IntPtr.Zero then
+        do SDL.WaitForGPUIdle(dd.Device) |> ignore
+        do SDL.ReleaseGPUBuffer(dd.Device, dd.VertexBuffer)
+        do SDL.ReleaseGPUTransferBuffer(dd.Device, dd.TransferBuffer)
+    dd.VertexBuffer <- vertexBuffer
+    dd.TransferBuffer <- transferBuffer
+    dd.BufferCapacity <- capacity
+
 // Upload accumulated vertices to the GPU vertex buffer (copy pass, before the
 // render pass).
-let upload (dd: DebugDraw) (cmd: Gpu.CommandBuffer) : unit =
-    if dd.Count <= 0 then () else
+let upload (dd: DebugDraw) (cmd: Gpu.CommandBuffer) : DebugDraw =
+    let mutable mutableDd = dd
+    if dd.Count > 0 then
+        ensureCpuCapacity &mutableDd dd.Count
+        ensureGpuCapacity &mutableDd dd.Count
+        let floatCount = dd.Count * floatsPerVertex
+        do Buffer.BlockCopy(mutableDd.Data, 0, mutableDd.StagingBytes, 0, floatCount * 4)
+        // Recurring per-frame map: cycle so an earlier in-flight frame still reading this staging
+        // buffer does not race this frame's write (spec 098, F-02).
+        let mapped = SDL.MapGPUTransferBuffer(mutableDd.Device, mutableDd.TransferBuffer, true)
+        do Marshal.Copy(mutableDd.StagingBytes, 0, mapped, floatCount * 4)
+        do SDL.UnmapGPUTransferBuffer(mutableDd.Device, mutableDd.TransferBuffer)
 
-    let floatCount = dd.Count * floatsPerVertex
-    do Buffer.BlockCopy(dd.Data, 0, dd.StagingBytes, 0, floatCount * 4)
-    // Recurring per-frame map: cycle so an earlier in-flight frame still reading this staging
-    // buffer does not race this frame's write (spec 098, F-02).
-    let mapped = SDL.MapGPUTransferBuffer(dd.Device, dd.TransferBuffer, true)
-    do Marshal.Copy(dd.StagingBytes, 0, mapped, floatCount * 4)
-    do SDL.UnmapGPUTransferBuffer(dd.Device, dd.TransferBuffer)
-
-    let copyPass = SDL.BeginGPUCopyPass(cmd)
-    let mutable loc = SDL.GPUTransferBufferLocation()
-    loc.TransferBuffer <- dd.TransferBuffer
-    loc.Offset <- 0u
-    let mutable region = SDL.GPUBufferRegion()
-    region.Buffer <- dd.VertexBuffer
-    region.Offset <- 0u
-    region.Size <- uint32 (floatCount * 4)
-    do SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
-    do SDL.EndGPUCopyPass(copyPass)
+        let copyPass = SDL.BeginGPUCopyPass(cmd)
+        let mutable loc = SDL.GPUTransferBufferLocation()
+        loc.TransferBuffer <- mutableDd.TransferBuffer
+        loc.Offset <- 0u
+        let mutable region = SDL.GPUBufferRegion()
+        region.Buffer <- mutableDd.VertexBuffer
+        region.Offset <- 0u
+        region.Size <- uint32 (floatCount * 4)
+        do SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
+        do SDL.EndGPUCopyPass(copyPass)
+    mutableDd
 
 // Bind the line pipeline, push the view-projection uniform, and draw the
 // accumulated vertices. Called inside the render pass; the uniform push targets
