@@ -122,6 +122,10 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
                     do ImGui.sameLine(0.0f, -1.0f)
                     do ImGui.beginDisabled(layer.Settings.Locked)
+                    let visibilityLabel = if layer.Settings.Visible then "Hide" else "Show"
+                    if ImGui.smallButton(sprintf "%s##visibilitylayer_%d" visibilityLabel layer.Id) then
+                        do Selection.setLayerSettings shared &state layer.Id { layer.Settings with Visible = not layer.Settings.Visible }
+                    do ImGui.sameLine(0.0f, -1.0f)
                     if ImGui.smallButton(sprintf "Del##dellayer_%d" layer.Id) then
                         pendingRemove <- Some layer.Id
                     do ImGui.endDisabled()
