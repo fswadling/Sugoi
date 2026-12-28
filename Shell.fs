@@ -327,8 +327,10 @@ let run (args: string array) : int =
     // the `MIX_Mixer` that owns it.
     do Sound.release manager.Shared.Assets.Audio manager.Shared.Voices
     do Assets.release manager.Shared.Assets
-    do DebugDraw.release gizmoDraw
-    do DebugDraw.release debugDraw
+    // Release the live copies: the debug drawers are structs whose GPU buffers grow and are
+    // replaced during upload, so the startup locals may hold buffers that were already freed.
+    do DebugDraw.release manager.Gameplay.GizmoDraw
+    do DebugDraw.release manager.Gameplay.DebugDraw
     for zone in manager.Gameplay.Zones.Values do
         Zone.release zone manager.Gameplay.Physics manager.Shared.Gpu.Device
     do Gpu.destroy manager.Shared.Gpu
