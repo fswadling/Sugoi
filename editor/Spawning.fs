@@ -243,9 +243,6 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
             | ValueSome layer when layer.Link <> Editable ->
                 do Diagnostics.reportf "duplicate refused: layer '%s' is linked; make it editable first" layer.Name
                 false
-            | ValueSome layer when layer.Settings.Locked ->
-                do Diagnostics.reportf "duplicate refused: layer '%s' is locked" layer.Name
-                false
             | ValueSome layer when not layer.Settings.Loaded ->
                 do Diagnostics.reportf "duplicate refused: layer '%s' is unloaded; load it first" layer.Name
                 false

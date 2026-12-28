@@ -233,8 +233,7 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     | ValueNone -> do ImGui.text("(layer not found)")
     | ValueSome layer ->
 
-    // ── Name (committed text field with re-seed rule; disabled while locked) ──
-    do ImGui.beginDisabled(layer.Settings.Locked)
+    // ── Name (committed text field with re-seed rule) ──
     let editing = state.Editor.LayerNameEditing && state.Editor.LayerNameEditLayer = Some layerId
     if not editing then do ImGui.seedText state.Editor.LayerNameBuffer EditorState.entityNameMaxChars layer.Name
     let submitted = ImGui.inputText("Layer Name", state.Editor.LayerNameBuffer, unativeint state.Editor.LayerNameBuffer.Length, ImGui.enterReturnsTrue ||| ImGui.autoSelectAll, IntPtr.Zero, IntPtr.Zero)
@@ -243,7 +242,6 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
         let name = (ImGui.bufferText state.Editor.LayerNameBuffer).Trim()
         if name <> "" && name <> layer.Name then do Selection.renameLayer shared &state layerId name
     state.Editor <- { state.Editor with LayerNameEditLayer = Some layerId; LayerNameEditing = ImGui.isItemActive() }
-    do ImGui.endDisabled()
 
     do ImGui.textUnformatted (sprintf "Source: %s" layer.AssetId)
     let stateText = EnvironmentLayer.stateLabel layer
@@ -256,7 +254,6 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     let euler = eulerDegrees layer.Placement.Rotation
     let mutable rot = euler
     let mutable scale = layer.Placement.Scale.X
-    do ImGui.beginDisabled(layer.Settings.Locked)
     let mutable v = pos.X
     do ImGui.dragFloat("Pos X", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
     pos <- Vector3(v, pos.Y, pos.Z)
@@ -301,18 +298,13 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     if ImGui.checkbox("Collision", &collision) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Collision = collision }
     let mutable loaded = layer.Settings.Loaded
     if ImGui.checkbox("Loaded", &loaded) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Loaded = loaded }
-    do ImGui.endDisabled()
-    let mutable locked = layer.Settings.Locked
-    if ImGui.checkbox("Locked", &locked) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Locked = locked }
 
-    // ── Link / compatibility actions (blocked while locked) ──
-    do ImGui.beginDisabled(layer.Settings.Locked)
+    // ── Link / compatibility actions ──
     if layer.Link = Linked && layer.State = Active then
         if ImGui.button("Make Editable", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.makeLayerEditable shared &state layerId
     if layer.Link = Editable then
         if ImGui.button("Reset to Source", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.resetLayer shared &state layerId
     if ImGui.button("Remove Layer", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.removeLayer shared &state layerId
-    do ImGui.endDisabled()
 
 // The active zone's lighting (spec 043, FR-003): the Inspector's fallback subject, drawn when no
 // entity is selected. Each control commits one `SetLight` step when it is released or left — the
@@ -502,7 +494,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             | None -> do ImGui.text("(no selection)")
             | Some e ->
 
-            // ── Name (editable; disabled for a linked/locked layer's part) ──
+            // ── Name (editable; disabled for a linked layer's part) ──
             // One buffer serves every selected entity, and `NameEditRef` records the entity its
             // text belongs to. The buffer is re-seeded — which is also what re-points that ref —
             // only while the field is *not* live: overwriting a field that is being edited would
@@ -515,8 +507,6 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 match Zone.tryLayerForPart zone ref with
                 | ValueSome layer when layer.Link <> Editable ->
                     false, Some (sprintf "Read-only: layer '%s' is linked; make it editable first" layer.Name)
-                | ValueSome layer when layer.Settings.Locked ->
-                    false, Some (sprintf "Read-only: layer '%s' is locked" layer.Name)
                 | ValueSome _ -> true, None
                 | ValueNone -> false, Some "Read-only: this part's layer is not loaded"
             do ImGui.beginDisabled(not partEditable)

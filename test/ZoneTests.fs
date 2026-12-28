@@ -954,7 +954,7 @@ let ``layer placement moves only that layer's bodies and rejects invalid scales`
     Assert.Equal(transformIdentity, (Zone.tryLayer zone secondId).Value.Placement)
 
 [<Fact>]
-let ``collision toggling creates and destroys only that layer's bodies while visibility and lock survive`` () =
+let ``collision toggling creates and destroys only that layer's bodies while visibility survives`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = multiLayerAssets ()
@@ -971,7 +971,7 @@ let ``collision toggling creates and destroys only that layer's bodies while vis
     Assert.Equal(2, zone.BodyToEntity.Count)
     Assert.Equal(2u, zone.Layers.[1].Parts.Count)
 
-    let hidden = { defaultLayerSettings with Visible = false; Locked = true }
+    let hidden = { defaultLayerSettings with Visible = false }
     do Zone.setLayerSettings zone world assets firstId hidden
     Assert.True(zone.Batch.Dirty)
     Assert.Equal(hidden, (Zone.tryLayer zone firstId).Value.Settings)
@@ -1016,7 +1016,7 @@ let ``captureZone and occupyZone restore layer order ids epochs placements setti
     let secondId = installLinked source world assets "twin" "second"
     let placed = { transformIdentity with Position = Vector3(3.0f, 4.0f, 5.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
     do Zone.setLayerPlacement source world assets secondId placed
-    let settings = { defaultLayerSettings with Visible = false; Locked = true }
+    let settings = { defaultLayerSettings with Visible = false }
     do Zone.setLayerSettings source world assets secondId settings
     let second = (Zone.tryLayer source secondId).Value
     let secondRef = partRef second.PartEpoch 0u 0u
@@ -1124,7 +1124,7 @@ let ``reset to source rebuilds the source layout at the same placement bumps the
     let ghost = { part "ghost" with State = { (part "ghost").State with SubmeshIndex = 5; SubmeshCount = 1 } }
     do parts.Add ghost |> ignore
     let placements = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-    let settings = { defaultLayerSettings with Locked = false }
+    let settings = defaultLayerSettings
     let editable = { baseLayer with Link = Editable; Parts = parts; Placement = placements; Settings = settings }
     do Zone.installLayerNamed "start" zone world assets editable
     let before = (Zone.tryLayer zone editable.Id).Value
@@ -1579,7 +1579,7 @@ let ``an editable unloaded layer keeps its edits and settings across source evic
     let layer = (Zone.tryLayer zone layerId).Value
     let partReference = partRef layer.PartEpoch 0u 0u
     do Zone.setName zone partReference "renamed-wall"
-    let hidden = { defaultLayerSettings with Visible = false; Collision = false; Locked = true; Loaded = false }
+    let hidden = { defaultLayerSettings with Visible = false; Collision = false; Loaded = false }
     do Zone.setLayerSettings zone world assets layerId hidden
     do Zone.reconcileLayers GameplayState.startZone zone world assets
     let unloaded = (Zone.tryLayer zone layerId).Value
@@ -1624,7 +1624,7 @@ let ``captureZone and occupyZone preserve unloaded settings with order ids epoch
     do installLinked source world assets "room" "first" |> ignore
     let secondId = installLinked source world assets "twin" "second"
     let placed = { transformIdentity with Position = Vector3(3.0f, 4.0f, 5.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let off = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false; Locked = true }
+    let off = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
     do Zone.setLayerPlacement source world assets secondId placed
     do Zone.setLayerSettings source world assets secondId off
     do Zone.reconcileLayers GameplayState.startZone source world assets

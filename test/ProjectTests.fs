@@ -51,8 +51,9 @@ module LegacyDtos =
         { Version : int
           Scenarios : EntryDto array }
 
-// The pre-117 v2 layer record tree: a layer's settings have no `Loaded` field. Encoding this and
-// decoding it with the current `Project` proves the optional field is backward-compatible.
+// The pre-117 v2 layer record tree: a layer's settings had `Locked` and no `Loaded` field. Encoding
+// this and decoding it with the current `Project` proves the removed `Locked` field is ignored and the
+// optional `Loaded` field is backward-compatible.
 module LegacyLayerDtos =
     [<SymbolicExpansion>]
     type LayerSettingsDto =
@@ -541,7 +542,7 @@ let private layeredZone () : ScenarioZone =
         { Position = Vector3(-1.0f, 0.0f, 0.0f)
           Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f)
           Scale = Vector3.One }
-    let s1 = { defaultLayerSettings with Visible = false; Locked = true }
+    let s1 = { defaultLayerSettings with Visible = false }
     let s2 = { defaultLayerSettings with Collision = false }
     let linked : LayerTemplate =
         { Name = "Linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||] }
@@ -737,8 +738,7 @@ let private mixedLoadedZone () : ScenarioZone =
                 { defaultLayerSettings with
                     Loaded = i % 2 = 0
                     Visible = i % 3 <> 0
-                    Collision = i % 5 <> 0
-                    Locked = i % 7 = 0 }
+                    Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
               Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||] } ]
         |> Array.ofList
@@ -763,14 +763,14 @@ let ``layers mixing loaded and unloaded round-trip preserving every state exactl
         for i in 0 .. 16 do
             Assert.Equal(i % 3 <> 0, layers.[i].Settings.Visible)
             Assert.Equal(i % 5 <> 0, layers.[i].Settings.Collision)
-            Assert.Equal(i % 7 = 0, layers.[i].Settings.Locked)
     let registry = setContents "Intro" (Some contents) (create ())
     let reloaded = Project.decode (Project.encode registry)
     Assert.Contains("Loaded", Project.encode registry)
     Assert.Equal(Some contents, tryContents "Intro" reloaded)
 
 [<Fact>]
-let ``a v2 layer settings record without Loaded decodes as loaded and preserves its other settings`` () =
+let ``a v2 layer settings record with the removed Locked field and no Loaded decodes as loaded`` () =
+    // The pre-117 settings carried the since-removed `Locked` field; decoding ignores it.
     let legacySettings : LegacyLayerDtos.LayerSettingsDto =
         { Visible = false; Collision = false; Locked = true }
     let placement : Project.TransformDto =
@@ -806,7 +806,6 @@ let ``a v2 layer settings record without Loaded decodes as loaded and preserves 
     Assert.True(settings.Loaded)
     Assert.False(settings.Visible)
     Assert.False(settings.Collision)
-    Assert.True(settings.Locked)
     let raised =
         try
             Project.decode "[[Version 3] [Scenarios []]]" |> ignore

@@ -26,7 +26,6 @@ install disabled and are not requested or reconciled to `Active`.
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
-      Locked : bool
       Loaded : bool option }
 ```
 

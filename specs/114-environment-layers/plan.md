@@ -8,7 +8,7 @@
 
 Replace a zone's single environment slot with an ordered, dynamically sized collection of named
 **environment layers**. Each layer is one placement of an environment asset with its own
-transform, visibility/collision/lock settings, link-or-editable part arrangement and independent
+transform, visibility/collision settings, link-or-editable part arrangement and independent
 part slot map; standalone zone props remain a separate, unchanged category with their own capacity.
 Every part operation resolves the owning layer through its part epoch, so duplicate names and
 repeated assets cannot cross-target. Layers compose their placement around the asset origin
@@ -56,7 +56,7 @@ sources have zero evictions and zero repeat loads across direct room switches.
 (default 512 slots, sized larger only when a materialized source needs it) with overruns reported
 before any partial change; positive uniform layer scale only; engine part lookup checks are the
 compatibility test (manifest versioning, reordered-but-passing geometry, automatic remapping and
-file monitoring are out of scope). Residency budget (2 GB) and async loading are unchanged;
+file monitoring are out of scope). Residency budget (1.5 GiB) and async loading are unchanged;
 pinned active sources are retained even over budget and become evictable when protection ends.
 Aggregate environment status is report-only: no zone-transition waits, failure halts, preload cues
 or transition effects.
@@ -96,7 +96,7 @@ specs/114-environment-layers/
 │   ├── layer-model.md       # Layer identity, settings, placement math, capacity and validation
 │   ├── rendering-physics.md # Multi-layer batching/culling, collision, picking and zero-allocation traversal
 │   ├── residency-status.md  # Multi-source pinning, async load/evict/return, layer states and aggregate status
-│   ├── editor.md            # Asset Browser, Outliner, Inspector, Viewport, commands, lock/editable gates, MCP
+│   ├── editor.md            # Asset Browser, Outliner, Inspector, Viewport, commands, editable gates, MCP
 │   └── staging-persistence.md # Scenario capture/fork/restage, zone contents, project v2 and v1 migration
 ├── quickstart.md            # Headless and manual validation for US1–US3 and SC-001–SC-007
 ├── checklists/
@@ -130,7 +130,7 @@ state/
 ├── Undo.fs                   # State-level dispatch for layer add/remove/reset; stale selection cleanup hooks
 ├── ScenarioFork.fs           # Fits/capacity checks for layer staging; restage replaces whole layer set
 ├── EditorState.fs            # Transient `SelectedLayer` and layer name/placement editing fields (not persisted)
-├── Selection.fs              # Layer/part gates (editable, unlocked), layer operations, stale selection dropping
+├── Selection.fs              # Layer/part gates (editable), layer operations, stale selection dropping
 editor/
 ├── AssetBrowser.fs           # Environment click adds a new layer to the active zone (one undo step)
 ├── Outliner.fs               # Zones with aggregate status markers; active zone `Layers` section with nested parts
@@ -138,7 +138,7 @@ editor/
 │                             #   fallback environment summary shows aggregate status
 ├── Viewport.fs               # Skip hidden-layer markers; pick visible layers via bodies + geometry test,
 │                             #   excluding hidden-layer bodies
-├── Spawning.fs               # Part duplicate resolves owning layer; requires editable+unlocked and capacity
+├── Spawning.fs               # Part duplicate resolves owning layer; requires editable and capacity
 ├── Editor.fs                 # Layer selection mutual exclusion; transforms/gizmo still target selected entity/part
 mcp/
 ├── Tools.fs                  # Zone summary/detail layer arrays; parts collected across layers; duplicate capacity
@@ -181,7 +181,7 @@ All unknowns are resolved in [research.md](./research.md):
 
 - D1: Live layer model, growable collection, identity/epoch allocation and per-layer part capacity.
 - D2: Layer placement math, positive uniform scale validation and render/collision/culling/picking agreement.
-- D3: Part ownership resolution, undo command shapes, lock/editable edit gates and stale selections.
+- D3: Part ownership resolution, undo command shapes, editable edit gates and stale selections.
 - D4: Linked/editable materialization, conversion, incompatible-layer detection and reset-to-source undo.
 - D5: Multi-layer batch gather, per-layer visibility snapshots, hidden-layer stats and zero-allocation traversal.
 - D6: Multi-source pinning/requesting, shared asset residency, reference reassessment and eviction recovery.
@@ -200,7 +200,7 @@ All unknowns are resolved in [research.md](./research.md):
 - [contracts/residency-status.md](./contracts/residency-status.md) — active-zone pin set, async load,
   shared residency, release/reassess, eviction recovery, failure reporting and aggregate status.
 - [contracts/editor.md](./contracts/editor.md) — Asset Browser add, Outliner nested layers/parts, Inspector
-  layer subject, Viewport hidden exclusion, lock/editable gates, command/undo shapes and MCP updates.
+  layer subject, Viewport hidden exclusion, editable gates, command/undo shapes and MCP updates.
 - [contracts/staging-persistence.md](./contracts/staging-persistence.md) — scenario capture/fork/restage,
   zone delete/restore, project v2 DTOs and version-1 migration, no-duplicate staging rule.
 - [quickstart.md](./quickstart.md) — runnable headless checks and manual scenarios for US1–US3 and

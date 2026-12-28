@@ -13,11 +13,10 @@ Add one field to the existing `LayerSettings` struct (`world/Entity.fs`):
 type LayerSettings =
     { Visible : bool      // render, viewport selection and rendering/culling part statistics
       Collision : bool    // physics bodies exist for the layer's active parts
-      Locked : bool       // editor gate: edits/removal blocked until unlocked
       Loaded : bool }     // authored residency intent: request/pin and attach parts
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Locked = false; Loaded = true }
+    { Visible = true; Collision = true; Loaded = true }
 ```
 
 No new `LayerState` case is added. An intentionally unloaded layer keeps
@@ -149,15 +148,12 @@ synchronisation or loader feature is needed.
 
 ### Decision
 
-- **Inspector** (`editor/Inspector.fs`): add a `Loaded` checkbox next to `Visible`/`Collision`
-  inside the existing `beginDisabled(layer.Settings.Locked)` block; it commits a `LayerSettingsSet`
-  through `Selection.setLayerSettings`. State text uses `EnvironmentLayer.stateLabel layer`.
-- **Lock** (`editor/Selection.fs`): the unlock exception in `setLayerSettings` adds
-  `settings.Loaded = layer.Settings.Loaded`; a locked layer refuses any settings change, including
-  `Loaded`.
+- **Inspector** (`editor/Inspector.fs`): add a `Loaded` checkbox next to `Visible`/`Collision`;
+  it commits a `LayerSettingsSet` through `Selection.setLayerSettings`. State text uses
+  `EnvironmentLayer.stateLabel layer`.
 - **Part-edit gate** (`editor/Selection.fs`): `partEditAllowed`/`partEditAllowedQuiet` refuse a part
-  whose owning layer has `Settings.Loaded = false` (diagnostic after the existing linked/locked
-  checks: `"part edit refused: layer '<name>' is unloaded; load it first"`). `makeLayerEditable`'s
+  whose owning layer has `Settings.Loaded = false` (diagnostic after the existing linked
+  check: `"part edit refused: layer '<name>' is unloaded; load it first"`). `makeLayerEditable`'s
   existing `State = Active` requirement and `resetLayer`'s resident requirement remain unchanged.
 - **Stale part selection** (`editor/Selection.fs` and `state/Undo.fs`): both `dropStale*` helpers
   drop a `Part` selection when the owning layer is no longer alive **or** is intentionally unloaded
@@ -174,7 +170,7 @@ synchronisation or loader feature is needed.
 
 ### Rationale
 
-The settings/command pipeline already gives undo, lock and persistence for free; the only new
+The settings/command pipeline already gives undo and persistence for free; the only new
 user-facing gate is part editing/selection of a disabled layer (FR-007). MCP stays consistent with
 Selection. The Outliner disabling of part rows prevents a non-viewport selection path from
 bypassing the rule.
@@ -234,10 +230,11 @@ contracts. A count helper composes cleanly with the untouched `ZoneEnvironmentSt
 - `LayerTemplate`/`ZoneStaging`, `ScenarioZone.capture`, `applyStaging`, `installLayerWith`,
   `occupyZoneWith`, `buildResetLayer`, `layerTemplateOf` and `ZoneContents` all copy
   `LayerSettings`/`EnvironmentLayer` values already; no shape changes are needed.
-- Verified by probe against `Prime 11.5.2`: deserialising `[[Visible True] [Locked False]]` into a
+- Verified by probe against `Prime 11.5.2`: deserialising `[[Visible True]]` into a
   record with an extra `Loaded : bool` yields `Loaded = false`, while `Loaded : bool option` yields
   `None`. Therefore the option form is required to default old projects to loaded; a plain `bool`
-  field would silently migrate old layers to unloaded.
+  field would silently migrate old layers to unloaded. Extra legacy fields such as the removed
+  `Locked` field are ignored by the decoder.
 
 ### Rationale
 
@@ -266,7 +263,7 @@ lifecycle (matching `screen/GameplayScreen.fs`, which calls `refreshPinned`, `As
 |---|---|
 | `EnvironmentLayerTests.fs` | `zoneStatus` ignores disabled layers in every state; `unloadedCount`; `stateLabel` truth table (FR-008/FR-009, SC-012) |
 | `GameplayStateTests.fs` | Toggling off tears down parts/bodies/batch and excludes source from pins/requests; zone Ready and count; lazy cache retention; cached re-enable attaches without reload; over-budget eviction while unloaded and async reload; toggle while loading leaves layer unloaded and no late geometry (10/10 trials); unknown/missing/failed source stays silent while unloaded and surfaces on load; shared source with a loaded layer stays pinned through 20 zone switches; switch/staging/fork pin filtering; zero requests for unloaded layers over 600 frames; same 17-layer allocation test with a mixed set (FR-003–FR-006, FR-008, FR-011–FR-014, SC-001/002/006–010) |
-| `SelectionTests.fs` | Locked refusal and unlock; one undo step; undo/redo restores loader effects; part selection dropped, layer selection kept; part edit refusal; layer-level rename/placement/settings edits still commit while unloaded under lock rules (FR-002/FR-007, SC-005) |
+| `SelectionTests.fs` | One undo step; undo/redo restores loader effects; part selection dropped, layer selection kept; part edit refusal; layer-level rename/placement/settings edits still commit while unloaded (FR-002/FR-007, SC-005) |
 | `ZoneTests.fs` | Direct `Zone.setLayerSettings`/`reconcileLayers` unloaded-layer teardown + re-enable with parts/placement/settings; `unloadedLayerCount`; capture/occupy round trip (FR-005/007/010) |
 | `ProjectTests.fs` | `Loaded` round-trips both values in a 17-layer zone mixing loaded/unloaded; a legacy layer-settings DTO without `Loaded` decodes to loaded; v1 defaults loaded; save/reopen round-trip preserves it (FR-010, SC-004) |
 | `ScenarioTests.fs` / `ScenarioForkTests.fs` | Capture/fork/restage install unloaded layers unloaded; no duplicates (FR-010) |

@@ -14,7 +14,6 @@
 
 - Q: When a layer is marked unloaded, should its source asset stay cached until normal memory pressure evicts it, or be freed immediately? → A: Stay cached until existing budget-based eviction reclaims it (lazy). Setting Loaded again must restore the layer snappily from cache; unloading must not eagerly release sources that fit the budget.
 - Q: When a layer is intentionally unloaded and its source asset is missing or invalid, should the editor report the problem before the layer is loaded, or wait until it is loaded? → A: Wait until loaded; an intentionally unloaded layer reports no source problem until it is set to loaded.
-- Q: Should a designer be able to change a layer's Loaded setting while the layer is locked, or must the layer be unlocked first like its other settings? → A: Locked blocks the Loaded change until unlocked, consistently with visibility, collision and placement.
 - Q: When a zone has intentionally unloaded layers alongside its loaded ones, how should the editor's zone-level environment readout present that? → A: Report the loaded layers' status as today and add the count of intentionally unloaded layers (e.g. "Ready (2 unloaded)").
 - Q: What should an intentionally unloaded layer's per-layer state readout be called, so it is distinguishable from a layer that is simply waiting to load? → A: "Unloaded (disabled)" for intentional unloading; plain "Unloaded" remains the transient state.
 
@@ -32,10 +31,9 @@ A designer has a town zone with a macro town layer and a building-interior layer
 
 1. **Given** a zone with a loaded, resident layer, **When** the designer marks the layer unloaded, **Then** the layer's geometry, collision and viewport picking disappear on the next frame, and no other entity moves, appears, disappears or changes.
 2. **Given** a layer is marked unloaded, **When** the zone is active, **Then** the layer is not requested from storage, is not held as a required resident source, contributes no rendering or culling part counts (its authored part list remains inspectable as layer metadata) and creates no obstruction.
-3. **Given** an editable layer with local part edits, **When** it is unloaded and later loaded again, **Then** its placement, visibility, collision, lock, link and part arrangement (edits, deletions, duplicates) are exactly as left, and its geometry appears exactly once with no stale parts.
+3. **Given** an editable layer with local part edits, **When** it is unloaded and later loaded again, **Then** its placement, visibility, collision, link and part arrangement (edits, deletions, duplicates) are exactly as left, and its geometry appears exactly once with no stale parts.
 4. **Given** an unload or load change on a layer, **When** the designer undoes or redoes it, **Then** the layer's loaded state and everything it affects return to the prior state.
-5. **Given** a locked layer, **When** the designer tries to change its loaded state, **Then** the change is refused until the layer is unlocked.
-6. **Given** two layers that share one source asset, **When** the designer unloads one of them, **Then** the other loaded layer keeps its geometry and collision in the same or another zone.
+5. **Given** two layers that share one source asset, **When** the designer unloads one of them, **Then** the other loaded layer keeps its geometry and collision in the same or another zone.
 
 ---
 
@@ -53,7 +51,7 @@ A designer wants to tell a hidden layer (kept loaded for instant reveal, still c
 2. **Given** an unloaded layer, **When** its visible setting is toggled, **Then** the layer neither renders nor loads, and the visible setting is preserved for when it is loaded again.
 3. **Given** a layer marked unloaded, **When** the designer reads its state, **Then** it shows the distinct intentional status "Unloaded (disabled)", different from loading, resident, transient or unexpected "Unloaded", failed and incompatible.
 4. **Given** a layer is unloaded while its source was loading, **When** the load completes, **Then** the layer remains unloaded and no late geometry appears until the designer loads it.
-5. **Given** a part in an editable layer is selected, **When** the layer is marked unloaded, **Then** that part selection is dropped; the layer itself remains selectable and its layer-level details remain editable (subject to lock).
+5. **Given** a part in an editable layer is selected, **When** the layer is marked unloaded, **Then** that part selection is dropped; the layer itself remains selectable and its layer-level details remain editable.
 6. **Given** a played zone with unloaded layers, **When** the zone is entered, **Then** unloaded layers stay unloaded and loaded layers load as before with no added wait that blocks play.
 
 ---
@@ -96,13 +94,13 @@ A designer saves a scenario whose town zone has a loaded macro layer and unloade
 
 ### Functional Requirements
 
-- **FR-001**: Every environment layer MUST carry an authored loaded setting, independent of its visibility, collision and lock settings. New layers and existing projects without this setting MUST default to loaded.
-- **FR-002**: A designer MUST be able to switch a layer between loaded and unloaded from the editor's layer details. The change MUST be a single undoable and redoable step and MUST be refused while the layer is locked.
+- **FR-001**: Every environment layer MUST carry an authored loaded setting, independent of its visibility and collision settings. New layers and existing projects without this setting MUST default to loaded.
+- **FR-002**: A designer MUST be able to switch a layer between loaded and unloaded from the editor's layer details. The change MUST be a single undoable and redoable step.
 - **FR-003**: While a layer is unloaded it MUST contribute no rendered geometry, no viewport picking or selection, no rendering or culling part statistics (its authored part list remains inspectable as layer metadata) and no collision or physical obstruction, as if absent from the scene, without being removed from the zone.
 - **FR-004**: An unloaded layer MUST NOT be requested from storage or held as a required resident source. Unloading MUST NOT eagerly release a source that fits the existing residency budget: a source used only by unloaded layers MUST simply become eligible for the existing budget-based eviction policy, so a layer re-loaded while its source remains cached restores from cache without re-reading storage. A source also used by any loaded layer (in the same or another zone, or required by the active zone) MUST remain protected and become eligible only when nothing loaded requires it.
-- **FR-005**: Loading a layer again MUST be asynchronous and MUST preserve its identity, order, name, placement, visibility, collision, lock, link and part arrangement (including local edits, deletions and duplicates). When its source remains cached, re-loading MUST restore the layer's geometry and collision within the next rendered frame. Its geometry MUST reappear exactly once, with no stale parts, and the frame MUST NOT block waiting for it.
+- **FR-005**: Loading a layer again MUST be asynchronous and MUST preserve its identity, order, name, placement, visibility, collision, link and part arrangement (including local edits, deletions and duplicates). When its source remains cached, re-loading MUST restore the layer's geometry and collision within the next rendered frame. Its geometry MUST reappear exactly once, with no stale parts, and the frame MUST NOT block waiting for it.
 - **FR-006**: Unloading a layer while its source is queued or loading MUST leave the layer unloaded when that work completes; no late geometry or presence may appear until it is loaded again. Loading it again before completion MUST NOT duplicate geometry or leave the layer stuck loading.
-- **FR-007**: An unloaded layer MUST remain in the zone's layer collection and outliner with its identity, order, placement and settings. It MUST remain selectable as a layer and its layer-level name, placement and settings MUST remain editable under existing lock rules. Part-level viewport selection and editing MUST require the layer to be loaded; a part selection belonging to a layer that becomes unloaded MUST be cleared.
+- **FR-007**: An unloaded layer MUST remain in the zone's layer collection and outliner with its identity, order, placement and settings. It MUST remain selectable as a layer and its layer-level name, placement and settings MUST remain editable. Part-level viewport selection and editing MUST require the layer to be loaded; a part selection belonging to a layer that becomes unloaded MUST be cleared.
 - **FR-008**: The zone's aggregate environment status MUST consider only loaded layers: a zone whose loaded layers are ready reports Ready even when other layers are intentionally unloaded; intentionally unloaded layers MUST NOT make the zone report loading or unloaded. Failures MUST be reported only for layers currently loaded, including unknown or invalid sources; an intentionally unloaded layer reports no source problem until it is loaded. This amends the aggregate readiness rule of feature 114.
 - **FR-009**: The editor's per-layer readout MUST identify intentional unloading distinctly from loading, resident, transient or unexpected unloaded, failed and incompatible states: an intentionally unloaded layer MUST read "Unloaded (disabled)" while a plain "Unloaded" remains the transient or unexpected state. The editor's zone-level environment readout MUST report the loaded layers' status as today and additionally show how many layers are intentionally unloaded (for example, a Ready status with an unloaded-layer count).
 - **FR-010**: The loaded setting MUST be part of authored zone staging and MUST survive saving and reopening a project, scenario capture, forking, restaging, resetting a layer to source, and undoing or redoing layer and zone operations. Forking or restaging MUST install unloaded layers unloaded, and re-applying identical staging MUST leave no duplicates.
@@ -113,7 +111,7 @@ A designer saves a scenario whose town zone has a loaded macro layer and unloade
 
 ### Key Entities
 
-- **Environment layer**: One placement of an environment asset in a zone, with a name, placement, visibility, collision, lock, link, parts and a loaded/unloaded setting.
+- **Environment layer**: One placement of an environment asset in a zone, with a name, placement, visibility, collision, link, parts and a loaded/unloaded setting.
 - **Environment asset**: A reusable source of static scenery shared across layers and zones; its residency is shared and governed by the existing cache.
 - **Zone**: A playable location owning layers alongside its standalone props, actors, waypoints, triggers, light and sky; aggregate environment status is reported for its layers.
 - **Staging / scenario**: The authored record of a zone's layers and settings, carried through save, capture, fork and restage.
@@ -126,7 +124,7 @@ A designer saves a scenario whose town zone has a loaded macro layer and unloade
 - **SC-002**: With a zone containing ready loaded layers and any number of unloaded layers, the editor reports Ready; over 600 frames and 20 zone switches, unloaded layers produce zero load requests.
 - **SC-003**: After unloading and loading again an editable layer — including after its source has been evicted — the layer has exactly the same part count, arrangement, edits, deletions and placement as before, with zero duplicate or stale parts and no blocker to the frame.
 - **SC-004**: Saving, reopening, capturing, forking and restaging a zone with a mix of 17 loaded and unloaded layers preserves every layer's loaded state and other settings exactly once; an existing project opens with every layer loaded and unchanged.
-- **SC-005**: Undo and redo of a loaded-state change restores the prior state and its visible effects in every case tested; attempts to change a locked layer's loaded state are refused.
+- **SC-005**: Undo and redo of a loaded-state change restores the prior state and its visible effects in every case tested.
 - **SC-006**: With 17 layers (some loaded, some unloaded), steady-state traversal and reconciliation allocate zero bytes per frame over 600 frames of camera motion, and no load is requested for unloaded layers.
 - **SC-007**: A source shared by a loaded layer and an unloaded layer remains resident and protected through 20 zone switches (zero evictions of the in-use source), while a source used only by unloaded layers becomes eligible for eviction under the existing budget.
 - **SC-008**: Unloading a layer while its source is loading leaves it unloaded after completion in 10 out of 10 trials, with zero late appearances; loading it again then restores it normally.
@@ -139,7 +137,6 @@ A designer saves a scenario whose town zone has a loaded macro layer and unloade
 
 - This feature provides the authored/manual loaded control only. Automatic activation — by triggers, cues, proximity streaming, prefetch or transition waits — is deferred to later features; no new trigger or cue behaviour is introduced here.
 - The loaded setting is per layer, not per asset or per zone; sources remain shared through the existing residency cache.
-- The existing lock rule applies: a locked layer blocks all settings edits, including the loaded setting, until unlocked.
 - An intentionally unloaded layer's source is not resolved or validated until it is loaded, so source failures are reported only when the layer is loaded.
 - A part selection belonging to a layer that becomes unloaded is cleared; the layer-level selection is preserved.
 - Existing projects and layers default to loaded, so current behaviour is unchanged unless a designer opts a layer out.

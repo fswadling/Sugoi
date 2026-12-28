@@ -89,7 +89,7 @@ type TransformDto =
 
 [<SymbolicExpansion>]
 type LayerSettingsDto =
-    { Visible : bool; Collision : bool; Locked : bool }
+    { Visible : bool; Collision : bool }
 
 [<SymbolicExpansion>]
 type LayerDto =

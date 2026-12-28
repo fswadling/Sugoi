@@ -11,22 +11,20 @@
 type LayerSettings =
     { Visible : bool      // render, viewport selection and rendering/culling part statistics
       Collision : bool    // physics bodies exist for the layer's active parts
-      Locked : bool       // editor gate: edits/removal blocked until unlocked
       Loaded : bool }     // authored residency intent; false = intentionally unloaded
 
-let defaultLayerSettings = { Visible = true; Collision = true; Locked = false; Loaded = true }
+let defaultLayerSettings = { Visible = true; Collision = true; Loaded = true }
 ```
 
 | Field | Authored | Effect when `false` |
 | --- | --- | --- |
 | `Visible` | yes | Active layer is neither rendered nor pickable; remains loaded, resident, collidable |
 | `Collision` | yes | Active layer's parts have no physics bodies |
-| `Locked` | yes | Editor refuses all settings/placement/rename/link/remove/part edits until unlocked |
 | `Loaded` | yes | Layer is torn down to `State = Unloaded`; never requested, never pinned, no render/pick/collision/stats; parts and settings retained |
 
 - `Loaded` is independent of `Visible` and `Collision`; toggling either while `Loaded = false` does
   not start a load and their values are preserved for the next load (FR-012).
-- Changing any setting requires the layer to be unlocked; `LayerSettingsSet` records before/after.
+- `LayerSettingsSet` records settings before/after.
 - Default for new layers (`Zone.createLayer`) and for layers migrated from existing projects is
   `Loaded = true` (FR-001).
 
@@ -129,7 +127,6 @@ shape change.
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
-      Locked : bool
       Loaded : bool option }
 ```
 
@@ -137,7 +134,7 @@ Conversions:
 
 | Direction | Mapping |
 | --- | --- |
-| `toLayerSettingsDto` | `Visible/Collision/Locked` copied; `Loaded = Some s.Loaded` |
+| `toLayerSettingsDto` | `Visible/Collision` copied; `Loaded = Some s.Loaded` |
 | `ofLayerSettingsDto` | `Loaded = defaultArg s.Loaded true` |
 
 - Existing v2 files lack `Loaded`: Prime parses the missing field as `None` (verified), so they
@@ -184,7 +181,7 @@ Conversions:
 - Unloading while a source is loading leaves the layer `Unloaded` after the load completes; no late
   geometry appears; the cached source may remain resident (FR-006, SC-008).
 - Unloaded layers retain order, identity, settings and parts; part selection is cleared; layer
-  selection and layer-level editing remain available under lock rules (FR-007).
+  selection and layer-level editing remain available (FR-007).
 - `zoneStatus` ignores disabled layers; `unloadedCount` matches the exact number of disabled layers
   (FR-008/FR-009, SC-011/SC-012).
 - Project/staging/fork/restage/reset/delete-undo preserve `Loaded`; missing-field legacy decodes

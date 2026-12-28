@@ -34,7 +34,7 @@ A designer adds School Grounds to a furnished classroom in one action. They alig
 2. **Given** the exterior is visible, **When** the designer moves, rotates or uniformly scales it, **Then** the buildings move together and the desks, book, actor, lighting and sky stay in place.
 3. **Given** exterior collision is disabled, **When** the player approaches exterior geometry, **Then** it remains visible and offers no obstruction while classroom walls still block movement.
 4. **Given** two layers, **When** the designer removes either and undoes and redoes the removal, **Then** only that layer and its own parts leave or return with their correct settings.
-5. **Given** a locked exterior, **When** a designer tries to move or remove it, **Then** the editor blocks the edit until unlocked. Hiding it after unlocking removes its parts from the visible count and viewport selection while preserving its collision setting.
+5. **Given** an exterior layer, **When** the designer hides it, **Then** its parts leave the visible count and viewport selection while its collision setting is preserved; showing it restores both.
 
 ### User Story 2 - Reuse scenery across rooms (Priority: P1)
 
@@ -82,7 +82,7 @@ A designer keeps the exterior linked to its source while customising a classroom
 - **FR-001**: A zone MUST support zero, one or multiple named environment layers, including repeated placements of the same asset. Each layer owns its parts independently. Standalone props remain a separate zone-owned category with their existing capacity, placement, editing and loading behaviour.
 - **FR-002**: Designers MUST be able to add an entire environment from the asset browser, inspect layers and their parts in the outliner, rename a layer and remove it independently. The supplied Classroom and School Grounds MUST fit together with all parts intact.
 - **FR-003**: Each layer MUST support translation, rotation and positive uniform scale around its asset origin. Rendering, visibility checks, picking and enabled collisions MUST agree on transformed placement, including after undo.
-- **FR-004**: Visibility, collision and editing lock MUST be independent layer settings. Hidden geometry is absent from rendering and viewport selection. Disabled collision creates no physical obstruction. A locked layer blocks edits and removal until unlocked through the inspector.
+- **FR-004**: Visibility and collision MUST be independent layer settings. Hidden geometry is absent from rendering and viewport selection. Disabled collision creates no physical obstruction.
 - **FR-005**: Linked layers MUST obtain their parts from the referenced asset on load and preserve only the link and placement settings in the scenario. Designers MUST be able to make a loaded layer editable, retaining its current arrangement. Editing individual parts requires an editable layer.
 - **FR-006**: Editable layers MUST retain existing part selection, rename, transform, duplication and deletion operations. Each operation MUST resolve to one owning layer even with duplicate names or repeated assets. Removed parts and layers MUST leave no actionable stale selections.
 - **FR-007**: Layer and part edits MUST participate in zone-aware undo and redo. Undoing a conversion MUST restore linkage. A failed edit MUST leave the prior arrangement intact.
@@ -119,7 +119,7 @@ A designer keeps the exterior linked to its source while customising a classroom
 
 - Zone transition policy is deferred to a separate feature. Gameplay waiting, failure halts, new preload cues and transition effects are outside scope.
 
-- New additional layers default to linked, visible, unlocked, collision-enabled and placed at the origin with identity rotation and unit scale. Designers can disable collision for distant scenery.
+- New additional layers default to linked, visible, collision-enabled and placed at the origin with identity rotation and unit scale. Designers can disable collision for distant scenery.
 - Editable arrangements depend on compatible source geometry. Feature 114 uses existing part lookup checks. Manifest versioning, detection of reordered geometry that still passes those checks, automatic remapping and file monitoring are outside scope.
 - The existing scenario-owned zones, shared residency budget, asynchronous loading and camera culling remain in effect. Hidden layers in the active zone stay protected so visibility changes are immediate once loaded.
 - Reuse comes from referencing the same environment asset. Cross-zone inheritance, importing entire zones, nested layers, generic prefabs, permanent residency reservations and changes to prop streaming are excluded.

@@ -6,8 +6,8 @@
 
 ```fsharp
 [<Struct>]
-type LayerSettings = { Visible : bool; Collision : bool; Locked : bool }
-let defaultLayerSettings = { Visible = true; Collision = true; Locked = false }
+type LayerSettings = { Visible : bool; Collision : bool }
+let defaultLayerSettings = { Visible = true; Collision = true }
 
 type LayerLink = Linked | Editable
 
@@ -96,7 +96,7 @@ val tryLayerForPart : Zone -> ref:EntityRef -> (int * EnvironmentLayer) voption
 ```
 
 - `createLayer` does not mutate the zone; it allocates `Id`/`PartEpoch`, sets default linked,
-  visible, unlocked, collision-enabled, identity placement/settings and an empty parts map.
+  visible, collision-enabled, identity placement/settings and an empty parts map.
 - `installLayer` appends the layer, requests its source asynchronously, and either activates it
   immediately (source already resident) or leaves it loading; it resets/marks the batch and bumps
   the zone's layer revision.
@@ -126,5 +126,4 @@ val tryLayerForPart : Zone -> ref:EntityRef -> (int * EnvironmentLayer) voption
 | Non-uniform/non-positive/non-finite layer scale | Before command creation/`validatePlacement` | Report; layer and selection unchanged |
 | Part add/duplicate over per-layer capacity | Before spawning | Report; no partial add |
 | Part edit on `Linked` layer | Editor/MCP write surface | Report "layer is linked; make it editable"; no change |
-| Edit/conversion/reset/removal on `Locked` layer | Editor/MCP write surface | Report locked; no change; unlock still allowed |
 | Reset on linked layer or non-resident source | Before command creation | Report; no change |

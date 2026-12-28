@@ -352,9 +352,9 @@ the active zone's own stack, so a designation is one Ctrl+Z, and undoing a re-de
 nothing, so the control can be pressed twice without leaving an empty step behind.
 
 The Inspector's **layer subject** (`SelectedLayer`, spec 114) shows a layer's name, source, state/link/part counts,
-placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision/Locked settings, Make
-Editable and Reset to Source controls, and Remove. Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps;
-locking disables every control except unlocking. A linked or locked layer's parts are read-only in the entity subject.
+placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision/Loaded settings, Make
+Editable and Reset to Source controls, and Remove. Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps.
+A linked layer's parts are read-only in the entity subject.
 The Outliner lists layers in zone order with nested part rows and shows each zone's aggregate environment status.
 
 The Inspector's actor section also reads the designation back — the action is drawn disabled and

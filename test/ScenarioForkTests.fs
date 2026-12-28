@@ -628,7 +628,7 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
     let hall = state.Zones.["Hall"]
     let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-    let s2 = { defaultLayerSettings with Visible = false; Locked = true }
+    let s2 = { defaultLayerSettings with Visible = false }
     let linked = let l = Zone.createLayer hall "room" "linked-room" in { l with Placement = p1 }
     GameplayState.addLayer shared &state "Hall" linked
     let editableDraft = let l = Zone.createLayer hall "room" "edited-room" in { l with Placement = p2; Settings = s2 }
@@ -762,7 +762,7 @@ let ``deleting a zone with an unloaded layer and undoing restores Loaded false w
     let mutable state = newState ()
     GameplayState.addZone shared &state "Hall"
     let hall = state.Zones.["Hall"]
-    let off = { defaultLayerSettings with Loaded = false; Locked = true }
+    let off = { defaultLayerSettings with Loaded = false }
     let parked = { Zone.createLayer hall "dormant" "parked" with Settings = off }
     GameplayState.addLayer shared &state "Hall" parked
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer hall parked.Id).Value.State)

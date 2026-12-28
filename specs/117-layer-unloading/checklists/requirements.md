@@ -34,4 +34,4 @@
 - Validation pass 1: all items pass. The specification uses the project's existing domain vocabulary (zone, environment layer, asset, staging, scenario) and builds on feature 114's layer model; it names no language, framework, API or code structure.
 - FR-008 explicitly records the amendment to feature 114's aggregate readiness rule (intentionally unloaded layers do not count against Loading/Unloaded).
 - Scope is bounded to the authored/manual loaded control; automatic activation (triggers, cues, proximity, prefetch, transition waits) is deferred in Assumptions.
-- Decisions resolved by documented assumptions rather than clarification markers: lock blocks load-state changes; source failures report only once a layer is loaded; a part selection is dropped when its layer becomes unloaded; existing projects default to loaded.
+- Decisions resolved by documented assumptions rather than clarification markers: source failures report only once a layer is loaded; a part selection is dropped when its layer becomes unloaded; existing projects default to loaded.

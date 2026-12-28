@@ -1046,7 +1046,7 @@ let ``an unknown source becomes a failed layer preserving its settings while oth
     let zone = GameplayState.activeZone state
     let live = Zone.createLayer zone "room" "live"
     GameplayState.addLayer shared &state mainPlace live
-    let settings = { defaultLayerSettings with Visible = false; Collision = false; Locked = true }
+    let settings = { defaultLayerSettings with Visible = false; Collision = false }
     let placement = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
     let broken = Zone.createLayer zone "missing" "broken"
     let broken = { broken with Placement = placement; Settings = settings }

@@ -117,7 +117,7 @@ let ``duplicating a part spawns a copy, selects it, and pushes the reversing com
     | other -> Assert.Fail(sprintf "expected a PartCreate command, got %A" other)
 
 [<Fact>]
-let ``duplicating a linked or locked layer's part is refused with a reason and touches nothing`` () =
+let ``duplicating a linked layer's part is refused with a reason and touches nothing`` () =
     do Diagnostics.clear ()
     let assets = headlessAssets ()
     let shared = sharedState assets
@@ -134,14 +134,6 @@ let ``duplicating a linked or locked layer's part is refused with a reason and t
     Assert.Equal(before, state.Editor.Undo.Applied.Length)
     Assert.Equal(Some source, state.Editor.Selection)
     Assert.Contains("linked", Diagnostics.lastMessage())
-
-    do Zone.setLayerLink zone layerId Editable
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Locked = true }
-    Spawning.duplicate shared &state source (entity "copy")
-    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
-    Assert.Equal(before, state.Editor.Undo.Applied.Length)
-    Assert.Equal(Some source, state.Editor.Selection)
-    Assert.Contains("locked", Diagnostics.lastMessage())
 
 [<Fact>]
 let ``duplicate capacity is checked per layer and a full layer refuses without changing selection`` () =

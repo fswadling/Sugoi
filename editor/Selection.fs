@@ -7,24 +7,21 @@ module Selection
 open Entity
 open Command
 
-/// Whether a part operation is permitted: its owning layer is editable, unlocked and loaded. Quiet — no
+/// Whether a part operation is permitted: its owning layer is editable and loaded. Quiet — no
 /// diagnostic — for per-frame gesture paths, which must not report repeatedly (spec 114 FR-004/FR-005; spec 117 FR-007).
 let partEditAllowedQuiet (zone: Zone.Zone) (ref: EntityRef) : bool =
     if ref.Kind <> EntityKind.Part then true else
     match Zone.tryLayerForPart zone ref with
     | ValueNone -> false
-    | ValueSome layer -> layer.Link = Editable && not layer.Settings.Locked && layer.Settings.Loaded
+    | ValueSome layer -> layer.Link = Editable && layer.Settings.Loaded
 
-/// Refuse a part operation when its owning layer is linked, locked or unloaded (spec 114 FR-004/FR-005; spec 117 FR-007).
+/// Refuse a part operation when its owning layer is linked or unloaded (spec 114 FR-004/FR-005; spec 117 FR-007).
 let partEditAllowed (zone: Zone.Zone) (ref: EntityRef) : bool =
     if ref.Kind <> EntityKind.Part then true else
     match Zone.tryLayerForPart zone ref with
     | ValueNone -> false
     | ValueSome layer when layer.Link <> Editable ->
         do Diagnostics.reportf "part edit refused: layer '%s' is linked; make it editable first" layer.Name
-        false
-    | ValueSome layer when layer.Settings.Locked ->
-        do Diagnostics.reportf "part edit refused: layer '%s' is locked" layer.Name
         false
     | ValueSome layer when not layer.Settings.Loaded ->
         do Diagnostics.reportf "part edit refused: layer '%s' is unloaded; load it first" layer.Name
@@ -260,7 +257,7 @@ let dropStaleSelections (state: byref<GameplayState.GameplayState>) : unit =
 let selectLayer (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     state.Editor <- { state.Editor with SelectedLayer = Some layerId; Selection = None; Drag = None }
 
-/// Rename a layer as one undoable step (blocked while locked/no-op for an absent id or empty name).
+/// Rename a layer as one undoable step (no-op for an absent id or empty name).
 let renameLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (name: string) : unit =
     let name = name.Trim()
     let zone = GameplayState.activeZone state
@@ -268,7 +265,6 @@ let renameLayer (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
     | ValueNone -> ()
     | ValueSome layer ->
     if name = "" then () else
-    if layer.Settings.Locked then Diagnostics.reportf "layer '%s' is locked" layer.Name else
     if name = layer.Name then () else
     do Undo.commit shared &state (LayerRename (state.ActiveZone, layerId, layer.Name, name))
 
@@ -277,7 +273,6 @@ let setLayerPlacement (shared: SharedState.SharedState) (state: byref<GameplaySt
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
-    if layer.Settings.Locked then Diagnostics.reportf "layer '%s' is locked" layer.Name else
     match EnvironmentLayer.validatePlacement placement with
     | Error reason -> Diagnostics.reportf "layer '%s': %s" layer.Name reason
     | Ok () when placement = layer.Placement -> ()
@@ -288,21 +283,13 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
-    let unlocking =
-        layer.Settings.Locked && not settings.Locked
-        && settings.Visible = layer.Settings.Visible
-        && settings.Collision = layer.Settings.Collision
-        && settings.Loaded = layer.Settings.Loaded
-    if layer.Settings.Locked && not unlocking then
-        Diagnostics.reportf "layer '%s' is locked" layer.Name
-    elif settings = layer.Settings then () else
+    if settings = layer.Settings then () else
     do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
 
 let makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
-    | ValueSome layer when layer.Settings.Locked -> Diagnostics.reportf "layer '%s' is locked" layer.Name
     | ValueSome layer when layer.Link = Editable -> ()
     | ValueSome layer when layer.State <> Active -> Diagnostics.reportf "layer '%s' must finish loading before it can be made editable" layer.Name
     | ValueSome layer ->
@@ -312,7 +299,6 @@ let resetLayer (shared: SharedState.SharedState) (state: byref<GameplayState.Gam
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
-    | ValueSome layer when layer.Settings.Locked -> Diagnostics.reportf "layer '%s' is locked" layer.Name
     | ValueSome _ ->
         match Zone.buildResetLayer zone shared.Assets layerId with
         | None -> ()
@@ -324,7 +310,6 @@ let removeLayer (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
-    | ValueSome layer when layer.Settings.Locked -> Diagnostics.reportf "layer '%s' is locked" layer.Name
     | ValueSome layer ->
         match Zone.tryLayerIndex zone layerId with
         | None -> ()

@@ -45,8 +45,8 @@ Classroom and School Grounds assets/manifests are in `assets/environments/`).
    entries for its parts) while it still renders/counts; re-enable and assert bodies return.
 5. Hide the grounds layer: assert its parts drop out of `PartEligible/Retained/Culled`, draws,
    markers and pick results; assert its collision setting/body state is preserved.
-6. Lock the grounds layer: assert rename/placement/settings/part-edit/duplicate/delete/remove
-   are refused and leave data unchanged; unlock succeeds.
+6. Rename the grounds layer and undo/redo; assert the classroom layer, props and actors stay
+   unchanged.
 7. Remove each layer and undo/redo: assert only that layer and its own parts leave/return with
    its settings and part identities; unrelated props/actors/layers stay.
 
@@ -116,7 +116,7 @@ Assert zone switches, a running cue and simulation do not wait/halt based on the
    it is refused with a diagnostic and the layer is unchanged; undo/redo placement.
 3. Disable grounds collision; walk in play mode against exterior geometry (no obstruction) and
    classroom walls (still block). Hide the grounds; confirm parts disappear from rendering,
-   viewport selection/counts; unlock/lock and verify edits/removal blocked while locked.
+   viewport selection/counts.
 4. Make the grounds editable, edit/delete/duplicate a part; undo/redo. Rename the layer, remove
    it and undo/redo. Make a second room, add the same grounds with an offset, switch back and
    forth and confirm no reload hitch/stale scenery (debug load timing/readout).

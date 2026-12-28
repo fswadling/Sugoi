@@ -13,8 +13,7 @@ ordered, dynamically sized array of layer values on the zone:
 [<Struct>]
 type LayerSettings =
     { Visible : bool
-      Collision : bool
-      Locked : bool }
+      Collision : bool }
 
 type LayerLink =
     | Linked
@@ -100,8 +99,8 @@ layer's arrangement on reset without inventing a second ref field.
 - Visibility gates rendering, viewport markers/selection and part statistics; collision gates
   physics bodies only. They are independent: a hidden collision-enabled layer stays collidable
   but is invisible; a visible collision-disabled layer renders and remains selectable through a
-  transformed-bounds/mesh geometry ray test, but creates no body. Lock is an editor gate only and
-  never changes rendering or physics.
+  transformed-bounds/mesh geometry ray test, but creates no body. Visibility is a presentation gate
+  only and never changes rendering or physics.
 - Hiding or showing a layer marks the batch dirty so the next frame reflects the new visible
   membership; collision-disabled/enabled toggles create/destroy the layer's live part bodies
   without touching renderers or authored parts.
@@ -122,7 +121,7 @@ editable transforms local and makes placement undo a single value swap.
 - **Bake placement into parts on edit.** Rejected: destroys per-part local transforms, leaks into
   linked/editable persistence and complicates undo.
 
-## D3 — Part ownership, commands, locks and stale selections
+## D3 — Part ownership, commands and stale selections
 
 ### Decision
 
@@ -133,12 +132,9 @@ editable transforms local and makes placement undo a single value swap.
   through that owner. Duplicate names and repeated assets are irrelevant to resolution because
   ownership is by epoch, not name or asset id (FR-006).
 - A part edit requires the owning layer to be `Editable`; linked layers refuse part
-  transform/rename/duplicate/delete with a diagnostic. A locked layer refuses all edits,
-  placement/name/settings changes (except unlocking), conversion, reset and removal; the lock
-  setting itself remains toggleable in the Inspector. These gates live in the editor/MCP write
+  transform/rename/duplicate/delete with a diagnostic. These gates live in the editor/MCP write
   surfaces (`Selection`, `Spawning`, `Editor`, `Inspector`, `mcp/Tools`), not inside
-  `Command.apply`/`undo`, so undoing a previously recorded step still works under a later lock
-  (LIFO puts the lock step above it).
+  `Command.apply`/`undo`, so undoing a previously recorded step still works.
 - Command shapes (all zone-aware and undoable, FR-007):
   - `LayerAdd` / `LayerRemove`: carry the live `EnvironmentLayer` value (same slot map, ids and
     epoch); `LayerRemove` also carries its original `Index` so undo re-installs it in the same
@@ -161,7 +157,7 @@ editable transforms local and makes placement undo a single value swap.
 The existing epoch-scoped part ref already encodes "which container produced this part"; reusing
 it avoids widening `EntityRef` and keeps all slot-map safety rules intact. State-level placement
 for collection-changing layer operations is necessary because only the gameplay state can see
-every present zone when reassessing residency. Keeping lock/editable checks at the interaction
+every present zone when reassessing residency. Keeping editable checks at the interaction
 surface preserves a single undo history without making undo conditional.
 
 ### Alternatives considered
@@ -170,8 +166,8 @@ surface preserves a single undo history without making undo conditional.
   churn for no semantic gain when the epoch can be the layer's part scope.
 - **Resolve layer/part ownership by name or asset id.** Rejected by FR-006 (duplicate names and
   repeated assets must resolve to exactly one owning layer).
-- **Enforce lock/editable inside `Command.apply`/`undo`.** Rejected: undo of a step made before a
-  lock must still work; gates belong to the authoring write paths.
+- **Enforce editable checks inside `Command.apply`/`undo`.** Rejected: gates belong to the
+  authoring write paths.
 
 ## D4 — Linked/editable layers, incompatibility and reset
 
@@ -411,19 +407,19 @@ that existing projects open with zero layers or one editable layer.
 ### Decision
 
 - **Asset Browser**: clicking an Environment adds a new layer to the active zone (default
-  linked, visible, unlocked, collision-enabled, origin placement, identity rotation, unit scale,
+  linked, visible, collision-enabled, origin placement, identity rotation, unit scale,
   name from the asset); it is one `LayerAdd` undo step. The old single-slot replacement gesture is
   retired.
 - **Outliner**: zone rows use the aggregate environment status marker; the active zone replaces
   the single `Parts` section with a `Layers` section. Each layer row shows name/source/state,
   selects the layer, and expands to its part rows with the existing selection/rename/transform/
-  duplicate/delete controls (gated by editable/unlocked). Hidden layers' part rows still exist
+  duplicate/delete controls (gated by editable). Hidden layers' part rows still exist
   for inspection but are excluded from viewport selection/stats.
 - **Inspector**: when `EditorState.SelectedLayer = Some layerId`, the Inspector shows the layer
   subject — name, source, per-layer state/status, placement (position, Euler rotation, uniform
-  scale with validation and one step per drag release), visibility/collision/lock checkboxes,
+  scale with validation and one step per drag release), visibility/collision checkboxes,
   linked/editable state with Make Editable, Reset to Source (for an incompatible editable layer),
-  and Remove. Lock disables all edits/removal/conversion/reset except the unlock checkbox.
+  and Remove.
   With no entity or layer selected, the fallback summary shows the active zone's aggregate
   environment status (and diagnostics for failures); the existing zone lighting/sky sections
   remain. `SelectedLayer` is transient editor state, mutually exclusive with `EntityRef`
@@ -432,10 +428,9 @@ that existing projects open with zero layers or one editable layer.
   belonging to hidden layers (either by a filtered Jolt raycast or repeated casts excluding
   hidden-layer bodies) and adds a transformed-bounds/mesh ray test for visible layer parts so a
   visible collision-disabled layer remains selectable while collision stays independent. Hidden
-  geometry cannot be selected; locked layers can be selected for inspection but edit operations
-  are refused.
+  geometry cannot be selected; hidden layers are excluded from viewport selection.
 - **Selection/Spawning/Editor/MCP**: all part write paths resolve the owning layer by the ref's
-  epoch, check `Editable` and not `Locked`, check the owning layer's part capacity before
+  epoch, check `Editable`, check the owning layer's part capacity before
   duplicating, and drop stale part/layer selections after layer removal/reset and after undo/redo
   when the ref no longer resolves. Layer transforms are authored in the layer Inspector (the
   existing gizmo continues to target selected entities/parts); no new gizmo mode is added.

@@ -23,14 +23,13 @@ M_world = Entity.modelMatrix part.State.Base.Transform
 - Viewport selection markers and picking use the same bodies and matrix; layered placement is
   therefore reflected in both.
 
-## Layer visibility, collision and lock
+## Layer visibility and collision
 
 | Setting | Rendering/markers | Viewport selection/picking | Visible part stats | Physics bodies | Authoring edits |
 |---|---|---|---|---|---|
-| `Visible = true`, `Collision = true` | yes | yes | yes | yes | yes unless locked |
-| `Visible = true`, `Collision = false` | yes | yes (geometry query) | yes | no | yes unless locked |
-| `Visible = false`, `Collision = true` | no | no | no | yes | yes unless locked |
-| `Visible = true`, `Collision = false`, `Locked = true` | yes | yes | yes | no | no (except unlock) |
+| `Visible = true`, `Collision = true` | yes | yes | yes | yes | yes |
+| `Visible = true`, `Collision = false` | yes | yes (geometry query) | yes | no | yes |
+| `Visible = false`, `Collision = true` | no | no | no | yes | yes |
 
 - **Hidden layers** are absent from rendering, markers, visible part statistics and viewport
   selection. Their `Collision` setting is preserved and, when enabled, their bodies remain
@@ -40,8 +39,6 @@ M_world = Entity.modelMatrix part.State.Base.Transform
   has no entry), so no physical obstruction exists in editor or play. Visibility remains
   independent: a visible collision-disabled layer is still rendered, counted and selectable via
   the geometric picking path below.
-- **Lock** never affects rendering or physics. It blocks authoring edits, conversion, reset and
-  removal until unlocked through the Inspector.
 - Hiding/showing a layer marks the batch dirty; moving a layer marks it dirty; collision toggles
   create/destroy bodies; all take effect on the next frame.
 
@@ -134,8 +131,7 @@ internal `LayerPartView` buffer sized on layer membership changes.
   layer is not `Visible`, it is excluded and the nearest visible result wins (filtered raycast
   or repeated raycast ignoring hidden-layer bodies). Hidden layers never produce a viewport
   selection; visible layers and standalone props do, including a visible collision-disabled
-  layer whose parts have no body. Locked layers may be selected for inspection; edits remain
-  blocked.
+  layer whose parts have no body.
 - **Picking after transform**: because bodies and the geometric bounds test both use the same
   `M_world`, a moved/rotated/scaled layer's picking region follows the rendered geometry.
 

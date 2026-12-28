@@ -169,7 +169,7 @@ let ``staging capture keeps ordered layers with their settings link and editable
     let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
     let s1 = { defaultLayerSettings with Visible = false }
-    let s2 = { defaultLayerSettings with Collision = false; Locked = true }
+    let s2 = { defaultLayerSettings with Collision = false }
     let first = let l = Zone.createLayer zone "room" "first" in { l with Placement = p1; Settings = s1 }
     do Zone.installLayer zone state.Physics assets first
     let second = let l = Zone.createLayer zone "twin" "second" in { l with Placement = p2; Settings = s2 }
@@ -230,8 +230,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
             { defaultLayerSettings with
                 Loaded = i % 2 = 0
                 Visible = i % 3 <> 0
-                Collision = i % 5 <> 0
-                Locked = i % 7 = 0 }
+                Collision = i % 5 <> 0 }
         let baseLayer = Zone.createLayer zone assetId (sprintf "layer-%d" i)
         let placed =
             { baseLayer with
@@ -249,7 +248,6 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
         Assert.Equal(i % 2 = 0, template.Settings.Loaded)
         Assert.Equal(i % 3 <> 0, template.Settings.Visible)
         Assert.Equal(i % 5 <> 0, template.Settings.Collision)
-        Assert.Equal(i % 7 = 0, template.Settings.Locked)
         let link = if i % 3 = 0 then Editable else Linked
         Assert.Equal(link, template.Link)
         if link = Editable then

@@ -30,7 +30,7 @@ wired to real behavior in the US1 editor task; they are not re-declared later.
 
 - The Environments section lists discovered environment assets; clicking an environment
   **adds a new layer** to the active zone in one action:
-  - `Zone.createLayer` allocates a fresh layer id/epoch, default linked, visible, unlocked,
+  - `Zone.createLayer` allocates a fresh layer id/epoch, default linked, visible,
     collision-enabled, origin placement, identity rotation, unit scale, name from the asset;
   - commit one `LayerAdd` step (apply adds/activates or loads asynchronously; undo removes it);
   - the layer is **appended** to the layer order; existing layers, props, actors, lighting and
@@ -55,7 +55,7 @@ wired to real behavior in the US1 editor task; they are not re-declared later.
     (`EditorState.SelectedLayer`).
   - Each layer row expands to its parts using the existing slot-row controls (select, `Del`,
     `Dup`) scoped by `partRef layer.PartEpoch index generation`.
-  - Part `Del`/`Dup` are disabled/refused when the layer is `Linked` or `Locked`; `Dup` also
+  - Part `Del`/`Dup` are disabled/refused when the layer is `Linked`; `Dup` also
     requires free capacity in that layer's parts map and reports before any mutation.
   - Hidden layers remain listed for inspection/editing of settings/structure but their parts are
     excluded from viewport selection and visible statistics.
@@ -73,11 +73,9 @@ Shows and edits the selected layer:
   creating a `LayerTransform` step; invalid input is refused with a report and the previous
   placement remains. Placement is about the asset origin; translation/rotation/uniform-scale
   apply to all parts of the layer as one.
-- **Settings**: independent checkboxes `Visible`, `Collision`, `Locked`, each one
+- **Settings**: independent checkboxes `Visible` and `Collision`, each one
   `LayerSettingsSet` step. `Visible` updates render/markers/stats/picking next frame;
-  `Collision` creates/destroys bodies; `Locked` gates edits/removal. When `Locked = true`, all
-  other controls for the layer (name, placement, Visible/Collision, Make Editable, Reset,
-  Remove, part edits) are disabled; the unlock checkbox remains enabled.
+  `Collision` creates/destroys bodies.
 - **Link**:
   - Linked + `Active`: `Make Editable` button → `LayerLinkSet` to `Editable`, retaining the
     current parts arrangement; undo restores `Linked` (FR-005, FR-007).
@@ -87,8 +85,8 @@ Shows and edits the selected layer:
   state is `Incompatible` (or explicitly requested): builds the source layout preserving
   placement/settings/name/id, bumps `PartEpoch`, commits `LayerReset` (before/next), supports
   undo; drops stale part selections. Refused with report if source not resident.
-- **Remove**: emits `LayerRemove` (state-level) and drops selected layer/parts; disabled while
-  locked. Undo re-installs the layer at its previous order with identities/parts intact.
+- **Remove**: emits `LayerRemove` (state-level) and drops selected layer/parts. Undo re-installs
+  the layer at its previous order with identities/parts intact.
 - When the selected layer is hidden or incompatible, its parts are not selectable/pickable in
   the viewport, but its layer subject remains available (including Reset for incompatible).
 
@@ -101,7 +99,7 @@ Shows and edits the selected layer:
 
 ### Part/entity subject (existing)
 
-- Part subject remains editable only when its owning layer is `Editable` and not `Locked`;
+- Part subject remains editable only when its owning layer is `Editable`;
   otherwise fields/actions are read-only/disabled with a reason. Part selection resolves through
   the layer epoch so duplicate part names and repeated assets target only the chosen part.
 
@@ -113,14 +111,14 @@ Shows and edits the selected layer:
 - **Picking**: returns visible geometry only. Actor scan, physics bodies and the transformed
   bounds/mesh test for visible layer parts all use the shared world matrix; hidden-layer bodies
   are excluded from the result; visible collision-disabled layer parts remain selectable through
-  the geometry test. A locked layer's parts may be selected for inspection but edits fail.
+  the geometry test.
 - **Gizmo/nudge/transform** continue to target the selected entity/part; a layer's placement is
   edited through its Inspector controls (no second transform mode). Moving/rotating/scaling a
   part stays local to its layer; changing a layer placement moves all its parts together while
   other layers, props, actors, lighting and sky stay put.
 - **Spawning/Selection/MCP gates**:
   - `Selection.deleteRef` / `duplicateRef` / `renameRef` and `Editor` transform/nudge paths
-    check: ref alive, owning layer exists, layer `Link = Editable`, layer `Locked = false`;
+    check: ref alive, owning layer exists, layer `Link = Editable`;
     otherwise report and no-op, leaving existing selections and unrelated edits untouched.
   - `Spawning.duplicate` checks the owning layer's part capacity before creating any part.
   - Layer removal/reset/undo/redo run the stale-selection drop.
@@ -158,7 +156,7 @@ Shows and edits the selected layer:
   be omitted/nulled; existing tests updated to layers).
 - `collectEntities` walks every layer's parts with refs scoped by each layer's `PartEpoch`.
 - `entityJson`/duplicate/delete/transform continue to resolve part refs through the owning layer
-  and apply the same editable/unlocked/capacity gates as the editor.
+  and apply the same editable/capacity gates as the editor.
 - `set_zone_environment` adds a layer to the active zone following the Asset Browser path,
   returning the new layer identity/info; no replacement of other layers.
 
@@ -168,7 +166,7 @@ Shows and edits the selected layer:
   props, actors, light, sky and selection untouched; undo removes only the added layer; redo
   restores it with the same id/epoch/parts.
 - `Selection`/`Spawning` gates: linked layer refuses part delete/duplicate/rename/transform;
-  locked layer refuses edits and removal but unlock succeeds; capacity overrun refuses duplicate
+  capacity overrun refuses duplicate
   without changing selection or parts; duplicate names in different layers resolve to their own
   layer.
 - Hidden layer is excluded from marker list/pick results/visible counts while collision-enabled

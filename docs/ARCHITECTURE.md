@@ -61,7 +61,7 @@ heap-allocated per entity.
     project) is `Dynamic`.
   - `EnvironmentLayer` (`specs/114-environment-layers`) — one placed copy of an
     environment asset: stable `Id`, name, `AssetId`, `Placement` (translation,
-    rotation, positive uniform scale), `Settings` (`Visible`, `Collision`, `Locked`),
+    rotation, positive uniform scale), `Settings` (`Visible`, `Collision`, `Loaded`),
     `Link` (`Linked` or `Editable`), `PartEpoch`, its own `Parts : SlotMap<Prop>`
     (the imported glTF parts), and derived `State` (`Unloaded | Loading | Active |
     Failed | Incompatible`). A zone holds an ordered compact array of layers.

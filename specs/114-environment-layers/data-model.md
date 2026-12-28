@@ -12,11 +12,10 @@ resources (bodies, renderers, batch snapshots, load state) are never persisted.
 [<Struct>]
 type LayerSettings =
     { Visible : bool      // render, viewport selection and visible part statistics
-      Collision : bool    // physics bodies exist for the layer's active parts
-      Locked : bool }     // editor gate: edits/removal blocked until unlocked
+      Collision : bool }  // physics bodies exist for the layer's active parts
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Locked = false }
+    { Visible = true; Collision = true }
 
 type LayerLink =
     | Linked      // parts materialise from the source asset; only link/placement/settings persist
@@ -204,8 +203,8 @@ val layerTemplateOf : EnvironmentLayer -> LayerTemplate
   settings and `Link = Editable`; only `Parts`, `PartEpoch` and `State` differ.
 - Existing `PartCreate`/`PartDelete`/`Transform`/`Rename`/`EntityFlags` carry refs whose `Epoch`
   names the owning layer's `PartEpoch`; no new part command kind is needed.
-- Lock and editable gates live in the editor/MCP write paths, not in `Command.apply`/`undo`, so
-  recorded steps remain reversible under a later lock.
+- Editable gates live in the editor/MCP write paths, not in `Command.apply`/`undo`, so
+  recorded steps remain reversible under a later edit.
 
 ## Gameplay state additions (`state/GameplayState.fs`)
 
@@ -259,8 +258,7 @@ type TransformDto =
 [<SymbolicExpansion>]
 type LayerSettingsDto =
     { Visible : bool
-      Collision : bool
-      Locked : bool }
+      Collision : bool }
 
 [<SymbolicExpansion>]
 type LayerDto =
@@ -298,7 +296,6 @@ let projectVersion = 2
 | Layer placement scale non-finite, non-positive or non-uniform | Refuse edit; report reason; layer unchanged | Before any mutation/command |
 | Layer part map at capacity when adding/duplicating a part | Refuse; report layer/capacity; existing selection and unrelated edits untouched | Before spawning/command |
 | Linked layer part edit (transform/rename/duplicate/delete) | Refuse; report requires editable | At editor/MCP write surface |
-| Locked layer edit/settings change/removal/reset/conversion | Refuse; report locked; unlock control remains enabled | At editor/MCP write surface |
 | Editable part lookup misses in a resident source | Layer `Incompatible(reason)`; no render/collision for that layer; edits preserved; other layers unchanged | On activation/reconciliation after source becomes resident |
 | Source load fails | Layer `Failed(reason)`; authored settings preserved; other layers usable; one diagnostic | When asset manager reports `Failed` |
 | Reset to source without a resident source or on a linked layer | Refuse; report; no partial change | Before command creation |
@@ -318,7 +315,6 @@ let projectVersion = 2
 | Placement change (valid) | remains `Active`; parts' bodies updated; batch dirty |
 | `Settings.Visible` change | remains `Active`; batch dirty; rendering/selection/stats gated next frame |
 | `Settings.Collision` change | remains `Active`; create or destroy live part bodies |
-| `Settings.Locked` change | no runtime state change; editor gates update |
 | `Link` Linked → Editable (active layer) | parts kept, link becomes Editable |
 | `Link` Editable → Linked (undo) | link restored; parts remain materialized |
 | Reset to Source (editable, resident) | new part slot map + `PartEpoch`, source parts installed, resources reattached → `Active` (or `Inactive` if not active zone) |

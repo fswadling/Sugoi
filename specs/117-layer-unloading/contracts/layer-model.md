@@ -7,8 +7,7 @@
 `Entity.LayerSettings` gains `Loaded : bool`; `defaultLayerSettings` sets `Loaded = true`.
 
 - `Loaded = false` means **intentionally unloaded**: the designer's authored intent that this
-  layer is not requested, pinned or attached. It is independent of `Visible`, `Collision` and
-  `Locked`.
+  layer is not requested, pinned or attached. It is independent of `Visible` and `Collision`.
 - New layers (`Zone.createLayer`), legacy-migrated layers and pre-feature project files default to
   `Loaded = true`.
 - `LayerState` is unchanged: no `Dormant`/`Suspended` case. Intent is `Settings.Loaded`; `State`
@@ -86,5 +85,5 @@ still fails).
 ## Validation
 
 `Loaded` is a `bool`; no placement/part validation change. `EnvironmentLayer.validatePlacement` and
-`validateParts` are untouched. Behaviours of existing checks (`Locked` gating, placement validation,
+`validateParts` are untouched. Behaviours of existing checks (placement validation,
 part capacity) are unchanged.

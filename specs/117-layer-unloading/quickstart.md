@@ -24,7 +24,7 @@ manifests are in `assets/environments/`).
 | --- | --- | --- |
 | Setting, labels, status/count | `test/EnvironmentLayerTests.fs` | FR-001, FR-008, FR-009, SC-011, SC-012 |
 | Residency, reconcile, pinning, lazy cache | `test/GameplayStateTests.fs`, `test/ZoneTests.fs` | US1, US2, FR-003–FR-006, FR-011–FR-014, SC-001, SC-002, SC-006–SC-010 |
-| Editor gates, lock, undo, part selections | `test/SelectionTests.fs` | FR-002, FR-007, SC-005 |
+| Editor gates, undo, part selections | `test/SelectionTests.fs` | FR-002, FR-007, SC-005 |
 | Batch/render exclusion and restore | `test/EnvironmentBatchTests.fs`, `test/ViewportTests.fs` | FR-003, SC-001 |
 | Staging/fork/restage/persistence/migration | `test/ScenarioTests.fs`, `test/ScenarioForkTests.fs`, `test/ProjectTests.fs` | US3, FR-010, SC-004 |
 | MCP parity | `test/McpTests.fs` | layer `loaded` field, part-edit refusal |
@@ -42,16 +42,15 @@ manifests are in `assets/environments/`).
    `BodyToEntity` has no entries for A, batch part counts/instances exclude A, and layer B and all
    other entities are unchanged.
 3. Assert layer A is still in `Zone.Layers` in order, selectable by layer id, and its layer details
-   remain editable (rename, placement, Visible/Collision/Lock changes commit under lock rules and
-   survive re-enable). Assert `Zone.unloadedLayerCount zone = 1` and
+   remain editable (rename, placement, Visible/Collision changes commit and survive re-enable). Assert
+   `Zone.unloadedLayerCount zone = 1` and
    `Zone.environmentStatus` is `EnvironmentReady` when loaded layers are ready.
 4. Assert `Viewport.pick` and marker/culling reads skip layer A while unloaded; set `Loaded = true`
    again, reconcile, and assert geometry/collision and picking/markers return in one pass with no
    request issued (source still cached, `Assets.Pool` unchanged), exactly one copy of every part.
 5. Repeat with an editable layer carrying local edits/deletions/duplicates: unload, force the
    source out of residency, re-enable, complete the load: assert the part arrangement is intact.
-6. Lock the layer and attempt the toggle: assert refusal and no history step; unlock, toggle, undo
-   and redo: assert `Loaded` and effects return.
+6. Toggle the layer, undo and redo: assert `Loaded` and its visible effects return each time.
 
 ### US2 — Separate unloaded from hidden and manage states (FR-006, FR-008, FR-009, FR-012, SC-002, SC-008, SC-009, SC-011, SC-012)
 
@@ -118,8 +117,7 @@ once takes effect and no unloaded layer produces a load request over the 600-fra
    layers are ready.
 3. Re-check `Loaded`: confirm geometry/collision return promptly (cached source) with placement and
    settings intact; check a hidden layer's behavior (hidden stays resident and instantly showable).
-4. Lock the layer and confirm the `Loaded` checkbox is disabled and refuses changes; unlock and
-   confirm undo/redo of the toggle.
+4. Confirm undo/redo of the `Loaded` toggle restores geometry, collision and readout consistently.
 5. With an editable layer, select a part, then uncheck `Loaded`: confirm the part selection clears
    and part rows in the Outliner are disabled; re-check and confirm editing returns.
 6. Save/reopen and fork/restage a scenario mixing loaded and unloaded layers; confirm states are

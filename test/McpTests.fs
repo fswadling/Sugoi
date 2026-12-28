@@ -967,7 +967,7 @@ let ``environment parts are addressable, editable and epoch-scoped`` () =
     Assert.Equal(1u, zone.Layers.[0].Parts.Count)
 
 [<Fact>]
-let ``zones expose ordered layers and MCP edits respect linked locked and capacity gates`` () =
+let ``zones expose ordered layers and MCP edits respect linked and capacity gates`` () =
     let shared, initial = fixture ()
     let mutable state = initial
     let first = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
@@ -990,7 +990,6 @@ let ``zones expose ordered layers and MCP edits respect linked locked and capaci
     Assert.Equal("Linked", str layerItems.[0] "link")
     Assert.True(boolOf layerItems.[0] "visible")
     Assert.True(boolOf layerItems.[0] "collision")
-    Assert.False(boolOf layerItems.[0] "locked")
     Assert.Equal(1, intOf layerItems.[0] "partCount")
     let zoneJson = (callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")
     Assert.Equal(2, arrLen zoneJson "layers")
@@ -1014,12 +1013,8 @@ let ``zones expose ordered layers and MCP edits respect linked locked and capaci
     Assert.Equal(1u, zone.Layers.[0].Parts.Count)
     Assert.Equal("wall", (Zone.tryEntityAt zone (refOf firstRefText)).Value.Name)
 
-    // Make editable, then lock: edits are refused with a locked reason until unlocked.
+    // Make editable: edits are now allowed.
     do Selection.makeLayerEditable shared &state zone.Layers.[0].Id
-    do Zone.setLayerSettings zone state.Physics shared.Assets zone.Layers.[0].Id { defaultLayerSettings with Locked = true }
-    Assert.Contains("locked", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"nope"}""" firstRefText))
-    Assert.Contains("locked", callErr shared &state "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" firstRefText))
-    do Zone.setLayerSettings zone state.Physics shared.Assets zone.Layers.[0].Id defaultLayerSettings
     let renamed = callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"renamed"}""" firstRefText)
     Assert.True(boolOf renamed "changed")
     Assert.Equal("renamed", (Zone.tryEntityAt zone (refOf firstRefText)).Value.Name)

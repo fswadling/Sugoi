@@ -15,7 +15,7 @@ skipped by request/pin/status orchestration; re-enabling restores it from the sh
 the next rendered frame when the source is still resident, otherwise asynchronously. Unloading is
 lazy: the source is merely unpinned so the existing budget eviction can reclaim it, keeping a
 re-enable snappy while under budget. Shared sources stay protected while any loaded layer needs
-them. The toggle is one undoable step in the Inspector, refused while the layer is locked; the
+them. The toggle is one undoable step in the Inspector; the
 per-layer readout distinguishes `Unloaded (disabled)` from transient `Unloaded`; the zone-level
 environment readout reports loaded-layer status plus an unloaded-layer count; the setting persists
 through staging, scenario capture, fork, restage and layer reset, with existing projects defaulting
@@ -51,8 +51,8 @@ load requests across 600 frames and 20 zone switches (SC-002, SC-006); re-loadin
 restores geometry and collision within one rendered frame (SC-010).
 
 **Constraints**: Authored/manual control only — no trigger, cue, proximity, prefetch or transition
-waits. Unloading never eagerly frees a cached source that fits the 2 GB budget; existing async
-loading, pin protection, eviction and camera culling are unchanged. Locked layers refuse the toggle.
+waits. Unloading never eagerly frees a cached source that fits the 1.5 GiB budget; existing async
+loading, pin protection, eviction and camera culling are unchanged.
 Source failures/incompatibility report only for loaded layers. No new `LayerState` variant, no
 blocking load waits, existing visibility/collision semantics (including hidden layers remaining
 loaded and collidable) unchanged. Per-layer parts remain in memory while unloaded as authored data
@@ -69,8 +69,8 @@ unaffected.
 | Gate | Status | Evidence |
 |------|--------|----------|
 | I. Minimalism | PASS | One boolean on `[<Struct>] LayerSettings`, an unloaded-layer early branch in existing `Zone.reconcileLayerAt`, filtering at existing request/pin/status sites, one optional DTO field and two small pure helpers (`stateLabel`, `unloadedCount`). No new module, subsystem, dependency or compile-order entry; teardown/rematerialisation is the existing eviction path. |
-| II. Fail Loudly | PASS | Locked toggle is refused with a diagnostic; invalid states remain explicit (`Failed`/`Incompatible`); failures report when a layer is loaded (documented deferred validation, not a silent fallback); direct invalid misuse keeps existing behaviour. A `bool` setting needs no extra validation. |
-| III. Spec-First | PASS | Derived from `specs/117-layer-unloading/spec.md` and its five 2026-12-27 clarifications; decisions recorded in [research.md](./research.md), [data-model.md](./data-model.md) and [contracts/](./contracts/). |
+| II. Fail Loudly | PASS | Invalid states remain explicit (`Failed`/`Incompatible`); failures report when a layer is loaded (documented deferred validation, not a silent fallback); direct invalid misuse keeps existing behaviour. A `bool` setting needs no extra validation. |
+| III. Spec-First | PASS | Derived from `specs/117-layer-unloading/spec.md` and its four 2026-12-27 clarifications; decisions recorded in [research.md](./research.md), [data-model.md](./data-model.md) and [contracts/](./contracts/). |
 | IV. Data-Oriented Architecture | PASS | `LayerSettings` stays a struct record (one more bool); the layer array and per-layer `SlotMap<Prop>` are unchanged; helpers are indexed loops over the layer array with no new heap types per layer or frame. |
 | V. Minimise GC Pressure | PASS | The unloaded steady state is a bool read plus an early-out; request/pin filtering runs inside existing loops; no new per-frame allocations. Existing allocation test is extended to a mixed loaded/unloaded 17-layer zone. |
 | Narrative principles N–I–V | N/A | Narrative subsystem only. |
@@ -91,7 +91,7 @@ specs/117-layer-unloading/
 ├── contracts/
 │   ├── layer-model.md       # Loaded setting, unloaded-layer invariants, readout labels, status/count helpers
 │   ├── residency-status.md  # Request/pin filtering, reconcile transitions, lazy eviction, status rules
-│   ├── editor.md            # Inspector toggle, lock gate, selection/edit gates, readouts, undo
+│   ├── editor.md            # Inspector toggle, selection/edit gates, readouts, undo
 │   └── staging-persistence.md # Staging capture/fork/restage/reset, project DTO migration
 ├── quickstart.md            # Headless and manual validation for US1–US3 and SC-001–SC-012
 ├── checklists/
@@ -119,9 +119,9 @@ state/
 ├── Command.fs                # (unchanged) `LayerSettingsSet` already carries whole Before/After settings
 ├── Undo.fs                   # `dropStaleSelections` also drops a part selection whose owning layer is unloaded
 editor/
-├── Selection.fs              # Unlock exception includes Loaded; `partEditAllowed`/`Quiet` refuse unloaded layers;
+├── Selection.fs              # `partEditAllowed`/`Quiet` refuse unloaded layers;
 │                             #   `dropStalePartSelection` drops a part selection whose layer is unloaded
-├── Inspector.fs              # `Loaded` checkbox beside Visible/Collision inside the Locked gate; shared state
+├── Inspector.fs              # `Loaded` checkbox beside Visible/Collision; shared state
 │                             #   label; `drawEnvironment` appends ` (N unloaded)` when N > 0
 ├── Outliner.fs               # Use shared state label; disable part rows for an unloaded layer
 mcp/
@@ -131,7 +131,7 @@ screen/
 test/
 ├── EnvironmentLayerTests.fs  # Status ignores disabled layers; unloadedCount; stateLabel truth table
 ├── GameplayStateTests.fs     # Unload teardown/no request/no pin/cached reload/late load/shared source/unknown-source silence/staging/switch/600f-zero-request
-├── SelectionTests.fs         # Locked/unlocked toggle, undo/redo, part selection drop, part-edit refusal, layer-level edit while unloaded
+├── SelectionTests.fs         # Toggle undo/redo, part selection drop, part-edit refusal, layer-level edit while unloaded
 ├── ProjectTests.fs           # 17-layer mixed Loaded round-trip; legacy layer settings missing Loaded decode as loaded
 ├── ScenarioTests.fs / ScenarioForkTests.fs / ZoneTests.fs # Capture/fork/restage/delete/undo preserve loaded
 ├── EnvironmentBatchTests.fs / ViewportTests.fs # Unloaded layer excluded from counts/draws/picking/markers; re-enable restores
@@ -157,7 +157,7 @@ All unknowns are resolved in [research.md](./research.md):
 - D1: Authored `Loaded` setting representation, default and unloaded resting state (no new `LayerState`).
 - D2: Reconciliation unloaded-layer branch, re-enable path and loading/late-load suppression.
 - D3: Residency orchestration — request/pin filtering, revision bumping, lazy release and shared sources.
-- D4: Editor selection/edit gates, lock behaviour and stale part-selection cleanup.
+- D4: Editor selection/edit gates and stale part-selection cleanup.
 - D5: Per-layer and zone-level readouts, status rules and the unloaded count.
 - D6: Staging/persistence, DTO option and legacy default (Prime missing-field behaviour).
 - D7: Headless test seams, allocation checks and scope boundaries.
@@ -170,7 +170,7 @@ All unknowns are resolved in [research.md](./research.md):
   invariants, readout label rules and `zoneStatus`/`unloadedCount` truth tables.
 - [contracts/residency-status.md](./contracts/residency-status.md) — pin/request composition,
   reconcile transitions, lazy eviction, shared-source safety, failure deferral and status rules.
-- [contracts/editor.md](./contracts/editor.md) — Inspector toggle and lock gate, Selection gates and
+- [contracts/editor.md](./contracts/editor.md) — Inspector toggle, Selection gates and
   stale-selection cleanup, Outliner/MCP readouts, undo/redo semantics.
 - [contracts/staging-persistence.md](./contracts/staging-persistence.md) — scenario capture/fork/
   restage/reset preservation, project DTO option and migration default.
