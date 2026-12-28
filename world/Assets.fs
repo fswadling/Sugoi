@@ -149,10 +149,12 @@ type AssetManager =
 // ── the residency budget ──
 
 // Bound on environment residency. Bounds the *whole loaded unit* — parsed geometry plus GPU
-// meshes and textures — so it caps process RAM as well as VRAM. Sized for the measured worst
-// case: `ArtRoom` is ~1.68 GB of textures alone; its parsed geometry is ~2 MB.
+// meshes and textures — so it caps process RAM as well as VRAM. Sized at 1.5 GiB to leave
+// headroom for non-environment VRAM (scene targets, shadow map, UI, actors/props and driver
+// overhead) while still holding a heavy environment; a single unit larger than the budget
+// still loads because the incoming asset is protected.
 [<Literal>]
-let EnvironmentBudgetBytes : int64 = 2048L * 1024L * 1024L   // 2 GB
+let EnvironmentBudgetBytes : int64 = 1536L * 1024L * 1024L   // 1.5 GiB
 
 // The per-frame GPU upload budget (ms) the pump is allowed (research D3; FR-003).
 [<Literal>]

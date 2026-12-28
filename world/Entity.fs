@@ -245,15 +245,16 @@ type Prop =
       mutable Physics : PhysicsAttachment<MeshCollider> option
       mutable Renderer : EnvironmentRender.EnvironmentRender }
 
-/// One environment layer's independent settings (spec 114 FR-004).
+/// One environment layer's independent settings (spec 114 FR-004; loaded setting spec 117).
 [<Struct>]
 type LayerSettings =
-    { Visible : bool      // render, viewport selection and visible part statistics
+    { Visible : bool      // render, viewport selection and rendering/culling part statistics
       Collision : bool    // physics bodies exist for the layer's active parts
-      Locked : bool }     // editor gate: edits/removal blocked until unlocked
+      Locked : bool       // editor gate: edits/removal blocked until unlocked
+      Loaded : bool }     // authored residency intent: request/pin and attach parts
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Locked = false }
+    { Visible = true; Collision = true; Locked = false; Loaded = true }
 
 /// Whether a layer's parts come from its source asset or are authored locally (spec 114 FR-005).
 type LayerLink =

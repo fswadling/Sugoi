@@ -1525,3 +1525,212 @@ let ``a zone capture records its light`` () =
     let authored = { Texture.defaultLight with Pitch = 20.0f; Yaw = 200.0f; Ambient = 0.9f }
     zone.Light <- authored
     Assert.Equal(authored, (Zone.captureZone zone).Light)
+
+// ── Layer unloading (spec 117 US1) ──
+
+[<Fact>]
+let ``an unloaded layer tears down its parts and re-enable restores linked and editable layers`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let firstId = installLinked zone world assets "room" "first"
+    let secondId = installLinked zone world assets "twin" "second"
+    let firstBefore = (Zone.tryLayer zone firstId).Value
+    Assert.Equal(3, zone.BodyToEntity.Count)
+    let revisionBefore = zone.LayersRevision
+
+    do Zone.setLayerSettings zone world assets firstId { defaultLayerSettings with Visible = false }
+    Assert.Equal(revisionBefore, zone.LayersRevision)
+    let off = { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone world assets firstId off
+    Assert.Equal(revisionBefore + 1UL, zone.LayersRevision)
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let unloaded = (Zone.tryLayer zone firstId).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(1u, unloaded.Parts.Count)
+    Assert.True((unloaded.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+    Assert.Equal(2, zone.BodyToEntity.Count)
+    Assert.Equal(1, Zone.unloadedLayerCount zone)
+    Assert.True(zone.Batch.Dirty)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone secondId).Value.State)
+
+    do Zone.setLayerSettings zone world assets firstId defaultLayerSettings
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let restored = (Zone.tryLayer zone firstId).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(firstBefore.PartEpoch, restored.PartEpoch)
+    Assert.Equal(firstBefore.Id, restored.Id)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.Equal(3, zone.BodyToEntity.Count)
+    Assert.Equal(0, Zone.unloadedLayerCount zone)
+
+[<Fact>]
+let ``an editable unloaded layer keeps its edits and settings across source eviction and re-enable`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let layerId = installLinked zone world assets "room" "room"
+    let loadedAsset =
+        match assets.Environments.["room"].Residency with
+        | Resident loaded -> loaded
+        | _ -> failwith "room fixture is not resident"
+    do Zone.setLayerLink zone layerId Editable
+    let layer = (Zone.tryLayer zone layerId).Value
+    let partReference = partRef layer.PartEpoch 0u 0u
+    do Zone.setName zone partReference "renamed-wall"
+    let hidden = { defaultLayerSettings with Visible = false; Collision = false; Locked = true; Loaded = false }
+    do Zone.setLayerSettings zone world assets layerId hidden
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let unloaded = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(1u, unloaded.Parts.Count)
+    Assert.Equal("renamed-wall", (Zone.tryEntityAt zone partReference).Value.Name)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.Equal(hidden, unloaded.Settings)
+    Assert.Equal(transformIdentity, unloaded.Placement)
+
+    assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+    let reenabled = { hidden with Loaded = true }
+    do Zone.setLayerSettings zone world assets layerId reenabled
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layerId).Value.State)
+    assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loadedAsset
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.Equal("renamed-wall", (Zone.tryEntityAt zone partReference).Value.Name)
+    Assert.Equal(reenabled, restored.Settings)
+    Assert.Equal(layer.PartEpoch, restored.PartEpoch)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+
+    do Zone.setLayerSettings zone world assets layerId defaultLayerSettings
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let collidable = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Active, collidable.State)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.True((collidable.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+
+// ── Unloaded layers through capture, reset and status (spec 117 US3) ──
+
+[<Fact>]
+let ``captureZone and occupyZone preserve unloaded settings with order ids epochs parts and placement`` () =
+    let source = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    do installLinked source world assets "room" "first" |> ignore
+    let secondId = installLinked source world assets "twin" "second"
+    let placed = { transformIdentity with Position = Vector3(3.0f, 4.0f, 5.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let off = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false; Locked = true }
+    do Zone.setLayerPlacement source world assets secondId placed
+    do Zone.setLayerSettings source world assets secondId off
+    do Zone.reconcileLayers GameplayState.startZone source world assets
+    let second = (Zone.tryLayer source secondId).Value
+    Assert.Equal(LayerState.Unloaded, second.State)
+    Assert.Equal(2u, second.Parts.Count)
+    let taken = Zone.captureZone source
+    Assert.False(taken.Layers.[1].Settings.Loaded)
+    Assert.Equal(off, taken.Layers.[1].Settings)
+
+    let target = Zone.create ()
+    do Zone.occupyZone target world assets taken
+    Assert.Equal(2, target.LayerCount)
+    Assert.Equal<string list>([ "first"; "second" ], [ for i in 0 .. target.LayerCount - 1 -> target.Layers.[i].Name ])
+    Assert.Equal(source.Layers.[0].Id, target.Layers.[0].Id)
+    Assert.Equal(source.Layers.[1].Id, target.Layers.[1].Id)
+    Assert.Equal(source.Layers.[0].PartEpoch, target.Layers.[0].PartEpoch)
+    Assert.Equal(source.Layers.[1].PartEpoch, target.Layers.[1].PartEpoch)
+    Assert.Equal(placed, target.Layers.[1].Placement)
+    Assert.Equal(defaultLayerSettings, target.Layers.[0].Settings)
+    Assert.Equal(off, target.Layers.[1].Settings)
+    Assert.Equal(2u, target.Layers.[1].Parts.Count)
+    Assert.Equal(LayerState.Unloaded, target.Layers.[1].State)
+    Assert.Equal(LayerState.Active, target.Layers.[0].State)
+    Assert.Equal(1, target.BodyToEntity.Count)
+    Assert.True((target.Layers.[1].Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+    Assert.True(Zone.isAlive target (partRef target.Layers.[0].PartEpoch 0u 0u))
+
+[<Fact>]
+let ``reset to source on an editable unloaded layer preserves Loaded and settings and undo restores`` () =
+    let zone = Zone.create ()
+    let assets = roomAssets ()
+    let shared = sharedWith assets
+    let mutable state = stateWithZone zone
+    let world = state.Physics
+    let baseLayer = Zone.createLayer zone "room" "edited"
+    let parts = SlotMap<Prop>(4u)
+    let ghost = { part "ghost" with State = { (part "ghost").State with SubmeshIndex = 5; SubmeshCount = 1 } }
+    do parts.Add ghost |> ignore
+    let placements = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
+    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    let editable = { baseLayer with Link = Editable; Parts = parts; Placement = placements; Settings = settings }
+    do Zone.installLayerNamed "start" zone world assets editable
+    let before = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(LayerState.Unloaded, before.State)
+
+    let pair = Zone.buildResetLayer zone assets editable.Id
+    Assert.True(pair.IsSome)
+    match pair with
+    | Some (old, next) ->
+        Assert.Equal(settings, next.Settings)
+        Assert.False(next.Settings.Loaded)
+        Assert.Equal(placements, next.Placement)
+        Assert.Equal(Editable, next.Link)
+        Assert.NotEqual<uint32>(old.PartEpoch, next.PartEpoch)
+    | None -> ()
+
+    do Selection.resetLayer shared &state editable.Id
+    let reset = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(before.Id, reset.Id)
+    Assert.NotEqual<uint32>(before.PartEpoch, reset.PartEpoch)
+    Assert.Equal(placements, reset.Placement)
+    Assert.Equal(settings, reset.Settings)
+    Assert.Equal(Editable, reset.Link)
+    Assert.Equal(LayerState.Unloaded, reset.State)
+    Assert.Equal(1u, reset.Parts.Count)
+    Assert.Equal("wall", (Zone.tryEntityAt zone (partRef reset.PartEpoch 0u 0u)).Value.Name)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True(assets.Pool.IsNone)
+
+    do Undo.undoHistory shared &state
+    let undone = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(before.PartEpoch, undone.PartEpoch)
+    Assert.Equal(settings, undone.Settings)
+    Assert.Equal(LayerState.Unloaded, undone.State)
+    Assert.Equal("ghost", (Zone.tryEntityAt zone (partRef undone.PartEpoch 0u 0u)).Value.Name)
+    Assert.True(assets.Pool.IsNone)
+
+    do Undo.redoHistory shared &state
+    let redone = (Zone.tryLayer zone editable.Id).Value
+    Assert.Equal(reset.PartEpoch, redone.PartEpoch)
+    Assert.Equal(settings, redone.Settings)
+    Assert.Equal(LayerState.Unloaded, redone.State)
+    Assert.True(assets.Pool.IsNone)
+
+[<Fact>]
+let ``environment status is ready with the exact unloaded count for a ready loaded layer plus unloaded layers`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let liveId = installLinked zone world assets "room" "live"
+    let off = { defaultLayerSettings with Loaded = false }
+    let parked = { Zone.createLayer zone "missing" "parked" with Settings = off }
+    do Zone.installLayer zone world assets parked
+    let broken = Zone.createLayer zone "missing" "broken"
+    do Zone.installLayer zone world assets broken
+    match Zone.environmentStatus GameplayState.startZone zone with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        Assert.Equal("broken", failures.[0].Layer)
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed from the loaded broken layer, got %A" other)
+
+    do Zone.setLayerSettings zone world assets broken.Id off
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus GameplayState.startZone zone)
+    Assert.Equal(2, Zone.unloadedLayerCount zone)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone liveId).Value.State)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone parked.Id).Value.State)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone broken.Id).Value.State)

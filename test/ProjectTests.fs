@@ -51,6 +51,54 @@ module LegacyDtos =
         { Version : int
           Scenarios : EntryDto array }
 
+// The pre-117 v2 layer record tree: a layer's settings have no `Loaded` field. Encoding this and
+// decoding it with the current `Project` proves the optional field is backward-compatible.
+module LegacyLayerDtos =
+    [<SymbolicExpansion>]
+    type LayerSettingsDto =
+        { Visible : bool
+          Collision : bool
+          Locked : bool }
+
+    [<SymbolicExpansion>]
+    type LayerDto =
+        { Name : string
+          AssetId : string
+          Placement : Project.TransformDto
+          Settings : LayerSettingsDto
+          Link : LayerLink
+          Parts : Project.PropDto array }
+
+    [<SymbolicExpansion>]
+    type StagingDto =
+        { Layers : LayerDto array option
+          Environment : Project.TemplateDto option
+          Light : Project.LightDto
+          Skydome : Project.SkydomeDto
+          Props : Project.PropDto array }
+
+    [<SymbolicExpansion>]
+    type ZoneDto =
+        { Staging : StagingDto
+          Actors : Project.ActorDto array
+          Waypoints : Project.WaypointDto array
+          Triggers : Project.TriggerDto array }
+
+    [<SymbolicExpansion>]
+    type ContentsDto =
+        { Zones : Map<string, ZoneDto>
+          Cue : Cue.Cue }
+
+    [<SymbolicExpansion>]
+    type EntryDto =
+        { Name : string
+          Contents : ContentsDto option }
+
+    [<SymbolicExpansion>]
+    type Project =
+        { Version : int
+          Scenarios : EntryDto array }
+
 // ── fixtures ──
 
 // An authored zone: a light and prop in its staging, an actor, a chained waypoint pair, and a trigger whose cue
@@ -676,3 +724,107 @@ let ``legacy environment migration falls back to the asset id when the base enti
     let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
     Assert.Equal("hall", zone.Staging.Layers.[0].Name)
     Assert.Empty(zone.Staging.Layers.[0].Parts)
+
+// ── Layer unloading persistence (spec 117 US3) ──
+
+let private mixedLoadedZone () : ScenarioZone =
+    let layers =
+        [ for i in 0 .. 16 ->
+            { Name = sprintf "layer-%d" i
+              AssetId = sprintf "asset-%d" i
+              Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
+              Settings =
+                { defaultLayerSettings with
+                    Loaded = i % 2 = 0
+                    Visible = i % 3 <> 0
+                    Collision = i % 5 <> 0
+                    Locked = i % 7 = 0 }
+              Link = if i % 3 = 0 then Editable else Linked
+              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||] } ]
+        |> Array.ofList
+    { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+      Actors = [||]
+      Waypoints = [||]
+      Triggers = [||] }
+
+[<Fact>]
+let ``layers mixing loaded and unloaded round-trip preserving every state exactly once`` () =
+    let contents = { Zones = Map.ofList [ "start", mixedLoadedZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.Contains("Loaded", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        let layers = (Map.find "start" reloaded.Zones).Staging.Layers
+        Assert.Equal(17, layers.Length)
+        let expectedLoaded = [| for i in 0 .. 16 -> i % 2 = 0 |]
+        Assert.Equal<bool array>(expectedLoaded, layers |> Array.map (fun l -> l.Settings.Loaded))
+        for i in 0 .. 16 do
+            Assert.Equal(i % 3 <> 0, layers.[i].Settings.Visible)
+            Assert.Equal(i % 5 <> 0, layers.[i].Settings.Collision)
+            Assert.Equal(i % 7 = 0, layers.[i].Settings.Locked)
+    let registry = setContents "Intro" (Some contents) (create ())
+    let reloaded = Project.decode (Project.encode registry)
+    Assert.Contains("Loaded", Project.encode registry)
+    Assert.Equal(Some contents, tryContents "Intro" reloaded)
+
+[<Fact>]
+let ``a v2 layer settings record without Loaded decodes as loaded and preserves its other settings`` () =
+    let legacySettings : LegacyLayerDtos.LayerSettingsDto =
+        { Visible = false; Collision = false; Locked = true }
+    let placement : Project.TransformDto =
+        { Position = { X = 1.0f; Y = 2.0f; Z = 3.0f }
+          Rotation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+          Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f } }
+    let layer : LegacyLayerDtos.LayerDto =
+        { Name = "Pre117"
+          AssetId = "hall"
+          Placement = placement
+          Settings = legacySettings
+          Link = Linked
+          Parts = [||] }
+    let zone : LegacyLayerDtos.ZoneDto =
+        { Staging =
+            { Layers = Some [| layer |]
+              Environment = None
+              Light = legacyLight
+              Skydome = legacySky
+              Props = [||] }
+          Actors = [||]
+          Waypoints = [||]
+          Triggers = [||] }
+    let project : LegacyLayerDtos.Project =
+        { Version = 2
+          Scenarios = [| { Name = "Pre117"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
+    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
+    Assert.DoesNotContain("Loaded", text)
+    let registry = Project.decode text
+    let decoded = Map.find "start" (Option.get (tryContents "Pre117" registry)).Zones
+    Assert.Equal(1, decoded.Staging.Layers.Length)
+    let settings = decoded.Staging.Layers.[0].Settings
+    Assert.True(settings.Loaded)
+    Assert.False(settings.Visible)
+    Assert.False(settings.Collision)
+    Assert.True(settings.Locked)
+    let raised =
+        try
+            Project.decode "[[Version 3] [Scenarios []]]" |> ignore
+            false
+        with _ -> true
+    Assert.True(raised)
+
+[<Fact>]
+let ``a v1 legacy template migration defaults Loaded to true`` () =
+    let template : Project.TemplateDto =
+        { AssetId = "hall"
+          Base = legacyEntityDto "Hall Base" 1.0f
+          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
+          Light = legacyLight
+          Skydome = legacySky
+          Parts = [||]
+          Props = [||] }
+    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
+    Assert.Equal(1, zone.Staging.Layers.Length)
+    Assert.True(zone.Staging.Layers.[0].Settings.Loaded)
+    Assert.Equal(defaultLayerSettings, zone.Staging.Layers.[0].Settings)

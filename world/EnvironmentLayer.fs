@@ -63,27 +63,46 @@ type ZoneEnvironmentStatus =
     | EnvironmentUnloaded
     | EnvironmentFailed of LayerFailure list
 
+// The user-facing per-layer state readout (spec 117 FR-009): an intentionally unloaded layer reads
+// "Unloaded (disabled)" regardless of its residual state; otherwise the residency state label.
+let stateLabel (layer: EnvironmentLayer) : string =
+    if not layer.Settings.Loaded then "Unloaded (disabled)" else
+    match layer.State with
+    | Active -> "Resident"
+    | Unloaded -> "Unloaded"
+    | Loading -> "Loading"
+    | Failed reason -> "Failed: " + reason
+    | Incompatible reason -> "Incompatible: " + reason
+
+/// The number of live layers intentionally unloaded (Settings.Loaded = false).
+let unloadedCount (layers: EnvironmentLayer array) (count: int) : int =
+    let mutable unloaded = 0
+    for i in 0 .. count - 1 do
+        if not layers.[i].Settings.Loaded then unloaded <- unloaded + 1
+    unloaded
+
 /// Project live layer states to the zone's aggregate status. Failures are listed in layer order;
-/// hidden and collision-disabled layers count as usable when Active; zero layers is Ready.
+/// intentionally unloaded layers are skipped in every branch (spec 117 FR-008). Zero layers is Ready.
 let zoneStatus (zoneName: string) (layers: EnvironmentLayer array) (count: int) : ZoneEnvironmentStatus =
     let failures = ResizeArray<LayerFailure>()
     let mutable allActive = true
     let mutable anyLoading = false
     for i in 0 .. count - 1 do
         let layer = layers.[i]
-        match layer.State with
-        | LayerState.Active -> ()
-        | LayerState.Loading ->
-            allActive <- false
-            anyLoading <- true
-        | LayerState.Unloaded ->
-            allActive <- false
-        | LayerState.Failed reason ->
-            allActive <- false
-            failures.Add { Zone = zoneName; Layer = layer.Name; Source = layer.AssetId; Reason = reason }
-        | LayerState.Incompatible reason ->
-            allActive <- false
-            failures.Add { Zone = zoneName; Layer = layer.Name; Source = layer.AssetId; Reason = reason }
+        if layer.Settings.Loaded then
+            match layer.State with
+            | LayerState.Active -> ()
+            | LayerState.Loading ->
+                allActive <- false
+                anyLoading <- true
+            | LayerState.Unloaded ->
+                allActive <- false
+            | LayerState.Failed reason ->
+                allActive <- false
+                failures.Add { Zone = zoneName; Layer = layer.Name; Source = layer.AssetId; Reason = reason }
+            | LayerState.Incompatible reason ->
+                allActive <- false
+                failures.Add { Zone = zoneName; Layer = layer.Name; Source = layer.AssetId; Reason = reason }
     if failures.Count > 0 then EnvironmentFailed (List.ofSeq failures)
     elif count = 0 then EnvironmentReady
     elif allActive then EnvironmentReady

@@ -240,15 +240,18 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         | EntityKind.Prop -> hasRoom "prop" state.ActiveZone zone.Props
         | EntityKind.Part ->
             match Zone.tryLayerForPart zone source with
-            | ValueSome layer when layer.Link = Editable && not layer.Settings.Locked ->
-                if layer.Parts.Count < layer.Parts.Capacity then true else
-                do Diagnostics.reportf "duplicate refused: layer '%s' in zone '%s' is at part capacity (%d)" layer.Name state.ActiveZone layer.Parts.Capacity
-                false
             | ValueSome layer when layer.Link <> Editable ->
                 do Diagnostics.reportf "duplicate refused: layer '%s' is linked; make it editable first" layer.Name
                 false
-            | ValueSome layer ->
+            | ValueSome layer when layer.Settings.Locked ->
                 do Diagnostics.reportf "duplicate refused: layer '%s' is locked" layer.Name
+                false
+            | ValueSome layer when not layer.Settings.Loaded ->
+                do Diagnostics.reportf "duplicate refused: layer '%s' is unloaded; load it first" layer.Name
+                false
+            | ValueSome layer ->
+                if layer.Parts.Count < layer.Parts.Capacity then true else
+                do Diagnostics.reportf "duplicate refused: layer '%s' in zone '%s' is at part capacity (%d)" layer.Name state.ActiveZone layer.Parts.Capacity
                 false
             | ValueNone -> false
         | EntityKind.Waypoint -> hasRoom "waypoint" state.ActiveZone zone.Waypoints

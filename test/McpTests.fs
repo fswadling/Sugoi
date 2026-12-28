@@ -1038,6 +1038,37 @@ let ``zones expose ordered layers and MCP edits respect linked locked and capaci
     Assert.Equal(beforeParts, (Zone.tryLayer zone smallLayer.Id).Value.Parts.Count)
 
 [<Fact>]
+let ``layer JSON exposes loaded and MCP part edits respect the unloaded gate`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let created = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+    let layerId = uint32 (intOf created "layerId")
+    let zone = GameplayState.activeZone state
+    let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+    let firstLayer = List.head (arrItems summary "layers")
+    Assert.True(boolOf firstLayer "loaded")
+
+    do Selection.makeLayerEditable shared &state layerId
+    let layer = (Zone.tryLayer zone layerId).Value
+    let partText = refString (partRef layer.PartEpoch 0u 0u)
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    let summaryAfter = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+    let layerAfter = List.head (arrItems summaryAfter "layers")
+    Assert.False(boolOf layerAfter "loaded")
+    Assert.Equal("Unloaded", str layerAfter "state")
+
+    for (tool, args) in
+        [ "rename_entity", sprintf """{"zone":"start","ref":"%s","name":"nope"}""" partText
+          "set_transform", sprintf """{"zone":"start","ref":"%s","position":{"x":1,"y":0,"z":0}}""" partText
+          "set_entity_flags", sprintf """{"zone":"start","ref":"%s","visible":false}""" partText
+          "delete_entity", sprintf """{"zone":"start","ref":"%s"}""" partText
+          "duplicate_entity", sprintf """{"zone":"start","ref":"%s"}""" partText ] do
+        Assert.Contains("unloaded", callErr shared &state tool args)
+    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+    Assert.Equal("wall", (Zone.tryEntityAt zone (refOf partText)).Value.Name)
+
+[<Fact>]
 let ``reads may inspect any present zone while mutations require the active one`` () =
     let shared, initial = fixture ()
     let mutable state = initial

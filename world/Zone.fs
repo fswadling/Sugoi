@@ -235,9 +235,13 @@ let private ensureLayerCapacity (zone: Zone) (needed: int) : unit =
         if zone.LayerCount > 0 then Array.blit zone.Layers 0 next 0 zone.LayerCount
         zone.Layers <- next
 
-/// Aggregate zone environment status (spec 114 FR-015).
+/// Aggregate zone environment status (spec 114 FR-015; spec 117 FR-008 skips unloaded layers).
 let environmentStatus (zoneName: string) (zone: Zone) : EnvironmentLayer.ZoneEnvironmentStatus =
     EnvironmentLayer.zoneStatus zoneName zone.Layers zone.LayerCount
+
+/// The number of live layers intentionally unloaded (spec 117 FR-009).
+let unloadedLayerCount (zone: Zone) : int =
+    EnvironmentLayer.unloadedCount zone.Layers zone.LayerCount
 
 // ── Collider derivation ──
 
@@ -1033,6 +1037,17 @@ let private reportLayerFailure (zoneName: string voption) (oldState: LayerState)
 let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
     let mutable layer = zone.Layers.[index]
     let oldState = layer.State
+    if not layer.Settings.Loaded then
+        // intentionally unloaded (spec 117): tear down any live resources and rest at Unloaded with
+        // no request and no diagnostic; parts and SourceRevision are retained for re-enable.
+        if layer.State = Active then
+            do destroyLayerParts zone world layer
+            do EnvironmentBatch.reset zone.Batch
+        if layer.State <> Unloaded then
+            layer <- { layer with State = Unloaded }
+            zone.Layers.[index] <- layer
+    else
+
     let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
     let known = assets.Environments.TryGetValue(layer.AssetId, &asset)
     if known && EnvironmentAsset.isResident asset then
@@ -1109,7 +1124,7 @@ let private installLayerWith (zoneName: string voption) (index: int) (zone: Zone
     zone.LayerCount <- zone.LayerCount + 1
     do bumpLayersRevision zone
     do EnvironmentBatch.reset zone.Batch
-    if assets.Environments.ContainsKey recorded.AssetId then do Assets.requestEnvironment assets recorded.AssetId
+    if assets.Environments.ContainsKey recorded.AssetId && recorded.Settings.Loaded then do Assets.requestEnvironment assets recorded.AssetId
     do reconcileLayerAt zoneName zone world assets at
 
 /// Add a layer to the zone, request its source and reconcile it immediately when possible.
@@ -1150,7 +1165,7 @@ let private replaceLayerWith (zoneName: string voption) (zone: Zone) (world: Phy
     do clearPartAttachments incoming.Parts
     zone.Layers.[index] <- incoming
     do bumpLayersRevision zone
-    if assets.Environments.ContainsKey incoming.AssetId then do Assets.requestEnvironment assets incoming.AssetId
+    if assets.Environments.ContainsKey incoming.AssetId && incoming.Settings.Loaded then do Assets.requestEnvironment assets incoming.AssetId
     do reconcileLayerAt zoneName zone world assets index
 
 let replaceLayer (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
@@ -1205,6 +1220,8 @@ let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
     | Some index ->
     let old = zone.Layers.[index]
     zone.Layers.[index] <- { old with Settings = settings }
+    if old.Settings.Loaded <> settings.Loaded then
+        do bumpLayersRevision zone
     if old.Settings.Collision <> settings.Collision && old.State = Active then
         do setLayerCollision zone world assets index settings.Collision
     if old.Settings.Visible <> settings.Visible then
@@ -1322,7 +1339,7 @@ let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Phy
         zone.LayerCount <- zone.LayerCount + 1
         do bumpLayersRevision zone
         do EnvironmentBatch.reset zone.Batch
-        if assets.Environments.ContainsKey recorded.AssetId then do Assets.requestEnvironment assets recorded.AssetId
+        if assets.Environments.ContainsKey recorded.AssetId && recorded.Settings.Loaded then do Assets.requestEnvironment assets recorded.AssetId
         do reconcileLayerAt zoneName zone physics assets (zone.LayerCount - 1)
     for ref, actor in contents.Actors do occupyActor zone physics assets ref actor
     for ref, prop in contents.Props do occupyProp zone physics assets ref prop

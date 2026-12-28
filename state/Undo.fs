@@ -22,10 +22,17 @@ let private dropStaleSelections (state: byref<GameplayState.GameplayState>) : un
     match state.Zones.TryGetValue state.ActiveZone with
     | false, _ -> ()
     | true, zone ->
-        match state.Editor.Selection with
-        | Some ref when ref.Kind = EntityKind.Part && not (Zone.isAlive zone ref) ->
+        let stalePart =
+            match state.Editor.Selection with
+            | Some ref when ref.Kind = EntityKind.Part ->
+                if not (Zone.isAlive zone ref) then true
+                else
+                    match Zone.tryLayerForPart zone ref with
+                    | ValueSome layer -> not layer.Settings.Loaded
+                    | ValueNone -> false
+            | _ -> false
+        if stalePart then
             state.Editor <- { state.Editor with Selection = None; Drag = None }
-        | _ -> ()
         match state.Editor.SelectedLayer with
         | Some layerId when (Zone.tryLayer zone layerId).IsNone ->
             state.Editor <- { state.Editor with SelectedLayer = None }

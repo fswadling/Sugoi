@@ -329,7 +329,7 @@ Shipped as designed, with these concrete choices:
   the source `Materials`, the unit's `SubmeshBytes` and the acquired `TextureKeys`. `Loaded = None`
   is the not-loaded state, so a freed handle is unrepresentable. `EnvironmentAsset.submeshes` /
   `parts` / `bounds` / `materials` assert the unit is present.
-- **Byte budget, 2 GB** (`ENVIRONMENT_BUDGET_BYTES`), no count cap. `ResidentBytes` sums each
+- **Byte budget, 1.5 GiB** (`EnvironmentBudgetBytes`), no count cap. Originally 2 GiB in spec 050; lowered to leave VRAM headroom for non-environment allocations (scene targets, shadow map, UI, actors/props and driver overhead). `ResidentBytes` sums each
   loaded unit's `SubmeshBytes` (retained geometry plus vertex/index buffers) and each texture's
   bytes while its refcount is positive, so a shared texture counts once. The budget therefore
   caps RAM as well as VRAM.

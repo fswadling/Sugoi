@@ -214,15 +214,17 @@ let private drawMorphs (editor: byref<EditorState.EditorState>) (zone: Zone.Zone
             Array.Clear(editor.MorphFilterBuffer, 0, editor.MorphFilterBuffer.Length)
             editor <- { editor with MorphOwnership = EditorState.AllControls; MorphActiveOnly = false }
 
-// The active zone's aggregate environment status (spec 114 FR-015), shown above lighting when
-// nothing else is selected. Failed entries identify zone/layer/source/reason.
+// The active zone's aggregate environment status (spec 114 FR-015; unloaded count spec 117 FR-009), shown
+// above lighting when nothing else is selected. Failed entries identify zone/layer/source/reason.
 let private drawEnvironment (zoneName: string) (zone: Zone.Zone) : unit =
+    let unloaded = Zone.unloadedLayerCount zone
+    let suffix = if unloaded > 0 then sprintf " (%d unloaded)" unloaded else ""
     match Zone.environmentStatus zoneName zone with
-    | EnvironmentLayer.EnvironmentReady -> do ImGui.textUnformatted "Environment: Ready"
-    | EnvironmentLayer.EnvironmentLoading -> do ImGui.textUnformatted "Environment: Loading"
-    | EnvironmentLayer.EnvironmentUnloaded -> do ImGui.textUnformatted "Environment: Unloaded"
+    | EnvironmentLayer.EnvironmentReady -> do ImGui.textUnformatted ("Environment: Ready" + suffix)
+    | EnvironmentLayer.EnvironmentLoading -> do ImGui.textUnformatted ("Environment: Loading" + suffix)
+    | EnvironmentLayer.EnvironmentUnloaded -> do ImGui.textUnformatted ("Environment: Unloaded" + suffix)
     | EnvironmentLayer.EnvironmentFailed failures ->
-        do ImGui.textUnformatted "Environment: Failed"
+        do ImGui.textUnformatted ("Environment: Failed" + suffix)
         for failure in failures do
             do ImGui.textUnformatted (sprintf "  %s / %s (%s): %s" failure.Zone failure.Layer failure.Source failure.Reason)
 
@@ -244,13 +246,7 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     do ImGui.endDisabled()
 
     do ImGui.textUnformatted (sprintf "Source: %s" layer.AssetId)
-    let stateText =
-        match layer.State with
-        | Active -> "Resident"
-        | Unloaded -> "Unloaded"
-        | Loading -> "Loading"
-        | Failed reason -> "Failed: " + reason
-        | Incompatible reason -> "Incompatible: " + reason
+    let stateText = EnvironmentLayer.stateLabel layer
     do ImGui.textUnformatted (sprintf "State: %s" stateText)
     do ImGui.textUnformatted (sprintf "Link: %s" (match layer.Link with Linked -> "Linked" | Editable -> "Editable"))
     do ImGui.textUnformatted (sprintf "Parts: %d / %d" layer.Parts.Count layer.Parts.Capacity)
@@ -303,6 +299,8 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     if ImGui.checkbox("Visible", &visible) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Visible = visible }
     let mutable collision = layer.Settings.Collision
     if ImGui.checkbox("Collision", &collision) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Collision = collision }
+    let mutable loaded = layer.Settings.Loaded
+    if ImGui.checkbox("Loaded", &loaded) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Loaded = loaded }
     do ImGui.endDisabled()
     let mutable locked = layer.Settings.Locked
     if ImGui.checkbox("Locked", &locked) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Locked = locked }

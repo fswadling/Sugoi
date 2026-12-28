@@ -574,6 +574,6 @@ part colliders/renderers are attached when the asset lands. A failed load is log
 failed state on the zone's residency glyph (`[~]` loading, `[+]` resident, `[x]` failed), never stuck
 loading.
 
-The residency accounting, the byte budget (`EnvironmentBudgetBytes`, 2 GB), the LRU eviction order
+The residency accounting, the byte budget (`EnvironmentBudgetBytes`, currently 1.5 GiB), the LRU eviction order
 and the texture refcount cache are unchanged (FR-010). The instrumentation line now reports the
 worker's `queue-wait | parse | decode` and the render side's `tex-create | stage | memcpy | submit`.

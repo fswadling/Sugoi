@@ -80,6 +80,8 @@ let private partEditRefusal (zone: Zone) (ref: EntityRef) : string option =
         Some (sprintf "part edit refused: layer '%s' is linked; make it editable first" layer.Name)
     | ValueSome layer when layer.Settings.Locked ->
         Some (sprintf "part edit refused: layer '%s' is locked" layer.Name)
+    | ValueSome layer when not layer.Settings.Loaded ->
+        Some (sprintf "part edit refused: layer '%s' is unloaded; load it first" layer.Name)
     | ValueSome _ -> None
 
 let private tryEditableLiveRef (zone: Zone) (ref: EntityRef) : Result<EntityRef, string> =
@@ -217,6 +219,7 @@ let private layerJson (layer: EnvironmentLayer) : JsonNode =
         "visible", jbool layer.Settings.Visible
         "collision", jbool layer.Settings.Collision
         "locked", jbool layer.Settings.Locked
+        "loaded", jbool layer.Settings.Loaded
         "placement", transformJson layer.Placement
         "position", vec3Json layer.Placement.Position
         "rotation", rotationJson layer.Placement.Rotation

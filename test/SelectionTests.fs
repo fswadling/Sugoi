@@ -693,3 +693,106 @@ let ``undoing layer removal restores its original index through undo redo and re
             Assert.Equal(link, template.Link)
             if partStates <> [ for part in template.Parts -> part.Base.Name, part.Base.Transform ] then
                 Assert.Fail "saved layer parts must match the restored arrangement"
+
+[<Fact>]
+let ``a locked layer refuses a Loaded change while unlock and a Loaded toggle record one step each`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = true }
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Locked)
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = true; Loaded = false }
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Contains("locked", Diagnostics.lastMessage())
+
+    // A combined unlock + Loaded change is also refused; unlocking alone commits.
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = false; Loaded = false }
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Locked)
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Locked = false }
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Locked)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+    do Undo.undoHistory shared &state
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layerId).Value.State)
+    do Undo.redoHistory shared &state
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+
+[<Fact>]
+let ``part selection drops and part edits are refused when a layer becomes unloaded`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+
+    Assert.False(Selection.partEditAllowedQuiet zone reference)
+    Selection.renameRef shared &state reference "nope"
+    Assert.Contains("unloaded", Diagnostics.lastMessage ())
+    Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
+    Selection.deleteRef shared &state reference
+    Assert.Contains("unloaded", Diagnostics.lastMessage ())
+    Assert.True(Zone.isAlive zone reference)
+    Selection.duplicateRef shared &state reference
+    Assert.Contains("unloaded", Diagnostics.lastMessage ())
+    Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+
+    do Undo.undoHistory shared &state
+    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
+    do Undo.redoHistory shared &state
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+
+    do Undo.undoHistory shared &state
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    Selection.setLayerSettings shared &state layerId defaultLayerSettings
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
+    do Undo.undoHistory shared &state
+    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+
+[<Fact>]
+let ``layer-level edits on an unloaded layer commit under lock rules`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+
+    Selection.renameLayer shared &state layerId "parked"
+    Selection.setLayerPlacement shared &state layerId { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
+    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    Selection.setLayerSettings shared &state layerId settings
+    let stored = (Zone.tryLayer zone layerId).Value
+    Assert.Equal("parked", stored.Name)
+    Assert.Equal({ transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }, stored.Placement)
+    Assert.Equal(settings, stored.Settings)
+
+    Selection.setLayerSettings shared &state layerId { settings with Locked = true }
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.renameLayer shared &state layerId "nope"
+    Assert.Contains("locked", Diagnostics.lastMessage ())
+    Selection.setLayerPlacement shared &state layerId transformIdentity
+    Assert.Contains("locked", Diagnostics.lastMessage ())
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal("parked", (Zone.tryLayer zone layerId).Value.Name)

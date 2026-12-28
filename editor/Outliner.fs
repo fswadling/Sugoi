@@ -109,13 +109,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do ImGui.indent(0.0f)
                 for li in 0 .. zone.LayerCount - 1 do
                     let layer = zone.Layers.[li]
-                    let stateText =
-                        match layer.State with
-                        | Active -> "Resident"
-                        | Unloaded -> "Unloaded"
-                        | Loading -> "Loading"
-                        | Failed _ -> "Failed"
-                        | Incompatible _ -> "Incompatible"
+                    let stateText = EnvironmentLayer.stateLabel layer
                     let selected = state.Editor.SelectedLayer = Some layer.Id
                     let label = sprintf "%sLayer: %s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id
                     let opened = ImGui.treeNodeEx(label, if selected then ImGui.treeNodeSelected else 0)
@@ -134,11 +128,13 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                         do ImGui.pushId(sprintf "layerbody_%d" layer.Id)
                         if ImGui.button(sprintf "Select Layer##selectlayer_%d" layer.Id, ImGui.ImVec2(0.0f, 0.0f)) then
                             state.Editor <- { state.Editor with SelectedLayer = Some layer.Id; Selection = None; Drag = None }
+                        do ImGui.beginDisabled(not layer.Settings.Loaded)
                         if layer.Parts.Count = 0u then
                             do ImGui.text("(no parts)")
                         else
                             do ImGui.textUnformatted(sprintf "Parts (%d)" layer.Parts.Count)
                             slotRows shared &state "part" layer.Parts.Slots (fun (p: Prop) -> p.State.Base.Name) (partRef layer.PartEpoch)
+                        do ImGui.endDisabled()
                         do ImGui.popId()
                         do ImGui.treePop()
                 do ImGui.unindent(0.0f)

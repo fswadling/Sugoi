@@ -132,3 +132,27 @@ let ``a visible collision-disabled layer stays pickable with no bodies while a h
     do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
     Assert.Equal(1, zone.BodyToEntity.Count) // hidden collision-enabled bodies remain in physics
     Assert.Equal(None, Viewport.pick assets state.Physics state (xRay 0.0f))
+
+[<Fact>]
+let ``picking and markers skip an unloaded layer and include it again on re-enable`` () =
+    let assets, initial, zone, partRefValue = layerState ()
+    let mutable state = initial
+    let layerId = zone.Layers.[0].Id
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.True(state.GizmoDraw.Count > 0)
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
+
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.Equal(0, state.GizmoDraw.Count)
+
+    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.True(state.GizmoDraw.Count > 0)

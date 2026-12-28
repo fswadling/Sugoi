@@ -1293,3 +1293,450 @@ let ``reconcileLayers with active layers allocates nothing after warmup`` () =
     let manager = shared.Assets
     for _ in 1 .. 50 do Zone.reconcileLayers mainPlace zone physics manager
     TestSupport.assertAllocatesNothing 50 1000 (fun () -> Zone.reconcileLayers mainPlace zone physics manager)
+
+// ── Layer unloading (spec 117 US1) ──
+
+[<Fact>]
+let ``unloading a layer tears down its resources and re-enabling restores it from cache without loading`` () =
+    let shared = sharedState (roomAndTwinAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let placed = placedLayer zone "room" "room" (Vector3(1.0f, 0.0f, 0.0f))
+    let twin = placedLayer zone "twin" "twin" (Vector3(2.0f, 0.0f, 0.0f))
+    GameplayState.addLayer shared &state mainPlace placed
+    GameplayState.addLayer shared &state mainPlace twin
+    Assert.Equal(2, zone.BodyToEntity.Count)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Loaded = false }
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let unloaded = (Zone.tryLayer zone placed.Id).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(1u, unloaded.Parts.Count)
+    Assert.True((unloaded.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.True(zone.Batch.Dirty)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone twin.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer zone twin.Id).Value.Parts.Count)
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(shared.Assets.PinnedIds.Contains "twin")
+    Assert.Equal([| "twin" |], state.PinnedSources)
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+    Assert.Equal(1, Zone.unloadedLayerCount zone)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id defaultLayerSettings
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let restored = (Zone.tryLayer zone placed.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.Equal(2, zone.BodyToEntity.Count)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(placed.Placement, restored.Placement)
+    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.Equal(0, Zone.unloadedLayerCount zone)
+
+[<Fact>]
+let ``unloading a layer then losing its source restores it asynchronously when loaded again`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let placed = placedLayer zone "room" "room" (Vector3(2.0f, 3.0f, 4.0f))
+    GameplayState.addLayer shared &state mainPlace placed
+    let loaded = loadedRoom shared
+    let placement = placed.Placement
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    do GameplayState.refreshPinned shared &state
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone placed.Id).Value.State)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone placed.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer zone placed.Id).Value.Parts.Count)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id defaultLayerSettings
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone placed.Id).Value.State)
+    Assert.True((Zone.tryLayer zone placed.Id).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsNone)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let restored = (Zone.tryLayer zone placed.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.Equal(placement, restored.Placement)
+    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.True(Zone.isAlive zone (partRef restored.PartEpoch 0u 0u))
+
+[<Fact>]
+let ``a shared source stays protected for loaded layers while an unloaded-only source becomes evictable`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let loaded = loadedRoom shared
+    let mainLoaded = placedLayer main "room" "main-loaded" (Vector3(1.0f, 0.0f, 0.0f))
+    let mainUnloaded = placedLayer main "room" "main-unloaded" (Vector3(2.0f, 0.0f, 0.0f))
+    GameplayState.addLayer shared &state mainPlace mainLoaded
+    GameplayState.addLayer shared &state mainPlace mainUnloaded
+    do Zone.setLayerSettings main state.Physics shared.Assets mainUnloaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    do GameplayState.refreshPinned shared &state
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main mainUnloaded.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer main mainUnloaded.Id).Value.Parts.Count)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+
+    GameplayState.addZone shared &state "other"
+    let other = state.Zones.["other"]
+    let otherLoaded = placedLayer other "room" "other-loaded" (Vector3(3.0f, 0.0f, 0.0f))
+    GameplayState.addLayer shared &state "other" otherLoaded
+    GameplayState.switchZone shared &state mainPlace
+    for i in 1 .. 20 do
+        let next = if i % 2 = 1 then "other" else mainPlace
+        GameplayState.switchZone shared &state next
+        Assert.True(shared.Assets.PinnedIds.Contains "room")
+        Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+        Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer main mainLoaded.Id).Value.State)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main mainUnloaded.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer main mainLoaded.Id).Value.Parts.Count)
+    Assert.Equal(1u, (Zone.tryLayer main mainUnloaded.Id).Value.Parts.Count)
+    Assert.Equal(1u, (Zone.tryLayer other otherLoaded.Id).Value.Parts.Count)
+
+    // With every referencing layer unloaded, the source is unpinned but still cached under budget.
+    GameplayState.switchZone shared &state "other"
+    do Zone.setLayerSettings other state.Physics shared.Assets otherLoaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers "other" other state.Physics shared.Assets
+    do GameplayState.refreshPinned shared &state
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    GameplayState.switchZone shared &state mainPlace
+    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    do GameplayState.refreshPinned shared &state
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+
+    Lru.touch shared.Assets.Cache "room"
+    shared.Assets.ResidentBytes <- Assets.EnvironmentBudgetBytes + 5L
+    Assets.evictOverBudget shared.Assets
+    Assert.False(Assets.isEnvironmentResident shared.Assets "room")
+
+    // Re-enabling after eviction loads asynchronously and restores.
+    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id defaultLayerSettings
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer main mainLoaded.Id).Value.State)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    let restored = (Zone.tryLayer main mainLoaded.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.Equal(mainLoaded.Placement, restored.Placement)
+
+// ── Hidden vs unloaded, late loads and status (spec 117 US2) ──
+
+[<Fact>]
+let ``a hidden loaded layer stays resident and becomes renderable again when shown`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let layer = placedLayer zone "room" "room" Vector3.Zero
+    GameplayState.addLayer shared &state mainPlace layer
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Visible = false }
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let hidden = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, hidden.State)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(0, zone.Batch.PartEligible)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.PartEligible)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+
+[<Fact>]
+let ``visibility and collision changes on an unloaded layer never load it and are preserved`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let layer = placedLayer zone "room" "room" Vector3.Zero
+    GameplayState.addLayer shared &state mainPlace layer
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.True(shared.Assets.Pool.IsNone)
+
+    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id settings
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let stored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Unloaded, stored.State)
+    Assert.Equal(settings, stored.Settings)
+    Assert.Equal(1u, stored.Parts.Count)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+    Assert.True(shared.Assets.Pool.IsNone)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { settings with Loaded = true }
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.False(restored.Settings.Visible)
+    Assert.False(restored.Settings.Collision)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+
+[<Fact>]
+let ``unloading while a source is loading suppresses late geometry across ten trials`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let layer = placedLayer zone "room" "room" Vector3.Zero
+    GameplayState.addLayer shared &state mainPlace layer
+    let loaded = loadedRoom shared
+    for _ in 1 .. 10 do
+        shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+        do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+        shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+        do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+        let unloaded = (Zone.tryLayer zone layer.Id).Value
+        Assert.Equal(LayerState.Unloaded, unloaded.State)
+        Assert.Equal(1u, unloaded.Parts.Count)
+        Assert.True((unloaded.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+        Assert.Equal(0, zone.BodyToEntity.Count)
+        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+        do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+        Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+        Assert.Equal(1, zone.BodyToEntity.Count)
+
+[<Fact>]
+let ``an unloaded layer with a missing source reports nothing until loaded then fails once`` () =
+    do Diagnostics.clear ()
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let baseLayer = Zone.createLayer zone "missing" "missing"
+    let layer = { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+    let errorsBefore = Diagnostics.errorCount ()
+    GameplayState.addLayer shared &state mainPlace layer
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let unloaded = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(errorsBefore, Diagnostics.errorCount ())
+    Assert.Equal(0u, unloaded.Parts.Count)
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    match (Zone.tryLayer zone layer.Id).Value.State with
+    | LayerState.Failed reason -> Assert.Contains("unknown environment asset", reason)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+    Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
+    Assert.Contains("zone 'start' layer 'missing'", Diagnostics.lastMessage ())
+
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    match (Zone.tryLayer zone layer.Id).Value.State with
+    | LayerState.Failed _ -> ()
+    | other -> Assert.Fail(sprintf "expected Failed again, got %A" other)
+    Assert.Equal(errorsBefore + 2, Diagnostics.errorCount ())
+
+[<Fact>]
+let ``disabled layers leave status ready report only loaded failures and make no requests across frames and switches`` () =
+    let room = roomAsset ()
+    let loadedRoom =
+        match room.Residency with
+        | EnvironmentAsset.Resident loaded -> loaded
+        | _ -> failwith "room fixture is not resident"
+    let twin =
+        let asset = residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |]
+        { asset with Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", room; "twin", twin ])
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let roomLayer = placedLayer main "room" "room" Vector3.Zero
+    GameplayState.addLayer shared &state mainPlace roomLayer
+    let baseLayer = Zone.createLayer main "twin" "twin-off"
+    let offLayer = { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+    GameplayState.addLayer shared &state mainPlace offLayer
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
+    Assert.Equal(1, Zone.unloadedLayerCount main)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main offLayer.Id).Value.State)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    Assert.Equal(EnvironmentLayer.EnvironmentLoading, Zone.environmentStatus mainPlace main)
+    Assert.Equal(1, Zone.unloadedLayerCount main)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loadedRoom
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
+
+    let broken = Zone.createLayer main "missing" "broken"
+    GameplayState.addLayer shared &state mainPlace broken
+    match Zone.environmentStatus mainPlace main with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        Assert.Equal("broken", failures.[0].Layer)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+    Assert.Equal(1, Zone.unloadedLayerCount main)
+    GameplayState.deleteLayer shared &state mainPlace broken.Id
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
+
+    GameplayState.addZone shared &state "other"
+    let other = state.Zones.["other"]
+    let otherLayer = placedLayer other "room" "other-room" Vector3.Zero
+    GameplayState.addLayer shared &state "other" otherLayer
+    GameplayState.switchZone shared &state mainPlace
+    for i in 1 .. 20 do
+        let next = if i % 2 = 1 then "other" else mainPlace
+        GameplayState.switchZone shared &state next
+        let active = GameplayState.activeZone state
+        for _ in 1 .. 30 do
+            do GameplayState.refreshPinned shared &state
+            do Zone.reconcileLayers state.ActiveZone active state.Physics shared.Assets
+        Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+        Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
+
+// ── Unloaded layers through staging, replace and allocation (spec 117 US3) ──
+
+[<Fact>]
+let ``presenting and restaging a zone requests and pins only loaded layers and never duplicates them`` () =
+    let twin =
+        { residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with
+            Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "twin", twin ])
+    let mutable state = newState ()
+    let live : ZoneTemplate.LayerTemplate =
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+    let off = { defaultLayerSettings with Loaded = false; Visible = false }
+    let parked : ZoneTemplate.LayerTemplate =
+        { Name = "parked"
+          AssetId = "twin"
+          Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
+          Settings = off
+          Link = Linked
+          Parts = [||] }
+    let staging : ZoneTemplate.ZoneStaging =
+        { Layers = [| live; parked |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+    GameplayState.presentZone shared &state atriumPlace staging
+    let zone = state.Zones.[atriumPlace]
+    Assert.Equal(2, zone.LayerCount)
+    Assert.Equal<string list>([ "live"; "parked" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ])
+    Assert.Equal(LayerState.Active, zone.Layers.[0].State)
+    Assert.Equal(LayerState.Unloaded, zone.Layers.[1].State)
+    Assert.Equal(off, zone.Layers.[1].Settings)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(staging, ScenarioZone.captureStaging zone)
+
+    GameplayState.switchZone shared &state atriumPlace
+    Assert.Equal([| "room" |], state.PinnedSources)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+
+    // Restaging the identical recipe replaces rather than append, and still never requests the unloaded source.
+    GameplayState.stageZone shared &state atriumPlace staging
+    Assert.Equal(2, zone.LayerCount)
+    Assert.Equal<string list>([ "live"; "parked" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ])
+    Assert.Equal(LayerState.Unloaded, zone.Layers.[1].State)
+    Assert.Equal(off, zone.Layers.[1].Settings)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+    Assert.Equal([| "room" |], state.PinnedSources)
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(staging, ScenarioZone.captureStaging zone)
+
+[<Fact>]
+let ``adding and replacing zones request and pin only loaded layers`` () =
+    let twin =
+        { residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with
+            Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "twin", twin ])
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    GameplayState.addLayer shared &state mainPlace (placedLayer main "room" "live" Vector3.Zero)
+    let off = { defaultLayerSettings with Loaded = false }
+    let baseLayer = Zone.createLayer main "twin" "parked"
+    let parked = { baseLayer with Settings = off }
+    GameplayState.addLayer shared &state mainPlace parked
+    Assert.Equal(2, main.LayerCount)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main parked.Id).Value.State)
+    Assert.Equal(off, (Zone.tryLayer main parked.Id).Value.Settings)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+    Assert.Equal([| "room" |], state.PinnedSources)
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+    Assert.True(shared.Assets.Pool.IsNone)
+
+    let captured = Zone.captureZone main
+    GameplayState.replaceZones shared &state [ (GameplayState.startZone, captured) ] GameplayState.startZone
+    let restored = GameplayState.activeZone state
+    Assert.Equal(2, restored.LayerCount)
+    Assert.Equal<string list>([ "live"; "parked" ], [ for i in 0 .. restored.LayerCount - 1 -> restored.Layers.[i].Name ])
+    Assert.Equal(LayerState.Active, restored.Layers.[0].State)
+    Assert.Equal(LayerState.Unloaded, restored.Layers.[1].State)
+    Assert.Equal(off, restored.Layers.[1].Settings)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
+    Assert.Equal([| "room" |], state.PinnedSources)
+    Assert.False(shared.Assets.PinnedIds.Contains "twin")
+    Assert.True(shared.Assets.Pool.IsNone)
+
+[<Fact>]
+let ``mixed loaded and unloaded layers reconcile and refresh pins without allocating or requesting unloaded sources`` () =
+    let assets =
+        managerWith [] []
+            [ for i in 0 .. 16 ->
+                let id = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
+                let asset = residentAsset id [| triangleSubmesh () |] [| environmentPart "p" 0 1 |]
+                id, (if i % 2 = 0 then asset else { asset with Residency = EnvironmentAsset.NotLoaded }) ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    for i in 0 .. 16 do
+        let assetId = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
+        let baseLayer = placedLayer zone assetId (sprintf "layer-%d" i) (Vector3(float32 i * 0.1f, 0.0f, 0.0f))
+        let layer =
+            if i % 2 = 0 then baseLayer else { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+        GameplayState.addLayer shared &state mainPlace layer
+    Assert.Equal(17, zone.LayerCount)
+    Assert.Equal(8, Zone.unloadedLayerCount zone)
+    for i in 1 .. 2 .. 16 do
+        Assert.Equal(LayerState.Unloaded, zone.Layers.[i].State)
+        Assert.Equal(EnvironmentAsset.NotLoaded, assets.Environments.[sprintf "parked-%d" i].Residency)
+    for i in 0 .. 2 .. 16 do
+        Assert.Equal(LayerState.Active, zone.Layers.[i].State)
+    Assert.True(assets.Pool.IsNone)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    do GameplayState.refreshPinned shared &state
+    let physics = state.Physics
+    let manager = shared.Assets
+    TestSupport.assertAllocatesNothing 50 1000 (fun () -> Zone.reconcileLayers mainPlace zone physics manager)
+    TestSupport.assertAllocatesNothing 50 1000 (fun () -> GameplayState.refreshPinned shared &state)
+    for _ in 1 .. 600 do
+        do GameplayState.refreshPinned shared &state
+        do Zone.reconcileLayers mainPlace zone physics manager
+    for i in 1 .. 2 .. 16 do
+        Assert.Equal(EnvironmentAsset.NotLoaded, manager.Environments.[sprintf "parked-%d" i].Residency)
+    Assert.True(manager.Pool.IsNone)
+    Assert.Equal(8, Zone.unloadedLayerCount zone)

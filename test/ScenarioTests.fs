@@ -216,6 +216,47 @@ let ``staging capture keeps ordered layers with their settings link and editable
     Assert.Equal(Linked, loadingTemplate.Link)
     Assert.Empty(loadingTemplate.Parts)
 
+[<Fact>]
+let ``staging capture preserves loaded and unloaded settings across a mixed seventeen-layer zone`` () =
+    let assets = layerAssets ()
+    let zone = Zone.create ()
+    let state = stateWithZone zone
+    let savedPart : PropState =
+        { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
+    for i in 0 .. 16 do
+        let assetId = if i % 2 = 0 then "room" else "twin"
+        let link = if i % 3 = 0 then Editable else Linked
+        let settings =
+            { defaultLayerSettings with
+                Loaded = i % 2 = 0
+                Visible = i % 3 <> 0
+                Collision = i % 5 <> 0
+                Locked = i % 7 = 0 }
+        let baseLayer = Zone.createLayer zone assetId (sprintf "layer-%d" i)
+        let placed =
+            { baseLayer with
+                Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
+                Settings = settings
+                Link = link }
+        let layer =
+            if link = Editable then { placed with Parts = ZoneTemplate.layerPartsFromTemplate [| savedPart |] } else placed
+        do Zone.installLayer zone state.Physics assets layer
+    let staging = ScenarioZone.captureStaging zone
+    Assert.Equal(17, staging.Layers.Length)
+    for i in 0 .. 16 do
+        let template = staging.Layers.[i]
+        Assert.Equal(sprintf "layer-%d" i, template.Name)
+        Assert.Equal(i % 2 = 0, template.Settings.Loaded)
+        Assert.Equal(i % 3 <> 0, template.Settings.Visible)
+        Assert.Equal(i % 5 <> 0, template.Settings.Collision)
+        Assert.Equal(i % 7 = 0, template.Settings.Locked)
+        let link = if i % 3 = 0 then Editable else Linked
+        Assert.Equal(link, template.Link)
+        if link = Editable then
+            Assert.Equal(1, template.Parts.Length)
+            Assert.Equal("wall", template.Parts.[0].Base.Name)
+        else Assert.Empty(template.Parts)
+
 // ══════ register / clear / delete (FR-003, FR-004, FR-005) ══════
 
 [<Fact>]

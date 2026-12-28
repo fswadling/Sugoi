@@ -13,6 +13,7 @@ open Prime
 open Command
 open Cue
 open Entity
+open EnvironmentAsset
 open ScenarioRegistry
 open ScenarioZone
 open ZoneTemplate
@@ -489,6 +490,12 @@ let private layerShared () : SharedState.SharedState =
             [ "room", roomAsset ()
               "twin", residentAsset "twin" [| triangleSubmesh (); triangleSubmesh () |] [| environmentPart "left" 0 1; environmentPart "right" 1 1 |] ])
 
+let private unloadedShared () : SharedState.SharedState =
+    let dormant =
+        { residentAsset "dormant" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with
+            Residency = EnvironmentAsset.NotLoaded }
+    headlessSharedWith (managerWith [] [] [ "room", roomAsset (); "dormant", dormant ])
+
 let private editablePart (name: string) (x: float32) : PropState =
     { Base = { entity name with Transform = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) } }
       AssetId = None
@@ -655,3 +662,126 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
     Assert.True(Zone.isAlive restored editedRef)
     Assert.Equal(editedState, Zone.capturePart restored editedRef)
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+
+// ── Unloaded layers through fork, restage and delete/undo (spec 117 US3) ──
+
+[<Fact>]
+let ``forking a zone with an unloaded layer installs it unloaded and never requests or pins its source`` () =
+    let shared = unloadedShared ()
+    let mutable state = newState ()
+    let off = { defaultLayerSettings with Loaded = false; Visible = false }
+    let live : LayerTemplate =
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+    let parked : LayerTemplate =
+        { Name = "parked"
+          AssetId = "dormant"
+          Placement = { transformIdentity with Position = Vector3(3.0f, 0.0f, 0.0f) }
+          Settings = off
+          Link = Editable
+          Parts = [| editablePart "saved wall" 1.0f |] }
+    let zoneStaging : ZoneStaging = { Layers = [| live; parked |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
+
+    let commands = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.NotEmpty(commands)
+    let moon = state.Zones.["Moon"]
+    Assert.Equal(2, moon.LayerCount)
+    Assert.Equal(LayerState.Active, moon.Layers.[0].State)
+    let parkedLayer = moon.Layers.[1]
+    Assert.Equal(off, parkedLayer.Settings)
+    Assert.Equal(LayerState.Unloaded, parkedLayer.State)
+    Assert.Equal(1u, parkedLayer.Parts.Count)
+    Assert.Equal("saved wall", (Zone.tryEntityAt moon (partRef parkedLayer.PartEpoch 0u 0u)).Value.Name)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging moon)
+
+    // A second fork of identical staging restages nothing and adds no duplicate layers.
+    let identities : (uint32 * uint32) list = [ for i in 0 .. moon.LayerCount - 1 -> moon.Layers.[i].Id, moon.Layers.[i].PartEpoch ]
+    let commands2 = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.Empty(commands2)
+    Assert.Equal(2, moon.LayerCount)
+    let identitiesAfter : (uint32 * uint32) list = [ for i in 0 .. moon.LayerCount - 1 -> moon.Layers.[i].Id, moon.Layers.[i].PartEpoch ]
+    Assert.Equal<(uint32 * uint32) list>(identities, identitiesAfter)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+
+[<Fact>]
+let ``restaging a present zone installs an unloaded layer without requesting it and undo restores the staging`` () =
+    let shared = unloadedShared ()
+    let mutable state = newState ()
+    let start = GameplayState.activeZone state
+    GameplayState.addLayer shared &state GameplayState.startZone (Zone.createLayer start "room" "original")
+    // A second zone keeps `room` referenced so restaging start releases only its own layers.
+    GameplayState.addZone shared &state "Library"
+    let library = state.Zones.["Library"]
+    GameplayState.addLayer shared &state "Library" (Zone.createLayer library "room" "library-room")
+    GameplayState.switchZone shared &state GameplayState.startZone
+    let off = { defaultLayerSettings with Loaded = false }
+    let parked : LayerTemplate =
+        { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||] }
+    let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
+
+    let commands = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.True(commands |> List.exists (fun cmd -> match cmd with ZoneStage _ -> true | _ -> false))
+    do Undo.commit shared &state (Batch commands)
+    Assert.Equal(1, start.LayerCount)
+    let layer = start.Layers.[0]
+    Assert.Equal(off, layer.Settings)
+    Assert.Equal(LayerState.Unloaded, layer.State)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(newStaging, ScenarioZone.captureStaging start)
+
+    let commandsAgain = ScenarioFork.materialise shared &state c |> requireSome
+    Assert.Empty(commandsAgain)
+    Assert.Equal(1, start.LayerCount)
+
+    do Undo.undoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal("original", start.Layers.[0].Name)
+    Assert.Equal("room", start.Layers.[0].AssetId)
+    Assert.Equal(LayerState.Active, start.Layers.[0].State)
+    Assert.Equal(defaultLayerSettings, start.Layers.[0].Settings)
+
+    do Undo.redoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal("parked", start.Layers.[0].Name)
+    Assert.Equal(off, start.Layers.[0].Settings)
+    Assert.Equal(LayerState.Unloaded, start.Layers.[0].State)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+
+[<Fact>]
+let ``deleting a zone with an unloaded layer and undoing restores Loaded false without requesting or pinning it`` () =
+    let shared = unloadedShared ()
+    let mutable state = newState ()
+    GameplayState.addZone shared &state "Hall"
+    let hall = state.Zones.["Hall"]
+    let off = { defaultLayerSettings with Loaded = false; Locked = true }
+    let parked = { Zone.createLayer hall "dormant" "parked" with Settings = off }
+    GameplayState.addLayer shared &state "Hall" parked
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer hall parked.Id).Value.State)
+    let contents' = Zone.captureZone hall
+    do GameplayState.switchZone shared &state GameplayState.startZone
+
+    do Undo.apply shared &state (ZoneDelete (GameplayState.startZone, "Hall", contents'))
+    Assert.False(state.Zones.ContainsKey "Hall")
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+
+    do Undo.undo shared &state (ZoneDelete (GameplayState.startZone, "Hall", contents'))
+    Assert.True(state.Zones.ContainsKey "Hall")
+    let restored = state.Zones.["Hall"]
+    Assert.Equal(1, restored.LayerCount)
+    let layer = restored.Layers.[0]
+    Assert.Equal(off, layer.Settings)
+    Assert.Equal(LayerState.Unloaded, layer.State)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.Equal(off, contents'.Layers.[0].Settings)

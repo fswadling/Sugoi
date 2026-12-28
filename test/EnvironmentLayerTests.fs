@@ -177,3 +177,55 @@ let ``removing a failed layer with a loading one leaves loading and removing the
     | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
     Assert.Equal(EnvironmentLayer.EnvironmentLoading, statusOf [ loading ])
     Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [])
+
+// ── Unloaded layers: labels, status and count (spec 117 US2) ──
+
+let private disabled = { defaultLayerSettings with Loaded = false }
+
+let private countOf (layers: EnvironmentLayer list) : int =
+    let array = Array.ofList layers
+    EnvironmentLayer.unloadedCount array array.Length
+
+[<Fact>]
+let ``stateLabel marks an intentionally unloaded layer Unloaded (disabled) in any state`` () =
+    for state in [ Unloaded; Loading; Active; Failed "boom"; Incompatible "missing" ] do
+        let layer = layerWith "room" "room" identityTransform disabled state
+        Assert.Equal("Unloaded (disabled)", EnvironmentLayer.stateLabel layer)
+    let labels =
+        [ Active, "Resident"
+          Unloaded, "Unloaded"
+          Loading, "Loading"
+          Failed "boom", "Failed: boom"
+          Incompatible "missing", "Incompatible: missing" ]
+    for (state, expected) in labels do
+        let layer = layerWith "room" "room" identityTransform defaultLayerSettings state
+        Assert.Equal(expected, EnvironmentLayer.stateLabel layer)
+
+[<Fact>]
+let ``zoneStatus ignores intentionally unloaded layers in every state`` () =
+    let active = layerWith "live" "live" identityTransform defaultLayerSettings Active
+    let loading = layerWith "pending" "pending" identityTransform defaultLayerSettings Loading
+    let failed = layerWith "broken" "broken" identityTransform defaultLayerSettings (Failed "boom")
+    let parked = layerWith "parked" "parked" identityTransform defaultLayerSettings Unloaded
+    let offActive = layerWith "off-active" "off-a" identityTransform disabled Active
+    let offLoading = layerWith "off-loading" "off-l" identityTransform disabled Loading
+    let offFailed = layerWith "off-broken" "off-f" identityTransform disabled (Failed "boom")
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ active; offActive ])
+    Assert.Equal(EnvironmentLayer.EnvironmentLoading, statusOf [ loading; offActive ])
+    Assert.Equal(EnvironmentLayer.EnvironmentUnloaded, statusOf [ parked; offActive ])
+    match statusOf [ active; failed; offFailed ] with
+    | EnvironmentLayer.EnvironmentFailed failures ->
+        Assert.Equal(1, List.length failures)
+        Assert.Equal("broken", failures.[0].Layer)
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ offActive; offLoading; offFailed ])
+    Assert.Equal(EnvironmentLayer.EnvironmentLoading, statusOf [ loading; offLoading ])
+
+[<Fact>]
+let ``unloadedCount counts only intentionally unloaded layers`` () =
+    Assert.Equal(0, countOf [])
+    let active = layerWith "a" "a" identityTransform defaultLayerSettings Active
+    let notYet = layerWith "b" "b" identityTransform defaultLayerSettings Unloaded
+    let off = layerWith "c" "c" identityTransform disabled Unloaded
+    let offActive = layerWith "d" "d" identityTransform disabled Active
+    Assert.Equal(2, countOf [ active; notYet; off; offActive ])

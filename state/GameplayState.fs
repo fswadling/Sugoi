@@ -145,16 +145,17 @@ let private enterZone (state: byref<GameplayState>) : unit =
 // swap the view state.
 let private requestZoneLayers (shared: SharedState.SharedState) (zone: Zone.Zone) : unit =
     for i in 0 .. zone.LayerCount - 1 do
-        let assetId = zone.Layers.[i].AssetId
-        if shared.Assets.Environments.ContainsKey assetId then do Assets.requestEnvironment shared.Assets assetId
+        let layer = zone.Layers.[i]
+        if layer.Settings.Loaded && shared.Assets.Environments.ContainsKey layer.AssetId then
+            do Assets.requestEnvironment shared.Assets layer.AssetId
 
-/// Refresh the active pin set when the active zone or its layer membership changed.
+/// Refresh the active pin set when the active zone or its layer revision changed (membership or Loaded intent).
 let refreshPinned (shared: SharedState.SharedState) (state: byref<GameplayState>) : unit =
     let zone = activeZone state
     if state.PinnedZone <> state.ActiveZone || state.PinnedRevision <> zone.LayersRevision then
         let sources = HashSet<string>()
         for i in 0 .. zone.LayerCount - 1 do
-            sources.Add zone.Layers.[i].AssetId |> ignore
+            if zone.Layers.[i].Settings.Loaded then sources.Add zone.Layers.[i].AssetId |> ignore
         let pinned = List.ofSeq sources
         do Assets.setPinned shared.Assets pinned
         do Assets.evictOverBudget shared.Assets
@@ -219,8 +220,9 @@ let private addLayerInternal (shared: SharedState.SharedState) (state: byref<Gam
         // Pin an active zone's incoming source before install requests it, so a full queue cannot drop it.
         if zoneName = state.ActiveZone then
             let sources = HashSet<string>()
-            for i in 0 .. zone.LayerCount - 1 do sources.Add zone.Layers.[i].AssetId |> ignore
-            sources.Add layer.AssetId |> ignore
+            for i in 0 .. zone.LayerCount - 1 do
+                if zone.Layers.[i].Settings.Loaded then sources.Add zone.Layers.[i].AssetId |> ignore
+            if layer.Settings.Loaded then sources.Add layer.AssetId |> ignore
             do Assets.setPinned shared.Assets (List.ofSeq sources)
         match index with
         | Some at -> Zone.installLayerNamedAt zoneName at zone state.Physics shared.Assets layer
@@ -310,7 +312,8 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
     // Pin the incoming active sources before their requests are issued.
     if name = state.ActiveZone then
         let sources = HashSet<string>()
-        for template in staging.Layers do sources.Add template.AssetId |> ignore
+        for template in staging.Layers do
+            if template.Settings.Loaded then sources.Add template.AssetId |> ignore
         do Assets.setPinned shared.Assets (List.ofSeq sources)
 
     for template in staging.Layers do
@@ -396,7 +399,8 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
     match zones |> List.tryFind (fun (name, _) -> name = active) with
     | Some (_, contents) ->
         let sources = HashSet<string>()
-        for layer in contents.Layers do sources.Add layer.AssetId |> ignore
+        for layer in contents.Layers do
+            if layer.Settings.Loaded then sources.Add layer.AssetId |> ignore
         do Assets.setPinned shared.Assets (List.ofSeq sources)
     | None -> ()
     for (name, contents) in zones do

@@ -95,7 +95,8 @@ type TransformDto =
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
-      Locked : bool }
+      Locked : bool
+      Loaded : bool option }
 
 [<SymbolicExpansion>]
 type LayerDto =
@@ -211,10 +212,10 @@ let private ofTransformDto (t: TransformDto) : Transform =
     { Position = ofVec3 t.Position; Rotation = ofQuat t.Rotation; Scale = ofVec3 t.Scale }
 
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
-    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked }
+    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked; Loaded = Some s.Loaded }
 
 let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
-    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked }
+    { Visible = s.Visible; Collision = s.Collision; Locked = s.Locked; Loaded = defaultArg s.Loaded true }
 
 let private toLayerDto (l: LayerTemplate) : LayerDto =
     { Name = l.Name

@@ -404,6 +404,7 @@ let ``hiding a layer excludes it from eligible retained counts draw calls and in
     Assert.Equal(2, zone.Batch.InstanceCount)
 
     do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Visible = false }
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone firstId).Value.State)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
     Assert.Equal(1, zone.Batch.PartRetained)
@@ -679,3 +680,63 @@ let ``opaque-only scene clean camera movement does no work and sets no upload fl
     Assert.False(zone.Batch.OpaqueUploadDirty)
     Assert.False(zone.Batch.TransparentUploadDirty)
     Assert.Equal(0, zone.Batch.TransparentCount)
+
+[<Fact>]
+let ``an unloaded layer is excluded from batch counts and re-enable restores it`` () =
+    let assets, state, zone = multiLayerRig ()
+    let firstId = installLinked zone state.Physics assets "a" "first"
+    do installLinked zone state.Physics assets "b" "second" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+
+    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Loaded = false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.PartEligible)
+    Assert.Equal(1, zone.Batch.PartRetained)
+    Assert.Equal(0, zone.Batch.PartCulled)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(1, zone.Batch.DrawCalls)
+    Assert.Equal(1, zone.Batch.SubmittedTriangles)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+
+    do Zone.setLayerSettings zone state.Physics assets firstId defaultLayerSettings
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.PartRetained)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+
+[<Fact>]
+let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no allocations`` () =
+    let assetList =
+        [ for i in 0 .. 16 ->
+            let id = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
+            let asset = singlePartAsset id (nativeint (200 + i)) -5.0f
+            id, (if i % 2 = 0 then asset else { asset with Residency = EnvironmentAsset.NotLoaded }) ]
+    let assets = managerWith [] [] assetList
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    for i in 0 .. 16 do
+        let assetId = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
+        let baseLayer = Zone.createLayer zone assetId (sprintf "layer-%d" i)
+        let layer =
+            { baseLayer with
+                Placement = { transformIdentity with Position = Vector3(float32 i * 0.1f, 0.0f, 0.0f) }
+                Settings = if i % 2 = 0 then defaultLayerSettings else { defaultLayerSettings with Loaded = false } }
+        do Zone.installLayer zone state.Physics assets layer
+    Assert.Equal(17, zone.LayerCount)
+    Assert.Equal(8, Zone.unloadedLayerCount zone)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(9, zone.Batch.PartEligible)
+    Assert.Equal(9, zone.Batch.InstanceCount)
+    TestSupport.assertAllocatesNothing 50 600 (fun () ->
+        if gatherStatic 0n zone ValueNone Vector3.Zero then failwith "a clean mixed-layer gather ran")
+    for _ in 1 .. 600 do
+        if gatherStatic 0n zone ValueNone Vector3.Zero then failwith "a clean mixed-layer gather ran"
+    for i in 1 .. 2 .. 16 do
+        Assert.Equal(EnvironmentAsset.NotLoaded, assets.Environments.[sprintf "parked-%d" i].Residency)
+    Assert.True(assets.Pool.IsNone)
