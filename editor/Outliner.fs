@@ -111,7 +111,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                     let layer = zone.Layers.[li]
                     let stateText = EnvironmentLayer.stateLabel layer
                     let selected = state.Editor.SelectedLayer = Some layer.Id
-                    let label = sprintf "%sLayer: %s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id
+                    let label = sprintf "%s%s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id
                     let opened = ImGui.treeNodeEx(label, if selected then ImGui.treeNodeSelected else 0)
 
                     do ImGui.sameLine(0.0f, -1.0f)
