@@ -533,7 +533,8 @@ let ``forking an absent zone materializes ordered linked and editable layers exa
     Assert.Equal(p1, linkedLayer.Placement)
     Assert.Equal(s1, linkedLayer.Settings)
     Assert.Equal(Linked, linkedLayer.Link)
-    Assert.Equal(1u, linkedLayer.Parts.Count)
+    // An inactive zone holds its layers unreconciled: the linked layer's parts materialise on activation.
+    Assert.Equal(0u, linkedLayer.Parts.Count)
     let editableLayer = moon.Layers.[1]
     Assert.Equal("room", editableLayer.AssetId)
     Assert.Equal(p2, editableLayer.Placement)
@@ -669,7 +670,7 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
 let ``forking a zone with an unloaded layer installs it unloaded and never requests or pins its source`` () =
     let shared = unloadedShared ()
     let mutable state = newState ()
-    let off = { defaultLayerSettings with Loaded = false; Visible = false }
+    let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
     let live : LayerTemplate =
         { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
     let parked : LayerTemplate =
@@ -686,7 +687,8 @@ let ``forking a zone with an unloaded layer installs it unloaded and never reque
     Assert.NotEmpty(commands)
     let moon = state.Zones.["Moon"]
     Assert.Equal(2, moon.LayerCount)
-    Assert.Equal(LayerState.Active, moon.Layers.[0].State)
+    // The forked zone is inactive: neither layer is requested or reconciled until it becomes active.
+    Assert.Equal(LayerState.Unloaded, moon.Layers.[0].State)
     let parkedLayer = moon.Layers.[1]
     Assert.Equal(off, parkedLayer.Settings)
     Assert.Equal(LayerState.Unloaded, parkedLayer.State)
@@ -719,7 +721,7 @@ let ``restaging a present zone installs an unloaded layer without requesting it 
     let library = state.Zones.["Library"]
     GameplayState.addLayer shared &state "Library" (Zone.createLayer library "room" "library-room")
     GameplayState.switchZone shared &state GameplayState.startZone
-    let off = { defaultLayerSettings with Loaded = false }
+    let off = { defaultLayerSettings with Streaming = Manual false }
     let parked : LayerTemplate =
         { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||] }
     let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||] }
@@ -762,7 +764,7 @@ let ``deleting a zone with an unloaded layer and undoing restores Loaded false w
     let mutable state = newState ()
     GameplayState.addZone shared &state "Hall"
     let hall = state.Zones.["Hall"]
-    let off = { defaultLayerSettings with Loaded = false }
+    let off = { defaultLayerSettings with Streaming = Manual false }
     let parked = { Zone.createLayer hall "dormant" "parked" with Settings = off }
     GameplayState.addLayer shared &state "Hall" parked
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer hall parked.Id).Value.State)
@@ -785,3 +787,60 @@ let ``deleting a zone with an unloaded layer and undoing restores Loaded false w
     Assert.True(shared.Assets.Pool.IsNone)
     Assert.False(shared.Assets.PinnedIds.Contains "dormant")
     Assert.Equal(off, contents'.Layers.[0].Settings)
+
+[<Fact>]
+let ``forking restaging deleting and undoing a zone preserve mixed streaming modes without runtime fields`` () =
+    let shared = layerShared ()
+    let mutable state = newState ()
+    let proximity = { LoadDistance = 3.0f; UnloadDistance = 6.0f; DwellSeconds = 1.5f }
+    let layers =
+        [| { Name = "manual-on"; AssetId = "room"; Placement = transformIdentity
+             Settings = { defaultLayerSettings with Streaming = Manual true }; Link = Linked; Parts = [||] }
+           { Name = "manual-off"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
+             Settings = { defaultLayerSettings with Streaming = Manual false }; Link = Linked; Parts = [||] }
+           { Name = "proximity"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
+             Settings = { defaultLayerSettings with Streaming = Proximity proximity; Visible = false; Collision = false }
+             Link = Editable; Parts = [| editablePart "saved" 1.0f |] } |]
+    let zoneStaging : ZoneStaging = { Layers = layers; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
+    ScenarioFork.materialise shared &state c |> requireSome |> ignore
+    let moon = state.Zones.["Moon"]
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging moon)
+    Assert.Equal(LayerState.Unloaded, moon.Layers.[0].State)
+
+    // Runtime wanted/dwell fields are never part of capture.
+    moon.Layers.[0] <- { moon.Layers.[0] with Wanted = false; ProximityDwellSeconds = 7.0f }
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging moon)
+
+    // Activating evaluates each mode: Manual-on loads, Manual-off and (with no bound player in the scene)
+    // Proximity rest unloaded.
+    GameplayState.switchZone shared &state "Moon"
+    Assert.True(moon.Layers.[0].Wanted)
+    Assert.False(moon.Layers.[1].Wanted)
+    Assert.False(moon.Layers.[2].Wanted)
+    Assert.Equal(LayerState.Active, moon.Layers.[0].State)
+    Assert.Equal(LayerState.Unloaded, moon.Layers.[1].State)
+    Assert.Equal(LayerState.Unloaded, moon.Layers.[2].State)
+    Assert.Equal(1u, moon.Layers.[2].Parts.Count)
+    Assert.Equal("saved", (Zone.tryEntityAt moon (partRef moon.Layers.[2].PartEpoch 0u 0u)).Value.Name)
+
+    // Restaging identical staging replaces once and preserves every mode and payload.
+    GameplayState.stageZone shared &state "Moon" zoneStaging
+    Assert.Equal(3, moon.LayerCount)
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging moon)
+
+    // Deleting and undoing restores the modes and normalizes runtime state on the inactive zone.
+    moon.Layers.[2] <- { moon.Layers.[2] with ProximityDwellSeconds = 4.0f }
+    GameplayState.switchZone shared &state GameplayState.startZone
+    let captured = Zone.captureZone moon
+    do Undo.apply shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    Assert.False(state.Zones.ContainsKey "Moon")
+    do Undo.undo shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    let restored = state.Zones.["Moon"]
+    Assert.Equal(zoneStaging, ScenarioZone.captureStaging restored)
+    Assert.Equal(LayerState.Unloaded, restored.Layers.[0].State)
+    Assert.True(restored.Layers.[0].Wanted)
+    Assert.False(restored.Layers.[1].Wanted)
+    Assert.False(restored.Layers.[2].Wanted)
+    Assert.Equal(0.0f, restored.Layers.[2].ProximityDwellSeconds)
+    Assert.Equal(Proximity proximity, restored.Layers.[2].Settings.Streaming)

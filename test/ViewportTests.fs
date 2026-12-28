@@ -143,7 +143,7 @@ let ``picking and markers skip an unloaded layer and include it again on re-enab
     Assert.True(state.GizmoDraw.Count > 0)
     Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
 
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
     state.GizmoDraw <- gridDraw ()
@@ -156,3 +156,37 @@ let ``picking and markers skip an unloaded layer and include it again on re-enab
     state.GizmoDraw <- gridDraw ()
     Viewport.buildLines &state
     Assert.True(state.GizmoDraw.Count > 0)
+
+[<Fact>]
+let ``picking and markers skip a proximity-unwanted layer while a sibling layer stays available`` () =
+    let assets =
+        managerWith [] []
+            [ "room", roomAsset ()
+              "twin", residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] ]
+    let zone = Zone.create ()
+    let mutable state = newState (gridDraw ())
+    state.Zones.[GameplayState.startZone] <- zone
+    let firstId = installLinked zone state.Physics assets "room" "room"
+    let secondId = installLinked zone state.Physics assets "twin" "twin"
+    do Zone.setLayerPlacement zone state.Physics assets secondId { transformIdentity with Position = Vector3(10.0f, 0.0f, 0.0f) }
+    let first = (Zone.tryLayer zone firstId).Value
+    let firstRef = partRef first.PartEpoch 0u 0u
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    Assert.True(state.GizmoDraw.Count > 0)
+    Assert.Equal(Some firstRef, Viewport.pick assets state.Physics state (zRay 0.5f))
+
+    let proxied = { first.Settings with Streaming = Proximity { LoadDistance = 1.0f; UnloadDistance = 2.0f; DwellSeconds = 0.0f } }
+    do Zone.setLayerSettings zone state.Physics assets firstId proxied
+    zone.Layers.[0] <- { (Zone.tryLayer zone firstId).Value with Wanted = false; ProximityDwellSeconds = 0.0f }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
+    state.GizmoDraw <- gridDraw ()
+    Viewport.buildLines &state
+    // The sibling layer's markers remain; the unwanted layer's marker is absent.
+    Assert.True(state.GizmoDraw.Count > 0)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone (zone.Layers.[1].Id)).Value.State)
+
+    zone.Layers.[0] <- { (Zone.tryLayer zone firstId).Value with Wanted = true }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.Equal(Some firstRef, Viewport.pick assets state.Physics state (zRay 0.5f))

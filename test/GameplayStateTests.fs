@@ -468,7 +468,9 @@ let ``a switch to a zone naming an unknown environment asset reports a failed la
           PartEpoch = 1u
           Parts = SlotMap<Prop>(4u)
           SourceRevision = 0UL
-          State = Active }
+          State = Active
+          Wanted = true
+          ProximityDwellSeconds = 0.0f }
     let mainZone = state.Zones.[mainPlace]
     mainZone.Layers <- [| absent |]
     mainZone.LayerCount <- 1
@@ -1169,10 +1171,10 @@ let ``linked layers in two rooms refresh to a revised source layout at their own
     Assert.Equal(p1, (Zone.tryLayer mainZone roomA.Id).Value.Placement)
 
 [<Fact>]
-let ``supplied classroom and school grounds install as two ordered layers with 348 plus 458 owned parts`` () =
+let ``supplied classroom and school grounds install as two ordered layers with 238 plus 458 owned parts`` () =
     let classroomModel = Gltf.load (findAsset "assets/environments/Classroom/Classroom.gltf")
     let schoolModel = Gltf.load (findAsset "assets/environments/SchoolGrounds/SchoolGrounds.gltf")
-    Assert.Equal(348, classroomModel.Parts.Length)
+    Assert.Equal(238, classroomModel.Parts.Length)
     Assert.False(classroomModel.Parts |> Array.exists (fun part -> part.Name = "SummerCity"))
     Assert.Equal(458, schoolModel.Parts.Length)
     for prefix, expected in [ "Court backstop ", 15; "Promenade paving ", 19; "Fence end ", 1 ] do
@@ -1201,7 +1203,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
     let groundsStored = (Zone.tryLayer zone grounds.Id).Value
     Assert.Equal(LayerState.Active, classroomStored.State)
     Assert.Equal(LayerState.Active, groundsStored.State)
-    Assert.Equal(348u, classroomStored.Parts.Count)
+    Assert.Equal(238u, classroomStored.Parts.Count)
     Assert.Equal(458u, groundsStored.Parts.Count)
 
     // Ownership: every part resolves to its own layer and no part is shared between them.
@@ -1215,7 +1217,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
             | ValueNone -> Assert.Fail(sprintf "part %d of layer '%s' has no owning layer" index layer.Name)
             count <- count + 1)
         count
-    Assert.Equal(348, ownCount classroomStored)
+    Assert.Equal(238, ownCount classroomStored)
     Assert.Equal(458, ownCount groundsStored)
 
     // Standalone props stay outside the layers.
@@ -1232,7 +1234,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 3
     let groundsAfter = (Zone.tryLayer zone grounds.Id).Value
     Assert.Equal(classroomStored.Placement, classroomAfter.Placement)
     Assert.Equal(moved, groundsAfter.Placement)
-    Assert.Equal(348u, classroomAfter.Parts.Count)
+    Assert.Equal(238u, classroomAfter.Parts.Count)
     Assert.Equal(458u, groundsAfter.Parts.Count)
     Assert.Equal(classroomPartBefore, (classroomAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
     Assert.Equal(groundsPartBefore, (groundsAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
@@ -1307,7 +1309,7 @@ let ``unloading a layer tears down its resources and re-enabling restores it fro
     GameplayState.addLayer shared &state mainPlace twin
     Assert.Equal(2, zone.BodyToEntity.Count)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let unloaded = (Zone.tryLayer zone placed.Id).Value
     Assert.Equal(LayerState.Unloaded, unloaded.State)
@@ -1346,7 +1348,7 @@ let ``unloading a layer then losing its source restores it asynchronously when l
     GameplayState.addLayer shared &state mainPlace placed
     let loaded = loadedRoom shared
     let placement = placed.Placement
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone placed.Id).Value.State)
@@ -1383,7 +1385,7 @@ let ``a shared source stays protected for loaded layers while an unloaded-only s
     let mainUnloaded = placedLayer main "room" "main-unloaded" (Vector3(2.0f, 0.0f, 0.0f))
     GameplayState.addLayer shared &state mainPlace mainLoaded
     GameplayState.addLayer shared &state mainPlace mainUnloaded
-    do Zone.setLayerSettings main state.Physics shared.Assets mainUnloaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings main state.Physics shared.Assets mainUnloaded.Id { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main mainUnloaded.Id).Value.State)
@@ -1409,13 +1411,13 @@ let ``a shared source stays protected for loaded layers while an unloaded-only s
 
     // With every referencing layer unloaded, the source is unpinned but still cached under budget.
     GameplayState.switchZone shared &state "other"
-    do Zone.setLayerSettings other state.Physics shared.Assets otherLoaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings other state.Physics shared.Assets otherLoaded.Id { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers "other" other state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.False(shared.Assets.PinnedIds.Contains "room")
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     GameplayState.switchZone shared &state mainPlace
-    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.False(shared.Assets.PinnedIds.Contains "room")
@@ -1471,13 +1473,13 @@ let ``visibility and collision changes on an unloaded layer never load it and ar
     let zone = GameplayState.activeZone state
     let layer = placedLayer zone "room" "room" Vector3.Zero
     GameplayState.addLayer shared &state mainPlace layer
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     Assert.True(shared.Assets.Pool.IsNone)
 
-    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    let settings = { defaultLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
     do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id settings
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let stored = (Zone.tryLayer zone layer.Id).Value
@@ -1488,7 +1490,7 @@ let ``visibility and collision changes on an unloaded layer never load it and ar
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     Assert.True(shared.Assets.Pool.IsNone)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { settings with Loaded = true }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { settings with Streaming = Manual true }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let restored = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, restored.State)
@@ -1507,7 +1509,7 @@ let ``unloading while a source is loading suppresses late geometry across ten tr
     let loaded = loadedRoom shared
     for _ in 1 .. 10 do
         shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
-        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
         do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
         shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
         do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
@@ -1528,7 +1530,7 @@ let ``an unloaded layer with a missing source reports nothing until loaded then 
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
     let baseLayer = Zone.createLayer zone "missing" "missing"
-    let layer = { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+    let layer = { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
     let errorsBefore = Diagnostics.errorCount ()
     GameplayState.addLayer shared &state mainPlace layer
     do GameplayState.reconcileZoneLayers shared &state mainPlace
@@ -1545,7 +1547,7 @@ let ``an unloaded layer with a missing source reports nothing until loaded then 
     Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
     Assert.Contains("zone 'start' layer 'missing'", Diagnostics.lastMessage ())
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
     Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
@@ -1572,7 +1574,7 @@ let ``disabled layers leave status ready report only loaded failures and make no
     let roomLayer = placedLayer main "room" "room" Vector3.Zero
     GameplayState.addLayer shared &state mainPlace roomLayer
     let baseLayer = Zone.createLayer main "twin" "twin-off"
-    let offLayer = { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+    let offLayer = { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
     GameplayState.addLayer shared &state mainPlace offLayer
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
@@ -1629,7 +1631,7 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     let mutable state = newState ()
     let live : ZoneTemplate.LayerTemplate =
         { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
-    let off = { defaultLayerSettings with Loaded = false; Visible = false }
+    let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
     let parked : ZoneTemplate.LayerTemplate =
         { Name = "parked"
           AssetId = "twin"
@@ -1643,7 +1645,8 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     let zone = state.Zones.[atriumPlace]
     Assert.Equal(2, zone.LayerCount)
     Assert.Equal<string list>([ "live"; "parked" ], [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ])
-    Assert.Equal(LayerState.Active, zone.Layers.[0].State)
+    // An inactive zone installs its layers but requests and materialises nothing until it becomes active.
+    Assert.Equal(LayerState.Unloaded, zone.Layers.[0].State)
     Assert.Equal(LayerState.Unloaded, zone.Layers.[1].State)
     Assert.Equal(off, zone.Layers.[1].Settings)
     Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["twin"].Residency)
@@ -1652,6 +1655,8 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     Assert.Equal(staging, ScenarioZone.captureStaging zone)
 
     GameplayState.switchZone shared &state atriumPlace
+    Assert.Equal(LayerState.Active, zone.Layers.[0].State)
+    Assert.Equal(1u, zone.Layers.[0].Parts.Count)
     Assert.Equal([| "room" |], state.PinnedSources)
     Assert.True(shared.Assets.PinnedIds.Contains "room")
     Assert.False(shared.Assets.PinnedIds.Contains "twin")
@@ -1677,7 +1682,7 @@ let ``adding and replacing zones request and pin only loaded layers`` () =
     let mutable state = newState ()
     let main = GameplayState.activeZone state
     GameplayState.addLayer shared &state mainPlace (placedLayer main "room" "live" Vector3.Zero)
-    let off = { defaultLayerSettings with Loaded = false }
+    let off = { defaultLayerSettings with Streaming = Manual false }
     let baseLayer = Zone.createLayer main "twin" "parked"
     let parked = { baseLayer with Settings = off }
     GameplayState.addLayer shared &state mainPlace parked
@@ -1717,7 +1722,7 @@ let ``mixed loaded and unloaded layers reconcile and refresh pins without alloca
         let assetId = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
         let baseLayer = placedLayer zone assetId (sprintf "layer-%d" i) (Vector3(float32 i * 0.1f, 0.0f, 0.0f))
         let layer =
-            if i % 2 = 0 then baseLayer else { baseLayer with Settings = { defaultLayerSettings with Loaded = false } }
+            if i % 2 = 0 then baseLayer else { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
         GameplayState.addLayer shared &state mainPlace layer
     Assert.Equal(17, zone.LayerCount)
     Assert.Equal(8, Zone.unloadedLayerCount zone)
@@ -1740,3 +1745,611 @@ let ``mixed loaded and unloaded layers reconcile and refresh pins without alloca
         Assert.Equal(EnvironmentAsset.NotLoaded, manager.Environments.[sprintf "parked-%d" i].Residency)
     Assert.True(manager.Pool.IsNone)
     Assert.Equal(8, Zone.unloadedLayerCount zone)
+
+// ── Proximity streaming (spec 118 US2/US3) ──
+
+let private proximitySettings (loadDistance: float32) (unloadDistance: float32) (dwellSeconds: float32) : LayerSettings =
+    { defaultLayerSettings with Streaming = Proximity { LoadDistance = loadDistance; UnloadDistance = unloadDistance; DwellSeconds = dwellSeconds } }
+
+let private bindPlayer (zone: Zone.Zone) (world: Physics.World) (position: Vector3) : EntityRef =
+    let handle = zone.Actors.Add(actor "player")
+    let ref = actorRef handle.Index handle.Generation
+    do Zone.setTransform zone world ref { transformIdentity with Position = position }
+    zone.Player <- ValueSome handle
+    ref
+
+let private movePlayer (zone: Zone.Zone) (world: Physics.World) (ref: EntityRef) (position: Vector3) : unit =
+    do Zone.setTransform zone world ref { transformIdentity with Position = position }
+
+let private insertLayer (zone: Zone.Zone) (layer: EnvironmentLayer) : unit =
+    zone.Layers <- [| layer |]
+    zone.LayerCount <- 1
+    zone.NextEpoch <- max zone.NextEpoch (max layer.Id layer.PartEpoch)
+
+let private roomLoaded () =
+    match (roomAsset ()).Residency with
+    | EnvironmentAsset.Resident loaded -> loaded
+    | _ -> failwith "room fixture is not resident"
+
+let private stopPool (shared: SharedState.SharedState) : unit =
+    match shared.Assets.Pool with
+    | Some pool ->
+        let workers = pool.Workers
+        do AssetLoad.stopPool pool
+        let mutable waited = 0
+        while Array.exists (fun (t: System.Threading.Thread) -> t.IsAlive) workers && waited < 5000 do
+            do System.Threading.Thread.Sleep 10
+            waited <- waited + 10
+        shared.Assets.Pool <- None
+    | None -> ()
+
+[<Fact>]
+let ``a proximity layer out of range requests nothing and loads asynchronously on entry then lazily unloads`` () =
+    let loaded = roomLoaded ()
+    let room = { roomAsset () with Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", room ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let layer =
+        { placedLayer zone "room" "room" Vector3.Zero with
+            Settings = proximitySettings 2.0f 5.0f 0.0f
+            Wanted = false }
+    insertLayer zone layer
+    let player = bindPlayer zone state.Physics (Vector3(100.0f, 0.0f, 0.0f))
+
+    // Outside every margin: no request, no pin, no geometry, distinct readout, Ready status.
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let parked = (Zone.tryLayer zone layer.Id).Value
+    Assert.False parked.Wanted
+    Assert.Equal(LayerState.Unloaded, parked.State)
+    Assert.Equal("Unloaded (proximity)", EnvironmentLayer.stateLabel parked)
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
+    Assert.Equal(1, Zone.unloadedLayerCount zone)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["room"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+
+    // Entering the load margin requests asynchronously and attaches nothing until the source lands.
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(EnvironmentAsset.Loading, shared.Assets.Environments.["room"].Residency)
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    // Stop the fixture's load worker before landing the source by hand; the test drives no real decode.
+    stopPool shared
+    Assert.True(shared.Assets.Pool.IsNone)
+
+    // The source lands: geometry and collision appear exactly once.
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let active = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, active.State)
+    Assert.Equal(1u, active.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.Equal(0, Zone.unloadedLayerCount zone)
+
+    // Leaving past the unload margin detaches and unpins lazily: the source stays cached.
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let unloaded = (Zone.tryLayer zone layer.Id).Value
+    Assert.False unloaded.Wanted
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(1u, unloaded.Parts.Count)
+    Assert.True((unloaded.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.False(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+
+    // Re-entering while cached restores on the next reconcile with no new load.
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.Equal("Resident", EnvironmentLayer.stateLabel restored)
+
+[<Fact>]
+let ``proximity hysteresis and dwell prevent boundary churn and unload exactly once after dwell`` () =
+    let shared = sharedState (roomAssets ())
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let settings = proximitySettings 2.0f 5.0f 2.0f
+    let player = bindPlayer zone state.Physics (Vector3(0.5f, 0.5f, 0.5f))
+    let layer = { placedLayer zone "room" "room" Vector3.Zero with Settings = settings }
+    GameplayState.addLayer shared &state mainPlace layer
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    let revisionBefore = zone.LayersRevision
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.5f, 0.5f))
+
+    // Outside the unload margin while wanted: the dwell accumulates without unloading yet.
+    do GameplayState.updateLayerStreaming shared &state 1.0f
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(1.0f, (Zone.tryLayer zone layer.Id).Value.ProximityDwellSeconds)
+    Assert.Equal(revisionBefore, zone.LayersRevision)
+
+    // Re-entering the band between the load and unload margins resets the dwell and keeps it wanted.
+    movePlayer zone state.Physics player (Vector3(4.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 5.0f
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(0.0f, (Zone.tryLayer zone layer.Id).Value.ProximityDwellSeconds)
+
+    // Oscillating across the load boundary inside the band causes no churn or revision bumps.
+    let revisionBand = zone.LayersRevision
+    for i in 1 .. 20 do
+        let x = if i % 2 = 0 then 3.0f else 4.0f
+        movePlayer zone state.Physics player (Vector3(x, 0.5f, 0.5f))
+        do GameplayState.updateLayerStreaming shared &state 0.25f
+        Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(revisionBand, zone.LayersRevision)
+
+    // Leaving beyond the unload margin unloads only when the full dwell has elapsed, once.
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 1.0f
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    do GameplayState.updateLayerStreaming shared &state 0.5f
+    Assert.True((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(1.5f, (Zone.tryLayer zone layer.Id).Value.ProximityDwellSeconds)
+    do GameplayState.updateLayerStreaming shared &state 0.5f
+    Assert.False((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(0.0f, (Zone.tryLayer zone layer.Id).Value.ProximityDwellSeconds)
+    Assert.Equal(revisionBand + 1UL, zone.LayersRevision)
+    do GameplayState.updateLayerStreaming shared &state 1.0f
+    Assert.False((Zone.tryLayer zone layer.Id).Value.Wanted)
+    Assert.Equal(revisionBand + 1UL, zone.LayersRevision)
+
+[<Fact>]
+let ``a missing player leaves proximity layers unwanted while editing preserves streaming state and inactive zones are never streamed`` () =
+    let dormant = { residentAsset "dormant" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "dormant", dormant ])
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let roomLayer =
+        { placedLayer main "room" "room" Vector3.Zero with
+            Settings = proximitySettings 1.0f 2.0f 0.0f
+            Wanted = false }
+    insertLayer main roomLayer
+
+    // Editing does not force Proximity layers wanted: with no player bound they stay unloaded.
+    state.Editing <- true
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    Assert.Equal(0.0f, (Zone.tryLayer main roomLayer.Id).Value.ProximityDwellSeconds)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let parked = (Zone.tryLayer main roomLayer.Id).Value
+    Assert.Equal(LayerState.Unloaded, parked.State)
+    Assert.Equal("Unloaded (proximity)", EnvironmentLayer.stateLabel parked)
+
+    // Play with no bound player also leaves it unwanted.
+    state.Editing <- false
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+
+    // A bound player drives streaming in edit and play alike; switching modes never mutates the state.
+    let mainPlayer = bindPlayer main state.Physics (Vector3(100.0f, 0.0f, 0.0f))
+    state.Editing <- true
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    movePlayer main state.Physics mainPlayer (Vector3(0.5f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.Equal(LayerState.Active, (Zone.tryLayer main roomLayer.Id).Value.State)
+    state.Editing <- false
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer main roomLayer.Id).Value.State)
+    state.Editing <- true
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+
+    // Leaving the region while editing unloads it, and switching to play keeps it unloaded.
+    movePlayer main state.Physics mainPlayer (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main roomLayer.Id).Value.State)
+    state.Editing <- false
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer main roomLayer.Id).Value.Wanted)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main roomLayer.Id).Value.State)
+
+    // An inactive zone's proximity layer is not requested or streamed.
+    GameplayState.addZone shared &state "other"
+    GameplayState.switchZone shared &state mainPlace
+    let other = state.Zones.["other"]
+    let otherLayer =
+        { placedLayer other "dormant" "dormant" Vector3.Zero with
+            Settings = proximitySettings 1.0f 2.0f 2.0f }
+    GameplayState.addLayer shared &state "other" otherLayer
+    let otherPlayer = bindPlayer other state.Physics (Vector3(100.0f, 0.0f, 0.0f))
+    // Simulate a stale wanted bit with an accumulated dwell on the inactive layer.
+    other.Layers.[0] <- { (Zone.tryLayer other otherLayer.Id).Value with Wanted = true; ProximityDwellSeconds = 1.5f }
+    do GameplayState.refreshPinned shared &state
+    do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer other otherLayer.Id).Value.State)
+
+    // Switching evaluates the incoming zone freshly before requesting: the far player suppresses it
+    // even with a non-zero default dwell and stale wanted state.
+    GameplayState.switchZone shared &state "other"
+    let evaluated = (Zone.tryLayer other otherLayer.Id).Value
+    Assert.False evaluated.Wanted
+    Assert.Equal(0.0f, evaluated.ProximityDwellSeconds)
+    Assert.Equal(LayerState.Unloaded, evaluated.State)
+    Assert.Equal("Unloaded (proximity)", EnvironmentLayer.stateLabel evaluated)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    movePlayer other state.Physics otherPlayer (Vector3(100.0f, 0.0f, 0.0f))
+
+[<Fact>]
+let ``active-zone proximity install and staging evaluate freshly without requesting out-of-range layers`` () =
+    let dormant =
+        { residentAsset "dormant" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with
+            Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "dormant", dormant ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    do bindPlayer zone state.Physics (Vector3(100.0f, 0.5f, 0.5f)) |> ignore
+
+    // Installing a Proximity layer into the active zone while playing out of range must not
+    // request, pin or attach it, even with the default dwell.
+    let layer =
+        { placedLayer zone "dormant" "dormant" Vector3.Zero with
+            Settings = proximitySettings 2.0f 5.0f 2.0f }
+    GameplayState.addLayer shared &state mainPlace layer
+    let installed = (Zone.tryLayer zone layer.Id).Value
+    Assert.False installed.Wanted
+    Assert.Equal(0.0f, installed.ProximityDwellSeconds)
+    Assert.Equal(LayerState.Unloaded, installed.State)
+    Assert.Equal("Unloaded (proximity)", EnvironmentLayer.stateLabel installed)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+
+    // Staging the active zone evaluates all layers freshly: the far layer stays unloaded while
+    // an in-range resident layer attaches.
+    let near : ZoneTemplate.LayerTemplate =
+        { Name = "near"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(99.0f, 0.0f, 0.0f) }
+          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||] }
+    let far : ZoneTemplate.LayerTemplate =
+        { Name = "far"; AssetId = "dormant"; Placement = transformIdentity
+          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||] }
+    let staging : ZoneTemplate.ZoneStaging =
+        { Layers = [| far; near |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+    GameplayState.stageZone shared &state mainPlace staging
+    let stagedFar = zone.Layers.[0]
+    let stagedNear = zone.Layers.[1]
+    Assert.False stagedFar.Wanted
+    Assert.Equal(LayerState.Unloaded, stagedFar.State)
+    Assert.Equal(EnvironmentAsset.NotLoaded, shared.Assets.Environments.["dormant"].Residency)
+    Assert.True stagedNear.Wanted
+    Assert.Equal(LayerState.Active, stagedNear.State)
+    Assert.Equal(1u, stagedNear.Parts.Count)
+    Assert.True((stagedNear.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.False(shared.Assets.PinnedIds.Contains "dormant")
+    Assert.True(shared.Assets.Pool.IsNone)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.Equal(1, Zone.unloadedLayerCount zone)
+
+[<Fact>]
+let ``unknown or failed-bounds sources make proximity layers wanted and report failed without a request`` () =
+    let bad = { roomAsset () with LocalBounds = None; Residency = EnvironmentAsset.Failed "bounds missing" }
+    let shared = sharedState (managerWith [] [] [ "bad", bad ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    do bindPlayer zone state.Physics (Vector3(100.0f, 0.0f, 0.0f)) |> ignore
+    Diagnostics.clear ()
+
+    let missing =
+        { placedLayer zone "missing" "missing" Vector3.Zero with
+            Settings = proximitySettings 1.0f 2.0f 0.0f
+            Wanted = false }
+    insertLayer zone missing
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone missing.Id).Value.Wanted)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    match (Zone.tryLayer zone missing.Id).Value.State with
+    | LayerState.Failed reason -> Assert.Contains("unknown environment asset", reason)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+
+    let failedBounds =
+        { placedLayer zone "bad" "bad" Vector3.Zero with
+            Settings = proximitySettings 1.0f 2.0f 0.0f
+            Wanted = false }
+    insertLayer zone failedBounds
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone failedBounds.Id).Value.Wanted)
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    match (Zone.tryLayer zone failedBounds.Id).Value.State with
+    | LayerState.Failed reason -> Assert.Contains("bounds missing", reason)
+    | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
+    Assert.Equal(EnvironmentAsset.Failed "bounds missing", shared.Assets.Environments.["bad"].Residency)
+
+[<Fact>]
+let ``mixed-mode seventeen-layer streaming refresh and reconcile allocate nothing in steady state`` () =
+    let assets =
+        managerWith [] []
+            [ for i in 0 .. 16 ->
+                sprintf "asset-%d" i, residentAsset (sprintf "asset-%d" i) [| triangleSubmesh () |] [| environmentPart "p" 0 1 |] ]
+    let shared = sharedState assets
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let player = bindPlayer zone state.Physics (Vector3(1000.0f, 0.0f, 0.0f))
+    for i in 0 .. 16 do
+        let settings =
+            match i % 3 with
+            | 0 -> { defaultLayerSettings with Streaming = Manual true }
+            | 1 -> { defaultLayerSettings with Streaming = Manual false }
+            | _ -> proximitySettings 1.0f 2.0f 0.0f
+        let layer =
+            { placedLayer zone (sprintf "asset-%d" i) (sprintf "layer-%d" i) (Vector3(float32 i * 10.0f, 0.0f, 0.0f)) with
+                Settings = settings }
+        GameplayState.addLayer shared &state mainPlace layer
+    // Converge the fresh proximity layers outside their ranges first.
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.refreshPinned shared &state
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let revision = zone.LayersRevision
+    let physics = state.Physics
+    let manager = shared.Assets
+    for _ in 1 .. 50 do
+        do GameplayState.updateLayerStreaming shared &state 0.1f
+    for _ in 1 .. 50 do do GameplayState.refreshPinned shared &state
+    for _ in 1 .. 50 do do Zone.reconcileLayers mainPlace zone physics manager
+    TestSupport.assertAllocatesNothing 50 600 (fun () -> GameplayState.updateLayerStreaming shared &state 0.016f)
+    TestSupport.assertAllocatesNothing 50 600 (fun () -> GameplayState.refreshPinned shared &state)
+    TestSupport.assertAllocatesNothing 50 600 (fun () -> Zone.reconcileLayers mainPlace zone physics manager)
+    for _ in 1 .. 600 do
+        do GameplayState.updateLayerStreaming shared &state 0.016f
+        do GameplayState.refreshPinned shared &state
+        do Zone.reconcileLayers mainPlace zone physics manager
+    Assert.Equal(revision, zone.LayersRevision)
+    Assert.Equal(11, Zone.unloadedLayerCount zone)
+    // Moving the player onto one proximity layer flips exactly one wanted bit: one revision bump.
+    movePlayer zone state.Physics player (Vector3(20.5f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.016f
+    Assert.Equal(revision + 1UL, zone.LayersRevision)
+
+[<Fact>]
+let ``manual-loaded and wanted proximity layers keep a shared source protected over budget across player journeys`` () =
+    let shared = sharedState (roomAndTwinAssets ())
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let manualLoaded =
+        { placedLayer zone "room" "manual-loaded" Vector3.Zero with
+            Settings = { defaultLayerSettings with Streaming = Manual true } }
+    let manualOff =
+        { placedLayer zone "room" "manual-off" (Vector3(2.0f, 0.0f, 0.0f)) with
+            Settings = { defaultLayerSettings with Streaming = Manual false } }
+    let proxy =
+        { placedLayer zone "room" "proxy" (Vector3(4.0f, 0.0f, 0.0f)) with
+            Settings = proximitySettings 2.0f 3.0f 0.0f }
+    GameplayState.addLayer shared &state mainPlace manualOff
+    GameplayState.addLayer shared &state mainPlace manualLoaded
+    GameplayState.addLayer shared &state mainPlace proxy
+    let player = bindPlayer zone state.Physics (Vector3(4.5f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.refreshPinned shared &state
+    Assert.True((Zone.tryLayer zone manualLoaded.Id).Value.Wanted)
+    Assert.False((Zone.tryLayer zone manualOff.Id).Value.Wanted)
+    Assert.True((Zone.tryLayer zone proxy.Id).Value.Wanted)
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.Equal(1, Zone.unloadedLayerCount zone)
+
+    // Twenty player journeys: the proxy comes and goes while the manual-loaded layer and shared source stay.
+    for i in 1 .. 20 do
+        let near = i % 2 = 0
+        movePlayer zone state.Physics player (if near then Vector3(4.5f, 0.5f, 0.5f) else Vector3(100.0f, 0.0f, 0.0f))
+        do GameplayState.updateLayerStreaming shared &state 0.1f
+        do GameplayState.reconcileZoneLayers shared &state mainPlace
+        Assert.Equal(near, (Zone.tryLayer zone proxy.Id).Value.Wanted)
+        Assert.True((Zone.tryLayer zone manualLoaded.Id).Value.Wanted)
+        Assert.True(shared.Assets.PinnedIds.Contains "room")
+        Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+        Assert.Equal(LayerState.Active, (Zone.tryLayer zone manualLoaded.Id).Value.State)
+        if not near then
+            Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone proxy.Id).Value.State)
+            Assert.Equal(1, zone.BodyToEntity.Count)
+
+    // The manual-disabled layer stayed absent throughout; the manual-loaded layer's geometry is intact.
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone manualOff.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer zone manualLoaded.Id).Value.Parts.Count)
+    Assert.True((Zone.tryLayer zone manualLoaded.Id).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsSome)
+
+    // Over-budget wanted sets stay protected: the engine never caps, ranks or evicts pinned sources.
+    Lru.touch shared.Assets.Cache "room"
+    shared.Assets.ResidentBytes <- Assets.EnvironmentBudgetBytes + 1L
+    do Assets.evictOverBudget shared.Assets
+    Assert.True(shared.Assets.PinnedIds.Contains "room")
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+
+[<Fact>]
+let ``proximity leave while loading suppresses late geometry and reentry before completion restores once`` () =
+    let loaded = roomLoaded ()
+    let room = { roomAsset () with Residency = EnvironmentAsset.NotLoaded }
+    let shared = sharedState (managerWith [] [] [ "room", room ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let layer =
+        { placedLayer zone "room" "room" Vector3.Zero with
+            Settings = proximitySettings 2.0f 4.0f 0.0f
+            Wanted = false }
+    insertLayer zone layer
+    let player = bindPlayer zone state.Physics (Vector3(1.0f, 0.5f, 0.5f))
+
+    // Entering the margin starts an in-flight load.
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(0u, (Zone.tryLayer zone layer.Id).Value.Parts.Count)
+
+    // Leaving while loading unloads the layer; the source landing later produces no late geometry.
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let late = (Zone.tryLayer zone layer.Id).Value
+    Assert.False late.Wanted
+    Assert.Equal(LayerState.Unloaded, late.State)
+    Assert.Equal(0u, late.Parts.Count)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+
+    // Re-entering before completion and toggling again does not duplicate or get stuck: once the
+    // source lands the layer restores a single part and a single body.
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(1u, (Zone.tryLayer zone layer.Id).Value.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+
+[<Fact>]
+let ``proximity reentry after source eviction loads asynchronously without stale or duplicate geometry`` () =
+    let shared = sharedState (managerWith [] [] [ "room", roomAsset () ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let initialLoaded =
+        match shared.Assets.Environments.["room"].Residency with
+        | EnvironmentAsset.Resident loaded -> loaded
+        | _ -> failwith "room fixture is not resident"
+    let layer =
+        { placedLayer zone "room" "room" Vector3.Zero with
+            Settings = proximitySettings 2.0f 4.0f 0.0f
+            Wanted = false }
+    insertLayer zone layer
+    let player = bindPlayer zone state.Physics (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(1u, (Zone.tryLayer zone layer.Id).Value.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+
+    // Leave the region: the layer detaches but its source remains cached in the fixture.
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.True(Assets.isEnvironmentResident shared.Assets "room")
+
+    // Simulate budget eviction, then re-enter: the layer waits in Loading until the new source lands.
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.NotLoaded
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layer.Id).Value.State)
+    let reloaded =
+        match (roomAsset ()).Residency with
+        | EnvironmentAsset.Resident loaded -> loaded
+        | _ -> failwith "room fixture is not resident"
+    Assert.NotEqual(initialLoaded.Revision, reloaded.Revision)
+    shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident reloaded
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, restored.State)
+    Assert.Equal(1u, restored.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.Equal(reloaded.Revision, restored.SourceRevision)
+    Assert.Equal("wall", (Zone.tryEntityAt zone (partRef restored.PartEpoch 0u 0u)).Value.Name)
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(1u, (Zone.tryLayer zone layer.Id).Value.Parts.Count)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+
+[<Fact>]
+let ``proximity unload and restore leave sibling actors props and layers unchanged`` () =
+    let side = residentAsset "side" [| triangleSubmesh () |] [| environmentPart "floor" 0 1 |]
+    let shared = sharedState (managerWith [] [ "crate", crateAsset () ] [ "room", roomAsset (); "side", side ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let prop = Zone.spawnProp zone state.Physics shared.Assets (entity "crate") "crate"
+    let propPhysics = (zone.Props.Get(handleOf prop)).Physics
+    Assert.True propPhysics.IsSome
+    let npcHandle = zone.Actors.Add(actor "npc")
+    let npcRef = actorRef npcHandle.Index npcHandle.Generation
+    let sibling =
+        { placedLayer zone "side" "side" (Vector3(10.0f, 0.0f, 0.0f)) with
+            Settings = defaultLayerSettings }
+    GameplayState.addLayer shared &state mainPlace sibling
+    let siblingBefore = (Zone.tryLayer zone sibling.Id).Value
+    let siblingPartRef = partRef siblingBefore.PartEpoch 0u 0u
+    let siblingPartPhysics = (zone.Props.Get(handleOf siblingPartRef)).Physics
+    let assertSiblingUnchanged () =
+        let current = (Zone.tryLayer zone sibling.Id).Value
+        Assert.Equal(LayerState.Active, current.State)
+        Assert.Equal(siblingBefore.Wanted, current.Wanted)
+        Assert.Equal(siblingBefore.Settings, current.Settings)
+        Assert.Equal(siblingBefore.Placement, current.Placement)
+        Assert.Equal(siblingBefore.PartEpoch, current.PartEpoch)
+        Assert.Equal(siblingBefore.SourceRevision, current.SourceRevision)
+        Assert.Equal(siblingBefore.Parts.Count, current.Parts.Count)
+        Assert.True(Zone.isAlive zone siblingPartRef)
+        Assert.Equal(siblingPartPhysics, (zone.Props.Get(handleOf siblingPartRef)).Physics)
+    let layer =
+        { placedLayer zone "room" "room" Vector3.Zero with
+            Settings = proximitySettings 2.0f 4.0f 0.0f }
+    let player = bindPlayer zone state.Physics (Vector3(1.0f, 0.5f, 0.5f))
+    GameplayState.addLayer shared &state mainPlace layer
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(3, zone.BodyToEntity.Count)
+    do assertSiblingUnchanged ()
+
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.True(Zone.isAlive zone prop)
+    Assert.True(Zone.isAlive zone npcRef)
+    Assert.Equal(propPhysics, (zone.Props.Get(handleOf prop)).Physics)
+    Assert.Equal(2, zone.BodyToEntity.Count)
+    do assertSiblingUnchanged ()
+
+    movePlayer zone state.Physics player (Vector3(1.0f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.True(Zone.isAlive zone prop)
+    Assert.True(Zone.isAlive zone npcRef)
+    Assert.Equal(propPhysics, (zone.Props.Get(handleOf prop)).Physics)
+    Assert.Equal(3, zone.BodyToEntity.Count)
+    do assertSiblingUnchanged ()

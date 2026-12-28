@@ -66,6 +66,7 @@ let residentAsset (id: string) (submeshes: LoadedSubmesh array) (parts: Environm
       Name = id
       ModelPath = ""
       Orientation = Quaternion.Identity
+      LocalBounds = Some bounds
       Residency =
         Resident
             { EnvironmentLoaded.Submeshes = submeshes

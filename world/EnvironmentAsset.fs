@@ -68,6 +68,9 @@ type EnvironmentAsset =
       Name : string
       ModelPath : string          // absolute; resolved once at scan so a lazy load needs no root
       Orientation : Quaternion
+      // Source scene-graph geometry bounds from glTF JSON metadata, available before the source loads
+      // (spec 118); `None` for props or an environment whose bounds metadata could not be produced.
+      LocalBounds : Gltf.Bounds option
       mutable Residency : Residency } // the coarse lifecycle (spec 053); `Resident` == on the GPU
 
 // ── loaded accessors ──

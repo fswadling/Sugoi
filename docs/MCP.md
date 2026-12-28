@@ -128,6 +128,20 @@ failures remain programming errors.
 | `set_zone_light` | `{ zone, pitch?, yaw?, color?, ambient? }` | active zone only; partial edit |
 | `set_zone_skydome` | `{ zone, enabled?, zenith?, horizon? }` | active zone only; partial edit |
 
+### Layers
+
+Layers are addressed by the numeric `id` returned in a zone's `layers` list (`list_zones`/`get_zone`).
+All layer mutations require the active zone and record one step on the shared history.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `set_layer_settings` | `{ zone, layerId, visible?, collision?, streaming? }` | partial edit of a layer's settings; `streaming` is `{ mode: "Manual", loaded? }` or `{ mode: "Proximity", loadDistance?, unloadDistance?, dwellSeconds? }`; invalid proximity values are refused |
+| `rename_layer` | `{ zone, layerId, name }` | trimmed, non-empty name |
+| `set_layer_placement` | `{ zone, layerId, position?, rotation?, scale? }` | partial placement edit with the same transform input as `set_transform`; validated finite, positive uniform scale |
+| `make_layer_editable` | `{ zone, layerId }` | `Linked` → `Editable` (requires `State = Active`) |
+| `reset_layer` | `{ zone, layerId }` | resets an editable layer to its source layout, preserving placement and streaming settings |
+| `remove_layer` | `{ zone, layerId }` | removes the layer from the active zone |
+
 ### Entities
 
 Entity mutations require the active zone and mirror the editor's selection behaviour. All kinds

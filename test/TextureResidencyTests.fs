@@ -50,6 +50,7 @@ let private environmentAsset (id: string) (submeshBytes: int64) (keys: (Resident
       Name = id
       ModelPath = ""
       Orientation = Quaternion.Identity
+      LocalBounds = Some bounds
       Residency =
         Resident
             { Submeshes = [||]

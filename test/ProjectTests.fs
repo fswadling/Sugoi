@@ -51,55 +51,6 @@ module LegacyDtos =
         { Version : int
           Scenarios : EntryDto array }
 
-// The pre-117 v2 layer record tree: a layer's settings had `Locked` and no `Loaded` field. Encoding
-// this and decoding it with the current `Project` proves the removed `Locked` field is ignored and the
-// optional `Loaded` field is backward-compatible.
-module LegacyLayerDtos =
-    [<SymbolicExpansion>]
-    type LayerSettingsDto =
-        { Visible : bool
-          Collision : bool
-          Locked : bool }
-
-    [<SymbolicExpansion>]
-    type LayerDto =
-        { Name : string
-          AssetId : string
-          Placement : Project.TransformDto
-          Settings : LayerSettingsDto
-          Link : LayerLink
-          Parts : Project.PropDto array }
-
-    [<SymbolicExpansion>]
-    type StagingDto =
-        { Layers : LayerDto array option
-          Environment : Project.TemplateDto option
-          Light : Project.LightDto
-          Skydome : Project.SkydomeDto
-          Props : Project.PropDto array }
-
-    [<SymbolicExpansion>]
-    type ZoneDto =
-        { Staging : StagingDto
-          Actors : Project.ActorDto array
-          Waypoints : Project.WaypointDto array
-          Triggers : Project.TriggerDto array }
-
-    [<SymbolicExpansion>]
-    type ContentsDto =
-        { Zones : Map<string, ZoneDto>
-          Cue : Cue.Cue }
-
-    [<SymbolicExpansion>]
-    type EntryDto =
-        { Name : string
-          Contents : ContentsDto option }
-
-    [<SymbolicExpansion>]
-    type Project =
-        { Version : int
-          Scenarios : EntryDto array }
-
 // ── fixtures ──
 
 // An authored zone: a light and prop in its staging, an actor, a chained waypoint pair, and a trigger whose cue
@@ -659,7 +610,7 @@ let ``a v1 single environment decodes to one editable layer preserving parts pla
     Assert.Equal("crate", zone.Staging.Props.[0].Base.Name)
 
 [<Fact>]
-let ``re-encoding a decoded v1 project writes v2 and preserves the same layer arrangement`` () =
+let ``re-encoding a decoded v1 project writes v3 and preserves the same layer arrangement`` () =
     let part : Project.PropDto =
         { Base = legacyEntityDto "legacy part" 1.0f; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
     let template : Project.TemplateDto =
@@ -674,7 +625,7 @@ let ``re-encoding a decoded v1 project writes v2 and preserves the same layer ar
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
     let registry = Project.decode text
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 2]", upgraded)
+    Assert.Contains("[Version 3]", upgraded)
     let reloaded = Project.decode upgraded
     let zone = Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones
     Assert.Equal(1, zone.Staging.Layers.Length)
@@ -685,7 +636,7 @@ let ``re-encoding a decoded v1 project writes v2 and preserves the same layer ar
     Assert.Equal(legacyLight.Pitch, reloaded |> tryContents "Legacy" |> Option.get |> fun c -> (Map.find "start" c.Zones).Staging.Light.Pitch)
 
 [<Fact>]
-let ``a v2 project with no layers decodes to zero layers even when a legacy environment is present`` () =
+let ``a version 3 project with no layers decodes to zero layers even when a legacy environment is present`` () =
     let template : Project.TemplateDto =
         { AssetId = "hall"
           Base = legacyEntityDto "Hall Base" 2.0f
@@ -705,12 +656,21 @@ let ``a v2 project with no layers decodes to zero layers even when a legacy envi
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 2
-          Scenarios = [| { Name = "V2"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
+        { Version = 3
+          Scenarios = [| { Name = "V3"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
     let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
     let registry = Project.decode text
-    let decoded = Map.find "start" (Option.get (tryContents "V2" registry)).Zones
+    let decoded = Map.find "start" (Option.get (tryContents "V3" registry)).Zones
     Assert.Empty(decoded.Staging.Layers)
+
+[<Fact>]
+let ``a version 2 project is rejected with no legacy loaded migration`` () =
+    let raised =
+        try
+            Project.decode "[[Version 2] [Scenarios []]]" |> ignore
+            false
+        with _ -> true
+    Assert.True(raised)
 
 [<Fact>]
 let ``legacy environment migration falls back to the asset id when the base entity has no name`` () =
@@ -726,19 +686,20 @@ let ``legacy environment migration falls back to the asset id when the base enti
     Assert.Equal("hall", zone.Staging.Layers.[0].Name)
     Assert.Empty(zone.Staging.Layers.[0].Parts)
 
-// ── Layer unloading persistence (spec 117 US3) ──
+// ── Layer streaming mode persistence (spec 118 US4) ──
 
-let private mixedLoadedZone () : ScenarioZone =
+let private mixedStreamingZone () : ScenarioZone =
     let layers =
         [ for i in 0 .. 16 ->
+            let settings =
+                match i % 3 with
+                | 0 -> { defaultLayerSettings with Streaming = Manual true }
+                | 1 -> { defaultLayerSettings with Streaming = Manual false }
+                | _ -> { defaultLayerSettings with Streaming = Proximity { LoadDistance = float32 i; UnloadDistance = float32 (i + 2); DwellSeconds = float32 (i % 4) } }
             { Name = sprintf "layer-%d" i
               AssetId = sprintf "asset-%d" i
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
-              Settings =
-                { defaultLayerSettings with
-                    Loaded = i % 2 = 0
-                    Visible = i % 3 <> 0
-                    Collision = i % 5 <> 0 }
+              Settings = { settings with Visible = i % 3 <> 0; Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
               Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||] } ]
         |> Array.ofList
@@ -748,73 +709,50 @@ let private mixedLoadedZone () : ScenarioZone =
       Triggers = [||] }
 
 [<Fact>]
-let ``layers mixing loaded and unloaded round-trip preserving every state exactly once`` () =
-    let contents = { Zones = Map.ofList [ "start", mixedLoadedZone () ]; Cue = Fin }
+let ``layers mixing manual enabled disabled and proximity round-trip preserving every mode and value exactly once`` () =
+    let contents = { Zones = Map.ofList [ "start", mixedStreamingZone () ]; Cue = Fin }
     let text = Project.encodeContents contents
-    Assert.Contains("Loaded", text)
+    Assert.Contains("Streaming", text)
+    Assert.DoesNotContain("Loaded =", text)
     match Project.tryDecodeContents text with
     | Error message -> Assert.Fail message
     | Ok reloaded ->
         Assert.Equal(contents, reloaded)
         let layers = (Map.find "start" reloaded.Zones).Staging.Layers
         Assert.Equal(17, layers.Length)
-        let expectedLoaded = [| for i in 0 .. 16 -> i % 2 = 0 |]
-        Assert.Equal<bool array>(expectedLoaded, layers |> Array.map (fun l -> l.Settings.Loaded))
         for i in 0 .. 16 do
+            let expected =
+                match i % 3 with
+                | 0 -> Manual true
+                | 1 -> Manual false
+                | _ -> Proximity { LoadDistance = float32 i; UnloadDistance = float32 (i + 2); DwellSeconds = float32 (i % 4) }
+            Assert.Equal(expected, layers.[i].Settings.Streaming)
             Assert.Equal(i % 3 <> 0, layers.[i].Settings.Visible)
             Assert.Equal(i % 5 <> 0, layers.[i].Settings.Collision)
     let registry = setContents "Intro" (Some contents) (create ())
     let reloaded = Project.decode (Project.encode registry)
-    Assert.Contains("Loaded", Project.encode registry)
+    Assert.Contains("Streaming", Project.encode registry)
     Assert.Equal(Some contents, tryContents "Intro" reloaded)
 
 [<Fact>]
-let ``a v2 layer settings record with the removed Locked field and no Loaded decodes as loaded`` () =
-    // The pre-117 settings carried the since-removed `Locked` field; decoding ignores it.
-    let legacySettings : LegacyLayerDtos.LayerSettingsDto =
-        { Visible = false; Collision = false; Locked = true }
-    let placement : Project.TransformDto =
-        { Position = { X = 1.0f; Y = 2.0f; Z = 3.0f }
-          Rotation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
-          Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f } }
-    let layer : LegacyLayerDtos.LayerDto =
-        { Name = "Pre117"
-          AssetId = "hall"
-          Placement = placement
-          Settings = legacySettings
-          Link = Linked
-          Parts = [||] }
-    let zone : LegacyLayerDtos.ZoneDto =
-        { Staging =
-            { Layers = Some [| layer |]
-              Environment = None
-              Light = legacyLight
-              Skydome = legacySky
-              Props = [||] }
-          Actors = [||]
-          Waypoints = [||]
-          Triggers = [||] }
-    let project : LegacyLayerDtos.Project =
-        { Version = 2
-          Scenarios = [| { Name = "Pre117"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
-    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
-    Assert.DoesNotContain("Loaded", text)
-    let registry = Project.decode text
-    let decoded = Map.find "start" (Option.get (tryContents "Pre117" registry)).Zones
-    Assert.Equal(1, decoded.Staging.Layers.Length)
-    let settings = decoded.Staging.Layers.[0].Settings
-    Assert.True(settings.Loaded)
-    Assert.False(settings.Visible)
-    Assert.False(settings.Collision)
-    let raised =
-        try
-            Project.decode "[[Version 3] [Scenarios []]]" |> ignore
-            false
-        with _ -> true
-    Assert.True(raised)
+let ``decoding a scenario with invalid proximity values fails loudly`` () =
+    let invalid : ScenarioContents =
+        let layer : LayerTemplate =
+            { Name = "bad"
+              AssetId = "asset"
+              Placement = transformIdentity
+              Settings = { defaultLayerSettings with Streaming = Proximity { LoadDistance = 10.0f; UnloadDistance = 5.0f; DwellSeconds = 1.0f } }
+              Link = Linked
+              Parts = [||] }
+        { Zones = Map.ofList [ "start", { Staging = { ZoneTemplate.empty with Layers = [| layer |] }; Actors = [||]; Waypoints = [||]; Triggers = [||] } ]
+          Cue = Fin }
+    let text = Project.encodeContents invalid
+    match Project.tryDecodeContents text with
+    | Ok _ -> Assert.Fail "invalid proximity values must fail decode"
+    | Error message -> Assert.Contains("proximity", message)
 
 [<Fact>]
-let ``a v1 legacy template migration defaults Loaded to true`` () =
+let ``a v1 legacy template migration defaults streaming to Manual loaded`` () =
     let template : Project.TemplateDto =
         { AssetId = "hall"
           Base = legacyEntityDto "Hall Base" 1.0f
@@ -825,5 +763,5 @@ let ``a v1 legacy template migration defaults Loaded to true`` () =
           Props = [||] }
     let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
     Assert.Equal(1, zone.Staging.Layers.Length)
-    Assert.True(zone.Staging.Layers.[0].Settings.Loaded)
+    Assert.Equal(Manual true, zone.Staging.Layers.[0].Settings.Streaming)
     Assert.Equal(defaultLayerSettings, zone.Staging.Layers.[0].Settings)

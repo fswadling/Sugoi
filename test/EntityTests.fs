@@ -31,7 +31,9 @@ let ``EnvironmentLayer carries identity, placement and settings`` () =
           PartEpoch = 1u
           Parts = SlotMap<Prop>(1u)
           SourceRevision = 0UL
-          State = Unloaded }
+          State = Unloaded
+          Wanted = true
+          ProximityDwellSeconds = 0.0f }
     Assert.Equal("forest", layer.Name)
     Assert.True(layer.Settings.Visible)
     Assert.Equal(1u, layer.Id)

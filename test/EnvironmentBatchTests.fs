@@ -691,7 +691,7 @@ let ``an unloaded layer is excluded from batch counts and re-enable restores it`
     Assert.Equal(2, zone.Batch.InstanceCount)
     Assert.Equal(2, zone.Batch.DrawCalls)
 
-    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
@@ -711,6 +711,32 @@ let ``an unloaded layer is excluded from batch counts and re-enable restores it`
     Assert.Equal(2, zone.Batch.DrawCalls)
 
 [<Fact>]
+let ``a proximity-unwanted layer is excluded from batch counts and restores on re-entry without touching siblings`` () =
+    let assets, state, zone = multiLayerRig ()
+    let firstId = installLinked zone state.Physics assets "a" "first"
+    do installLinked zone state.Physics assets "b" "second" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    let first = (Zone.tryLayer zone firstId).Value
+    let proxied = { first.Settings with Streaming = Proximity { LoadDistance = 1.0f; UnloadDistance = 2.0f; DwellSeconds = 0.0f } }
+    do Zone.setLayerSettings zone state.Physics assets firstId proxied
+    zone.Layers.[0] <- { (Zone.tryLayer zone firstId).Value with Wanted = false; ProximityDwellSeconds = 0.0f }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.PartEligible)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(1, zone.Batch.DrawCalls)
+    Assert.Equal(2u, zone.Layers.[0].Parts.Count + zone.Layers.[1].Parts.Count)
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone (zone.Layers.[1].Id)).Value.State)
+
+    zone.Layers.[0] <- { (Zone.tryLayer zone firstId).Value with Wanted = true }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.PartEligible)
+    Assert.Equal(2, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+
+[<Fact>]
 let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no allocations`` () =
     let assetList =
         [ for i in 0 .. 16 ->
@@ -726,7 +752,7 @@ let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no a
         let layer =
             { baseLayer with
                 Placement = { transformIdentity with Position = Vector3(float32 i * 0.1f, 0.0f, 0.0f) }
-                Settings = if i % 2 = 0 then defaultLayerSettings else { defaultLayerSettings with Loaded = false } }
+                Settings = if i % 2 = 0 then defaultLayerSettings else { defaultLayerSettings with Streaming = Manual false } }
         do Zone.installLayer zone state.Physics assets layer
     Assert.Equal(17, zone.LayerCount)
     Assert.Equal(8, Zone.unloadedLayerCount zone)

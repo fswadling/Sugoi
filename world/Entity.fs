@@ -245,15 +245,31 @@ type Prop =
       mutable Physics : PhysicsAttachment<MeshCollider> option
       mutable Renderer : EnvironmentRender.EnvironmentRender }
 
-/// One environment layer's independent settings (spec 114 FR-004; loaded setting spec 117).
+/// A Proximity layer's authored streaming thresholds (spec 118): margins beyond its world AABB and the time
+/// outside the unload margin before it stops being wanted.
+[<Struct>]
+type LayerProximity =
+    { LoadDistance : float32
+      UnloadDistance : float32
+      DwellSeconds : float32 }
+
+/// A layer's authored streaming mode (spec 118): manual toggle or proximity driven.
+type LayerStreaming =
+    | Manual of Loaded : bool
+    | Proximity of LayerProximity
+
+/// One environment layer's independent settings (spec 114 FR-004; streaming mode spec 118).
 [<Struct>]
 type LayerSettings =
-    { Visible : bool      // render, viewport selection and rendering/culling part statistics
-      Collision : bool    // physics bodies exist for the layer's active parts
-      Loaded : bool }     // authored residency intent: request/pin and attach parts
+    { Visible : bool           // render, viewport selection and rendering/culling part statistics
+      Collision : bool         // physics bodies exist for the layer's active parts
+      Streaming : LayerStreaming }  // authored residency intent: manual or proximity
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Loaded = true }
+    { Visible = true; Collision = true; Streaming = Manual true }
+
+let defaultLayerProximity : LayerProximity =
+    { LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }
 
 /// Whether a layer's parts come from its source asset or are authored locally (spec 114 FR-005).
 type LayerLink =
@@ -284,7 +300,11 @@ type EnvironmentLayer =
       Parts : SlotMap<Prop>
       // The source load revision the layer's parts/layout were built from (0 before materialising).
       SourceRevision : uint64
-      mutable State : LayerState }
+      mutable State : LayerState
+      // Runtime residency intent derived from the authored streaming mode (spec 118); never authored.
+      mutable Wanted : bool
+      // Accumulated time outside the unload margin while wanted (spec 118); never authored.
+      mutable ProximityDwellSeconds : float32 }
 
 // A point of interest placed in a zone: where to stand (the base transform's
 // position) and which way to face (its rotation). Composes the shared base entity

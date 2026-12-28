@@ -36,7 +36,9 @@ let private environment (epoch: uint32) (parts: SlotMap<Prop>) : EnvironmentLaye
       PartEpoch = epoch
       Parts = parts
       SourceRevision = 0UL
-      State = Active }
+      State = Active
+      Wanted = EnvironmentLayer.initialWanted defaultLayerSettings
+      ProximityDwellSeconds = 0.0f }
 
 let private setEnvironment (zone: Zone) (layer: EnvironmentLayer) : unit =
     zone.Layers <- [| layer |]
@@ -1541,7 +1543,7 @@ let ``an unloaded layer tears down its parts and re-enable restores linked and e
 
     do Zone.setLayerSettings zone world assets firstId { defaultLayerSettings with Visible = false }
     Assert.Equal(revisionBefore, zone.LayersRevision)
-    let off = { defaultLayerSettings with Loaded = false }
+    let off = { defaultLayerSettings with Streaming = Manual false }
     do Zone.setLayerSettings zone world assets firstId off
     Assert.Equal(revisionBefore + 1UL, zone.LayersRevision)
     do Zone.reconcileLayers GameplayState.startZone zone world assets
@@ -1579,7 +1581,7 @@ let ``an editable unloaded layer keeps its edits and settings across source evic
     let layer = (Zone.tryLayer zone layerId).Value
     let partReference = partRef layer.PartEpoch 0u 0u
     do Zone.setName zone partReference "renamed-wall"
-    let hidden = { defaultLayerSettings with Visible = false; Collision = false; Loaded = false }
+    let hidden = { defaultLayerSettings with Visible = false; Collision = false; Streaming = Manual false }
     do Zone.setLayerSettings zone world assets layerId hidden
     do Zone.reconcileLayers GameplayState.startZone zone world assets
     let unloaded = (Zone.tryLayer zone layerId).Value
@@ -1593,7 +1595,7 @@ let ``an editable unloaded layer keeps its edits and settings across source evic
     assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
     do Zone.reconcileLayers GameplayState.startZone zone world assets
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
-    let reenabled = { hidden with Loaded = true }
+    let reenabled = { hidden with Streaming = Manual true }
     do Zone.setLayerSettings zone world assets layerId reenabled
     do Zone.reconcileLayers GameplayState.startZone zone world assets
     Assert.Equal(LayerState.Loading, (Zone.tryLayer zone layerId).Value.State)
@@ -1624,7 +1626,7 @@ let ``captureZone and occupyZone preserve unloaded settings with order ids epoch
     do installLinked source world assets "room" "first" |> ignore
     let secondId = installLinked source world assets "twin" "second"
     let placed = { transformIdentity with Position = Vector3(3.0f, 4.0f, 5.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let off = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    let off = { defaultLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
     do Zone.setLayerPlacement source world assets secondId placed
     do Zone.setLayerSettings source world assets secondId off
     do Zone.reconcileLayers GameplayState.startZone source world assets
@@ -1632,7 +1634,7 @@ let ``captureZone and occupyZone preserve unloaded settings with order ids epoch
     Assert.Equal(LayerState.Unloaded, second.State)
     Assert.Equal(2u, second.Parts.Count)
     let taken = Zone.captureZone source
-    Assert.False(taken.Layers.[1].Settings.Loaded)
+    Assert.Equal(Manual false, taken.Layers.[1].Settings.Streaming)
     Assert.Equal(off, taken.Layers.[1].Settings)
 
     let target = Zone.create ()
@@ -1665,7 +1667,7 @@ let ``reset to source on an editable unloaded layer preserves Loaded and setting
     let ghost = { part "ghost" with State = { (part "ghost").State with SubmeshIndex = 5; SubmeshCount = 1 } }
     do parts.Add ghost |> ignore
     let placements = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    let settings = { defaultLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
     let editable = { baseLayer with Link = Editable; Parts = parts; Placement = placements; Settings = settings }
     do Zone.installLayerNamed "start" zone world assets editable
     let before = (Zone.tryLayer zone editable.Id).Value
@@ -1676,7 +1678,7 @@ let ``reset to source on an editable unloaded layer preserves Loaded and setting
     match pair with
     | Some (old, next) ->
         Assert.Equal(settings, next.Settings)
-        Assert.False(next.Settings.Loaded)
+        Assert.Equal(Manual false, next.Settings.Streaming)
         Assert.Equal(placements, next.Placement)
         Assert.Equal(Editable, next.Link)
         Assert.NotEqual<uint32>(old.PartEpoch, next.PartEpoch)
@@ -1716,7 +1718,7 @@ let ``environment status is ready with the exact unloaded count for a ready load
     let world = Physics.create ()
     let assets = roomAssets ()
     let liveId = installLinked zone world assets "room" "live"
-    let off = { defaultLayerSettings with Loaded = false }
+    let off = { defaultLayerSettings with Streaming = Manual false }
     let parked = { Zone.createLayer zone "missing" "parked" with Settings = off }
     do Zone.installLayer zone world assets parked
     let broken = Zone.createLayer zone "missing" "broken"
@@ -1734,3 +1736,71 @@ let ``environment status is ready with the exact unloaded count for a ready load
     Assert.Equal(LayerState.Active, (Zone.tryLayer zone liveId).Value.State)
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone parked.Id).Value.State)
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone broken.Id).Value.State)
+
+// ── Streaming settings sync and revision (spec 118) ──
+
+[<Fact>]
+let ``setLayerSettings syncs wanted filters reset dwell and bumps revision only on streaming changes`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = multiLayerAssets ()
+    let layerId = installLinked zone world assets "room" "room"
+    let proximity = { LoadDistance = 3.0f; UnloadDistance = 6.0f; DwellSeconds = 1.0f }
+    let revision0 = zone.LayersRevision
+
+    // Visibility and collision are independent of streaming mode: no Wanted or revision change.
+    do Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with Visible = false; Collision = false }
+    Assert.Equal(revision0, zone.LayersRevision)
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+
+    // Manual false syncs Wanted false and bumps the revision once.
+    do Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with Streaming = Manual false }
+    Assert.False((Zone.tryLayer zone layerId).Value.Wanted)
+    Assert.Equal(revision0 + 1UL, zone.LayersRevision)
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+
+    // Manual true syncs Wanted true and bumps the revision once.
+    do Zone.setLayerSettings zone world assets layerId defaultLayerSettings
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+    Assert.Equal(revision0 + 2UL, zone.LayersRevision)
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layerId).Value.State)
+
+    // A mode change to Proximity carries the current runtime wanted bit and resets dwell.
+    let loadedRevision = zone.LayersRevision
+    do Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with Streaming = Proximity proximity }
+    let layer = (Zone.tryLayer zone layerId).Value
+    Assert.True(layer.Wanted)
+    Assert.Equal(0.0f, layer.ProximityDwellSeconds)
+    Assert.Equal(loadedRevision + 1UL, zone.LayersRevision)
+
+    // Dwell is live runtime state, but changing the payload bumps the revision once and keeps residency.
+    zone.Layers.[0] <- { layer with ProximityDwellSeconds = 1.5f }
+    let payloadRevision = zone.LayersRevision
+    do Zone.setLayerSettings zone world assets layerId { layer.Settings with Streaming = Proximity { proximity with DwellSeconds = 2.0f } }
+    Assert.Equal(payloadRevision + 1UL, zone.LayersRevision)
+    Assert.Equal(1.5f, (Zone.tryLayer zone layerId).Value.ProximityDwellSeconds)
+    // A mode change resets the accumulated dwell.
+    do Zone.setLayerSettings zone world assets layerId { layer.Settings with Streaming = Manual false }
+    Assert.Equal(0.0f, (Zone.tryLayer zone layerId).Value.ProximityDwellSeconds)
+
+[<Fact>]
+let ``buildResetLayer preserves a proximity mode and payload while normalizing runtime state`` () =
+    let zone = Zone.create ()
+    let assets = roomAssets ()
+    let world = Physics.create ()
+    let baseLayer = Zone.createLayer zone "room" "edited"
+    let proximity = { LoadDistance = 2.0f; UnloadDistance = 4.0f; DwellSeconds = 0.5f }
+    let settings = { defaultLayerSettings with Streaming = Proximity proximity; Visible = false }
+    let editable = { baseLayer with Link = Editable; Settings = settings; Wanted = false; ProximityDwellSeconds = 7.0f }
+    do Zone.installLayerNamed GameplayState.startZone zone world assets editable
+    match Zone.buildResetLayer zone assets editable.Id with
+    | None -> Assert.Fail "expected a reset plan"
+    | Some (before, next) ->
+        Assert.Equal(settings, next.Settings)
+        Assert.Equal(settings, before.Settings)
+        Assert.False(next.Wanted)
+        Assert.Equal(0.0f, next.ProximityDwellSeconds)
+        Assert.Equal(Proximity proximity, next.Settings.Streaming)

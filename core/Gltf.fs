@@ -446,3 +446,117 @@ let load (path: string) : Model =
       Parts = parts.ToArray()
       Materials = materials
       Bounds = { Min = Vector3(minX, minY, minZ); Max = Vector3(maxX, maxY, maxZ) } }
+
+// ── scene bounds metadata (spec 118) ──
+
+// Read one accessor's declared 3-component bounds vector, failing loudly when missing or non-finite.
+let private accessorBound (a: JsonElement) (id: int) (name: string) : Vector3 =
+    match a.TryGetProperty(name) with
+    | false, _ -> failwithf "gltf: accessor %d has no '%s' bounds" id name
+    | true, v ->
+        let c = v.EnumerateArray() |> Seq.map (fun x -> x.GetSingle()) |> Seq.toArray
+        if c.Length <> 3 then failwithf "gltf: accessor %d '%s' must have 3 components" id name
+        let b = Vector3(c.[0], c.[1], c.[2])
+        if not (Single.IsFinite b.X && Single.IsFinite b.Y && Single.IsFinite b.Z) then
+            failwithf "gltf: accessor %d '%s' bounds are non-finite" id name
+        b
+
+// The POSITION accessor's declared min/max box, validated.
+let private accessorBounds (accessors: JsonElement array) (index: int) : Bounds =
+    if index < 0 || index >= accessors.Length then failwithf "gltf: accessor index %d out of range" index
+    let a = accessors.[index]
+    let b = { Min = accessorBound a index "min"; Max = accessorBound a index "max" }
+    if not (boundsValid b) then failwithf "gltf: accessor %d has invalid POSITION bounds" index
+    b
+
+/// The scene's rendered-geometry AABB from JSON metadata only: scene node TRS transforms accumulated
+/// down the scene graph and each rendered primitive's POSITION accessor min/max, unioned. No payload
+/// buffer is read; unreferenced meshes are ignored and missing/invalid bounds fail loudly (spec 118).
+let loadBounds (path: string) : Bounds =
+    let json = File.ReadAllText(path)
+    use doc = JsonDocument.Parse(json)
+    let root = doc.RootElement
+    let accessors = optArray root "accessors"
+    let meshes = optArray root "meshes"
+    let nodes = optArray root "nodes"
+    let scenes = optArray root "scenes"
+    let meshBounds = Array.create meshes.Length (ValueNone : Bounds voption)
+
+    let meshBoundsOf (meshIndex: int) : Bounds =
+        if meshIndex < 0 || meshIndex >= meshes.Length then failwithf "gltf: mesh index %d out of range" meshIndex
+        match meshBounds.[meshIndex] with
+        | ValueSome bounds -> bounds
+        | ValueNone ->
+
+        let prims = optArray meshes.[meshIndex] "primitives"
+        let mutable minV = Vector3(Single.PositiveInfinity)
+        let mutable maxV = Vector3(Single.NegativeInfinity)
+        for prim in prims do
+            let mode = defaultArg (optInt prim "mode") 4
+            if mode <> 4 then failwithf "gltf: non-triangle primitive mode %d" mode
+            let attrs =
+                match prim.TryGetProperty("attributes") with
+                | true, a -> a
+                | false, _ -> failwith "gltf: primitive missing attributes"
+            let positionIndex =
+                match attrs.TryGetProperty("POSITION") with
+                | true, v -> v.GetInt32()
+                | false, _ -> failwith "gltf: primitive missing POSITION"
+            let b = accessorBounds accessors positionIndex
+            minV <- Vector3.Min(minV, b.Min)
+            maxV <- Vector3.Max(maxV, b.Max)
+        if Single.IsPositiveInfinity minV.X then failwithf "gltf: mesh %d has no rendered geometry" meshIndex
+        let bounds = { Min = minV; Max = maxV }
+        meshBounds.[meshIndex] <- ValueSome bounds
+        bounds
+
+    let mutable unionMin = Vector3(Single.PositiveInfinity)
+    let mutable unionMax = Vector3(Single.NegativeInfinity)
+    let mutable hasGeometry = false
+    let rec walk (onPath: Set<int>) (nodeIndex: int) (parentWorld: Matrix4x4) : unit =
+        if nodeIndex < 0 || nodeIndex >= nodes.Length then failwithf "gltf: node index %d out of range" nodeIndex
+        if Set.contains nodeIndex onPath then
+            failwithf "gltf: node %d is its own ancestor (a cycle in the node graph)" nodeIndex
+        let onPath = Set.add nodeIndex onPath
+        let n = nodes.[nodeIndex]
+        if n.TryGetProperty("matrix") |> fst then failwith "gltf: node matrix unsupported (use TRS)"
+        let vec3 (name: string) (def: Vector3) : Vector3 =
+            match n.TryGetProperty(name) with
+            | true, _ ->
+                let c = floatArray n name 3
+                let v = Vector3(c.[0], c.[1], c.[2])
+                if not (Single.IsFinite v.X && Single.IsFinite v.Y && Single.IsFinite v.Z) then
+                    failwithf "gltf: node %d '%s' is non-finite" nodeIndex name
+                v
+            | false, _ -> def
+        let rotation =
+            match n.TryGetProperty("rotation") with
+            | true, _ ->
+                let c = floatArray n "rotation" 4
+                if not (Single.IsFinite c.[0] && Single.IsFinite c.[1] && Single.IsFinite c.[2] && Single.IsFinite c.[3]) then
+                    failwithf "gltf: node %d 'rotation' is non-finite" nodeIndex
+                Quaternion(c.[0], c.[1], c.[2], c.[3])
+            | false, _ -> Quaternion.Identity
+        let local =
+            Matrix4x4.CreateScale(vec3 "scale" Vector3.One)
+            * Matrix4x4.CreateFromQuaternion rotation
+            * Matrix4x4.CreateTranslation(vec3 "translation" Vector3.Zero)
+        let world = local * parentWorld
+        match optInt n "mesh" with
+        | Some meshIndex ->
+            let b = transformBounds world (meshBoundsOf meshIndex)
+            unionMin <- Vector3.Min(unionMin, b.Min)
+            unionMax <- Vector3.Max(unionMax, b.Max)
+            hasGeometry <- true
+        | None -> ()
+        for child in optArray n "children" do
+            walk onPath (child.GetInt32()) world
+
+    let sceneIndex = defaultArg (optInt root "scene") 0
+    if sceneIndex >= 0 && sceneIndex < scenes.Length then
+        for rootNode in optArray scenes.[sceneIndex] "nodes" do
+            walk Set.empty (rootNode.GetInt32()) Matrix4x4.Identity
+    if not hasGeometry then failwithf "gltf: '%s' has no rendered geometry bounds" path
+    let bounds = { Min = unionMin; Max = unionMax }
+    if not (boundsValid bounds) then failwithf "gltf: '%s' bounds are not finite and valid" path
+    bounds

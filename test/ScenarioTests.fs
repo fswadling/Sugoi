@@ -228,7 +228,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
         let link = if i % 3 = 0 then Editable else Linked
         let settings =
             { defaultLayerSettings with
-                Loaded = i % 2 = 0
+                Streaming = Manual (i % 2 = 0)
                 Visible = i % 3 <> 0
                 Collision = i % 5 <> 0 }
         let baseLayer = Zone.createLayer zone assetId (sprintf "layer-%d" i)
@@ -245,7 +245,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
     for i in 0 .. 16 do
         let template = staging.Layers.[i]
         Assert.Equal(sprintf "layer-%d" i, template.Name)
-        Assert.Equal(i % 2 = 0, template.Settings.Loaded)
+        Assert.Equal(Manual (i % 2 = 0), template.Settings.Streaming)
         Assert.Equal(i % 3 <> 0, template.Settings.Visible)
         Assert.Equal(i % 5 <> 0, template.Settings.Collision)
         let link = if i % 3 = 0 then Editable else Linked

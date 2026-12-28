@@ -126,7 +126,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                         do ImGui.pushId(sprintf "layerbody_%d" layer.Id)
                         if ImGui.button(sprintf "Select Layer##selectlayer_%d" layer.Id, ImGui.ImVec2(0.0f, 0.0f)) then
                             state.Editor <- { state.Editor with SelectedLayer = Some layer.Id; Selection = None; Drag = None }
-                        do ImGui.beginDisabled(not layer.Settings.Loaded)
+                        do ImGui.beginDisabled(not layer.Wanted)
                         if layer.Parts.Count = 0u then
                             do ImGui.text("(no parts)")
                         else

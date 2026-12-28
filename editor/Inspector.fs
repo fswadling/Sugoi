@@ -228,6 +228,27 @@ let private drawEnvironment (zoneName: string) (zone: Zone.Zone) : unit =
         for failure in failures do
             do ImGui.textUnformatted (sprintf "  %s / %s (%s): %s" failure.Zone failure.Layer failure.Source failure.Reason)
 
+type private StreamingChoice =
+    | ChooseManual
+    | ChooseProximity
+
+let private streamingChoiceName (choice: StreamingChoice) : string =
+    match choice with
+    | ChooseManual -> "Manual"
+    | ChooseProximity -> "Proximity"
+
+let private streamingChoices : StreamingChoice list = [ ChooseManual; ChooseProximity ]
+
+let private streamingChoiceOf (streaming: LayerStreaming) : StreamingChoice =
+    match streaming with
+    | Manual _ -> ChooseManual
+    | Proximity _ -> ChooseProximity
+
+let private streamingForChoice (choice: StreamingChoice) : LayerStreaming =
+    match choice with
+    | ChooseManual -> Manual true
+    | ChooseProximity -> Proximity defaultLayerProximity
+
 let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (layerId: uint32) : unit =
     match Zone.tryLayer zone layerId with
     | ValueNone -> do ImGui.text("(layer not found)")
@@ -296,8 +317,34 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     if ImGui.checkbox("Visible", &visible) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Visible = visible }
     let mutable collision = layer.Settings.Collision
     if ImGui.checkbox("Collision", &collision) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Collision = collision }
-    let mutable loaded = layer.Settings.Loaded
-    if ImGui.checkbox("Loaded", &loaded) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Loaded = loaded }
+
+    // ── Streaming mode (spec 118): mode switch carries deterministic destination defaults ──
+    let currentChoice = streamingChoiceOf layer.Settings.Streaming
+    if ImGui.beginCombo("Streaming", streamingChoiceName currentChoice, 0) then
+        for candidate in streamingChoices do
+            if ImGui.selectable (streamingChoiceName candidate) (candidate = currentChoice) then
+                if candidate <> currentChoice then
+                    do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = streamingForChoice candidate }
+        do ImGui.endCombo()
+
+    match layer.Settings.Streaming with
+    | Manual loaded ->
+        let mutable l = loaded
+        if ImGui.checkbox("Loaded", &l) then
+            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Manual l }
+    | Proximity proximity ->
+        let mutable loadDistance = proximity.LoadDistance
+        do ImGui.dragFloat("Load distance", &loadDistance, 0.1f, 0.0f, 10000.0f, "%.2f", 0) |> ignore
+        if ImGui.isItemDeactivatedAfterEdit() then
+            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with LoadDistance = loadDistance } }
+        let mutable unloadDistance = proximity.UnloadDistance
+        do ImGui.dragFloat("Unload distance", &unloadDistance, 0.1f, 0.0f, 10000.0f, "%.2f", 0) |> ignore
+        if ImGui.isItemDeactivatedAfterEdit() then
+            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with UnloadDistance = unloadDistance } }
+        let mutable dwellSeconds = proximity.DwellSeconds
+        do ImGui.dragFloat("Dwell seconds", &dwellSeconds, 0.05f, 0.0f, 3600.0f, "%.2f", 0) |> ignore
+        if ImGui.isItemDeactivatedAfterEdit() then
+            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with DwellSeconds = dwellSeconds } }
 
     // ── Link / compatibility actions ──
     if layer.Link = Linked && layer.State = Active then
@@ -507,6 +554,8 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 match Zone.tryLayerForPart zone ref with
                 | ValueSome layer when layer.Link <> Editable ->
                     false, Some (sprintf "Read-only: layer '%s' is linked; make it editable first" layer.Name)
+                | ValueSome layer when not layer.Wanted ->
+                    false, Some (sprintf "Read-only: layer '%s' is not loaded" layer.Name)
                 | ValueSome _ -> true, None
                 | ValueNone -> false, Some "Read-only: this part's layer is not loaded"
             do ImGui.beginDisabled(not partEditable)

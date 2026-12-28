@@ -50,10 +50,12 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     let zone = GameplayState.activeZone state
     let transition = Editor.update shared frame &state
 
-    // Async environment loading (spec 053/114): on the render thread, refresh the active zone's
-    // distinct layer-source pin set (never dropped, never evicted), drain decoded payloads and
-    // advance the budgeted GPU build, then reconcile the active zone's layers. Runs every frame,
-    // in edit and play alike; pinning rebuilds only when the zone or its layer membership changes.
+    // Async environment loading (spec 053/114/118): on the render thread, evaluate the active zone's
+    // per-frame proximity streaming, refresh its distinct layer-source pin set (never dropped, never
+    // evicted), drain decoded payloads and advance the budgeted GPU build, then reconcile the active
+    // zone's layers. Runs every frame, in edit and play alike; pinning rebuilds only when the zone or
+    // its layer membership/wanted state changes.
+    do GameplayState.updateLayerStreaming shared &state frame.Dt
     do GameplayState.refreshPinned shared &state
     do Assets.pump shared.Assets Assets.UploadBudgetMs
     do Zone.reconcileLayers state.ActiveZone (GameplayState.activeZone state) state.Physics shared.Assets

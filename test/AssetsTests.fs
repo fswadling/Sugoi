@@ -202,15 +202,18 @@ let ``setPinned replaces the active set with distinct ids and keeps the manager 
 // ── Metadata-only startup (spec 050 FR-010, SC-005) ──
 
 [<Fact>]
-let ``scan records an environment without parsing its model`` () =
+let ``scan records an environment with invalid bounds metadata as failed`` () =
     withTempDir (fun root ->
         let dir = Path.Combine(root, "environments")
         do Directory.CreateDirectory dir |> ignore
         do File.WriteAllText(Path.Combine(dir, "hall.manifest"), "[[Id \"hall\"] [Name \"Hall\"] [Model \"environments/hall/hall.gltf\"]]")
-        // The model file deliberately does not exist: a metadata-only scan never reads it.
+        // The model file deliberately does not exist: bounds metadata is read from the glTF JSON at scan,
+        // so an unreadable model records the asset failed with no bounds (spec 118 FR-006).
         let manager = Assets.scan root 0n Audio.unavailable
         Assert.Equal(1, manager.Environments.Count)
-        Assert.True(manager.Environments.["hall"].Residency = NotLoaded)
+        let asset = manager.Environments.["hall"]
+        Assert.True(match asset.Residency with Failed _ -> true | _ -> false)
+        Assert.True(asset.LocalBounds.IsNone)
         Assert.Equal(0, Lru.count manager.Cache))
 
 // ── Name caches (F-13) ──

@@ -149,12 +149,12 @@ type AssetManager =
 // ── the residency budget ──
 
 // Bound on environment residency. Bounds the *whole loaded unit* — parsed geometry plus GPU
-// meshes and textures — so it caps process RAM as well as VRAM. Sized at 1.5 GiB to leave
+// meshes and textures — so it caps process RAM as well as VRAM. Sized at 1 GiB to leave
 // headroom for non-environment VRAM (scene targets, shadow map, UI, actors/props and driver
 // overhead) while still holding a heavy environment; a single unit larger than the budget
 // still loads because the incoming asset is protected.
 [<Literal>]
-let EnvironmentBudgetBytes : int64 = 1536L * 1024L * 1024L   // 1.5 GiB
+let EnvironmentBudgetBytes : int64 = 1024L * 1024L * 1024L   // 1 GiB
 
 // The per-frame GPU upload budget (ms) the pump is allowed (research D3; FR-003).
 [<Literal>]
@@ -861,11 +861,12 @@ let evictionCandidates (order: AssetId list) (protectedIds: AssetId list) : Asse
         if not (List.contains id protectedIds) then yield id ]
 
 // A fresh, unloaded environment asset: manifest metadata only, so startup reads no model file.
-let private metadataOnly (id: string) (name: string) (modelPath: string) : EnvironmentAsset.EnvironmentAsset =
+let private metadataOnly (id: string) (name: string) (modelPath: string) (localBounds: Gltf.Bounds option) : EnvironmentAsset.EnvironmentAsset =
     { Id = id
       Name = name
       ModelPath = modelPath
       Orientation = Quaternion.Identity
+      LocalBounds = localBounds
       Residency = NotLoaded }
 
 // ── residency ──
@@ -1179,7 +1180,7 @@ let scan (root: string) (device: Gpu.Device) (audio: Audio.Context) : AssetManag
             loadOrReport "asset" manifest.Id (fun () ->
                 if String.IsNullOrEmpty manifest.Model then
                     failwithf "asset manager: prop asset '%s' has no model path" manifest.Id
-                let asset = metadataOnly manifest.Id manifest.Name (Path.Combine(root, manifest.Model))
+                let asset = metadataOnly manifest.Id manifest.Name (Path.Combine(root, manifest.Model)) None
                 let loaded, _ = buildSync loader.Value device asset.ModelPath false
                 asset.Residency <- Resident loaded
                 asset)
@@ -1193,7 +1194,13 @@ let scan (root: string) (device: Gpu.Device) (audio: Audio.Context) : AssetManag
             loadOrReport "asset" manifest.Id (fun () ->
                 if String.IsNullOrEmpty manifest.Model then
                     failwithf "asset manager: environment asset '%s' has no model path" manifest.Id
-                metadataOnly manifest.Id manifest.Name (Path.Combine(root, manifest.Model)))
+                let modelPath = Path.Combine(root, manifest.Model)
+                let asset = metadataOnly manifest.Id manifest.Name modelPath None
+                try
+                    { asset with LocalBounds = Some (Gltf.loadBounds modelPath) }
+                with e ->
+                    do Diagnostics.reportf "asset '%s': %s" manifest.Id e.Message
+                    { asset with Residency = Failed e.Message })
         match loaded with
         | Some asset -> environments.[asset.Id] <- asset
         | None -> ()

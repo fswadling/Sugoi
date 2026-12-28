@@ -109,6 +109,28 @@ let activeZone (state: GameplayState) : Zone.Zone =
     if state.Zones.TryGetValue(state.ActiveZone, &zone) then zone
     else invalidOp (sprintf "activeZone: '%s' is not present" state.ActiveZone)
 
+// Drop a Part/layer selection left dangling by a layer removal/reset or a streaming unload (spec 114/117/118).
+// Actor/Prop selections are left alone — a stale one can resolve again on undo/redo. `SelectedLayer` stays
+// selected while the layer still exists.
+let dropStaleSelections (state: byref<GameplayState>) : unit =
+    let mutable zone = Unchecked.defaultof<Zone.Zone>
+    if state.Zones.TryGetValue(state.ActiveZone, &zone) then
+        let stalePart =
+            match state.Editor.Selection with
+            | Some ref when ref.Kind = EntityKind.Part ->
+                if not (Zone.isAlive zone ref) then true
+                else
+                    match Zone.tryLayerForPart zone ref with
+                    | ValueSome layer -> not layer.Wanted
+                    | ValueNone -> false
+            | _ -> false
+        if stalePart then
+            state.Editor <- { state.Editor with Selection = None; Drag = None }
+        match state.Editor.SelectedLayer with
+        | Some layerId when (Zone.tryLayer zone layerId).IsNone ->
+            state.Editor <- { state.Editor with SelectedLayer = None }
+        | _ -> ()
+
 // ── The runtime cast (spec 072, spec 075) ──
 
 // Resolution is per zone now: a cue op names its place and resolves the actor there with `Zone.tryActorByName`
@@ -144,18 +166,62 @@ let private enterZone (state: byref<GameplayState>) : unit =
 // Detach the outgoing zone's bodies, make `next` active, attach its bodies, then
 // swap the view state.
 let private requestZoneLayers (shared: SharedState.SharedState) (zone: Zone.Zone) : unit =
-    for i in 0 .. zone.LayerCount - 1 do
-        let layer = zone.Layers.[i]
-        if layer.Settings.Loaded && shared.Assets.Environments.ContainsKey layer.AssetId then
-            do Assets.requestEnvironment shared.Assets layer.AssetId
+    if zone.Active then
+        for i in 0 .. zone.LayerCount - 1 do
+            let layer = zone.Layers.[i]
+            if layer.Wanted then
+                let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+                if shared.Assets.Environments.TryGetValue(layer.AssetId, &asset) then
+                    match asset.Residency with
+                    | EnvironmentAsset.Failed _ -> ()
+                    | _ -> do Assets.requestEnvironment shared.Assets layer.AssetId
 
-/// Refresh the active pin set when the active zone or its layer revision changed (membership or Loaded intent).
+// The bound player's world position for proximity streaming, or ValueNone when no live player is bound.
+let private playerPosition (zone: Zone.Zone) : Vector3 voption =
+    match zone.Player with
+    | ValueSome handle when zone.Actors.IsAlive handle ->
+        let actor = &zone.Actors.Get handle
+        ValueSome actor.State.Base.Transform.Position
+    | _ -> ValueNone
+
+// Proximity streams only around a live bound player, in edit and play alike; no player means no
+// Proximity layer is wanted, and switching edit/play never changes the streaming decision.
+let private streamingContext (zone: Zone.Zone) : struct (bool * Vector3) =
+    match playerPosition zone with
+    | ValueSome position -> struct (true, position)
+    | ValueNone -> struct (false, Vector3.Zero)
+
+// Evaluate one zone's streaming state. Inactive zones are never evaluated.
+let private updateZoneStreaming (shared: SharedState.SharedState) (zone: Zone.Zone) (dt: float32) : unit =
+    if zone.Active then
+        let struct (streaming, position) = streamingContext zone
+        do Zone.updateStreaming shared.Assets streaming position dt zone
+
+// Evaluate one zone freshly (activation/staging): stale or initial wanted bits outside the load margin
+// are cleared before any request, pin or reconcile.
+let private updateZoneStreamingFresh (shared: SharedState.SharedState) (zone: Zone.Zone) : unit =
+    if zone.Active then
+        let struct (streaming, position) = streamingContext zone
+        do Zone.updateStreamingFresh shared.Assets streaming position 0.0f zone
+
+let private updateZoneLayerFresh (shared: SharedState.SharedState) (zone: Zone.Zone) (layerId: uint32) : unit =
+    let struct (streaming, position) = streamingContext zone
+    do Zone.updateLayerStreamingFresh shared.Assets streaming position layerId zone
+
+/// Per-frame proximity streaming for the active zone (spec 118): evaluate wanted state before
+/// `refreshPinned`, `Assets.pump` and `Zone.reconcileLayers` see it, then drop a part selection whose
+/// layer just became unwanted.
+let updateLayerStreaming (shared: SharedState.SharedState) (state: byref<GameplayState>) (dt: float32) : unit =
+    do updateZoneStreaming shared (activeZone state) dt
+    do dropStaleSelections &state
+
+/// Refresh the active pin set when the active zone or its layer revision changed (membership or wanted state).
 let refreshPinned (shared: SharedState.SharedState) (state: byref<GameplayState>) : unit =
     let zone = activeZone state
     if state.PinnedZone <> state.ActiveZone || state.PinnedRevision <> zone.LayersRevision then
         let sources = HashSet<string>()
         for i in 0 .. zone.LayerCount - 1 do
-            if zone.Layers.[i].Settings.Loaded then sources.Add zone.Layers.[i].AssetId |> ignore
+            if zone.Layers.[i].Wanted then sources.Add zone.Layers.[i].AssetId |> ignore
         let pinned = List.ofSeq sources
         do Assets.setPinned shared.Assets pinned
         do Assets.evictOverBudget shared.Assets
@@ -164,15 +230,20 @@ let refreshPinned (shared: SharedState.SharedState) (state: byref<GameplayState>
         state.PinnedSources <- Array.ofList pinned
 
 let private swapZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (outgoing: string) (next: string) : unit =
-    // Request the incoming zone's layers. This never blocks: the switch completes in-frame and
-    // layers pop in when they land. The pin set is refreshed against the new active zone on the next
-    // update pass (or immediately when the zone/layer revision changes).
-    do requestZoneLayers shared state.Zones.[next]
-    do Zone.deactivatePhysics state.Zones.[outgoing] state.Physics
+    // Evaluate the incoming zone's streaming before requesting its layers so stale wanted bits do not
+    // trigger out-of-range requests. This never blocks: the switch completes in-frame and layers pop in
+    // when they land. The pin set is refreshed against the new active zone on the next update pass.
+    let incoming = state.Zones.[next]
+    let outgoingZone = state.Zones.[outgoing]
+    incoming.Active <- true
+    do updateZoneStreamingFresh shared incoming
+    do requestZoneLayers shared incoming
+    outgoingZone.Active <- false
+    do Zone.deactivatePhysics outgoingZone state.Physics
     state.ActiveZone <- next
-    do Zone.reconcileLayers next state.Zones.[next] state.Physics shared.Assets
-    do Zone.activatePhysics state.Zones.[next] state.Physics
-    do Zone.ensurePlayerDynamic state.Zones.[next] state.Physics shared.Assets
+    do Zone.reconcileLayers next incoming state.Physics shared.Assets
+    do Zone.activatePhysics incoming state.Physics
+    do Zone.ensurePlayerDynamic incoming state.Physics shared.Assets
     do refreshPinned shared &state
     enterZone &state
 
@@ -217,17 +288,21 @@ let private releaseUnreferenced (shared: SharedState.SharedState) (state: Gamepl
 let private addLayerInternal (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (index: int option) (layer: EnvironmentLayer) : unit =
     match state.Zones.TryGetValue zoneName with
     | true, zone ->
-        // Pin an active zone's incoming source before install requests it, so a full queue cannot drop it.
-        if zoneName = state.ActiveZone then
-            let sources = HashSet<string>()
-            for i in 0 .. zone.LayerCount - 1 do
-                if zone.Layers.[i].Settings.Loaded then sources.Add zone.Layers.[i].AssetId |> ignore
-            if layer.Settings.Loaded then sources.Add layer.AssetId |> ignore
-            do Assets.setPinned shared.Assets (List.ofSeq sources)
+        let active = zoneName = state.ActiveZone
+        // Install without reconciling so the active zone can evaluate the layer's fresh wanted state
+        // before any request, pin or attachment is made.
+        if active then zone.Active <- false
         match index with
         | Some at -> Zone.installLayerNamedAt zoneName at zone state.Physics shared.Assets layer
         | None -> Zone.installLayerNamed zoneName zone state.Physics shared.Assets layer
-        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+        if active then
+            zone.Active <- true
+            do updateZoneLayerFresh shared zone layer.Id
+            do refreshPinned shared &state
+            do requestZoneLayers shared zone
+            do Zone.reconcileLayers zoneName zone state.Physics shared.Assets
+        else
+            do Zone.deactivatePhysics zone state.Physics
     | false, _ -> ()
     do refreshPinned shared &state
 
@@ -261,8 +336,17 @@ let deleteLayer (shared: SharedState.SharedState) (state: byref<GameplayState>) 
 let replaceLayer (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) (layer: EnvironmentLayer) : unit =
     match state.Zones.TryGetValue zoneName with
     | true, zone ->
+        let active = zoneName = state.ActiveZone
+        if active then zone.Active <- false
         do Zone.replaceLayerNamed zoneName zone state.Physics shared.Assets layer
-        if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
+        if active then
+            zone.Active <- true
+            do updateZoneLayerFresh shared zone layer.Id
+            do refreshPinned shared &state
+            do requestZoneLayers shared zone
+            do Zone.reconcileLayers zoneName zone state.Physics shared.Assets
+        else
+            do Zone.deactivatePhysics zone state.Physics
     | false, _ -> ()
     do refreshPinned shared &state
 
@@ -270,6 +354,7 @@ let replaceLayer (shared: SharedState.SharedState) (state: byref<GameplayState>)
 let reconcileZoneLayers (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) : unit =
     match state.Zones.TryGetValue zoneName with
     | true, zone ->
+        if zoneName = state.ActiveZone then do updateZoneStreaming shared zone 0.0f
         do requestZoneLayers shared zone
         do Zone.reconcileLayers zoneName zone state.Physics shared.Assets
         if zoneName <> state.ActiveZone then do Zone.deactivatePhysics zone state.Physics
@@ -299,6 +384,8 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
 
     let zone = state.Zones.[name]
     let physics = state.Physics
+    let active = name = state.ActiveZone
+    if active then zone.Active <- false
     let oldSources = HashSet<string>()
     for i in 0 .. zone.LayerCount - 1 do oldSources.Add zone.Layers.[i].AssetId |> ignore
 
@@ -308,13 +395,6 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
     while zone.LayerCount > 0 do
         let layerId = zone.Layers.[0].Id
         do ignore (Zone.removeLayer zone physics layerId)
-
-    // Pin the incoming active sources before their requests are issued.
-    if name = state.ActiveZone then
-        let sources = HashSet<string>()
-        for template in staging.Layers do
-            if template.Settings.Loaded then sources.Add template.AssetId |> ignore
-        do Assets.setPinned shared.Assets (List.ofSeq sources)
 
     for template in staging.Layers do
         let baseLayer = Zone.createLayer zone template.AssetId template.Name
@@ -327,8 +407,17 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
                 Placement = template.Placement
                 Settings = template.Settings
                 Link = template.Link
-                Parts = parts }
+                Parts = parts
+                Wanted = EnvironmentLayer.initialWanted template.Settings
+                ProximityDwellSeconds = 0.0f }
         do Zone.installLayerNamed name zone physics shared.Assets layer
+
+    if active then
+        zone.Active <- true
+        do updateZoneStreamingFresh shared zone
+        do refreshPinned shared &state
+        do requestZoneLayers shared zone
+        do Zone.reconcileLayers name zone physics shared.Assets
 
     zone.Light <- staging.Light
     zone.Skydome <- staging.Skydome
@@ -343,7 +432,7 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
         do ignore (Zone.spawnPropBinding zone physics shared.Assets prop.Base binding)
 
     do releaseUnreferenced shared state oldSources
-    if name <> state.ActiveZone then Zone.deactivatePhysics zone physics
+    if not active then Zone.deactivatePhysics zone physics
     do refreshPinned shared &state
 
 // Make an absent zone present, staged from `staging`, and leave the active zone, the camera and the selection
@@ -352,7 +441,9 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
 let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "presentZone: '%s' is already present" name) else
     if not (validateStaging name staging) then () else
-    state.Zones.[name] <- Zone.create ()
+    let zone = Zone.create ()
+    zone.Active <- false
+    state.Zones.[name] <- zone
     do applyStaging shared &state name staging
 
 // Make a present place absent and release everything it owns, including its environment from the GPU
@@ -395,19 +486,13 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
     state.Zones.Clear()
 
     // ── bring the new world up ──
-    // Pin the incoming active sources before their layer requests are issued.
-    match zones |> List.tryFind (fun (name, _) -> name = active) with
-    | Some (_, contents) ->
-        let sources = HashSet<string>()
-        for layer in contents.Layers do
-            if layer.Settings.Loaded then sources.Add layer.AssetId |> ignore
-        do Assets.setPinned shared.Assets (List.ofSeq sources)
-    | None -> ()
     for (name, contents) in zones do
-        state.Zones.[name] <- Zone.create ()
-        do Zone.occupyZoneNamed name state.Zones.[name] state.Physics shared.Assets contents
-        do Zone.reconcileSky name state.Zones.[name] shared.Assets
-        if name <> active then do Zone.deactivatePhysics state.Zones.[name] state.Physics
+        let zone = Zone.create ()
+        zone.Active <- false
+        state.Zones.[name] <- zone
+        do Zone.occupyZoneNamed name zone state.Physics shared.Assets contents
+        do Zone.reconcileSky name zone shared.Assets
+        if name <> active then do Zone.deactivatePhysics zone state.Physics
 
     // Release retired sources no incoming layer references.
     do releaseUnreferenced shared state oldSources
@@ -416,4 +501,10 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
     state.ActiveZone <- active
     state.InteractableTrigger <- ValueNone
     state.Editor <- { state.Editor with Selection = None; SelectedLayer = None; Drag = None; NudgeBefore = None }
+    let activeZone' = state.Zones.[active]
+    activeZone'.Active <- true
+    do updateZoneStreamingFresh shared activeZone'
+    do refreshPinned shared &state
+    do requestZoneLayers shared activeZone'
+    do Zone.reconcileLayers active activeZone' state.Physics shared.Assets
     do refreshPinned shared &state

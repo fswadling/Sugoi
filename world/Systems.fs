@@ -31,7 +31,7 @@ type CameraFollow =
       Height : float32 } // pivot above the player's feet
 
 let createFollow () : CameraFollow =
-    { Yaw = 0.0f; Pitch = 0.35f; Distance = 4.0f; Height = 1.7f }
+    { Yaw = 0.0f; Pitch = 0.25f; Distance = 4.0f; Height = 1.4f }
 
 // ── Helpers ──
 

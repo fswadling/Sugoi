@@ -254,3 +254,106 @@ let ``load parses mask alpha mode cutoff and rejects unknown alpha mode`` () =
         Assert.Contains("badmaterial", message)
         Assert.Contains("SORT_OF_BLEND", message)
         Assert.Contains("unsupported alphaMode", message))
+
+// ── scene bounds metadata (spec 118 US2) ──
+
+let private boundsJson (accessors: string) (nodes: string) (meshes: string) (scenes: string) : string =
+    sprintf
+        """{"asset":{"version":"2.0"},"scene":0,"scenes":%s,"nodes":%s,"meshes":%s,"accessors":%s}"""
+        scenes nodes meshes accessors
+
+let private assertBoundsClose (expected: Gltf.Bounds) (actual: Gltf.Bounds) : unit =
+    Assert.True((expected.Min - actual.Min).Length() < 1e-3f, sprintf "min expected %A got %A" expected.Min actual.Min)
+    Assert.True((expected.Max - actual.Max).Length() < 1e-3f, sprintf "max expected %A got %A" expected.Max actual.Max)
+
+[<Fact>]
+let ``loadBounds unions transformed instanced scene nodes and ignores unreferenced meshes`` () =
+    let json =
+        boundsJson
+            """[{"min":[0,0,0],"max":[1,2,3]},{"min":[0,0,0],"max":[9,9,9]}]"""
+            """[{"mesh":0,"translation":[10,0,0]},{"children":[3]},{"mesh":0,"scale":[2,2,4],"translation":[-5,1,0]},{"mesh":1,"translation":[0,100,0]}]"""
+            """[{"primitives":[{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":1}}]}]"""
+            """[{"nodes":[0,2]}]"""
+    withTempGltf json (fun path ->
+        let actual = Gltf.loadBounds path
+        assertBoundsClose { Min = Vector3(-5.0f, 0.0f, 0.0f); Max = Vector3(11.0f, 5.0f, 12.0f) } actual)
+
+[<Fact>]
+let ``loadBounds applies parent rotation and child translation in row-vector order`` () =
+    let json =
+        boundsJson
+            """[{"min":[0,0,0],"max":[1,2,3]}]"""
+            """[{"children":[1],"rotation":[0,0.7071067811865476,0,0.7071067811865476],"translation":[10,0,0]},{"mesh":0,"translation":[0,0,5]}]"""
+            """[{"primitives":[{"attributes":{"POSITION":0}}]}]"""
+            """[{"nodes":[0]}]"""
+    withTempGltf json (fun path ->
+        let matrix =
+            Matrix4x4.CreateTranslation(Vector3(0.0f, 0.0f, 5.0f))
+            * Matrix4x4.CreateFromQuaternion(Quaternion(0.0f, 0.7071067811865476f, 0.0f, 0.7071067811865476f))
+            * Matrix4x4.CreateTranslation(Vector3(10.0f, 0.0f, 0.0f))
+        let local : Gltf.Bounds = { Min = Vector3(0.0f); Max = Vector3(1.0f, 2.0f, 3.0f) }
+        let expected = cornerBounds matrix local
+        assertBoundsClose expected (Gltf.loadBounds path))
+
+[<Fact>]
+let ``loadBounds ignores an unreferenced mesh with missing bounds`` () =
+    let json =
+        boundsJson
+            """[{"min":[0,0,0],"max":[1,2,3]},{"count":3,"type":"VEC3"}]"""
+            """[{"mesh":0}]"""
+            """[{"primitives":[{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":1}}]}]"""
+            """[{"nodes":[0]}]"""
+    withTempGltf json (fun path ->
+        let actual = Gltf.loadBounds path
+        assertBoundsClose { Min = Vector3(0.0f); Max = Vector3(1.0f, 2.0f, 3.0f) } actual)
+
+[<Fact>]
+let ``loadBounds fails loudly for missing or invalid POSITION bounds and non-triangle primitives`` () =
+    let missing = boundsJson """[{"count":3,"type":"VEC3"}]""" """[{"mesh":0}]""" """[{"primitives":[{"attributes":{"POSITION":0}}]}]""" """[{"nodes":[0]}]"""
+    let inverted = boundsJson """[{"min":[2,0,0],"max":[1,3,3]}]""" """[{"mesh":0}]""" """[{"primitives":[{"attributes":{"POSITION":0}}]}]""" """[{"nodes":[0]}]"""
+    let nonTriangle = boundsJson """[{"min":[0,0,0],"max":[1,1,1]}]""" """[{"mesh":0}]""" """[{"primitives":[{"mode":1,"attributes":{"POSITION":0}}]}]""" """[{"nodes":[0]}]"""
+    for (label, json) in [ "missing bounds", missing; "inverted", inverted; "non-triangle", nonTriangle ] do
+        withTempGltf json (fun path ->
+            let raised =
+                try Gltf.loadBounds path |> ignore; false
+                with _ -> true
+            Assert.True(raised, sprintf "expected %s to fail" label))
+
+[<Fact>]
+let ``loadBounds fails loudly for a node matrix a cycle and an asset with no rendered geometry`` () =
+    let matrixNode = boundsJson """[{"min":[0,0,0],"max":[1,1,1]}]""" """[{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"mesh":0}]""" """[{"primitives":[{"attributes":{"POSITION":0}}]}]""" """[{"nodes":[0]}]"""
+    let cycle = boundsJson """[{"min":[0,0,0],"max":[1,1,1]}]""" """[{"children":[1]},{"children":[0]}]""" """[]""" """[{"nodes":[0]}]"""
+    let noGeometry = boundsJson """[]""" """[{}]""" """[]""" """[{"nodes":[0]}]"""
+    for (label, json) in [ "matrix", matrixNode; "cycle", cycle; "no geometry", noGeometry ] do
+        withTempGltf json (fun path ->
+            let raised =
+                try Gltf.loadBounds path |> ignore; false
+                with _ -> true
+            Assert.True(raised, sprintf "expected %s to fail" label))
+
+[<Fact>]
+let ``loadBounds fails on non-finite node transforms and overflowing bounds`` () =
+    let overflowing =
+        boundsJson
+            """[{"min":[0,0,0],"max":[3e38,3e38,3e38]}]"""
+            """[{"mesh":0,"scale":[3e38,3e38,3e38]}]"""
+            """[{"primitives":[{"attributes":{"POSITION":0}}]}]"""
+            """[{"nodes":[0]}]"""
+    let nonFiniteTranslation =
+        boundsJson
+            """[{"min":[0,0,0],"max":[1,1,1]}]"""
+            """[{"mesh":0,"translation":[3e38,3e38,3e38],"scale":[3e38,3e38,3e38]}]"""
+            """[{"primitives":[{"attributes":{"POSITION":0}}]}]"""
+            """[{"nodes":[0]}]"""
+    for (label, json) in [ "overflowing", overflowing; "non-finite translation", nonFiniteTranslation ] do
+        withTempGltf json (fun path ->
+            let raised =
+                try Gltf.loadBounds path |> ignore; false
+                with _ -> true
+            Assert.True(raised, sprintf "expected %s to fail" label))
+
+[<Fact>]
+let ``loadBounds reads the Island scene bounds from JSON metadata`` () =
+    let bounds = Gltf.loadBounds (findAsset "assets/environments/Island/Island.gltf")
+    Assert.True(Gltf.boundsValid bounds)
+    Assert.True(bounds.Max.X - bounds.Min.X > 1.0f)

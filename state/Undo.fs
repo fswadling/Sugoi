@@ -19,24 +19,7 @@ open Entity
 
 // Drop a part/layer selection left dangling after a layer removal/reset or an undo/redo (FR-006).
 let private dropStaleSelections (state: byref<GameplayState.GameplayState>) : unit =
-    match state.Zones.TryGetValue state.ActiveZone with
-    | false, _ -> ()
-    | true, zone ->
-        let stalePart =
-            match state.Editor.Selection with
-            | Some ref when ref.Kind = EntityKind.Part ->
-                if not (Zone.isAlive zone ref) then true
-                else
-                    match Zone.tryLayerForPart zone ref with
-                    | ValueSome layer -> not layer.Settings.Loaded
-                    | ValueNone -> false
-            | _ -> false
-        if stalePart then
-            state.Editor <- { state.Editor with Selection = None; Drag = None }
-        match state.Editor.SelectedLayer with
-        | Some layerId when (Zone.tryLayer zone layerId).IsNone ->
-            state.Editor <- { state.Editor with SelectedLayer = None }
-        | _ -> ()
+    do GameplayState.dropStaleSelections &state
 
 // ── The runner — a command in, carried out on the state ──
 
@@ -167,6 +150,7 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
         else
 
         state.Zones.[name] <- Zone.create ()
+        state.Zones.[name].Active <- false
         Zone.occupyZoneNamed name state.Zones.[name] state.Physics shared.Assets contents
         do Zone.reconcileSky name state.Zones.[name] shared.Assets
         Zone.deactivatePhysics state.Zones.[name] state.Physics

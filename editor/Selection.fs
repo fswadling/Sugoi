@@ -7,15 +7,15 @@ module Selection
 open Entity
 open Command
 
-/// Whether a part operation is permitted: its owning layer is editable and loaded. Quiet — no
-/// diagnostic — for per-frame gesture paths, which must not report repeatedly (spec 114 FR-004/FR-005; spec 117 FR-007).
+/// Whether a part operation is permitted: its owning layer is editable and wanted. Quiet — no
+/// diagnostic — for per-frame gesture paths, which must not report repeatedly (spec 114 FR-004/FR-005; spec 117 FR-007; spec 118).
 let partEditAllowedQuiet (zone: Zone.Zone) (ref: EntityRef) : bool =
     if ref.Kind <> EntityKind.Part then true else
     match Zone.tryLayerForPart zone ref with
     | ValueNone -> false
-    | ValueSome layer -> layer.Link = Editable && layer.Settings.Loaded
+    | ValueSome layer -> layer.Link = Editable && layer.Wanted
 
-/// Refuse a part operation when its owning layer is linked or unloaded (spec 114 FR-004/FR-005; spec 117 FR-007).
+/// Refuse a part operation when its owning layer is linked or not wanted (spec 114 FR-004/FR-005; spec 117 FR-007; spec 118).
 let partEditAllowed (zone: Zone.Zone) (ref: EntityRef) : bool =
     if ref.Kind <> EntityKind.Part then true else
     match Zone.tryLayerForPart zone ref with
@@ -23,7 +23,7 @@ let partEditAllowed (zone: Zone.Zone) (ref: EntityRef) : bool =
     | ValueSome layer when layer.Link <> Editable ->
         do Diagnostics.reportf "part edit refused: layer '%s' is linked; make it editable first" layer.Name
         false
-    | ValueSome layer when not layer.Settings.Loaded ->
+    | ValueSome layer when not layer.Wanted ->
         do Diagnostics.reportf "part edit refused: layer '%s' is unloaded; load it first" layer.Name
         false
     | ValueSome _ -> true
@@ -233,22 +233,7 @@ let setPlayer (shared: SharedState.SharedState) (state: byref<GameplayState.Game
 // Drop a Part/layer selection left dangling by a layer removal/reset: a stale ref/layer is never
 // actionable. Actor/Prop selections are left alone — a stale one can resolve again on undo/redo.
 let dropStalePartSelection (state: byref<GameplayState.GameplayState>) : unit =
-    let zone = GameplayState.activeZone state
-    let stalePart =
-        match state.Editor.Selection with
-        | Some ref when ref.Kind = EntityKind.Part ->
-            if not (Zone.isAlive zone ref) then true
-            else
-                match Zone.tryLayerForPart zone ref with
-                | ValueSome layer -> not layer.Settings.Loaded
-                | ValueNone -> false
-        | _ -> false
-    if stalePart then
-        state.Editor <- { state.Editor with Selection = None; Drag = None }
-    match state.Editor.SelectedLayer with
-    | Some layerId when (Zone.tryLayer zone layerId).IsNone ->
-        state.Editor <- { state.Editor with SelectedLayer = None }
-    | _ -> ()
+    do GameplayState.dropStaleSelections &state
 
 let dropStaleSelections (state: byref<GameplayState.GameplayState>) : unit =
     dropStalePartSelection &state
@@ -283,8 +268,14 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
-    if settings = layer.Settings then () else
-    do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
+    let validation =
+        match settings.Streaming with
+        | Proximity proximity -> EnvironmentLayer.validateProximity proximity
+        | _ -> Ok ()
+    match validation with
+    | Error reason -> do Diagnostics.reportf "layer '%s': %s" layer.Name reason
+    | Ok () when settings = layer.Settings -> ()
+    | Ok () -> do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
 
 let makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     let zone = GameplayState.activeZone state

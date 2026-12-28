@@ -78,7 +78,7 @@ let private partEditRefusal (zone: Zone) (ref: EntityRef) : string option =
     | ValueNone -> Some (sprintf "entity '%s' is not live in the active zone" (refString ref))
     | ValueSome layer when layer.Link <> Editable ->
         Some (sprintf "part edit refused: layer '%s' is linked; make it editable first" layer.Name)
-    | ValueSome layer when not layer.Settings.Loaded ->
+    | ValueSome layer when not layer.Wanted ->
         Some (sprintf "part edit refused: layer '%s' is unloaded; load it first" layer.Name)
     | ValueSome _ -> None
 
@@ -206,7 +206,17 @@ let private layerStateName (state: LayerState) : string =
     | Failed _ -> "Failed"
     | Incompatible _ -> "Incompatible"
 
+let private streamingJson (streaming: LayerStreaming) : JsonNode * JsonNode =
+    match streaming with
+    | Manual _ -> jstr "Manual", jnull
+    | Proximity proximity ->
+        jstr "Proximity",
+        jobj [ "loadDistance", jfloat proximity.LoadDistance
+               "unloadDistance", jfloat proximity.UnloadDistance
+               "dwellSeconds", jfloat proximity.DwellSeconds ]
+
 let private layerJson (layer: EnvironmentLayer) : JsonNode =
+    let streaming, proximity = streamingJson layer.Settings.Streaming
     jobj [
         "id", jint (int layer.Id)
         "name", jstr layer.Name
@@ -216,7 +226,9 @@ let private layerJson (layer: EnvironmentLayer) : JsonNode =
         "link", jstr (match layer.Link with Linked -> "Linked" | Editable -> "Editable")
         "visible", jbool layer.Settings.Visible
         "collision", jbool layer.Settings.Collision
-        "loaded", jbool layer.Settings.Loaded
+        "streaming", streaming
+        "loaded", jbool layer.Wanted
+        "proximity", proximity
         "placement", transformJson layer.Placement
         "position", vec3Json layer.Placement.Position
         "rotation", rotationJson layer.Placement.Rotation
@@ -512,6 +524,182 @@ let private setZoneSkydome (shared: SharedState.SharedState) (state: byref<Gamep
                     do Selection.setSkydome shared &state (fun _ -> next)
                     okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "skydome", skydomeJson next ]
             | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+
+// ── layers ──
+
+let private requireLayer (zoneName: string) (zone: Zone) (args: JsonElement) : Result<EnvironmentLayer, string> =
+    match tryInt args "layerId" with
+    | Error message -> Error message
+    | Ok None -> Error "'layerId' is required"
+    | Ok (Some id) when id <= 0 -> Error (sprintf "'layerId' %d must be a positive integer" id)
+    | Ok (Some id) ->
+        match Zone.tryLayer zone (uint32 id) with
+        | ValueSome layer -> Ok layer
+        | ValueNone -> Error (sprintf "layer %d is not present in zone '%s'" id zoneName)
+
+let private layerOutcome (zoneName: string) (zone: Zone) (layerId: uint32) (changed: bool) : Outcome =
+    match Zone.tryLayer zone layerId with
+    | ValueSome layer -> okOutcome [ "changed", jbool changed; "persisted", jbool false; "layer", withZone zoneName (layerJson layer) ]
+    | ValueNone -> fail (sprintf "layer %d is not present in zone '%s'" layerId zoneName)
+
+let private tryLayerStreaming (current: LayerStreaming) (args: JsonElement) : Result<LayerStreaming, string> =
+    match rawProp "streaming" args with
+    | None -> Ok current
+    | Some v when v.ValueKind = JsonValueKind.Null -> Ok current
+    | Some el ->
+    if el.ValueKind <> JsonValueKind.Object then Error "'streaming' must be an object" else
+    match tryString el "mode", tryBool el "loaded", tryFloat el "loadDistance", tryFloat el "unloadDistance", tryFloat el "dwellSeconds" with
+    | Error message, _, _, _, _ | _, Error message, _, _, _
+    | _, _, Error message, _, _ | _, _, _, Error message, _ | _, _, _, _, Error message -> Error message
+    | Ok modeName, Ok loaded, Ok loadDistance, Ok unloadDistance, Ok dwellSeconds ->
+        let proximityUpdate (proximity: LayerProximity) =
+            let next =
+                { proximity with
+                    LoadDistance = defaultArg loadDistance proximity.LoadDistance
+                    UnloadDistance = defaultArg unloadDistance proximity.UnloadDistance
+                    DwellSeconds = defaultArg dwellSeconds proximity.DwellSeconds }
+            match EnvironmentLayer.validateProximity next with
+            | Ok () -> Ok next
+            | Error reason -> Error reason
+        match modeName with
+        | None ->
+            match current with
+            | Manual currentLoaded ->
+                if loadDistance.IsSome || unloadDistance.IsSome || dwellSeconds.IsSome then
+                    Error "proximity fields require 'streaming.mode': 'Proximity'"
+                else Ok (Manual (defaultArg loaded currentLoaded))
+            | Proximity proximity ->
+                if loaded.IsSome then Error "'streaming.loaded' requires 'streaming.mode': 'Manual'" else
+                match proximityUpdate proximity with
+                | Ok next -> Ok (Proximity next)
+                | Error message -> Error message
+        | Some "Manual" ->
+            if loadDistance.IsSome || unloadDistance.IsSome || dwellSeconds.IsSome then
+                Error "proximity fields require 'streaming.mode': 'Proximity'"
+            else
+                let currentLoaded =
+                    match current with
+                    | Manual loaded -> loaded
+                    | Proximity _ -> true
+                Ok (Manual (defaultArg loaded currentLoaded))
+        | Some "Proximity" ->
+            if loaded.IsSome then Error "'streaming.loaded' requires 'streaming.mode': 'Manual'" else
+            let currentProximity =
+                match current with
+                | Proximity proximity -> proximity
+                | Manual _ -> defaultLayerProximity
+            match proximityUpdate currentProximity with
+            | Ok next -> Ok (Proximity next)
+            | Error message -> Error message
+        | Some other -> Error (sprintf "unknown streaming mode '%s' (expected 'Manual' or 'Proximity')" other)
+
+let private setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+    match tryBool args "visible", tryBool args "collision", tryLayerStreaming layer.Settings.Streaming args with
+    | Ok visible, Ok collision, Ok streaming ->
+        let before = layer.Settings
+        let after =
+            { before with
+                Visible = defaultArg visible before.Visible
+                Collision = defaultArg collision before.Collision
+                Streaming = streaming }
+        if after = before then layerOutcome zoneName zone layer.Id false else
+        do Selection.setLayerSettings shared &state layer.Id after
+        layerOutcome zoneName zone layer.Id true
+    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+
+let private renameLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone", getString args "name" with
+    | Ok zoneName, Ok raw ->
+        let name = raw.Trim()
+        if name = "" then fail "layer name must not be blank" else
+        match requireActiveZone state zoneName with
+        | Error message -> fail message
+        | Ok zone ->
+        match requireLayer zoneName zone args with
+        | Error message -> fail message
+        | Ok layer ->
+            let changed = layer.Name <> name
+            if changed then do Selection.renameLayer shared &state layer.Id name
+            layerOutcome zoneName zone layer.Id changed
+    | Error message, _ | _, Error message -> fail message
+
+let private setLayerPlacement (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+        let before = layer.Placement
+        match tryTransformInput before args with
+        | Error message -> fail message
+        | Ok after ->
+            if after = before then layerOutcome zoneName zone layer.Id false else
+            match EnvironmentLayer.validatePlacement after with
+            | Error reason -> fail reason
+            | Ok () ->
+                do Selection.setLayerPlacement shared &state layer.Id after
+                layerOutcome zoneName zone layer.Id true
+
+let private makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+    match layer.Link with
+    | Editable -> layerOutcome zoneName zone layer.Id false
+    | Linked ->
+        if layer.State <> Active then fail (sprintf "layer '%s' must finish loading before it can be made editable" layer.Name) else
+        do Selection.makeLayerEditable shared &state layer.Id
+        layerOutcome zoneName zone layer.Id true
+
+let private resetLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+    if layer.Link <> Editable then fail (sprintf "reset layer '%s': layer is linked (make it editable first)" layer.Name)
+    elif not (Assets.isEnvironmentResident shared.Assets layer.AssetId) then
+        fail (sprintf "reset layer '%s': source asset '%s' is not resident" layer.Name layer.AssetId)
+    else
+        do Selection.resetLayer shared &state layer.Id
+        layerOutcome zoneName zone layer.Id true
+
+let private removeLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+        let name = layer.Name
+        do Selection.removeLayer shared &state layer.Id
+        okOutcome [ "changed", jbool true; "persisted", jbool false; "layerId", jint (int layer.Id); "name", jstr name ]
 
 // ── entities ──
 
@@ -1259,6 +1447,12 @@ let tools : ToolDef list =
       tool "set_zone_environment" "Stage an environment in the active zone" [ "zone", sString; "assetId", sString ] [ "zone"; "assetId" ]
       tool "set_zone_light" "Edit the active zone's sun settings" [ "zone", sString; "pitch", sNumber; "yaw", sNumber; "color", sObject; "ambient", sNumber ] [ "zone" ]
       tool "set_zone_skydome" "Edit the active zone's sky settings" [ "zone", sString; "enabled", sBool; "mode", sString; "panorama", sNullableString; "zenith", sObject; "horizon", sObject; "rotation", sNumber; "brightness", sNumber ] [ "zone" ]
+      tool "set_layer_settings" "Edit a layer's visibility, collision and streaming settings" [ "zone", sString; "layerId", sInt; "visible", sBool; "collision", sBool; "streaming", sObject ] [ "zone"; "layerId" ]
+      tool "rename_layer" "Rename a layer in the active zone" [ "zone", sString; "layerId", sInt; "name", sString ] [ "zone"; "layerId"; "name" ]
+      tool "set_layer_placement" "Edit a layer's position, rotation and/or scale" [ "zone", sString; "layerId", sInt; "position", sObject; "rotation", sObject; "scale", sObject ] [ "zone"; "layerId" ]
+      tool "make_layer_editable" "Make a linked layer editable" [ "zone", sString; "layerId", sInt ] [ "zone"; "layerId" ]
+      tool "reset_layer" "Reset an editable layer to its source layout" [ "zone", sString; "layerId", sInt ] [ "zone"; "layerId" ]
+      tool "remove_layer" "Remove a layer from the active zone" [ "zone", sString; "layerId", sInt ] [ "zone"; "layerId" ]
       tool "list_entities" "List entities in a present zone" [ "zone", sString; "kind", sString; "name", sString ] [ "zone" ]
       tool "get_entity" "Read one entity by ref or name lookup" [ "zone", sString; "ref", sString; "kind", sString; "name", sString ] [ "zone" ]
       tool "spawn_actor" "Spawn a kinematic actor in the active zone" [ "zone", sString; "assetId", sString; "name", sString; "transform", sObject ] [ "zone"; "assetId" ]
@@ -1315,6 +1509,12 @@ let invoke (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
         | "set_zone_environment" -> setZoneEnvironment shared &state args
         | "set_zone_light" -> setZoneLight shared &state args
         | "set_zone_skydome" -> setZoneSkydome shared &state args
+        | "set_layer_settings" -> setLayerSettings shared &state args
+        | "rename_layer" -> renameLayer shared &state args
+        | "set_layer_placement" -> setLayerPlacement shared &state args
+        | "make_layer_editable" -> makeLayerEditable shared &state args
+        | "reset_layer" -> resetLayer shared &state args
+        | "remove_layer" -> removeLayer shared &state args
         | "list_entities" -> listEntities state args
         | "get_entity" -> getEntity state args
         | "spawn_actor" -> spawnActor shared &state args

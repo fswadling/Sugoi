@@ -92,10 +92,20 @@ type TransformDto =
       Scale : Vec3Dto }
 
 [<SymbolicExpansion>]
+type LayerProximityDto =
+    { LoadDistance : float32
+      UnloadDistance : float32
+      DwellSeconds : float32 }
+
+type LayerStreamingDto =
+    | Manual of Loaded : bool
+    | Proximity of Proximity : LayerProximityDto
+
+[<SymbolicExpansion>]
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
-      Loaded : bool option }
+      Streaming : LayerStreamingDto }
 
 [<SymbolicExpansion>]
 type LayerDto =
@@ -137,9 +147,9 @@ type Project = { Version : int; Scenarios : EntryDto array }
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010).
+/// The current format version (FR-010; spec 118 streaming modes).
 [<Literal>]
-let projectVersion = 2
+let projectVersion = 3
 
 // ── the boundary conversions ──
 
@@ -210,11 +220,32 @@ let private toTransformDto (t: Transform) : TransformDto =
 let private ofTransformDto (t: TransformDto) : Transform =
     { Position = ofVec3 t.Position; Rotation = ofQuat t.Rotation; Scale = ofVec3 t.Scale }
 
+let private toLayerStreamingDto (s: LayerStreaming) : LayerStreamingDto =
+    match s with
+    | Entity.Manual loaded -> LayerStreamingDto.Manual loaded
+    | Entity.Proximity proximity ->
+        LayerStreamingDto.Proximity
+            { LoadDistance = proximity.LoadDistance
+              UnloadDistance = proximity.UnloadDistance
+              DwellSeconds = proximity.DwellSeconds }
+
+let private ofLayerStreamingDto (s: LayerStreamingDto) : LayerStreaming =
+    match s with
+    | LayerStreamingDto.Manual loaded -> Entity.Manual loaded
+    | LayerStreamingDto.Proximity dto ->
+        let proximity: LayerProximity =
+            { LoadDistance = dto.LoadDistance
+              UnloadDistance = dto.UnloadDistance
+              DwellSeconds = dto.DwellSeconds }
+        match EnvironmentLayer.validateProximity proximity with
+        | Ok () -> Entity.Proximity proximity
+        | Error reason -> invalidArg "LayerSettings.Streaming" reason
+
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
-    { Visible = s.Visible; Collision = s.Collision; Loaded = Some s.Loaded }
+    { Visible = s.Visible; Collision = s.Collision; Streaming = toLayerStreamingDto s.Streaming }
 
 let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
-    { Visible = s.Visible; Collision = s.Collision; Loaded = defaultArg s.Loaded true }
+    { Visible = s.Visible; Collision = s.Collision; Streaming = ofLayerStreamingDto s.Streaming }
 
 let private toLayerDto (l: LayerTemplate) : LayerDto =
     { Name = l.Name

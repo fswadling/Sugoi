@@ -352,10 +352,13 @@ the active zone's own stack, so a designation is one Ctrl+Z, and undoing a re-de
 nothing, so the control can be pressed twice without leaving an empty step behind.
 
 The Inspector's **layer subject** (`SelectedLayer`, spec 114) shows a layer's name, source, state/link/part counts,
-placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision/Loaded settings, Make
-Editable and Reset to Source controls, and Remove. Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps.
-A linked layer's parts are read-only in the entity subject.
-The Outliner lists layers in zone order with nested part rows and shows each zone's aggregate environment status.
+placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision settings, a Streaming mode
+combo (`Manual` with its Loaded checkbox, or `Proximity` with load/unload distance and dwell seconds; invalid
+proximity values are refused and keep the previous settings), Make Editable and Reset to Source controls, and Remove.
+Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps. A linked layer's parts are read-only in the entity
+subject. The per-layer readout distinguishes `Unloaded (disabled)` for Manual disabled from `Unloaded (proximity)` for
+an out-of-range Proximity layer; the Outliner lists layers in zone order with nested part rows and shows each zone's
+aggregate environment status (counting only currently wanted layers).
 
 The Inspector's actor section also reads the designation back — the action is drawn disabled and
 labelled when the selected actor already is the player. Nothing in the editor showed it before, which

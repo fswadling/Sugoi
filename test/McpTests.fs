@@ -1046,7 +1046,7 @@ let ``layer JSON exposes loaded and MCP part edits respect the unloaded gate`` (
     do Selection.makeLayerEditable shared &state layerId
     let layer = (Zone.tryLayer zone layerId).Value
     let partText = refString (partRef layer.PartEpoch 0u 0u)
-    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Loaded = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     let summaryAfter = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
     let layerAfter = List.head (arrItems summaryAfter "layers")
@@ -1062,6 +1062,177 @@ let ``layer JSON exposes loaded and MCP part edits respect the unloaded gate`` (
         Assert.Contains("unloaded", callErr shared &state tool args)
     Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
     Assert.Equal("wall", (Zone.tryEntityAt zone (refOf partText)).Value.Name)
+
+[<Fact>]
+let ``layer JSON exposes streaming runtime loaded and proximity settings and gates parts when unwanted`` () =
+    let shared, initial = withRoom ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    let layer = zone.Layers.[0]
+    let layerId = layer.Id
+    do Selection.makeLayerEditable shared &state layerId
+    let layerJson () =
+        let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+        List.head (arrItems summary "layers")
+
+    let manual = layerJson ()
+    Assert.Equal("Manual", str manual "streaming")
+    Assert.True(boolOf manual "loaded")
+    Assert.Equal(JsonValueKind.Null, manual.GetProperty("proximity").ValueKind)
+
+    let proximity = { LoadDistance = 3.0f; UnloadDistance = 5.0f; DwellSeconds = 1.5f }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Streaming = Proximity proximity }
+    let proxied = layerJson ()
+    Assert.Equal("Proximity", str proxied "streaming")
+    Assert.True(boolOf proxied "loaded")
+    let p = proxied.GetProperty("proximity")
+    Assert.Equal(3.0f, p.GetProperty("loadDistance").GetSingle())
+    Assert.Equal(5.0f, p.GetProperty("unloadDistance").GetSingle())
+    Assert.Equal(1.5f, p.GetProperty("dwellSeconds").GetSingle())
+
+    // The runtime wanted bit drives `loaded` and the part-edit refusal.
+    let carried = (Zone.tryLayer zone layerId).Value
+    zone.Layers.[0] <- { carried with Wanted = false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    let unwanted = layerJson ()
+    Assert.False(boolOf unwanted "loaded")
+    Assert.Equal("Unloaded", str unwanted "state")
+    let partText = refString (partRef carried.PartEpoch 0u 0u)
+    Assert.Contains("unloaded", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"nope"}""" partText))
+
+[<Fact>]
+let ``set_layer_settings authors streaming and flags with defaults validation and undo`` () =
+    let shared, initial = withRoom ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    let layerId = int zone.Layers.[0].Id
+    let layerJson () =
+        let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+        List.head (arrItems summary "layers")
+    let depth0 = undoDepth state
+    let proxied =
+        callOk shared &state "set_layer_settings"
+            (sprintf """{"zone":"start","layerId":%d,"streaming":{"mode":"Proximity","loadDistance":3,"unloadDistance":5,"dwellSeconds":1.5}}""" layerId)
+    Assert.True(boolOf proxied "changed")
+    Assert.False(boolOf proxied "persisted")
+    Assert.Equal(depth0 + 1, undoDepth state)
+    Assert.Equal("Proximity", str (layerJson ()) "streaming")
+    let proximity () = (layerJson ()).GetProperty("proximity")
+    Assert.Equal(3.0f, proximity().GetProperty("loadDistance").GetSingle())
+    Assert.Equal(5.0f, proximity().GetProperty("unloadDistance").GetSingle())
+    Assert.Equal(1.5f, proximity().GetProperty("dwellSeconds").GetSingle())
+
+    // Partial edits keep the current mode and unspecified fields.
+    let partial = callOk shared &state "set_layer_settings" (sprintf """{"zone":"start","layerId":%d,"streaming":{"loadDistance":4}}""" layerId)
+    Assert.True(boolOf partial "changed")
+    Assert.Equal(4.0f, proximity().GetProperty("loadDistance").GetSingle())
+    Assert.Equal(5.0f, proximity().GetProperty("unloadDistance").GetSingle())
+    Assert.Equal(1.5f, proximity().GetProperty("dwellSeconds").GetSingle())
+
+    // Invalid values and mismatched fields are refused without a history step.
+    let depthInvalid = undoDepth state
+    Assert.Contains("at least load distance", callErr shared &state "set_layer_settings"
+        (sprintf """{"zone":"start","layerId":%d,"streaming":{"mode":"Proximity","loadDistance":10,"unloadDistance":5}}""" layerId))
+    Assert.Contains("non-negative", callErr shared &state "set_layer_settings"
+        (sprintf """{"zone":"start","layerId":%d,"streaming":{"dwellSeconds":-1}}""" layerId))
+    Assert.Contains("proximity fields require", callErr shared &state "set_layer_settings"
+        (sprintf """{"zone":"start","layerId":%d,"streaming":{"mode":"Manual","loadDistance":2}}""" layerId))
+    Assert.Equal(depthInvalid, undoDepth state)
+
+    // Switching to Manual defaults loaded true; explicit loaded and visible edits share one step.
+    let manual = callOk shared &state "set_layer_settings" (sprintf """{"zone":"start","layerId":%d,"streaming":{"mode":"Manual"}}""" layerId)
+    Assert.True(boolOf manual "changed")
+    Assert.Equal("Manual", str (layerJson ()) "streaming")
+    Assert.Equal(JsonValueKind.Null, (layerJson ()).GetProperty("proximity").ValueKind)
+    Assert.True(boolOf (layerJson ()) "loaded")
+    let unloaded =
+        callOk shared &state "set_layer_settings"
+            (sprintf """{"zone":"start","layerId":%d,"streaming":{"mode":"Manual","loaded":false},"visible":false}""" layerId)
+    Assert.True(boolOf unloaded "changed")
+    Assert.False(boolOf (layerJson ()) "loaded")
+    Assert.False(boolOf (layerJson ()) "visible")
+    Assert.True(boolOf (layerJson ()) "collision")
+
+    // No-op and unknown layer.
+    let depthNoOp = undoDepth state
+    let same = callOk shared &state "set_layer_settings" (sprintf """{"zone":"start","layerId":%d,"visible":false}""" layerId)
+    Assert.False(boolOf same "changed")
+    Assert.Equal(depthNoOp, undoDepth state)
+    Assert.Contains("not present in zone", callErr shared &state "set_layer_settings"
+        """{"zone":"start","layerId":999,"visible":true}""")
+
+    // Undo unwinds the Manual toggle and the mode switch to the prior Proximity payload.
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal("Manual", str (layerJson ()) "streaming")
+    Assert.True(boolOf (layerJson ()) "visible")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal("Proximity", str (layerJson ()) "streaming")
+    Assert.True(boolOf (layerJson ()) "visible")
+    Assert.Equal(4.0f, proximity().GetProperty("loadDistance").GetSingle())
+
+[<Fact>]
+let ``layer rename placement link reset and removal tools mirror editor gates with one step each`` () =
+    let shared, initial = withRoom ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    let layerId = int zone.Layers.[0].Id
+    let layerJson () =
+        let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+        List.head (arrItems summary "layers")
+    let partRefText =
+        str (List.head (arrItems (callOk shared &state "list_entities" """{"zone":"start","kind":"part"}""") "entities")) "ref"
+
+    // Linked part edits are refused until the layer is made editable; a repeat is a no-op.
+    Assert.Contains("linked", callErr shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"nope"}""" partRefText))
+    let depth0 = undoDepth state
+    let editable = callOk shared &state "make_layer_editable" (sprintf """{"zone":"start","layerId":%d}""" layerId)
+    Assert.True(boolOf editable "changed")
+    Assert.Equal("Editable", str (layerJson ()) "link")
+    Assert.Equal(depth0 + 1, undoDepth state)
+    let again = callOk shared &state "make_layer_editable" (sprintf """{"zone":"start","layerId":%d}""" layerId)
+    Assert.False(boolOf again "changed")
+    Assert.Equal(depth0 + 1, undoDepth state)
+    Assert.True(boolOf (callOk shared &state "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"renamed"}""" partRefText)) "changed")
+
+    // Rename trims, refuses blank and records one step only when the name changes.
+    let depthRename = undoDepth state
+    let renamed = callOk shared &state "rename_layer" (sprintf """{"zone":"start","layerId":%d,"name":"  Annex  "}""" layerId)
+    Assert.True(boolOf renamed "changed")
+    Assert.Equal("Annex", str (layerJson ()) "name")
+    Assert.Equal(depthRename + 1, undoDepth state)
+    Assert.False(boolOf (callOk shared &state "rename_layer" (sprintf """{"zone":"start","layerId":%d,"name":"Annex"}""" layerId)) "changed")
+    Assert.Contains("must not be blank", callErr shared &state "rename_layer" (sprintf """{"zone":"start","layerId":%d,"name":"  "}""" layerId))
+
+    // Placement is a partial edit; a non-uniform scale is refused without a step.
+    let depthPlace = undoDepth state
+    let moved = callOk shared &state "set_layer_placement" (sprintf """{"zone":"start","layerId":%d,"position":{"x":2,"y":0,"z":0}}""" layerId)
+    Assert.True(boolOf moved "changed")
+    Assert.Equal(2.0f, (layerJson ()).GetProperty("placement").GetProperty("position").GetProperty("x").GetSingle())
+    Assert.Equal(depthPlace + 1, undoDepth state)
+    Assert.Contains("uniform", callErr shared &state "set_layer_placement" (sprintf """{"zone":"start","layerId":%d,"scale":{"x":2,"y":1,"z":1}}""" layerId))
+    Assert.Equal(depthPlace + 1, undoDepth state)
+    Assert.False(boolOf (callOk shared &state "set_layer_placement" (sprintf """{"zone":"start","layerId":%d,"position":{"x":2,"y":0,"z":0}}""" layerId)) "changed")
+
+    // Reset rebuilds the source layout, keeps placement/link, and refuses a linked layer.
+    let reset = callOk shared &state "reset_layer" (sprintf """{"zone":"start","layerId":%d}""" layerId)
+    Assert.True(boolOf reset "changed")
+    let afterReset = layerJson ()
+    Assert.Equal("Editable", str afterReset "link")
+    Assert.Equal(2.0f, afterReset.GetProperty("placement").GetProperty("position").GetProperty("x").GetSingle())
+    let second = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+    let secondId = intOf second "layerId"
+    Assert.Contains("linked", callErr shared &state "reset_layer" (sprintf """{"zone":"start","layerId":%d}""" secondId))
+
+    // Remove drops the layer, rejects later targets, and undo restores it.
+    let depthRemove = undoDepth state
+    let removed = callOk shared &state "remove_layer" (sprintf """{"zone":"start","layerId":%d}""" secondId)
+    Assert.True(boolOf removed "changed")
+    Assert.Equal(secondId, intOf removed "layerId")
+    Assert.Equal(depthRemove + 1, undoDepth state)
+    Assert.Equal(1, arrLen ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "layers")
+    Assert.Contains("not present in zone", callErr shared &state "remove_layer" (sprintf """{"zone":"start","layerId":%d}""" secondId))
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal(2, arrLen ((callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty("zone")) "layers")
 
 [<Fact>]
 let ``reads may inspect any present zone while mutations require the active one`` () =
@@ -1829,7 +2000,9 @@ let ``the tool catalog exposes exactly the editor surface and no play, runtime, 
     let expected =
         [ "get_state"; "get_diagnostics"; "get_history"; "undo"; "redo"; "list_assets"; "get_asset";
           "get_cue_reference"; "list_zones"; "get_zone"; "add_zone"; "switch_zone"; "delete_zone";
-          "set_zone_environment"; "set_zone_light"; "set_zone_skydome"; "list_entities"; "get_entity";
+          "set_zone_environment"; "set_zone_light"; "set_zone_skydome"; "set_layer_settings";
+          "rename_layer"; "set_layer_placement"; "make_layer_editable"; "reset_layer"; "remove_layer";
+          "list_entities"; "get_entity";
           "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
           "duplicate_entity"; "rename_entity"; "set_transform"; "set_entity_flags"; "set_actor_physics";
           "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";

@@ -26,6 +26,9 @@ type Zone =
       mutable NextEpoch : uint32
       // Bumped on layer membership/source changes; the gameplay state's pin cache keys on it.
       mutable LayersRevision : uint64
+      // Whether this zone is the active one: inactive zones are never requested, streamed or pinned
+      // (spec 118 FR-013). Directly-built zones default to active.
+      mutable Active : bool
       // The zone's authored light (spec 043): a sun pitch, sun yaw, colour and ambient, resolved
       // into the scene's one sun. A zone-level setting rather than an entity's, and one every
       // zone owns — a zone lights its scene whether or not an environment is loaded.
@@ -65,6 +68,7 @@ let create () : Zone =
       LayerCount = 0
       NextEpoch = 0u
       LayersRevision = 0UL
+      Active = true
       Light = Texture.defaultLight
       Skydome = Skydome.defaultSettings
       SkyResidency = Skydome.Unloaded
@@ -239,7 +243,7 @@ let private ensureLayerCapacity (zone: Zone) (needed: int) : unit =
 let environmentStatus (zoneName: string) (zone: Zone) : EnvironmentLayer.ZoneEnvironmentStatus =
     EnvironmentLayer.zoneStatus zoneName zone.Layers zone.LayerCount
 
-/// The number of live layers intentionally unloaded (spec 117 FR-009).
+/// The number of live layers not currently wanted (spec 117 FR-009; spec 118 FR-014).
 let unloadedLayerCount (zone: Zone) : int =
     EnvironmentLayer.unloadedCount zone.Layers zone.LayerCount
 
@@ -1024,7 +1028,9 @@ let createLayer (zone: Zone) (assetId: string) (name: string) : EnvironmentLayer
       PartEpoch = epoch
       Parts = SlotMap<Prop>(ZoneTemplate.PartsCapacity)
       SourceRevision = 0UL
-      State = Unloaded }
+      State = Unloaded
+      Wanted = EnvironmentLayer.initialWanted defaultLayerSettings
+      ProximityDwellSeconds = 0.0f }
 
 let private reportLayerFailure (zoneName: string voption) (oldState: LayerState) (layer: EnvironmentLayer) : unit =
     match zoneName, layer.State with
@@ -1035,10 +1041,11 @@ let private reportLayerFailure (zoneName: string voption) (oldState: LayerState)
     | _ -> ()
 
 let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
+    if not zone.Active then () else
     let mutable layer = zone.Layers.[index]
     let oldState = layer.State
-    if not layer.Settings.Loaded then
-        // intentionally unloaded (spec 117): tear down any live resources and rest at Unloaded with
+    if not layer.Wanted then
+        // not wanted (spec 117/118): tear down any live resources and rest at Unloaded with
         // no request and no diagnostic; parts and SourceRevision are retained for re-enable.
         if layer.State = Active then
             do destroyLayerParts zone world layer
@@ -1113,7 +1120,11 @@ let reconcileLayers (zoneName: string) (zone: Zone) (world: Physics.World) (asse
 
 let private installLayerWith (zoneName: string voption) (index: int) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
     // install the layer in order, starting from Unloaded so reconcile attaches/validates it now
-    let recorded = { layer with State = Unloaded }
+    let recorded =
+        { layer with
+            State = Unloaded
+            Wanted = EnvironmentLayer.initialWanted layer.Settings
+            ProximityDwellSeconds = 0.0f }
     do clearPartAttachments recorded.Parts
     zone.NextEpoch <- max zone.NextEpoch (max recorded.Id recorded.PartEpoch)
     let at = max 0 (min index zone.LayerCount)
@@ -1124,7 +1135,7 @@ let private installLayerWith (zoneName: string voption) (index: int) (zone: Zone
     zone.LayerCount <- zone.LayerCount + 1
     do bumpLayersRevision zone
     do EnvironmentBatch.reset zone.Batch
-    if assets.Environments.ContainsKey recorded.AssetId && recorded.Settings.Loaded then do Assets.requestEnvironment assets recorded.AssetId
+    if zone.Active && assets.Environments.ContainsKey recorded.AssetId && recorded.Wanted then do Assets.requestEnvironment assets recorded.AssetId
     do reconcileLayerAt zoneName zone world assets at
 
 /// Add a layer to the zone, request its source and reconcile it immediately when possible.
@@ -1161,11 +1172,15 @@ let private replaceLayerWith (zoneName: string voption) (zone: Zone) (world: Phy
     | Some index ->
     do destroyLayerParts zone world zone.Layers.[index]
     do EnvironmentBatch.reset zone.Batch
-    let incoming = { replacement with State = if replacement.State = Active then Unloaded else replacement.State }
+    let incoming =
+        { replacement with
+            State = if replacement.State = Active then Unloaded else replacement.State
+            Wanted = EnvironmentLayer.initialWanted replacement.Settings
+            ProximityDwellSeconds = 0.0f }
     do clearPartAttachments incoming.Parts
     zone.Layers.[index] <- incoming
     do bumpLayersRevision zone
-    if assets.Environments.ContainsKey incoming.AssetId && incoming.Settings.Loaded then do Assets.requestEnvironment assets incoming.AssetId
+    if zone.Active && assets.Environments.ContainsKey incoming.AssetId && incoming.Wanted then do Assets.requestEnvironment assets incoming.AssetId
     do reconcileLayerAt zoneName zone world assets index
 
 let replaceLayer (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
@@ -1219,13 +1234,77 @@ let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
     | None -> ()
     | Some index ->
     let old = zone.Layers.[index]
-    zone.Layers.[index] <- { old with Settings = settings }
-    if old.Settings.Loaded <> settings.Loaded then
+    let modeChanged =
+        match old.Settings.Streaming, settings.Streaming with
+        | Manual _, Manual _ -> false
+        | Proximity _, Proximity _ -> false
+        | _ -> true
+    let wanted, dwell =
+        match settings.Streaming with
+        | Manual loaded -> loaded, (if modeChanged then 0.0f else old.ProximityDwellSeconds)
+        | Proximity _ -> old.Wanted, (if modeChanged then 0.0f else old.ProximityDwellSeconds)
+    let updated = { old with Settings = settings; Wanted = wanted; ProximityDwellSeconds = dwell }
+    zone.Layers.[index] <- updated
+    if old.Settings.Streaming <> settings.Streaming then
         do bumpLayersRevision zone
     if old.Settings.Collision <> settings.Collision && old.State = Active then
         do setLayerCollision zone world assets index settings.Collision
     if old.Settings.Visible <> settings.Visible then
         do EnvironmentBatch.markDirty zone.Batch
+
+/// One layer's streaming decision. Fresh evaluation closes the load margin immediately (no stale wanted
+/// bit or accumulated dwell); normal evaluation applies the hysteresis/dwell step.
+let private streamingDecision (fresh: bool) (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (dt: float32) (layer: EnvironmentLayer) : struct (bool * float32) =
+    match layer.Settings.Streaming with
+    | Manual loaded -> struct (loaded, 0.0f)
+    | Proximity proximity ->
+        if not streaming then struct (false, 0.0f) else
+        let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+        if not (assets.Environments.TryGetValue(layer.AssetId, &asset)) then struct (true, 0.0f) else
+        match asset.LocalBounds with
+        | None -> struct (true, 0.0f)
+        | Some localBounds ->
+            let transform = Matrix4x4.CreateFromQuaternion asset.Orientation * EnvironmentLayer.placementMatrix layer
+            let bounds = Gltf.transformBounds transform localBounds
+            let distanceSquared = EnvironmentLayer.distanceSquaredToBounds playerPosition bounds
+            if fresh then
+                let loadSquared = proximity.LoadDistance * proximity.LoadDistance
+                if distanceSquared <= loadSquared then struct (true, 0.0f) else struct (false, 0.0f)
+            else
+                EnvironmentLayer.stepProximity proximity distanceSquared layer.Wanted layer.ProximityDwellSeconds dt
+
+let private updateStreamingCore (fresh: bool) (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (dt: float32) (zone: Zone) : unit =
+    let mutable wantedChanged = false
+    for i in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[i]
+        let struct (wanted, dwell) = streamingDecision fresh assets streaming playerPosition dt layer
+        if wanted <> layer.Wanted || dwell <> layer.ProximityDwellSeconds then
+            if wanted <> layer.Wanted then wantedChanged <- true
+            zone.Layers.[i] <- { layer with Wanted = wanted; ProximityDwellSeconds = dwell }
+    if wantedChanged then do bumpLayersRevision zone
+
+/// Per-frame streaming evaluation (spec 118): derive each layer's runtime wanted bit and dwell from its
+/// authored mode. `streaming` is false with no bound player (Proximity layers then rest unwanted); inactive
+/// zones are skipped by the caller. Writes runtime fields only when changed and bumps `LayersRevision` once
+/// on any flip.
+let updateStreaming (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (dt: float32) (zone: Zone) : unit =
+    updateStreamingCore false assets streaming playerPosition dt zone
+
+/// Fresh streaming evaluation for zone activation and active-zone staging/replacement: a stale or initial
+/// wanted bit outside the load margin is cleared instead of being carried through the dwell period.
+let updateStreamingFresh (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (dt: float32) (zone: Zone) : unit =
+    updateStreamingCore true assets streaming playerPosition dt zone
+
+/// Fresh evaluation of one layer by id (active-zone install/replace), leaving sibling layers' hysteresis intact.
+let updateLayerStreamingFresh (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (layerId: uint32) (zone: Zone) : unit =
+    match tryLayerIndex zone layerId with
+    | None -> ()
+    | Some index ->
+        let layer = zone.Layers.[index]
+        let struct (wanted, dwell) = streamingDecision true assets streaming playerPosition 0.0f layer
+        if wanted <> layer.Wanted || dwell <> layer.ProximityDwellSeconds then
+            zone.Layers.[index] <- { layer with Wanted = wanted; ProximityDwellSeconds = dwell }
+            if wanted <> layer.Wanted then do bumpLayersRevision zone
 
 let setLayerLink (zone: Zone) (layerId: uint32) (link: LayerLink) : unit =
     match tryLayerIndex zone layerId with
@@ -1255,7 +1334,9 @@ let buildResetLayer (zone: Zone) (assets: Assets.AssetManager) (layerId: uint32)
                 PartEpoch = epoch
                 Parts = ZoneTemplate.layerPartsFromTemplate states
                 SourceRevision = EnvironmentAsset.revision assets.Environments.[before.AssetId]
-                State = Unloaded }
+                State = Unloaded
+                Wanted = EnvironmentLayer.initialWanted before.Settings
+                ProximityDwellSeconds = 0.0f }
         Some (before, next)
 
 /// Reset an editable layer to its source layout at the same placement/settings (undoable via the
@@ -1331,7 +1412,11 @@ let captureZone (zone: Zone) : ZoneContents =
 /// first (`Undo.undo`).
 let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (contents: ZoneContents) : unit =
     for layer in contents.Layers do
-        let recorded = { layer with State = Unloaded }
+        let recorded =
+            { layer with
+                State = Unloaded
+                Wanted = EnvironmentLayer.initialWanted layer.Settings
+                ProximityDwellSeconds = 0.0f }
         do clearPartAttachments recorded.Parts
         zone.NextEpoch <- max zone.NextEpoch (max recorded.Id recorded.PartEpoch)
         do ensureLayerCapacity zone (zone.LayerCount + 1)
@@ -1339,7 +1424,7 @@ let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Phy
         zone.LayerCount <- zone.LayerCount + 1
         do bumpLayersRevision zone
         do EnvironmentBatch.reset zone.Batch
-        if assets.Environments.ContainsKey recorded.AssetId && recorded.Settings.Loaded then do Assets.requestEnvironment assets recorded.AssetId
+        if zone.Active && assets.Environments.ContainsKey recorded.AssetId && recorded.Wanted then do Assets.requestEnvironment assets recorded.AssetId
         do reconcileLayerAt zoneName zone physics assets (zone.LayerCount - 1)
     for ref, actor in contents.Actors do occupyActor zone physics assets ref actor
     for ref, prop in contents.Props do occupyProp zone physics assets ref prop

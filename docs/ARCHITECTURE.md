@@ -59,12 +59,16 @@ heap-allocated per entity.
     cue movement is shape-cast against geometry; `NoPhysics` has no body. New
     placements default to `Kinematic`, and a record without the field (an older
     project) is `Dynamic`.
-  - `EnvironmentLayer` (`specs/114-environment-layers`) — one placed copy of an
-    environment asset: stable `Id`, name, `AssetId`, `Placement` (translation,
-    rotation, positive uniform scale), `Settings` (`Visible`, `Collision`, `Loaded`),
-    `Link` (`Linked` or `Editable`), `PartEpoch`, its own `Parts : SlotMap<Prop>`
-    (the imported glTF parts), and derived `State` (`Unloaded | Loading | Active |
-    Failed | Incompatible`). A zone holds an ordered compact array of layers.
+  - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
+    of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
+    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`), `Link` (`Linked` or `Editable`),
+    `PartEpoch`, its own `Parts : SlotMap<Prop>` (the imported glTF parts), derived runtime `State`
+    (`Unloaded | Loading | Active | Failed | Incompatible`), and runtime-only `Wanted` /
+    `ProximityDwellSeconds`. `Streaming` is `Manual of Loaded : bool` (the editor toggle) or
+    `Proximity of LayerProximity` (load/unload margins and dwell, evaluated per frame against the
+    active zone's bound player and the layer's world AABB from the source's JSON scene bounds). A
+    zone holds an ordered compact array of layers; inactive zones are not requested, streamed or
+    pinned.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
     params. Environment parts reuse the same shape.
   - `Waypoint`, `Trigger` — compose the base like the rest, carrying no renderer,

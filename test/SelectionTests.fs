@@ -675,17 +675,17 @@ let ``a Loaded toggle records one step and undo and redo restore it`` () =
     let mutable state = initial
     let depth = state.Editor.Undo.Applied.Length
 
-    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
-    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Manual false }
+    Assert.Equal(Manual false, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
     do Undo.undoHistory shared &state
-    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(Manual true, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     Assert.Equal(LayerState.Active, (Zone.tryLayer zone layerId).Value.State)
     do Undo.redoHistory shared &state
-    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(Manual false, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
 
@@ -696,8 +696,8 @@ let ``part selection drops and part edits are refused when a layer becomes unloa
     let mutable state = initial
     Selection.makeLayerEditable shared &state layerId
     state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
-    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
-    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Manual false }
+    Assert.Equal(Manual false, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     Assert.True(state.Editor.Selection.IsNone)
     Assert.Equal(Some layerId, state.Editor.SelectedLayer)
 
@@ -713,19 +713,19 @@ let ``part selection drops and part edits are refused when a layer becomes unloa
     Assert.Equal(1u, (Zone.tryLayer zone layerId).Value.Parts.Count)
 
     do Undo.undoHistory shared &state
-    Assert.True((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(Manual true, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
     do Undo.redoHistory shared &state
-    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(Manual false, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     Assert.True(state.Editor.Selection.IsNone)
     Assert.Equal(Some layerId, state.Editor.SelectedLayer)
 
     do Undo.undoHistory shared &state
-    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Manual false }
     Selection.setLayerSettings shared &state layerId defaultLayerSettings
     state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
     do Undo.undoHistory shared &state
-    Assert.False((Zone.tryLayer zone layerId).Value.Settings.Loaded)
+    Assert.Equal(Manual false, (Zone.tryLayer zone layerId).Value.Settings.Streaming)
     Assert.True(state.Editor.Selection.IsNone)
     Assert.Equal(Some layerId, state.Editor.SelectedLayer)
 
@@ -734,15 +734,190 @@ let ``layer-level edits on an unloaded layer commit`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId, _reference = roomRig ()
     let mutable state = initial
-    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Loaded = false }
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
 
     Selection.renameLayer shared &state layerId "parked"
     Selection.setLayerPlacement shared &state layerId { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
-    let settings = { defaultLayerSettings with Loaded = false; Visible = false; Collision = false }
+    let settings = { defaultLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
     Selection.setLayerSettings shared &state layerId settings
     let stored = (Zone.tryLayer zone layerId).Value
     Assert.Equal("parked", stored.Name)
     Assert.Equal({ transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }, stored.Placement)
     Assert.Equal(settings, stored.Settings)
+
+// ── Streaming mode switching and proximity validation (spec 118 US1) ──
+
+[<Fact>]
+let ``switching streaming modes commits one step with destination defaults and undo restores the payload`` () =
+    let shared, initial, zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    let settingsOf () = (Zone.tryLayer zone layerId).Value.Settings
+    let assertNoStep block =
+        let depth = state.Editor.Undo.Applied.Length
+        block ()
+        Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+
+    // Manual -> Proximity carries the deterministic default thresholds and increments the step count once.
+    let depth0 = state.Editor.Undo.Applied.Length
+    Selection.setLayerSettings shared &state layerId { settingsOf () with Streaming = Proximity defaultLayerProximity }
+    Assert.Equal(depth0 + 1, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Proximity defaultLayerProximity, (settingsOf ()).Streaming)
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+
+    // Proximity -> Manual defaults to Manual true, never sampled from runtime residency.
+    Selection.setLayerSettings shared &state layerId { settingsOf () with Streaming = Manual true }
+    Assert.Equal(Manual true, (settingsOf ()).Streaming)
+
+    // Back to Manual resets to the deterministic default even after a custom proximity payload.
+    let custom = { LoadDistance = 3.0f; UnloadDistance = 6.0f; DwellSeconds = 0.5f }
+    Selection.setLayerSettings shared &state layerId { settingsOf () with Streaming = Proximity custom }
+    Selection.setLayerSettings shared &state layerId { settingsOf () with Streaming = Manual true }
+    Assert.Equal(Manual true, (settingsOf ()).Streaming)
+
+    // Undo restores the previous custom proximity payload exactly; redo restores Manual true.
+    do Undo.undoHistory shared &state
+    Assert.Equal(Proximity custom, (settingsOf ()).Streaming)
+    do Undo.redoHistory shared &state
+    Assert.Equal(Manual true, (settingsOf ()).Streaming)
+
+    // A no-op mode assignment (same settings) records nothing.
+    assertNoStep (fun () -> Selection.setLayerSettings shared &state layerId (settingsOf ()))
+
+[<Fact>]
+let ``invalid proximity settings are refused with a diagnostic and leave state and history unchanged`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    let before = (Zone.tryLayer zone layerId).Value.Settings
+    let depth = state.Editor.Undo.Applied.Length
+    let invalid =
+        [ { defaultLayerProximity with LoadDistance = -1.0f }
+          { defaultLayerProximity with UnloadDistance = -1.0f }
+          { defaultLayerProximity with DwellSeconds = -1.0f }
+          { defaultLayerProximity with LoadDistance = Single.NaN }
+          { defaultLayerProximity with LoadDistance = 12.0f; UnloadDistance = 8.0f } ]
+    for proximity in invalid do
+        Selection.setLayerSettings shared &state layerId { before with Streaming = Proximity proximity }
+        Assert.Equal(before, (Zone.tryLayer zone layerId).Value.Settings)
+        Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+        Assert.False(String.IsNullOrEmpty(Diagnostics.lastMessage ()))
+
+[<Fact>]
+let ``proximity-unwanted layers refuse part edits and drop part selection while keeping the layer selected`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Proximity { LoadDistance = 1.0f; UnloadDistance = 2.0f; DwellSeconds = 0.0f } }
+    let layer = (Zone.tryLayer zone layerId).Value
+    zone.Layers.[0] <- { layer with Wanted = false }
+    Selection.dropStaleSelections &state
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+    Assert.False(Selection.partEditAllowedQuiet zone reference)
+    Selection.renameRef shared &state reference "nope"
+    Assert.Contains("unloaded", Diagnostics.lastMessage ())
+    Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
+    // Layer-level edits still commit while the layer is not wanted.
+    Selection.renameLayer shared &state layerId "parked"
+    Assert.Equal("parked", (Zone.tryLayer zone layerId).Value.Name)
+
+[<Fact>]
+let ``editable proximity layer allows part edits while wanted and editing toggle preserves streaming state`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    state.Editing <- true
+    Selection.makeLayerEditable shared &state layerId
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Proximity { LoadDistance = 1.0f; UnloadDistance = 2.0f; DwellSeconds = 0.0f } }
+    let handle = zone.Actors.Add(actor "player")
+    let playerRef = actorRef handle.Index handle.Generation
+    do Zone.setTransform zone state.Physics playerRef { transformIdentity with Position = Vector3(100.0f, 0.0f, 0.0f) }
+    zone.Player <- ValueSome handle
+
+    // Editing mode does not force Proximity layers wanted: a far player leaves it unloaded and read-only.
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer zone layerId).Value.Wanted)
+    Selection.renameRef shared &state reference "nope"
+    Assert.Contains("unloaded", Diagnostics.lastMessage ())
+    Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
+
+    // A player in range makes it wanted, unlocking part edits even while editing.
+    do Zone.setTransform zone state.Physics playerRef { transformIdentity with Position = Vector3(0.5f, 0.5f, 0.5f) }
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+    Assert.True(Selection.partEditAllowedQuiet zone reference)
+    Selection.renameRef shared &state reference "renamed"
+    Assert.Equal("renamed", (Zone.tryEntityAt zone reference).Value.Name)
+
+    // Switching play/edit with the player in range leaves it wanted.
+    state.Editing <- false
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+    state.Editing <- true
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+    Selection.deleteRef shared &state reference
+    Assert.False(Zone.isAlive zone reference)
+    Assert.Equal(0u, (Zone.tryLayer zone layerId).Value.Parts.Count)
+
+[<Fact>]
+let ``streaming unload drops a selected part while keeping the layer selected`` () =
+    let shared, initial, zone, layerId, reference = roomRig ()
+    let mutable state = initial
+    state.Editing <- false
+    Selection.makeLayerEditable shared &state layerId
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Proximity { LoadDistance = 1.0f; UnloadDistance = 2.0f; DwellSeconds = 0.0f } }
+    let handle = zone.Actors.Add(actor "player")
+    let playerRef = actorRef handle.Index handle.Generation
+    do Zone.setTransform zone state.Physics playerRef { transformIdentity with Position = Vector3(0.5f, 0.5f, 0.5f) }
+    zone.Player <- ValueSome handle
+    state.Editor <- { state.Editor with Selection = Some reference; SelectedLayer = Some layerId }
+
+    // In range the part stays wanted and selected.
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
+    Assert.Equal(Some reference, state.Editor.Selection)
+
+    // Leaving the region clears wanted on the streaming update and drops the stale part selection.
+    do Zone.setTransform zone state.Physics playerRef { transformIdentity with Position = Vector3(100.0f, 0.0f, 0.0f) }
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    Assert.False((Zone.tryLayer zone layerId).Value.Wanted)
+    Assert.True(state.Editor.Selection.IsNone)
+    Assert.Equal(Some layerId, state.Editor.SelectedLayer)
+
+[<Fact>]
+let ``resetLayer preserves proximity mode and payload`` () =
+    let shared, initial, zone, layerId, _reference = roomRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    let custom = { LoadDistance = 3.0f; UnloadDistance = 5.0f; DwellSeconds = 1.5f }
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Streaming = Proximity custom }
+    let handle = zone.Actors.Add(actor "player")
+    let playerRef = actorRef handle.Index handle.Generation
+    do Zone.setTransform zone state.Physics playerRef { transformIdentity with Position = Vector3(0.5f, 0.5f, 0.5f) }
+    zone.Player <- ValueSome handle
+    let before = (Zone.tryLayer zone layerId).Value
+
+    Selection.resetLayer shared &state layerId
+    let reset = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Proximity custom, reset.Settings.Streaming)
+    Assert.Equal(before.Settings, reset.Settings)
+    Assert.Equal(before.Placement, reset.Placement)
+    Assert.NotEqual(before.PartEpoch, reset.PartEpoch)
+    Assert.True reset.Wanted
+    Assert.Equal(LayerState.Active, reset.State)
+
+    // Undo and redo both carry the Proximity payload through the reset.
+    do Undo.undoHistory shared &state
+    let undone = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Proximity custom, undone.Settings.Streaming)
+    Assert.Equal(before.PartEpoch, undone.PartEpoch)
+    do Undo.redoHistory shared &state
+    let redone = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Proximity custom, redone.Settings.Streaming)
+    Assert.Equal(reset.PartEpoch, redone.PartEpoch)

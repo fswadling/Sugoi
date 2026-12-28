@@ -22,7 +22,9 @@ let private layerWith (name: string) (assetId: string) (placement: Transform) (s
       PartEpoch = 1u
       Parts = SlotMap<Prop>(4u)
       SourceRevision = 0UL
-      State = state }
+      State = state
+      Wanted = EnvironmentLayer.initialWanted settings
+      ProximityDwellSeconds = 0.0f }
 
 let private withPart (name: string) (submeshIndex: int) (submeshCount: int) : SlotMap<Prop> =
     let map = SlotMap<Prop>(4u)
@@ -180,7 +182,7 @@ let ``removing a failed layer with a loading one leaves loading and removing the
 
 // ── Unloaded layers: labels, status and count (spec 117 US2) ──
 
-let private disabled = { defaultLayerSettings with Loaded = false }
+let private disabled = { defaultLayerSettings with Streaming = Manual false }
 
 let private countOf (layers: EnvironmentLayer list) : int =
     let array = Array.ofList layers
@@ -229,3 +231,131 @@ let ``unloadedCount counts only intentionally unloaded layers`` () =
     let off = layerWith "c" "c" identityTransform disabled Unloaded
     let offActive = layerWith "d" "d" identityTransform disabled Active
     Assert.Equal(2, countOf [ active; notYet; off; offActive ])
+
+// ── Streaming modes, proximity math and readouts (spec 118) ──
+
+let private proximityLayer (settings: LayerProximity) (wanted: bool) (state: LayerState) : EnvironmentLayer =
+    let layer = layerWith "room" "room" identityTransform { defaultLayerSettings with Streaming = Proximity settings } state
+    { layer with Wanted = wanted; ProximityDwellSeconds = 0.0f }
+
+[<Fact>]
+let ``defaults are Manual loaded and the default proximity thresholds`` () =
+    Assert.Equal(Manual true, defaultLayerSettings.Streaming)
+    Assert.Equal({ LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }, defaultLayerProximity)
+    Assert.True(EnvironmentLayer.initialWanted defaultLayerSettings)
+    Assert.False(EnvironmentLayer.initialWanted { defaultLayerSettings with Streaming = Manual false })
+    Assert.False(EnvironmentLayer.initialWanted { defaultLayerSettings with Streaming = Proximity defaultLayerProximity })
+
+[<Fact>]
+let ``validateProximity accepts valid values and rejects negative non-finite and inverted margins`` () =
+    Assert.Equal(Ok (), EnvironmentLayer.validateProximity defaultLayerProximity)
+    Assert.Equal(Ok (), EnvironmentLayer.validateProximity { LoadDistance = 0.0f; UnloadDistance = 0.0f; DwellSeconds = 0.0f })
+    let negativeLoad = { defaultLayerProximity with LoadDistance = -1.0f }
+    let negativeUnload = { defaultLayerProximity with UnloadDistance = -1.0f }
+    let negativeDwell = { defaultLayerProximity with DwellSeconds = -1.0f }
+    let nanLoad = { defaultLayerProximity with LoadDistance = Single.NaN }
+    let infiniteDwell = { defaultLayerProximity with DwellSeconds = Single.PositiveInfinity }
+    let inverted = { defaultLayerProximity with LoadDistance = 12.0f; UnloadDistance = 8.0f }
+    for (label, value, expected) in
+        [ "load distance", negativeLoad, "load distance"
+          "unload distance", negativeUnload, "unload distance"
+          "dwell seconds", negativeDwell, "dwell seconds" ] do
+        match EnvironmentLayer.validateProximity value with
+        | Ok () -> Assert.Fail(sprintf "expected negative %s to be refused" label)
+        | Error reason -> Assert.Contains(expected, reason)
+    for value in [ nanLoad; infiniteDwell ] do
+        match EnvironmentLayer.validateProximity value with
+        | Ok () -> Assert.Fail "expected a non-finite value to be refused"
+        | Error reason -> Assert.Contains("finite", reason)
+    match EnvironmentLayer.validateProximity inverted with
+    | Ok () -> Assert.Fail "expected unload < load to be refused"
+    | Error reason ->
+        Assert.Contains("unload distance", reason)
+        Assert.Contains("load distance", reason)
+
+[<Fact>]
+let ``worldBounds transforms source bounds by orientation and layer placement`` () =
+    let source : Gltf.Bounds = { Min = Vector3(0.0f, 0.0f, 0.0f); Max = Vector3(2.0f, 1.0f, 1.0f) }
+    let orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2.0f)
+    let asset = { roomAsset () with Orientation = orientation; LocalBounds = Some source }
+    let placement =
+        { Position = Vector3(5.0f, 3.0f, 0.0f)
+          Rotation = Quaternion.Identity
+          Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let layer = layerWith "room" "room" placement defaultLayerSettings Active
+    let actual = EnvironmentLayer.worldBounds layer asset
+    let matrix = Matrix4x4.CreateFromQuaternion orientation * Entity.modelMatrix placement
+    let expected = Gltf.transformBounds matrix source
+    Assert.Equal(ValueSome expected, actual)
+    Assert.Equal(ValueNone, EnvironmentLayer.worldBounds layer { asset with LocalBounds = None })
+
+[<Fact>]
+let ``distanceSquaredToBounds measures 3D distance to the nearest point with inside at zero`` () =
+    let box : Gltf.Bounds = { Min = Vector3(0.0f, 0.0f, 0.0f); Max = Vector3(2.0f, 2.0f, 2.0f) }
+    Assert.Equal(0.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(1.0f, 1.0f, 1.0f)) box)
+    Assert.Equal(0.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(0.0f, 2.0f, 2.0f)) box)
+    Assert.Equal(4.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(4.0f, 1.0f, 1.0f)) box)
+    Assert.Equal(2.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(3.0f, 3.0f, 1.0f)) box)
+    Assert.Equal(4.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(1.0f, 4.0f, 1.0f)) box)
+    Assert.Equal(13.0f, EnvironmentLayer.distanceSquaredToBounds (Vector3(-3.0f, 4.0f, 1.0f)) box)
+
+[<Fact>]
+let ``stepProximity loads resets dwell inside the band and unloads after the dwell expires`` () =
+    let settings = { LoadDistance = 5.0f; UnloadDistance = 10.0f; DwellSeconds = 2.0f }
+    let struct (wanted, dwell) = EnvironmentLayer.stepProximity settings 25.0f false 0.0f 0.1f
+    Assert.True wanted
+    Assert.Equal(0.0f, dwell)
+    // Between load and unload margins a wanted layer stays wanted; an unwanted one stays unwanted.
+    let struct (wantedBand, dwellBand) = EnvironmentLayer.stepProximity settings 64.0f true 1.5f 0.1f
+    Assert.True wantedBand
+    Assert.Equal(0.0f, dwellBand)
+    let struct (unwantedBand, _) = EnvironmentLayer.stepProximity settings 64.0f false 0.0f 0.1f
+    Assert.False unwantedBand
+    // Outside the unload margin the dwell accumulates, then unloads when it expires.
+    let struct (stillWanted, dwell1) = EnvironmentLayer.stepProximity settings 121.0f true 0.0f 1.0f
+    Assert.True stillWanted
+    Assert.Equal(1.0f, dwell1)
+    let struct (unloaded, dwell2) = EnvironmentLayer.stepProximity settings 121.0f stillWanted dwell1 1.0f
+    Assert.False unloaded
+    Assert.Equal(0.0f, dwell2)
+    // Re-entering within the unload margin resets an accumulated dwell.
+    let struct (reentered, dwell3) = EnvironmentLayer.stepProximity settings 81.0f true 1.0f 0.5f
+    Assert.True reentered
+    Assert.Equal(0.0f, dwell3)
+    // A zero dwell unloads on the first evaluation outside the unload margin.
+    let immediate = { settings with DwellSeconds = 0.0f }
+    let struct (zeroWanted, _) = EnvironmentLayer.stepProximity immediate 121.0f true 0.0f 0.0f
+    Assert.False zeroWanted
+
+[<Fact>]
+let ``stateLabel distinguishes Manual disabled from Proximity out of range`` () =
+    let manualOff = { defaultLayerSettings with Streaming = Manual false }
+    for state in [ Unloaded; Loading; Active; Failed "boom"; Incompatible "missing" ] do
+        let layer = layerWith "room" "room" identityTransform manualOff state
+        Assert.Equal("Unloaded (disabled)", EnvironmentLayer.stateLabel layer)
+    let outOfRange = proximityLayer defaultLayerProximity false Active
+    Assert.Equal("Unloaded (proximity)", EnvironmentLayer.stateLabel outOfRange)
+    let wantedStates =
+        [ Active, "Resident"
+          Unloaded, "Unloaded"
+          Loading, "Loading"
+          Failed "boom", "Failed: boom"
+          Incompatible "missing", "Incompatible: missing" ]
+    for (state, expected) in wantedStates do
+        Assert.Equal(expected, EnvironmentLayer.stateLabel (proximityLayer defaultLayerProximity true state))
+        let manual = layerWith "room" "room" identityTransform defaultLayerSettings state
+        Assert.Equal(expected, EnvironmentLayer.stateLabel manual)
+
+[<Fact>]
+let ``zoneStatus skips non-wanted proximity layers and reports failures only when wanted`` () =
+    let active = layerWith "live" "live" identityTransform defaultLayerSettings Active
+    let parked = proximityLayer defaultLayerProximity false Unloaded
+    let parkedFailed = proximityLayer defaultLayerProximity false (Failed "boom")
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ active; parked; parkedFailed ])
+    let loading = proximityLayer defaultLayerProximity false Loading
+    Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ active; loading; parked ])
+    let wantedFailed = proximityLayer defaultLayerProximity true (Failed "boom")
+    match statusOf [ active; wantedFailed ] with
+    | EnvironmentLayer.EnvironmentFailed failures -> Assert.Equal([ "room" ], [ for f in failures -> f.Layer ])
+    | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
+    Assert.Equal(2, countOf [ active; parked; parkedFailed; proximityLayer defaultLayerProximity true Active ])
