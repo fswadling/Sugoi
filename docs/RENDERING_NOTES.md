@@ -419,6 +419,34 @@ Rebuild `shaders/mesh.vert.spv` with `glslc` after editing `shaders/mesh.vert`;
 (spec 109), and loader diagnostics include the asset id, model path and offending
 payload field or cause.
 
+## 18. Per-material backface culling (spec 119)
+
+Static glTF materials now honour `doubleSided`: omitted, `false` and the default unassigned material are
+single-sided; `true` draws both sides. A non-boolean value fails the asset load with the glTF path,
+material index/name and raw value. The flag travels on `Texture.Material` and is independent of alpha
+mode.
+
+The static pipeline factory builds six variants from the shared static shaders: opaque and blended each
+get no-cull (double-sided), back-cull (normal single-sided placement) and front-cull (mirrored
+single-sided placement). `Gpu.StaticPipelines : StaticPipelineSet` owns them and releases all six on
+destroy. `FrontFace` remains `CounterClockwise`; the front-panel quickstart check is the single-place
+verification if a backend winding convention disagrees.
+
+`EnvironmentBatch` classifies each placed instance with the determinant of its final world matrix
+(`model * OrientationMatrix * layerPlacement`): negative determinant is mirrored, after which a
+mirrored parent and mirrored child cancel naturally and determinant `0` is treated as collapsed/normal,
+producing no fragments and never changing another instance's class. Single-sided submeshes are grouped
+by `(vertex buffer, mirrored)` in `DrawGroup`/`Lookup`; double-sided materials stay in one unmirrored
+group. Instancing, frustum filtering, transparent ordering, draw-call counts and steady-state
+zero-allocation behaviour are preserved. `render` and `renderTransparent` select the pipeline per group
+or sorted run and bind only when it changes.
+
+`SubmittedTriangles` remains the literal count of triangles submitted for retained instances,
+including single-sided materials. Back-face rejection is proven separately by a controlled view (a
+single-sided panel from behind contributes zero visible samples while a double-sided control remains)
+and matched frame-time comparisons; a material flag or audit triangle count alone is not evidence of
+savings.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

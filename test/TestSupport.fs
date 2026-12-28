@@ -32,7 +32,8 @@ let opaqueMaterial () : Texture.Material =
       NormalTwoComponent = false
       Bindings = [||]
       AlphaMode = Gltf.Opaque
-      AlphaCutoff = 0.5f }
+      AlphaCutoff = 0.5f
+      DoubleSided = false }
 
 // A submesh with data-only geometry and defaulted GPU handles (never read on these paths).
 let loadedSubmesh (positions: float32 array) (indices: int array) : LoadedSubmesh =

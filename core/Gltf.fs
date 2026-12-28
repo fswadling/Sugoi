@@ -65,7 +65,8 @@ type Material =
       NormalTexture : TextureRef option
       EmissiveTexture : TextureRef option
       AlphaMode : AlphaMode
-      AlphaCutoff : float32 }
+      AlphaCutoff : float32
+      DoubleSided : bool }
 
 type Submesh =
     { Name : string
@@ -273,6 +274,14 @@ let load (path: string) : Model =
                 match m.TryGetProperty("alphaCutoff") with
                 | true, v -> v.GetSingle()
                 | false, _ -> 0.5f
+            let doubleSided =
+                match m.TryGetProperty("doubleSided") with
+                | false, _ -> false
+                | true, v ->
+                    match v.ValueKind with
+                    | JsonValueKind.True -> true
+                    | JsonValueKind.False -> false
+                    | _ -> failwithf "gltf: '%s': material %d ('%s') has invalid doubleSided '%s'" path index name (v.GetRawText())
             let texRef (block: JsonElement) (name: string) : TextureRef option =
                 match block.TryGetProperty(name) with
                 | true, t -> Some (textureRef (reqInt t "index"))
@@ -286,7 +295,8 @@ let load (path: string) : Model =
               NormalTexture = texRef m "normalTexture"
               EmissiveTexture = texRef m "emissiveTexture"
               AlphaMode = alphaMode
-              AlphaCutoff = alphaCutoff })
+              AlphaCutoff = alphaCutoff
+              DoubleSided = doubleSided })
 
     let nodes =
         optArray root "nodes"

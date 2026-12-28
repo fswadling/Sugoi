@@ -468,3 +468,41 @@ let ``an unsupported alpha mode reports the asset material and value`` () =
             Assert.Contains("SORT_OF_BLEND", message)
             Assert.Contains("unsupported alphaMode", message)
         | AssetLoad.Decoded _ -> failwith "unsupported alphaMode must fail")
+
+[<Fact>]
+let ``an invalid doubleSided declaration fails only its asset and reports the material`` () =
+    withTempDir (fun dir ->
+        let badPath = Path.Combine(dir, "bad.gltf")
+        let goodPath = Path.Combine(dir, "good.gltf")
+        do File.WriteAllText(badPath, """{"asset":{"version":"2.0"},"materials":[{"name":"badside","doubleSided":"yes"}]}""")
+        do File.WriteAllText(goodPath, """{"asset":{"version":"2.0"},"materials":[{"name":"ok","doubleSided":true}]}""")
+        match AssetLoad.decodeEnvironment "bad-asset" badPath with
+        | AssetLoad.LoadFailed (assetId, message) ->
+            Assert.Equal("bad-asset", assetId)
+            Assert.Contains("badside", message)
+            Assert.Contains("invalid doubleSided", message)
+            Assert.Contains("yes", message)
+        | AssetLoad.Decoded _ -> failwith "invalid doubleSided must fail"
+        match AssetLoad.decodeEnvironment "good-asset" goodPath with
+        | AssetLoad.Decoded _ -> ()
+        | AssetLoad.LoadFailed (_, message) -> failwithf "valid neighbour must load: %s" message)
+
+[<Fact>]
+let ``default material is single-sided and parsed doubleSided reaches the runtime material`` () =
+    withTempDir (fun dir ->
+        let modelPath = Path.Combine(dir, "model.gltf")
+        let json =
+            """{"asset":{"version":"2.0"},"materials":[
+                {"name":"both","doubleSided":true},
+                {"name":"front","doubleSided":false}]}"""
+        do File.WriteAllText(modelPath, json)
+        match AssetLoad.decodeEnvironment "side-asset" modelPath with
+        | AssetLoad.Decoded payload ->
+            let white : Texture.Texture =
+                { Device = 0n; Handle = 0n; Sampler = 0n; Format = TextureCompression.Rgba8Linear; Bytes = 4L }
+            Assert.False((Texture.defaultMaterial white Vector4.One).DoubleSided)
+            let make (m: Gltf.Material) =
+                Texture.makeMaterial white m.BaseColor m.Metallic m.Roughness m.Emissive None None None None m.AlphaMode m.AlphaCutoff m.DoubleSided
+            Assert.True((make payload.Model.Materials.[0]).DoubleSided)
+            Assert.False((make payload.Model.Materials.[1]).DoubleSided)
+        | AssetLoad.LoadFailed (_, message) -> failwithf "valid model failed: %s" message)

@@ -41,10 +41,15 @@ type TransparentInstance =
       Normal : Matrix4x4
       Center : Vector3 }   // world-space centre of the submesh bounds
 
+[<Struct>]
+type DrawGroup =
+    { Submesh : LoadedSubmesh
+      Mirrored : bool }
+
 type EnvironmentBatch =
     { mutable Instances : InstanceBuffer.InstanceBuffer
-      Registry : ResizeArray<LoadedSubmesh>   // dense; index = identity slot
-      Lookup : Dictionary<nativeint, int>      // uploaded vertex buffer -> slot
+      Registry : ResizeArray<DrawGroup>        // dense; index = group slot
+      Lookup : Dictionary<struct (nativeint * bool), int>  // (uploaded vertex buffer, mirrored) -> slot
       mutable Counts : int array
       mutable Starts : int array
       mutable Cursor : int array
@@ -141,14 +146,20 @@ let reset (batch: EnvironmentBatch) : unit =
 
 // ── pure planning (headless-testable) ──
 
-// The dense slot for a submesh identity, adding it on first sight. The key is the
-// submesh's uploaded vertex buffer, so two assets' index-0 submeshes are distinct.
-let register (lookup: Dictionary<nativeint, int>) (next: int) (key: nativeint) : int =
+// The dense slot for a submesh identity and facing class, adding it on first sight. The key is the
+// submesh's uploaded vertex buffer plus whether the placement mirrors it, so two assets' index-0
+// submeshes are distinct and normal/mirrored instances never share a pipeline.
+let register (lookup: Dictionary<struct (nativeint * bool), int>) (next: int) (vertexBuffer: nativeint) (mirrored: bool) : int =
+    let key = struct (vertexBuffer, mirrored)
     match lookup.TryGetValue(key) with
     | true, slot -> slot
     | false, _ ->
     lookup.[key] <- next
     next
+
+/// True when a placed world matrix reverses orientation (the authored front is mirrored).
+let reversesOrientation (world: Matrix4x4) : bool =
+    world.GetDeterminant() < 0.0f
 
 // Write each group's start offset into `starts`; return the total instance count
 // and the number of non-empty groups (the frame's draw calls). A struct tuple keeps
@@ -164,11 +175,11 @@ let planOffsets (counts: int array) (starts: int array) (count: int) : struct (i
 
 // ── gather ──
 
-let private slotFor (batch: EnvironmentBatch) (sub: LoadedSubmesh) : int =
+let private slotFor (batch: EnvironmentBatch) (sub: LoadedSubmesh) (mirrored: bool) : int =
     let next = batch.Registry.Count
-    let slot = register batch.Lookup next sub.Mesh.VertexBuffer
+    let slot = register batch.Lookup next sub.Mesh.VertexBuffer mirrored
     if slot = next then
-        do batch.Registry.Add(sub)
+        do batch.Registry.Add({ Submesh = sub; Mirrored = mirrored })
         if next >= batch.Counts.Length then
             let capacity = max 4 (batch.Counts.Length * 2)
             let counts = Array.zeroCreate capacity
@@ -194,7 +205,8 @@ let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : struct 
             let last = r.SubmeshIndex + r.SubmeshCount - 1
             for si in r.SubmeshIndex .. last do
                 let sub = subs.[si]
-                do ignore (slotFor batch sub)
+                do ignore (slotFor batch sub false)
+                if not sub.Material.DoubleSided then do ignore (slotFor batch sub true)
                 if sub.Material.AlphaMode = Gltf.Blend then transparent <- transparent + 1 else opaque <- opaque + 1
     struct (opaque, transparent)
 
@@ -252,19 +264,23 @@ let private ensureSnapshotCapacity (batch: EnvironmentBatch) (snapIndex: int) (n
         true
     else false
 
-let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (triangles: byref<int>) (transparent: byref<int>) : unit =
+let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) (triangles: byref<int>) (transparent: byref<int>) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
             let r = slot.Value.Renderer
+            let world = Entity.modelMatrix slot.Value.State.Base.Transform * r.OrientationMatrix * layerPlacement
+            let mirroredWorld = world.GetDeterminant() < 0.0f
             let subs = submeshes r.Asset
             let last = r.SubmeshIndex + r.SubmeshCount - 1
             for si in r.SubmeshIndex .. last do
                 let sub = subs.[si]
-                let s = batch.Lookup.[sub.Mesh.VertexBuffer]
                 if sub.Material.AlphaMode = Gltf.Blend then transparent <- transparent + 1
-                else batch.Counts.[s] <- batch.Counts.[s] + 1
+                else
+                    let mirrored = not sub.Material.DoubleSided && mirroredWorld
+                    let s = batch.Lookup.[struct (sub.Mesh.VertexBuffer, mirrored)]
+                    batch.Counts.[s] <- batch.Counts.[s] + 1
                 triangles <- triangles + sub.Indices.Length / 3
 
 // One instance = the model matrix's four rows then the normal matrix's three rows.
@@ -284,11 +300,13 @@ let private fillEntity (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacem
     let subs = submeshes r.Asset
     let world = model * r.OrientationMatrix * layerPlacement
     let normal = normalMatrix world
+    let mirroredWorld = world.GetDeterminant() < 0.0f
     let last = r.SubmeshIndex + r.SubmeshCount - 1
     for i in r.SubmeshIndex .. last do
         let sub = subs.[i]
-        // Every identity was registered by the dirty full-scene pass, so the slot is a plain lookup here.
-        let slot = batch.Lookup.[sub.Mesh.VertexBuffer]
+        // Every group was registered by the dirty full-scene pass, so the slot is a plain lookup here.
+        let mirrored = not sub.Material.DoubleSided && mirroredWorld
+        let slot = batch.Lookup.[struct (sub.Mesh.VertexBuffer, mirrored)]
         if sub.Material.AlphaMode = Gltf.Blend then
             let center = Vector3.Transform((sub.Bounds.Min + sub.Bounds.Max) * 0.5f, world)
             batch.TransparentItems.[transparentIndex] <- { Slot = slot; World = world; Normal = normal; Center = center }
@@ -439,13 +457,13 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
 
     let mutable triangles = 0
     let mutable transparentCount = 0
-    do countRetained batch batch.PropRetainedFlags props &triangles &transparentCount
+    do countRetained batch batch.PropRetainedFlags props Matrix4x4.Identity &triangles &transparentCount
     for li in 0 .. layerCount - 1 do
         let layer = layers.[li]
         if layer.State = Active && layer.Settings.Visible then
             let si = snapshotIndex batch layer.PartEpoch
             let flags = batch.LayerSnapshots.[si].Flags
-            do countRetained batch flags layer.Parts &triangles &transparentCount
+            do countRetained batch flags layer.Parts (EnvironmentLayer.placementMatrix layer) &triangles &transparentCount
 
     let struct (total, groups) = planOffsets batch.Counts batch.Starts batch.Registry.Count
     do Array.blit batch.Starts 0 batch.Cursor 0 batch.Registry.Count
@@ -500,31 +518,40 @@ let release (device: Gpu.Device) (batch: EnvironmentBatch) : unit =
 
 // ── draw ──
 
-// Bind the static pipeline, push the shared viewProj once, then one instanced draw
-// per non-empty group.
-let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
+let private pipelineFor (pipelines: Gpu.StaticPipelineSet) (blend: bool) (material: Material) (mirrored: bool) : Gpu.Pipeline =
+    let set = if blend then pipelines.Blend else pipelines.Opaque
+    if material.DoubleSided then set.DoubleSided
+    elif mirrored then set.Mirrored
+    else set.SingleSided
+
+// Push the shared viewProj once, then draw one instanced call per non-empty group, selecting
+// the cull state from the group's material sidedness and facing class.
+let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipelines: Gpu.StaticPipelineSet) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
     if batch.InstanceCount = 0 then () else
 
     do writeMatrix batch.ViewProjBytes 0 viewProjection
     do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 64u)
-    do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
-
+    let mutable bound = IntPtr.Zero
     for slot in 0 .. batch.Registry.Count - 1 do
         let count = batch.Counts.[slot]
         if count > 0 then
-            let sub = batch.Registry.[slot]
+            let group = batch.Registry.[slot]
+            let sub = group.Submesh
+            let pipeline = pipelineFor pipelines false sub.Material group.Mirrored
+            if pipeline <> bound then
+                do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
+                bound <- pipeline
             let binding = InstanceBuffer.binding batch.Instances batch.Starts.[slot]
             do StaticMesh.drawInstanced sub.Mesh renderPass cmd binding (uint32 count) light cameraPos sub.Material
 
-// Bind the blended pipeline, push viewProj, then draw sorted runs of consecutive same-slot
-// transparent instances. No-op when there are no blended instances.
-let renderTransparent (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
+// Push viewProj, then draw sorted runs of consecutive same-slot transparent instances. Each run
+// selects its group's blend/cull pipeline; a facing-class change splits a run without reordering.
+let renderTransparent (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipelines: Gpu.StaticPipelineSet) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
     if batch.TransparentCount = 0 then () else
 
     do writeMatrix batch.ViewProjBytes 0 viewProjection
     do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 64u)
-    do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
-
+    let mutable bound = IntPtr.Zero
     let items = batch.TransparentItems
     let count = batch.TransparentCount
     let mutable i = 0
@@ -532,7 +559,12 @@ let renderTransparent (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cm
         let slot = items.[i].Slot
         let mutable j = i + 1
         while j < count && items.[j].Slot = slot do j <- j + 1
-        let sub = batch.Registry.[slot]
+        let group = batch.Registry.[slot]
+        let sub = group.Submesh
+        let pipeline = pipelineFor pipelines true sub.Material group.Mirrored
+        if pipeline <> bound then
+            do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
+            bound <- pipeline
         let binding = InstanceBuffer.binding batch.TransparentBuffer i
         do StaticMesh.drawInstanced sub.Mesh renderPass cmd binding (uint32 (j - i)) light cameraPos sub.Material
         i <- j

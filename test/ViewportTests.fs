@@ -158,6 +158,14 @@ let ``picking and markers skip an unloaded layer and include it again on re-enab
     Assert.True(state.GizmoDraw.Count > 0)
 
 [<Fact>]
+let ``picking a single-sided surface matches from both sides`` () =
+    let assets, state, _, partRefValue = layerState ()
+    let back = zRay 0.5f
+    let front : Raycast.Ray = { Origin = Vector3(0.5f, 0.5f, 1.0f); Dir = Vector3(0.0f, 0.0f, -1.0f) }
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state back)
+    Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state front)
+
+[<Fact>]
 let ``picking and markers skip a proximity-unwanted layer while a sibling layer stays available`` () =
     let assets =
         managerWith [] []

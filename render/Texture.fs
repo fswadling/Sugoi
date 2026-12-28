@@ -84,7 +84,8 @@ type Material =
       NormalTwoComponent : bool
       Bindings : SDL.GPUTextureSamplerBinding array
       AlphaMode : Gltf.AlphaMode
-      AlphaCutoff : float32 }
+      AlphaCutoff : float32
+      DoubleSided : bool }
 
 /// Effective runtime opacity of a glTF material given its albedo texture's alpha summary.
 let effectiveAlphaMode (m: Gltf.Material) (albedoAlpha: AlphaClass option) : Gltf.AlphaMode =
@@ -291,7 +292,8 @@ let makeMaterial
     (metallicRoughness: Texture option)
     (emissiveTex: Texture option)
     (alphaMode: Gltf.AlphaMode)
-    (alphaCutoff: float32) : Material =
+    (alphaCutoff: float32)
+    (doubleSided: bool) : Material =
     let pick (t: Texture option) : Texture * bool =
         match t with Some x -> (x, true) | None -> (white, false)
     let (a, hasA) = pick albedo
@@ -318,8 +320,9 @@ let makeMaterial
       NormalTwoComponent = normalTwoComponent
       Bindings = bindings
       AlphaMode = alphaMode
-      AlphaCutoff = alphaCutoff }
+      AlphaCutoff = alphaCutoff
+      DoubleSided = doubleSided }
 
 // A default dielectric material (no maps, sensible roughness).
 let defaultMaterial (white: Texture) (baseColor: Vector4) : Material =
-    makeMaterial white baseColor 0.0f 0.8f Vector3.Zero None None None None Gltf.Opaque 0.5f
+    makeMaterial white baseColor 0.0f 0.8f Vector3.Zero None None None None Gltf.Opaque 0.5f false

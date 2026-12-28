@@ -1,0 +1,410 @@
+﻿Layer,Material index,Material,glTF doubleSided,Recommendation,Primitive instances,Triangles across instances,Candidate primitive instances,Candidate triangles,Review reasons,Example to inspect,Objects passing geometry checks
+MidoriSchool,0,White,True,Review first,8,2928,0,0,open edges,OFFICE sign,
+MidoriSchool,1,Painted steel,True,Test single-sided,109,24132,109,24132,,,Sign | Sign.001 | Sign.002 | Sign.003 | Sign.004 | Sign.005 | Sign.006 | Mullion | Mullion.001 | Mullion.002 | Mullion.003 | Mullion.004 | Mullion.005 | Mullion.006 | Mullion.007 | Roof edge | Roof edge.001 | Roof cap | Sill | Sill.001 | Sill.002 | Sill.003 | Sill.004 | Sill.005 | Sill.006 | Sill.007 | Sill.008 | Sill.009 | Sill.010 | Sill.011 | Sill.012 | Sill.013 | Sill.014 | Sill.015 | Sill.016 | Sill.017 | Sill.018 | Sill.019 | Sill.020 | Sill.021 | Sill.022 | Sill.023 | Sill.024 | Sill.025 | Sill.026 | Sill.027 | Sill.028 | Sill.029 | Sill.030 | Sill.031 | Sill.032 | Sill.033 | Sill.034 | Sill.035 | Sill.036 | Sill.037 | Sill.038 | Sill.039 | Sill.040 | Sill.041 | Sill.042 | Sill.043 | Sill.044 | Sill.045 | Sill.046 | Sill.047 | Sill.048 | Sill.049 | Sill.050 | Sill.051 | Sill.052 | Sill.053 | Sill.054 | Sill.055 | Sill.056 | Sill.057 | Sill.058 | Sill.059 | Sill.060 | Sill.061 | Entry awning | Sign.009 | Arcade post | Arcade post.001 | Arcade post.002 | Arcade post.003 | Arcade post.004 | Arcade post.005 | Arcade post.006 | Arcade post.007 | Arcade post.008 | Arcade post.009 | Arcade post.010 | Arcade post.011 | Edge | Edge.001 | Cap | Cap.001 | North fence | West fence | Corner pier | Corner pier.001 | East fence | Corner pier.002 | Corner pier.003 | South west fence | South east fence | Gate • left | Gate • right
+MidoriSchool,2,gym_floor03_2,True,Test single-sided,4,48,4,48,,,Threshold | Threshold.001 | Threshold.006 | Threshold.007
+MidoriSchool,3,corridor_wall01_1.003,True,Test single-sided,382,4582,382,4582,,,Return | Return.003 | Return.004 | Return.005 | Return.006 | Header | Header.001 | Return.001 | Return.002 | Return.007 | Return.008 | Return.009 | Return.010 | Return.011 | Return.012 | Return.013 | Return.014 | Landing guard | Newel return | Landing nosing | Window reveal | Ceiling finish | Slab | Slab.001 | Slab.002 | Slab.003 | Lightweight shell.001 | Fascia.001 | Roof access | Frame | Frame.001 | Frame.002 | Transom.004 | Frame.003 | Frame.004 | Frame.005 | Transom.005 | Pilaster | Frame.006 | Frame.007 | Frame.008 | Transom.006 | Frame.009 | Frame.010 | Frame.011 | Transom.007 | Pilaster.001 | Frame.012 | Frame.013 | Frame.014 | Transom.008 | Frame.015 | Frame.016 | Frame.017 | Transom.009 | Pilaster.002 | Frame.018 | Frame.019 | Frame.020 | Transom.010 | Frame.021 | Frame.022 | Frame.023 | Transom.011 | Pilaster.003 | Frame.024 | Frame.025 | Frame.026 | Transom.012 | Frame.027 | Frame.028 | Frame.029 | Transom.013 | Pilaster.004 | Frame.030 | Frame.031 | Frame.032 | Transom.014 | Frame.033 | Frame.034 | Frame.035 | Transom.015 | Pilaster.005 | Frame.036 | Frame.037 | Frame.038 | Transom.016 | Frame.039 | Frame.040 | Frame.041 | Transom.017 | Pilaster.006 | Frame.042 | Frame.043 | Frame.044 | Transom.018 | Frame.045 | Frame.046 | Frame.047 | Transom.019 | Pilaster.007 | Frame.048 | Frame.049 | Frame.050 | Transom.020 | Frame.051 | Frame.052 | Frame.053 | Transom.021 | Pilaster.008 | Frame.054 | Frame.055 | Frame.056 | Transom.022 | Frame.057 | Frame.058 | Frame.059 | Transom.023 | Pilaster.009 | Frame.060 | Frame.061 | Frame.062 | Transom.024 | Frame.063 | Frame.064 | Frame.065 | Transom.025 | Pilaster.010 | Frame.066 | Frame.067 | Frame.068 | Transom.026 | Frame.069 | Frame.070 | Frame.071 | Transom.027 | Pilaster.011 | Frame.072 | Frame.073 | Frame.074 | Transom.028 | Frame.075 | Frame.076 | Frame.077 | Transom.029 | Pilaster.012 | Frame.078 | Frame.079 | Frame.080 | Transom.030 | Frame.081 | Frame.082 | Frame.083 | Transom.031 | Pilaster.013 | Frame.084 | Frame.085 | Frame.086 | Transom.032 | Frame.087 | Frame.088 | Frame.089 | Transom.033 | Pilaster.014 | Frame.090 | Frame.091 | Frame.092 | Transom.034 | Frame.093 | Frame.094 | Frame.095 | Transom.035 | Pilaster.015 | Frame.096 | Frame.097 | Frame.098 | Transom.036 | Frame.099 | Frame.100 | Frame.101 | Transom.037 | Pilaster.016 | Frame.102 | Frame.103 | Frame.104 | Transom.038 | Frame.105 | Frame.106 | Frame.107 | Transom.039 | Pilaster.017 | Frame.108 | Frame.109 | Frame.110 | Transom.040 | Frame.111 | Frame.112 | Frame.113 | Transom.041 | Pilaster.018 | Frame.114 | Frame.115 | Frame.116 | Transom.042 | Frame.117 | Frame.118 | Frame.119 | Transom.043 | Pilaster.019 | Frame.120 | Frame.121 | Frame.122 | Transom.044 | Frame.123 | Frame.124 | Frame.125 | Transom.045 | Pilaster.020 | Frame.126 | Frame.127 | Frame.128 | Transom.046 | Frame.129 | Frame.130 | Frame.131 | Transom.047 | Pilaster.021 | Frame.132 | Frame.133 | Frame.134 | Transom.048 | Frame.135 | Frame.136 | Frame.137 | Transom.049 | Pilaster.022 | Frame.138 | Frame.139 | Frame.140 | Transom.050 | Frame.141 | Frame.142 | Frame.143 | Transom.051 | Pilaster.023 | Frame.144 | Frame.145 | Frame.146 | Transom.052 | Frame.147 | Frame.148 | Frame.149 | Transom.053 | Pilaster.024 | Frame.150 | Frame.151 | Frame.152 | Transom.054 | Frame.153 | Frame.154 | Frame.155 | Transom.055 | Pilaster.025 | Frame.156 | Frame.157 | Frame.158 | Transom.056 | Frame.159 | Frame.160 | Frame.161 | Transom.057 | Pilaster.026 | Frame.162 | Frame.163 | Frame.164 | Transom.058 | Frame.165 | Frame.166 | Frame.167 | Transom.059 | Pilaster.027 | Frame.168 | Frame.169 | Frame.170 | Transom.060 | Frame.171 | Frame.172 | Frame.173 | Transom.061 | Pilaster.028 | Frame.174 | Frame.175 | Frame.176 | Transom.062 | Frame.177 | Frame.178 | Frame.179 | Transom.063 | Pilaster.029 | Frame.180 | Frame.181 | Frame.182 | Transom.064 | Frame.183 | Frame.184 | Frame.185 | Transom.065 | Pilaster.030 | Fascia.002 | Fascia.003 | Fascia.004 | Fascia.005 | Lightweight shell.002 | Lightweight shell.003 | Lightweight shell.004 | Lightweight shell.005 | Lightweight shell.006 | Head | Head.001 | Pier.020 | Pier.021 | Pier.022 | Pier.023 | Pier.024 | Pier.025 | Pier.026 | Pier.027 | Panel | Frame.186 | Frame.187 | Frame.188 | Panel.001 | Panel.002 | Frame.189 | Frame.190 | Frame.191 | Pier.028 | Pier.029 | Pier.030 | Pier.031 | Art lintel | Porch column | Porch column.001 | Gable.002 | Gable.003 | Gable.004 | Gable.005 | Gable.006 | Gable.007 | Covered walk | Garden ceiling | Upper edge | Sill band | Head band | Window pier | Window pier.001 | Window pier.002 | Sill band.001 | Head band.001 | Window pier.003 | Window pier.004 | Window pier.005 | Window pier.006 | Window pier.007 | Sill band.002 | Head band.002 | Window pier.008 | Window pier.009 | Window pier.010 | Window pier.011 | Window pier.012 | Jamb lining.005 | Jamb lining.006 | Jamb lining.007 | Jamb lining.008 | Jamb lining.009 | Divider | Divider.001 | Divider.002 | Divider.003 | Divider.004 | Divider.005
+MidoriSchool,4,corridor_wall02_1,True,Review first,56,712,0,0,"alpha, open edges",Service bay,
+MidoriSchool,5,Tinted windows,True,Test single-sided,68,816,68,816,,,Entry frame | Entry frame.001 | Entry frame.002 | Entry frame.003 | Smoke glass | Smoke glass.001 | Smoke glass.002 | Smoke glass.003 | Smoke glass.004 | Smoke glass.005 | Smoke glass.006 | Smoke glass.007 | Smoke glass.008 | Smoke glass.009 | Smoke glass.010 | Smoke glass.011 | Smoke glass.012 | Smoke glass.013 | Smoke glass.014 | Smoke glass.015 | Smoke glass.016 | Smoke glass.017 | Smoke glass.018 | Smoke glass.019 | Smoke glass.020 | Smoke glass.021 | Smoke glass.022 | Smoke glass.023 | Smoke glass.024 | Smoke glass.025 | Smoke glass.026 | Smoke glass.027 | Smoke glass.028 | Smoke glass.029 | Smoke glass.030 | Smoke glass.031 | Smoke glass.032 | Smoke glass.033 | Smoke glass.034 | Smoke glass.035 | Smoke glass.036 | Smoke glass.037 | Smoke glass.038 | Smoke glass.039 | Smoke glass.040 | Smoke glass.041 | Smoke glass.042 | Smoke glass.043 | Smoke glass.044 | Smoke glass.045 | Smoke glass.046 | Smoke glass.047 | Smoke glass.048 | Smoke glass.049 | Smoke glass.050 | Smoke glass.051 | Smoke glass.052 | Smoke glass.053 | Smoke glass.054 | Smoke glass.055 | Smoke glass.056 | Smoke glass.057 | Smoke glass.058 | Smoke glass.059 | Smoke glass.060 | Smoke glass.061 | Service glass | Service glass.001
+MidoriSchool,6,shoe-rack01_2,True,Review first,5,1670,0,0,open edges,shoe-rack01.014,
+MidoriSchool,7,locker01_1.003,True,Review first,4,1024,0,0,open edges,locker01_close.023,
+MidoriSchool,8,lamp01_1.001,True,Review first,12,1488,0,0,open edges,distribution-box.001,
+MidoriSchool,9,sign03_1,True,Review first,1,2,0,0,open edges,sign03_4.001,
+MidoriSchool,10,corridor_floor04_1,True,Review first,2,24,0,0,open edges,floor_stairs_bottom_B.002,
+MidoriSchool,11,umbrella-stand01_1.002,True,Mixed usage,15,624,1,140,open edges,cable01_1.001,cable01_2.001
+MidoriSchool,12,corridor_firedoor01_1,True,Review first,11,850,0,0,open edges,firedoor_A.001,
+MidoriSchool,13,door03_3,True,Review first,2,1074,0,0,open edges,door03_1_frame.002,
+MidoriSchool,14,window01_1.001,True,Mixed usage,11,1808,6,496,open edges,window01_1_frame.001,window01_1_win4.001 | window01_1_win2.001 | window01_2_frame.001 | window01_2_win2.002 | window01_2_frame.002 | window01_2_win2.003
+MidoriSchool,15,Stairwell frosted backing,True,Mixed usage,5,44,1,12,open edges,window01_1_win4.001,Frosted backing
+MidoriSchool,16,corridor_ceiling01_1,True,Review first,9,30,0,0,open edges,ceiling_stairs_bottom_B.002,
+MidoriSchool,17,corridor_wall01_1.004,True,Review first,34,302,0,0,open edges,corridor_beams_long.005,
+MidoriSchool,18,corridor_stairs01_1,True,Review first,3,2440,0,0,open edges,stairs_bottom_B.002,
+MidoriSchool,19,corridor_ceiling02_1,True,Review first,1,8,0,0,open edges,stairs_bottom_B.002,
+MidoriSchool,20,corridor_wall02_1.003,True,Review first,20,160,0,0,open edges,stairs_bottom_B.002,
+MidoriSchool,21,glass01_1.001,True,Review first,11,60,0,0,"alpha, open edges",door03_1_door.002,
+MidoriSchool,22,Bronze,True,Test single-sided,76,912,76,912,,,Recess | Recess.001 | Recess.002 | Recess.003 | Recess.004 | Recess.005 | Recess.006 | Recess.007 | Recess.008 | Recess.009 | Recess.010 | Recess.011 | Recess.012 | Recess.013 | Recess.014 | Recess.015 | Recess.016 | Recess.017 | Recess.018 | Recess.019 | Recess.020 | Recess.021 | Recess.022 | Recess.023 | Recess.024 | Recess.025 | Recess.026 | Recess.027 | Recess.028 | Recess.029 | Recess.030 | Recess.031 | Recess.032 | Recess.033 | Recess.034 | Recess.035 | Recess.036 | Recess.037 | Recess.038 | Recess.039 | Recess.040 | Recess.041 | Recess.042 | Recess.043 | Recess.044 | Recess.045 | Recess.046 | Recess.047 | Recess.048 | Recess.049 | Recess.050 | Recess.051 | Recess.052 | Recess.053 | Recess.054 | Recess.055 | Recess.056 | Recess.057 | Recess.058 | Recess.059 | Recess.060 | Recess.061 | Leg | Leg.001 | Leg.002 | Leg.003 | Leg.004 | Leg.005 | Leg.006 | Leg.007 | Leg.008 | Leg.009 | Leg.010 | Leg.011 | Leg.012 | Leg.013
+MidoriSchool,23,Grass,True,Test single-sided,1,32,1,32,,,Lawn
+MidoriSchool,24,Cast concrete,True,Test single-sided,7,308,7,308,,,Planting bed | Planting bed.001 | Planting bed.002 | Planting bed.003 | Planting bed.004 | Planting bed.005 | Planting bed.006
+MidoriSchool,25,Clipped hedge,True,Test single-sided,7,1820,7,1820,,,Boxwood | Boxwood.001 | Boxwood.002 | Boxwood.003 | Boxwood.004 | Boxwood.005 | Boxwood.006
+MidoriSchool,26,gym_floor01_1,True,Test single-sided,21,252,21,252,,,Bench | Bench.001 | Bench.002 | Bench.003 | Bench.004 | Bench.005 | Bench.006 | Bench.007 | Bench.008 | Bench.009 | Bench.010 | Bench.011 | Bench.012 | Bench.013 | Bench.014 | Bench.015 | Bench.016 | Bench.017 | Bench.018 | Bench.019 | Bench.020
+MidoriSchool,27,gym_floor02_4,True,Test single-sided,2,64,2,64,,,Courtyard paving | Front approach
+MidoriSchool,28,corridor_floor01_1,True,Mixed usage,12,86,5,60,open edges,floor_A.001,Bare floor | Bare floor.001 | Bare floor.002 | Bare floor.003 | Bare floor.004
+MidoriSchool,29,corridor_floorline01_1,True,Review first,9,18,0,0,open edges,floorline_floor.001,
+MidoriSchool,30,door01_1.005,True,Review first,9,1320,0,0,open edges,door01_frame.002,
+MidoriSchool,31,sign02_1,True,Review first,4,88,0,0,open edges,sign02_men1.001,
+MidoriSchool,32,fire-extinguisher01_1.003,True,Review first,3,1598,0,0,open edges,fire-extinguisher01_1.001,
+MidoriSchool,33,speaker01_1.001,True,Test single-sided,2,504,2,504,,,speaker01.001 | speaker01.002
+MidoriSchool,34,fireplug01_1,True,Review first,2,482,0,0,open edges,fireplug01_box.001,
+MidoriSchool,35,glass01_1,True,Review first,18,72,0,0,"alpha, open edges",door02_win4_1.001,
+MidoriSchool,36,door02_1,True,Mixed usage,22,4282,9,1104,"open edges, winding",door02_win4_1.001,door02_win3_1.001 | door02_win3.001 | door02_win1_3.001 | door02_win1_2.001 | door02_win1_1.001 | door02_win1.001 | door02_door2_2.001 | door02_door2_1.001 | door02_door2.001
+MidoriSchool,37,corridor_wall01_1,True,Review first,1,30,0,0,open edges,corridor_wall_A_art_room01.001,
+MidoriSchool,38,glass02_1,True,Review first,12,48,0,0,open edges,door01_win6_1.001,
+MidoriSchool,39,door01_1,True,Mixed usage,18,3716,9,960,open edges,door01_win6_1.001,door01_win5_1.001 | door01_win5.001 | door01_win3_1.001 | door01_win3.001 | door01_win1_1.001 | door01_win1.001 | door01_2_1.001 | door01_2.001 | door01_1_1.001
+MidoriSchool,40,glass01_1_1.001,True,Review first,4,16,0,0,open edges,door01_2_1.001,
+MidoriSchool,41,corridor_wall01_1.001,True,Review first,1,18,0,0,open edges,corridor_wall_A_classroom01.001,
+MidoriSchool,42,corridor_wall02_1.001,True,Review first,1,10,0,0,"alpha, open edges",corridor_wall_A_classroom01.001,
+MidoriSchool,43,door01_1.001,True,Mixed usage,13,4704,5,720,open edges,door01_win3_1.003,door01_win4_1.003 | door01_win4.003 | door01_win2_1.003 | door01_win2.003 | door01_door2.001
+MidoriSchool,44,glass01_1.002,True,Review first,27,108,0,0,"alpha, open edges",door01_win4_1.003,
+MidoriSchool,45,corridor_wall01_1.002,True,Review first,1,18,0,0,open edges,corridor_wall_A_infirmary01.001,
+MidoriSchool,46,corridor_wall02_1.002,True,Review first,1,10,0,0,"alpha, open edges",corridor_wall_A_infirmary01.001,
+MidoriSchool,47,door01_2,True,Review first,4,780,0,0,open edges,door01_2_frame.001,
+MidoriSchool,48,glass01_1.003,True,Review first,2,8,0,0,open edges,door01_2_door.001,
+MidoriSchool,49,door01,True,Mixed usage,3,480,1,84,open edges,frame_2.001,door2.005
+MidoriSchool,50,glass01,True,Review first,20,80,0,0,"alpha, open edges",door2.005,
+MidoriSchool,51,window01_1,True,Review first,36,6208,0,0,"alpha, open edges",window01_8_3.001,
+MidoriSchool,52,glass01_1_1,True,Review first,32,128,0,0,"alpha, open edges",window01_8_3.001,
+MidoriSchool,53,window01_1_1,True,Review first,18,3104,0,0,"alpha, open edges",window01_8_1.003,
+MidoriSchool,90,Classroom window glass,True,Review first,16,64,0,0,"alpha, open edges",window01_8_1.003,
+MidoriSchool,54,window01_1.002,True,Mixed usage,18,3104,8,384,open edges,window01_1_win7_1.001,window01_1_win8_1.001 | window01_1_win8.001 | window01_1_win6_1.001 | window01_1_win6.001 | window01_1_win4_1.002 | window01_1_win4.002 | window01_1_win2_1.002 | window01_1_win2.002
+MidoriSchool,55,window01_1.003,True,Review first,12,2552,0,0,"alpha, open edges",window01_win4_1.001,
+MidoriSchool,56,glass01_2,True,Review first,10,48,0,0,open edges,window01_win4_1.001,
+MidoriSchool,57,window01,True,Mixed usage,27,2232,9,432,open edges,win1_8.001,win2_8.001 | win2_7.001 | win2_6.001 | win2_5.001 | win2_4.001 | win2_3.001 | win2_2.001 | win2_1.001 | win2.001
+MidoriSchool,58,Default.004,True,Review first,1,122,0,0,open edges,outside.001,
+MidoriSchool,59,glass02,True,Review first,9,36,0,0,"alpha, open edges",frame_9.001,
+MidoriSchool,60,window01_1.004,True,Mixed usage,49,7136,26,1632,open edges,window01_2_win3_4.001,window01_2_win4_4.001 | window01_2_win4_3.001 | window01_2_win4_2.001 | window01_2_win4_1.001 | window01_2_win4.001 | window01_2_win2_4.001 | window01_2_win2_3.001 | window01_2_win2_2.001 | window01_2_win2_1.001 | window01_2_win2.001 | window01_1_win2_7.001 | window01_1_win2_6.001 | window01_1_win2_5.002 | window01_1_win2_4.002 | window01_1_win2_3.002 | window01_1_win2_2.002 | window01_1_win2_1.004 | window01_1_win2.004 | window01_1_9.001 | window01_1_8.001 | window01_1_7.003 | window01_1_6.003 | window01_1_4.002 | window01_1_2.004 | window01_1_10.001 | window01_1_1.004
+MidoriSchool,61,glass01_2.001,True,Review first,16,64,0,0,"alpha, open edges",window01_2_win4_4.001,
+MidoriSchool,62,glass01_1.004,True,Review first,25,100,0,0,"alpha, open edges",window01_2_win4_3.001,
+MidoriSchool,63,gutter01_1,True,Mixed usage,18,312,16,192,nonmanifold,stairs01_clean__1_.001,stairs01_step3_clean__4_.001 | stairs01_step3_clean__3_.001 | stairs01_step3_clean__2_.001 | stairs01_step3_clean__1_.001 | stairs01_step3_clean.001 | stairs01_step2_clean__2_.001 | stairs01_step2_clean__1_.001 | stairs01_step2_clean.001 | stairs01_step2.001 | stairs01_step1_clean__5_.001 | stairs01_step1_clean__4_.001 | stairs01_step1_clean__3_.001 | stairs01_step1_clean__2_.001 | stairs01_step1_clean__1_.001 | stairs01_step1_clean.001 | stairs01_step1.001
+MidoriSchool,64,sign01_1,True,Review first,6,60,0,0,open edges,sign01_5.001,
+MidoriSchool,65,shower01_1,True,Review first,82,9752,0,0,open edges,shower01_fence_stairs__1_.001,
+MidoriSchool,66,Pool water,True,Review first,1,2,0,0,"alpha, open edges",pool01_water.001,
+MidoriSchool,67,pool01_1_1,True,Review first,1,592,0,0,open edges,pool01_pool_clean.001,
+MidoriSchool,68,pool01_1_2,True,Review first,1,1020,0,0,open edges,pool01_pool_clean.001,
+MidoriSchool,69,floor01_1,True,Test single-sided,55,660,55,660,,,floor01_4x4m__9_.001 | floor01_4x4m__8_.001 | floor01_4x4m__7_.001 | floor01_4x4m__6_.001 | floor01_4x4m__5_.001 | floor01_4x4m__4_.001 | floor01_4x4m__3_.001 | floor01_4x4m__34_.001 | floor01_4x4m__33_.001 | floor01_4x4m__32_.001 | floor01_4x4m__31_.001 | floor01_4x4m__30_.001 | floor01_4x4m__2_.001 | floor01_4x4m__29_.001 | floor01_4x4m__28_.001 | floor01_4x4m__27_.001 | floor01_4x4m__26_.001 | floor01_4x4m__25_.001 | floor01_4x4m__24_.001 | floor01_4x4m__23_.001 | floor01_4x4m__22_.001 | floor01_4x4m__21_.001 | floor01_4x4m__20_.001 | floor01_4x4m__1_.001 | floor01_4x4m__19_.001 | floor01_4x4m__18_.001 | floor01_4x4m__17_.001 | floor01_4x4m__16_.001 | floor01_4x4m__15_.001 | floor01_4x4m__14_.001 | floor01_4x4m__13__1.001 | floor01_4x4m__13_.001 | floor01_4x4m__12_.001 | floor01_4x4m__11_.001 | floor01_4x4m__10_.001 | floor01_4x4m.001 | floor01_2x2m_4__3__1.001 | floor01_2x2m_4__3_.001 | floor01_2x2m_4__1_.001 | floor01_2x2m_4.001 | floor01_2x2m_3__4__1.001 | floor01_2x2m_3__4_.001 | floor01_2x2m_3__1_.001 | floor01_2x2m_3.001 | floor01_2x2m_2__5__1.001 | floor01_2x2m_2__5_.001 | floor01_2x2m_2__4__1.001 | floor01_2x2m_2__4_.001 | floor01_2x2m_2__2_.001 | floor01_2x2m_2__1_.001 | floor01_2x2m_2.001 | floor01_2x2m_1__3__1.001 | floor01_2x2m_1__3_.001 | floor01_2x2m_1__1_.001 | floor01_2x2m_1.001
+MidoriSchool,70,floor01_2.001,True,Test single-sided,15,180,15,180,,,floor01_4x4m__37_.001 | floor01_4x4m__36_.001 | floor01_4x4m__35_.001 | floor01_4x4m__34__1.001 | floor01_2x2m_4__5_.001 | floor01_2x2m_4__4_.001 | floor01_2x2m_4__2_.001 | floor01_2x2m_3__5_.001 | floor01_2x2m_3__3_.001 | floor01_2x2m_3__2_.001 | floor01_2x2m_2__6_.001 | floor01_2x2m_2__3_.001 | floor01_2x2m_1__5_.001 | floor01_2x2m_1__4_.001 | floor01_2x2m_1__2_.001
+MidoriSchool,71,fence02_1,True,Test single-sided,26,344,26,344,,,fence02_concrete2__1_.001 | fence02_concrete2.001 | fence02_concrete1__9_.001 | fence02_concrete1__8_.001 | fence02_concrete1__7_.001 | fence02_concrete1__6_.001 | fence02_concrete1__5_.001 | fence02_concrete1__4_.001 | fence02_concrete1__3_.001 | fence02_concrete1__2_.001 | fence02_concrete1__23_.001 | fence02_concrete1__22_.001 | fence02_concrete1__21_.001 | fence02_concrete1__20_.001 | fence02_concrete1__1_.001 | fence02_concrete1__19_.001 | fence02_concrete1__18_.001 | fence02_concrete1__17_.001 | fence02_concrete1__16_.001 | fence02_concrete1__15_.001 | fence02_concrete1__14_.001 | fence02_concrete1__13_.001 | fence02_concrete1__12_.001 | fence02_concrete1__11_.001 | fence02_concrete1__10_.001 | fence02_concrete1.001
+MidoriSchool,72,fence02_2,True,Test single-sided,72,880,72,880,,,fence02_clean2.001 | fence02_clean1__9_.001 | fence02_clean1__8_.001 | fence02_clean1__7_.001 | fence02_clean1__6_.001 | fence02_clean1__5_.001 | fence02_clean1__4_.001 | fence02_clean1__3_.001 | fence02_clean1__38__1.001 | fence02_clean1__38_.001 | fence02_clean1__37__2.001 | fence02_clean1__37__1.001 | fence02_clean1__37_.001 | fence02_clean1__36__2.001 | fence02_clean1__36__1.001 | fence02_clean1__36_.001 | fence02_clean1__35__2.001 | fence02_clean1__35__1.001 | fence02_clean1__35_.001 | fence02_clean1__34__2.001 | fence02_clean1__34__1.001 | fence02_clean1__34_.001 | fence02_clean1__33__2.001 | fence02_clean1__33__1.001 | fence02_clean1__33_.001 | fence02_clean1__32__2.001 | fence02_clean1__32__1.001 | fence02_clean1__32_.001 | fence02_clean1__31__2.001 | fence02_clean1__31__1.001 | fence02_clean1__31_.001 | fence02_clean1__30__2.001 | fence02_clean1__30__1.001 | fence02_clean1__30_.001 | fence02_clean1__2_.001 | fence02_clean1__29__2.001 | fence02_clean1__29__1.001 | fence02_clean1__29_.001 | fence02_clean1__28__2.001 | fence02_clean1__28__1.001 | fence02_clean1__28_.001 | fence02_clean1__27__2.001 | fence02_clean1__27__1.001 | fence02_clean1__27_.001 | fence02_clean1__26__2.001 | fence02_clean1__26__1.001 | fence02_clean1__26_.001 | fence02_clean1__25__2.001 | fence02_clean1__25__1.001 | fence02_clean1__25_.001 | fence02_clean1__24__2.001 | fence02_clean1__24__1.001 | fence02_clean1__24_.001 | fence02_clean1__23__2.001 | fence02_clean1__23__1.001 | fence02_clean1__23_.001 | fence02_clean1__22__1.001 | fence02_clean1__22_.001 | fence02_clean1__21__1.001 | fence02_clean1__21_.001 | fence02_clean1__1_.001 | fence02_clean1__16_.001 | fence02_clean1__15_.001 | fence02_clean1__14__1.001 | fence02_clean1__14_.001 | fence02_clean1__13__1.001 | fence02_clean1__13_.001 | fence02_clean1__12__1.001 | fence02_clean1__12_.001 | fence02_clean1__11_.001 | fence02_clean1__10_.001 | fence02_clean1.001
+MidoriSchool,73,fence01_1,True,Review first,58,10814,0,0,"alpha, open edges",fence01_lock_1.001,
+MidoriSchool,74,fence01_1_net,True,Review first,46,184,0,0,"alpha, open edges",fence01__9_.001,
+MidoriSchool,75,door01_1.002,True,Review first,10,5920,0,0,open edges,door01_frame_4.001,
+MidoriSchool,76,wall01_1,True,Mixed usage,4,618,1,28,open edges,clubhouse01_3_2.001,clubhouse01_fence.001
+MidoriSchool,77,wall02_1,True,Review first,3,82,0,0,"alpha, open edges",clubhouse01_3_2.001,
+MidoriSchool,78,awning01_1,True,Review first,9,1866,0,0,"nonmanifold, open edges, winding",awning01_2_1.001,
+MidoriSchool,79,corridor_wall01_1.009,True,Test single-sided,39,4212,39,4212,,,Wing return.002 | Wing return.003 | Side wall.006 | Side wall.007 | Side wall.009 | Side wall.010 | Side elevation.005 | Side elevation.006 | Side elevation.007 | Side elevation.008 | Side elevation.009 | Roof.001 | Pier.010 | Pier.011 | Pier.012 | Pier.013 | Pier.014 | Pier.015 | Pier.016 | Pier.017 | Pier.018 | Pier.019 | Front elevation.015 | Front elevation.016 | Front elevation.017 | Front elevation.018 | Front elevation.019 | Front elevation.020 | Front elevation.021 | Front elevation.022 | Front elevation.023 | Front elevation.024 | Front elevation.025 | Front elevation.026 | Front elevation.027 | Front elevation.028 | Front elevation.029 | Entry wall.001 | Back wall.001
+MidoriSchool,80,window01_1.005,True,Mixed usage,15,20068,1,48,open edges,window01_C_win2.001,window01_C_win1.001
+MidoriSchool,81,glass01_1.005,True,Review first,17,652,0,0,"alpha, open edges",window01_C_win2.001,
+MidoriSchool,82,stairs02_1,True,Review first,4,598,0,0,open edges,stairs02_grating.001,
+MidoriSchool,83,gym_floor01_1.001,True,Test single-sided,3,324,3,324,,,Side wall.008 | Side wall.011 | Annex fascia.001
+MidoriSchool,84,corridor_wall02_1.006,True,Review first,2,216,0,0,alpha,Foundation.001,
+MidoriSchool,85,door04_1,True,Review first,4,776,0,0,open edges,door04_gymsign.001,
+MidoriSchool,86,door02_1.002,True,Test single-sided,1,12,1,12,,,door02_cornerstone.001
+MidoriSchool,87,Painted steel.001,True,Test single-sided,1,108,1,108,,,Annex roof.001
+MidoriSchool,88,Bark,True,Review first,19,1347228,0,0,"degenerate, open edges",Easy Tree • 01,
+MidoriSchool,89,Beech Leaves,True,Review first,19,1372644,0,0,"collapsed edge, degenerate, nonmanifold, normal mismatch, open edges, winding",Easy Tree • 01,
+MidoriPool,7,Pool bag01_1,True,Review first,3,4056,0,0,open edges,Pool • bag01,
+MidoriPool,8,Pool bag01_2,True,Review first,2,2704,0,0,open edges,Pool • bag01__4_,
+MidoriPool,9,Pool chair_bench01_1,True,Review first,4,2608,0,0,open edges,Pool • chair_bench01_1,
+MidoriPool,10,Pool chair_bench02_1,True,Review first,3,1416,0,0,open edges,Pool • chair_bench02_1,
+MidoriPool,11,Pool wall03_1,True,Review first,4,8,0,0,open edges,Pool • clubhouse01_room1,
+MidoriPool,6,wall02_1,True,Review first,4,8,0,0,"alpha, open edges",Pool • clubhouse01_room1,
+MidoriPool,5,wall01_1,True,Review first,4,138,0,0,open edges,Pool • clubhouse01_room1,
+MidoriPool,12,Pool lamp01_1,True,Review first,39,4460,0,0,open edges,Pool • lamp01_1,
+MidoriPool,1,shower01_1,True,Review first,36,5246,0,0,open edges,Pool • shower01_pipe02,
+MidoriPool,4,fence01_1,True,Review first,1,264,0,0,"alpha, open edges",Pool • lock,
+MidoriPool,13,Pool flutterboard01_1,True,Test single-sided,13,3380,13,3380,,,Pool • flutterboard01 | Pool • flutterboard01__10_ | Pool • flutterboard01__11_ | Pool • flutterboard01__13_ | Pool • flutterboard01__18_ | Pool • flutterboard01__7_ | Pool • flutterboard01__4__2 | Pool • flutterboard01__5__2 | Pool • flutterboard01__7__1 | Pool • flutterboard01__11__1 | Pool • flutterboard01__15__1 | Pool • flutterboard01__17__1 | Pool • flutterboard01__5__3
+MidoriPool,14,Pool flutterboard01_3,True,Test single-sided,8,2080,8,2080,,,Pool • flutterboard01__1_ | Pool • flutterboard01__3_ | Pool • flutterboard01__5_ | Pool • flutterboard01__16_ | Pool • flutterboard01__20_ | Pool • flutterboard01__9_ | Pool • flutterboard01__10__1 | Pool • flutterboard01__7__2
+MidoriPool,15,Pool flutterboard01_2,True,Test single-sided,13,3380,13,3380,,,Pool • flutterboard01__2_ | Pool • flutterboard01__6_ | Pool • flutterboard01__14_ | Pool • flutterboard01__15_ | Pool • flutterboard01__21_ | Pool • flutterboard01__22_ | Pool • flutterboard01__23_ | Pool • flutterboard01__8_ | Pool • flutterboard01__12__1 | Pool • flutterboard01__13__1 | Pool • flutterboard01__14__1 | Pool • flutterboard01__4__3 | Pool • flutterboard01__8__1
+MidoriPool,16,Pool flutterboard01_4,True,Test single-sided,11,2860,11,2860,,,Pool • flutterboard01__4_ | Pool • flutterboard01__12_ | Pool • flutterboard01__17_ | Pool • flutterboard01__19_ | Pool • flutterboard01__4__1 | Pool • flutterboard01__5__1 | Pool • flutterboard01__6__1 | Pool • flutterboard01__6__2 | Pool • flutterboard01__16__1 | Pool • flutterboard01__6__3 | Pool • flutterboard01__9__1
+MidoriPool,0,gutter01_1,True,Review first,131,4792,0,0,open edges,Pool • gutter01_gutter_clean,
+MidoriPool,17,Pool lifeguard_chair01_1,True,Review first,2,3256,0,0,open edges,Pool • lifeguard_chair01,
+MidoriPool,18,Pool pace_clock01_1,True,Mixed usage,8,430,7,84,open edges,Pool • pace_clock01_1,Pool • pace_clock01_hand1 | Pool • pace_clock01_hand2 | Pool • pool_mat01__2_ | Pool • pool_mat01__3_ | Pool • pool_mat01__4_ | Pool • pool_mat01__5_ | Pool • pool_mat01__6_
+MidoriPool,19,Pool pallet01_1,True,Test single-sided,10,960,10,960,,,Pool • pallet01_1 | Pool • pallet01_1__1_ | Pool • pallet01_1__2_ | Pool • pallet01_1__3_ | Pool • pallet01_1__4_ | Pool • pallet01_1__5_ | Pool • pallet01_1__6_ | Pool • pallet01_1__7_ | Pool • pallet01_1__8_ | Pool • pallet01_1__9_
+MidoriPool,3,pool01_1_2,True,Review first,3,180,0,0,open edges,Pool • pool01_manhole_clean,
+MidoriPool,20,Pool ladder01_1,True,Review first,4,1856,0,0,open edges,Pool • ladder01,
+MidoriPool,2,pool01_1_1,True,Review first,4,40,0,0,open edges,Pool • pool01_sewer_clean,
+MidoriPool,21,Pool props01_1,True,Test single-sided,235,47052,235,47052,,,Pool • props01_1_crate | Pool • props01_lane_rope1 | Pool • props01_lane_rope1__10_ | Pool • props01_lane_rope1__11_ | Pool • props01_lane_rope1__12_ | Pool • props01_lane_rope1__13_ | Pool • props01_lane_rope1__14_ | Pool • props01_lane_rope1__15_ | Pool • props01_lane_rope1__16_ | Pool • props01_lane_rope1__17_ | Pool • props01_lane_rope1__18_ | Pool • props01_lane_rope1__19_ | Pool • props01_lane_rope1__1_ | Pool • props01_lane_rope1__20_ | Pool • props01_lane_rope1__21_ | Pool • props01_lane_rope1__22_ | Pool • props01_lane_rope1__23_ | Pool • props01_lane_rope1__24_ | Pool • props01_lane_rope1__2_ | Pool • props01_lane_rope1__3_ | Pool • props01_lane_rope1__4_ | Pool • props01_lane_rope1__5_ | Pool • props01_lane_rope1__6_ | Pool • props01_lane_rope1__7_ | Pool • props01_lane_rope1__8_ | Pool • props01_lane_rope1__9_ | Pool • props01_lane_rope2 | Pool • props01_lane_rope2__10_ | Pool • props01_lane_rope2__11_ | Pool • props01_lane_rope2__12_ | Pool • props01_lane_rope2__13_ | Pool • props01_lane_rope2__14_ | Pool • props01_lane_rope2__15_ | Pool • props01_lane_rope2__16_ | Pool • props01_lane_rope2__17_ | Pool • props01_lane_rope2__18_ | Pool • props01_lane_rope2__19_ | Pool • props01_lane_rope2__1_ | Pool • props01_lane_rope2__20_ | Pool • props01_lane_rope2__21_ | Pool • props01_lane_rope2__22_ | Pool • props01_lane_rope2__23_ | Pool • props01_lane_rope2__24_ | Pool • props01_lane_rope2__2_ | Pool • props01_lane_rope2__3_ | Pool • props01_lane_rope2__4_ | Pool • props01_lane_rope2__5_ | Pool • props01_lane_rope2__6_ | Pool • props01_lane_rope2__7_ | Pool • props01_lane_rope2__8_ | Pool • props01_lane_rope2__9_ | Pool • props01_lane_rope1_4 | Pool • props01_lane_rope1__1__4 | Pool • props01_lane_rope1__2__4 | Pool • props01_lane_rope1__3__4 | Pool • props01_lane_rope1__4__4 | Pool • props01_lane_rope1__5__4 | Pool • props01_lane_rope1__6__4 | Pool • props01_lane_rope1__7__4 | Pool • props01_lane_rope2_4 | Pool • props01_lane_rope2__1__4 | Pool • props01_lane_rope2__2__4 | Pool • props01_lane_rope2__3__4 | Pool • props01_lane_rope2__4__4 | Pool • props01_lane_rope2__5__4 | Pool • props01_lane_rope2__6__4 | Pool • props01_lane_rope2__7__4 | Pool • props01_crate__2_ | Pool • props01_crate__3_ | Pool • props01_lane_rope1_1 | Pool • props01_lane_rope1__10__1 | Pool • props01_lane_rope1__11__1 | Pool • props01_lane_rope1__12__1 | Pool • props01_lane_rope1__13__1 | Pool • props01_lane_rope1__14__1 | Pool • props01_lane_rope1__15__1 | Pool • props01_lane_rope1__16__1 | Pool • props01_lane_rope1__17__1 | Pool • props01_lane_rope1__18__1 | Pool • props01_lane_rope1__19__1 | Pool • props01_lane_rope1__1__1 | Pool • props01_lane_rope1__20__1 | Pool • props01_lane_rope1__21__1 | Pool • props01_lane_rope1__22__1 | Pool • props01_lane_rope1__23__1 | Pool • props01_lane_rope1__24__1 | Pool • props01_lane_rope1__2__1 | Pool • props01_lane_rope1__3__1 | Pool • props01_lane_rope1__4__1 | Pool • props01_lane_rope1__5__1 | Pool • props01_lane_rope1__6__1 | Pool • props01_lane_rope1__7__1 | Pool • props01_lane_rope1__8__1 | Pool • props01_lane_rope1__9__1 | Pool • props01_lane_rope2_1 | Pool • props01_lane_rope2__10__1 | Pool • props01_lane_rope2__11__1 | Pool • props01_lane_rope2__12__1 | Pool • props01_lane_rope2__13__1 | Pool • props01_lane_rope2__14__1 | Pool • props01_lane_rope2__15__1 | Pool • props01_lane_rope2__16__1 | Pool • props01_lane_rope2__17__1 | Pool • props01_lane_rope2__18__1 | Pool • props01_lane_rope2__19__1 | Pool • props01_lane_rope2__1__1 | Pool • props01_lane_rope2__20__1 | Pool • props01_lane_rope2__21__1 | Pool • props01_lane_rope2__22__1 | Pool • props01_lane_rope2__23__1 | Pool • props01_lane_rope2__24__1 | Pool • props01_lane_rope2__2__1 | Pool • props01_lane_rope2__3__1 | Pool • props01_lane_rope2__4__1 | Pool • props01_lane_rope2__5__1 | Pool • props01_lane_rope2__6__1 | Pool • props01_lane_rope2__7__1 | Pool • props01_lane_rope2__8__1 | Pool • props01_lane_rope2__9__1 | Pool • props01_lane_rope1_2 | Pool • props01_lane_rope1__10__2 | Pool • props01_lane_rope1__11__2 | Pool • props01_lane_rope1__12__2 | Pool • props01_lane_rope1__13__2 | Pool • props01_lane_rope1__14__2 | Pool • props01_lane_rope1__15__2 | Pool • props01_lane_rope1__16__2 | Pool • props01_lane_rope1__17__2 | Pool • props01_lane_rope1__18__2 | Pool • props01_lane_rope1__19__2 | Pool • props01_lane_rope1__1__2 | Pool • props01_lane_rope1__20__2 | Pool • props01_lane_rope1__21__2 | Pool • props01_lane_rope1__22__2 | Pool • props01_lane_rope1__23__2 | Pool • props01_lane_rope1__24__2 | Pool • props01_lane_rope1__2__2 | Pool • props01_lane_rope1__3__2 | Pool • props01_lane_rope1__4__2 | Pool • props01_lane_rope1__5__2 | Pool • props01_lane_rope1__6__2 | Pool • props01_lane_rope1__7__2 | Pool • props01_lane_rope1__8__2 | Pool • props01_lane_rope1__9__2 | Pool • props01_lane_rope2_2 | Pool • props01_lane_rope2__10__2 | Pool • props01_lane_rope2__11__2 | Pool • props01_lane_rope2__12__2 | Pool • props01_lane_rope2__13__2 | Pool • props01_lane_rope2__14__2 | Pool • props01_lane_rope2__15__2 | Pool • props01_lane_rope2__16__2 | Pool • props01_lane_rope2__17__2 | Pool • props01_lane_rope2__18__2 | Pool • props01_lane_rope2__19__2 | Pool • props01_lane_rope2__1__2 | Pool • props01_lane_rope2__20__2 | Pool • props01_lane_rope2__21__2 | Pool • props01_lane_rope2__22__2 | Pool • props01_lane_rope2__23__2 | Pool • props01_lane_rope2__24__2 | Pool • props01_lane_rope2__2__2 | Pool • props01_lane_rope2__3__2 | Pool • props01_lane_rope2__4__2 | Pool • props01_lane_rope2__5__2 | Pool • props01_lane_rope2__6__2 | Pool • props01_lane_rope2__7__2 | Pool • props01_lane_rope2__8__2 | Pool • props01_lane_rope2__9__2 | Pool • props01_lane_rope1_3 | Pool • props01_lane_rope1__10__3 | Pool • props01_lane_rope1__11__3 | Pool • props01_lane_rope1__12__3 | Pool • props01_lane_rope1__13__3 | Pool • props01_lane_rope1__14__3 | Pool • props01_lane_rope1__15__3 | Pool • props01_lane_rope1__16__3 | Pool • props01_lane_rope1__17__3 | Pool • props01_lane_rope1__18__3 | Pool • props01_lane_rope1__19__3 | Pool • props01_lane_rope1__1__3 | Pool • props01_lane_rope1__20__3 | Pool • props01_lane_rope1__21__3 | Pool • props01_lane_rope1__22__3 | Pool • props01_lane_rope1__23__3 | Pool • props01_lane_rope1__24__3 | Pool • props01_lane_rope1__2__3 | Pool • props01_lane_rope1__3__3 | Pool • props01_lane_rope1__4__3 | Pool • props01_lane_rope1__5__3 | Pool • props01_lane_rope1__6__3 | Pool • props01_lane_rope1__7__3 | Pool • props01_lane_rope1__8__3 | Pool • props01_lane_rope1__9__3 | Pool • props01_lane_rope2_3 | Pool • props01_lane_rope2__10__3 | Pool • props01_lane_rope2__11__3 | Pool • props01_lane_rope2__12__3 | Pool • props01_lane_rope2__13__3 | Pool • props01_lane_rope2__14__3 | Pool • props01_lane_rope2__15__3 | Pool • props01_lane_rope2__16__3 | Pool • props01_lane_rope2__17__3 | Pool • props01_lane_rope2__18__3 | Pool • props01_lane_rope2__19__3 | Pool • props01_lane_rope2__1__3 | Pool • props01_lane_rope2__20__3 | Pool • props01_lane_rope2__21__3 | Pool • props01_lane_rope2__22__3 | Pool • props01_lane_rope2__23__3 | Pool • props01_lane_rope2__24__3 | Pool • props01_lane_rope2__2__3 | Pool • props01_lane_rope2__3__3 | Pool • props01_lane_rope2__4__3 | Pool • props01_lane_rope2__5__3 | Pool • props01_lane_rope2__6__3 | Pool • props01_lane_rope2__7__3 | Pool • props01_lane_rope2__8__3 | Pool • props01_lane_rope2__9__3 | Pool • props01_lane_rope1_5 | Pool • props01_lane_rope1__1__5 | Pool • props01_lane_rope1__2__5 | Pool • props01_lane_rope1__3__5 | Pool • props01_lane_rope1__4__5 | Pool • props01_lane_rope1__5__5 | Pool • props01_lane_rope1__6__5 | Pool • props01_lane_rope1__7__5 | Pool • props01_lane_rope2_5 | Pool • props01_lane_rope2__1__5 | Pool • props01_lane_rope2__2__5 | Pool • props01_lane_rope2__3__5 | Pool • props01_lane_rope2__4__5 | Pool • props01_lane_rope2__5__5 | Pool • props01_lane_rope2__6__5 | Pool • props01_lane_rope2__7__5
+MidoriPool,22,Pool props01_2,True,Test single-sided,1,836,1,836,,,Pool • props01_crate__1_
+MidoriPool,23,Pool shelf01_A_1,True,Review first,3,396,0,0,"nonmanifold, open edges",Pool • shelf01_A,
+MidoriPool,24,Pool shelf01_A_2,True,Review first,5,660,0,0,"nonmanifold, open edges",Pool • shelf01_A__2_,
+MidoriPool,25,Pool shelf01_B_2,True,Review first,8,816,0,0,"nonmanifold, open edges",Pool • shelf01_B,
+MidoriPool,26,Pool shelf02_1,True,Review first,3,1776,0,0,open edges,Pool • shelf02,
+MidoriPool,27,Pool shoes01_1,True,Review first,52,20384,0,0,open edges,Pool • shoes01_lightblue_L,
+MidoriPool,28,Pool sink01_1,True,Review first,11,2406,0,0,open edges,Pool • sink01_clean1,
+MidoriPool,29,Pool faucet02_1,True,Review first,10,8440,0,0,open edges,Pool • faucet02_1,
+MidoriPool,30,Pool faucet01_1,True,Review first,8,9280,0,0,open edges,Pool • faucet01,
+MidoriPool,31,Pool swimsuit01_1,True,Test single-sided,3,2338,3,2338,,,Pool • swimsuit01_boy2 | Pool • swimsuit01_girl2 | Pool • swimsuit01_swimcap
+MidoriPool,32,Pool swimsuit01_2,True,Test single-sided,1,140,1,140,,,Pool • swimsuit01_swimcap__1_
+MidoriPool,33,Pool towel01_3,True,Review first,1,395,0,0,open edges,Pool • towel01_1,
+MidoriPool,34,Pool towel01_2,True,Mixed usage,2,963,1,568,open edges,Pool • towel01_1__1_,Pool • towel01_3__2_
+MidoriPool,35,Pool towel01_5,True,Test single-sided,2,1460,2,1460,,,Pool • towel01_2 | Pool • towel01_3__1_
+MidoriPool,36,Pool towel01_1,True,Test single-sided,2,1460,2,1460,,,Pool • towel01_2__1_ | Pool • towel01_3__3_
+Classroom,0,classroom_wall02_1,True,Review first,1,22,0,0,open edges,beams_2,
+Classroom,1,classroom_ceiling01_1,True,Review first,1,2,0,0,open edges,ceiling_2,
+Classroom,2,classroom_floor01_7,True,Review first,1,2,0,0,open edges,floor_2,
+Classroom,3,classroom_wall01_1,True,Review first,1,78,0,0,open edges,wall_2,
+Classroom,4,window01_1_1,True,Mixed usage,18,3104,8,384,open edges,window01_1,window01_2.001 | window01_4 | window01_6 | window01_8 | window01_2_1 | window01_4_1 | window01_6_1 | window01_8_1
+Classroom,5,glass01_1_1,True,Review first,20,80,0,0,"alpha, open edges",window01_1_6,
+Classroom,6,door01_1,True,Mixed usage,18,3716,9,960,open edges,door01_1,door01_2 | door01_win1 | door01_win3 | door01_win5 | door01_1_1 | door01_2_1 | door01_win1_1 | door01_win3_1 | door01_win5_1
+Classroom,7,glass02_1,True,Review first,12,48,0,0,"alpha, open edges",door01_win1,
+Classroom,8,corridor_firedoor01_1,True,Review first,1,24,0,0,open edges,corridor_ceiling_hatch_5,
+Classroom,9,corridor_wall02_1,True,Review first,2,20,0,0,open edges,corridor_pillar_B_2,
+Classroom,10,corridor_wall01_1,True,Review first,2,28,0,0,open edges,corridor_pillar_B_2,
+Classroom,11,plate01_0,True,Test single-sided,1,28,1,28,,,plate01_2
+Classroom,12,attendancebook01_1,True,Mixed usage,4,378,2,328,open edges,attendancebook01_1,attendancebook01_2 | attendancebook01_pointer1
+Classroom,13,bag01_1,True,Test single-sided,2,696,2,696,,,bag01_2 | bag01_3
+Classroom,14,blackboard01_1,True,Review first,8,1032,0,0,open edges,blackboard01_1_1,
+Classroom,15,book01_1,True,Test single-sided,6,96,6,96,,,book01_a1 | book01_a1__1_ | book01_b1 | book01_b1__1_ | book01_b1__2_ | book01_b2
+Classroom,16,book02_1_Blue,True,Test single-sided,1,140,1,140,,,book02
+Classroom,17,book02_1,True,Test single-sided,2,280,2,280,,,book02__1_ | book02__4_
+Classroom,18,book02_2,True,Test single-sided,2,280,2,280,,,book02__2_ | book02__3_
+Classroom,19,book03_1,True,Test single-sided,2,280,2,280,,,book03 | book03__1_
+Classroom,20,broom01_1,True,Review first,4,432,0,0,open edges,broom01_1,
+Classroom,21,chalk01_2,True,Test single-sided,4,128,4,128,,,chalk01_blue | chalk01_blue__1_ | chalk01_yellow | chalk01_yellow__1_
+Classroom,22,chalk01_1,True,Test single-sided,8,256,8,256,,,chalk01_pink | chalk01_pink__1_ | chalk01_pink__2_ | chalk01_pink__2__1 | chalk01_pink__3_ | chalk01_white | chalk01_white__1_ | chalk01_white__1__1
+Classroom,23,clock01_1,True,Test single-sided,3,360,3,360,,,clock01_1 | long | short
+Classroom,24,clock01_glass,True,Review first,1,32,0,0,"alpha, open edges",clock01_1,
+Classroom,25,counter01_1,True,Mixed usage,3,148,2,24,"degenerate, open edges",counter01_2_1,door1 | door2
+Classroom,26,curtain01_1,True,Mixed usage,9,1392,4,1008,open edges,curtain01_rail,curtain01_1 | curtain01_1__1_ | curtain01_1_1 | curtain01_1__1__1
+Classroom,27,desk01_2,True,Review first,1,246,0,0,open edges,desk01,
+Classroom,28,chair01_1,True,Test single-sided,30,21960,30,21960,,,chair01 | chair01_1 | chair01_10 | chair01_11 | chair01_12 | chair01_13 | chair01_14 | chair01_15 | chair01_16 | chair01_17 | chair01_18 | chair01_19 | chair01_2 | chair01_20 | chair01_21 | chair01_22 | chair01_23 | chair01_24 | chair01_25 | chair01_26 | chair01_27 | chair01_28 | chair01_29 | chair01_3 | chair01_4 | chair01_5 | chair01_6 | chair01_7 | chair01_8 | chair01_9
+Classroom,29,desk02_2,True,Review first,15,16140,0,0,open edges,desk02,
+Classroom,30,desk02_4,True,Review first,6,6456,0,0,open edges,desk02_1,
+Classroom,31,desk02_1,True,Review first,6,6456,0,0,open edges,desk02_14,
+Classroom,32,desk02_3,True,Review first,3,3228,0,0,open edges,desk02_15,
+Classroom,33,drink01_1,True,Test single-sided,2,180,2,180,,,drink01 | drink01__1_
+Classroom,34,dustpan01_1,True,Review first,7,3060,0,0,open edges,dustpan01__2_,
+Classroom,35,eraser01_2,True,Test single-sided,2,448,2,448,,,eraser01 | eraser01__3_
+Classroom,36,eraser01_1,True,Test single-sided,3,672,3,672,,,eraser01__1_ | eraser01__2_ | eraser01__4_
+Classroom,37,erasercleaner01_1,True,Test single-sided,1,244,1,244,,,erasercleaner01
+Classroom,38,lamp01_1_1,True,Review first,6,1368,0,0,open edges,lamp01_1__2_,
+Classroom,39,lamp02_1,True,Review first,2,1484,0,0,open edges,lamp02,
+Classroom,40,locker01_1,True,Review first,2,280,0,0,open edges,door,
+Classroom,41,poster_frame01_1,True,Test single-sided,2,120,2,120,,,photo_frame01_1 | photo_frame01_2
+Classroom,42,platform01_2,True,Review first,1,68,0,0,open edges,platform01,
+Classroom,43,poster01_1,True,Review first,6,12,0,0,open edges,poster01_1,
+Classroom,44,poster02_1,True,Review first,20,1494,0,0,open edges,poster02_1_1,
+Classroom,45,projector01_1,True,Review first,1,644,0,0,open edges,projector01,
+Classroom,46,ruler01_1,True,Review first,4,656,0,0,open edges,ruler01_compass,
+Classroom,47,screen01_1,True,Review first,3,1440,0,0,open edges,screen01_1,
+Classroom,48,shelf01_2,True,Review first,4,872,0,0,open edges,shelf01,
+Classroom,49,speaker01_1,True,Test single-sided,1,68,1,68,,,speaker01_3
+Classroom,50,switch01_1,True,Review first,4,128,0,0,open edges,switch01_1,
+Classroom,51,trashbox01_2,True,Review first,1,420,0,0,open edges,trashbox01,
+Classroom,52,trashbox01_1,True,Review first,1,420,0,0,open edges,trashbox01__1_,
+Classroom,53,writing_implements01_1,True,Mixed usage,2,238,1,44,open edges,writing_implements01_pen,writing_implements01_eraser
+Infirmary,0,antiseptic_solution01_1,True,Test single-sided,14,3964,14,3964,,,adhesive_plaster01 | adhesive_plaster01__1_ | antiseptic_solution01 | antiseptic_solution01__1_ | antiseptic_solution01__2_ | antiseptic_solution01__3_ | antiseptic_solution01__4_ | antiseptic_solution01__3__1 | antiseptic_solution01__4__1 | cotton01 | cotton01__1_ | thermometer01_37 | thermometer01_off | thermometer01_off__1_
+Infirmary,1,airconditioner01_1,True,Review first,2,334,0,0,open edges,airconditioner01,
+Infirmary,2,basket01_1,True,Test single-sided,10,3588,10,3588,,,basket01_1 | basket01_1__1_ | basket01_2 | basket01_1_1 | basket01_1__1__1 | basket01_2__1_ | basket01_1_2 | basket01_2__2_ | basket01_blue | basket01_blue__1_
+Infirmary,3,basket01_2,True,Test single-sided,2,504,2,504,,,basket01_white | basket01_white_1
+Infirmary,4,basket01_3,True,Test single-sided,3,756,3,756,,,basket01_green__1_ | basket01_green | basket01_green_1
+Infirmary,5,bed01_1,True,Mixed usage,12,3460,8,876,open edges,bed01,bed01_blanket1 | bed01_mattress1 | bed01_pillow | bed01_blanket1_1 | bed01_mattress2 | bed01_pillow_2 | bed01_mattress1_1 | bed01_pillow_1
+Infirmary,6,bed02_2,True,Mixed usage,2,690,1,92,open edges,bed02_2,bed02_pillow
+Infirmary,7,bottle01_1,True,Mixed usage,13,3680,11,2816,open edges,bottle01_1_A,bottle01_1_B | bottle01_1_B_1 | bottle01_1_B__1_ | bottle01_1_B__2_ | bottle01_1_B__3_ | bottle01_2__3_ | bottle01_2__4_ | bottle01_2__5_ | bottle01_2__3__1 | bottle01_2__4__1 | bottle01_2__5__1
+Infirmary,8,box01_1,True,Test single-sided,58,1048,58,1048,,,box01_1 | box01_1__1_ | box01_2 | box01_2__1_ | box01_2__2_ | box01_3 | box01_3__1__2 | box01_4 | box01_4__1_ | box01_4__2_ | box01_5 | box01_5__1_ | box01_5__2_ | box01_5__3__2 | box01_6 | box01_6__1_ | box01_6__2_ | box01_6__3_ | box01_7 | box01_7__1_ | box01_7__2_ | box01_3__1_ | box01_3__2_ | box01_3__3_ | box01_5__1__1 | box01_5__2__1 | box01_5__3_ | box01_3__1__1 | box01_3__2__1 | box01_3__3__1 | box01_5__1__2 | box01_5__2__2 | box01_5__3__1 | box01_1__1__1 | box01_1__2_ | box01_2__2__1 | box01_4__2__1 | box01_4__3_ | box01_4__4_ | box01_6__2__1 | box01_6__4_ | box01_7__2__1 | box01_7__3_ | box01_7__4_ | box01_7__5_ | box01_1__1__2 | box01_1__2__1 | box01_2__2__2 | box01_4__2__2 | box01_4__3__1 | box01_4__4__1 | box01_6__2__2 | box01_6__3__1 | box01_6__4__1 | box01_7__2__2 | box01_7__3__1 | box01_7__4__1 | box01_7__5__1
+Infirmary,9,bulletin_board01_1,True,Review first,20,136,0,0,open edges,bulletin_board01_poster4__1_,
+Infirmary,10,cabinet01_1,True,Mixed usage,11,742,8,264,"degenerate, nonmanifold, open edges",cabinet01_1,door1 | door2 | door3 | door4 | door1_1 | door2_1 | door1_2 | door2_2
+Infirmary,11,cabinet03_1,True,Test single-sided,1,92,1,92,,,cabinet03_1
+Infirmary,12,cabinet01_glass,True,Review first,2,8,0,0,"alpha, open edges",door1,
+Infirmary,13,file01_1,True,Test single-sided,10,728,10,728,,,file01_1 | file01_2 | file01_2__1_ | file01_2__2_ | file01_3 | file01_4 | file01_1_1 | file01_1__1_ | file01_2_1 | file01_2__2__1
+Infirmary,14,cabinet03_2,True,Test single-sided,2,184,2,184,,,cabinet03_2 | cabinet03_2__1_
+Infirmary,15,cabinet04_1,True,Mixed usage,6,4072,2,144,open edges,cabinet04_1,cabinet04_door2 | cabinet04_door2_1
+Infirmary,16,cabinet04_glass,True,Review first,6,104,0,0,"alpha, open edges",cabinet04_1,
+Infirmary,17,eye_chart01_1,True,Review first,9,1960,0,0,open edges,eye_chart01_occluder__1_,
+Infirmary,18,kidney_tray01_1,True,Test single-sided,26,10820,26,10820,,,forceps_jar01__3_ | forceps_jar01__4_ | kidney_tray01__3_ | kidney_tray01__4_ | tongue_depressor01 | tongue_depressor01__1_ | tweezers01 | forceps_jar01__3__1 | forceps_jar01__4__1 | kidney_tray01__3__1 | kidney_tray01__4__1 | tongue_depressor01_1 | tongue_depressor01__1__1 | tweezers01_1 | forceps_jar01 | tweezers01_2 | forceps_jar01__1_ | tongue_depressor01_2 | tongue_depressor01__1__2 | forceps_jar01__2_ | tweezers01_3 | forceps_jar01__3__2 | tweezers01_4 | kidney_tray01 | kidney_tray01__2_ | kidney_tray01__1_
+Infirmary,19,jar01_1,True,Review first,14,9996,0,0,open edges,jar01_1__2_,
+Infirmary,20,cabinet05_1,True,Test single-sided,5,2380,5,2380,,,cabinet05 | cabinet05__1_ | cabinet05__2_ | cabinet05_1 | cabinet05_2
+Infirmary,21,cabinet06_1,True,Mixed usage,6,1332,2,208,open edges,cabinet06_1,cabinet06_door2 | cabinet06_door2_1
+Infirmary,22,glass01_1,True,Review first,6,24,0,0,"alpha, open edges",cabinet06_door1,
+Infirmary,23,chair01_1,True,Review first,1,1000,0,0,open edges,chair01,
+Infirmary,24,chair02_1,True,Review first,1,1136,0,0,open edges,chair02,
+Infirmary,25,chair03_7,True,Review first,5,7450,0,0,open edges,chair03,
+Infirmary,26,curtain01_1,True,Review first,16,1168,0,0,open edges,curtain01_2_curtain,
+Infirmary,27,desk01_1,True,Mixed usage,2,1150,1,64,open edges,desk01_1,desk01_drawer
+Infirmary,28,infirmary_wall02,True,Review first,1,22,0,0,open edges,beams,
+Infirmary,29,infirmary_ceiling01,True,Review first,1,2,0,0,open edges,ceiling,
+Infirmary,30,infirmary_floor01_1,True,Review first,1,2,0,0,open edges,floor,
+Infirmary,31,infirmary_wall01,True,Review first,1,78,0,0,open edges,wall,
+Infirmary,32,plate01_infirmary01_1,True,Test single-sided,1,28,1,28,,,plate01
+Infirmary,33,lamp01_1,True,Review first,5,1500,0,0,open edges,lamp01,
+Infirmary,34,optometer01_1,True,Mixed usage,2,528,1,68,open edges,optometer01_3,optometer01_1
+Infirmary,35,screen01_3,True,Review first,1,416,0,0,open edges,screen01_1,
+Infirmary,36,screen01_4,True,Review first,1,416,0,0,open edges,screen01_2,
+Infirmary,37,sink01_1,True,Review first,4,1265,0,0,"nonmanifold, open edges, winding",sink01,
+Infirmary,38,stadiometer01_1,True,Review first,2,352,0,0,open edges,stadiometer01_1,
+Infirmary,39,table01_2,True,Review first,1,532,0,0,open edges,table01,
+Infirmary,40,table02_1,True,Review first,4,1404,0,0,open edges,table02_1,
+Infirmary,41,wagon01_1,True,Review first,6,2284,0,0,open edges,wagon01,
+Infirmary,42,wash_basin01_1,True,Mixed usage,4,4736,2,1664,open edges,wash_basin01_stand,wash_basin01_basin | wash_basin01_basin_1
+Infirmary,43,weighingmachine01_1,True,Review first,2,595,0,0,open edges,needle,
+Infirmary,44,weighingmachine01_glass,True,Review first,2,64,0,0,"alpha, open edges",weighingmachine01,
+Infirmary,45,weighingmachine01_2,True,Review first,2,595,0,0,open edges,needle_1,
+ArtRoom,0,art_room_wall02,True,Review first,2,44,0,0,open edges,art_beams,
+ArtRoom,1,art_room_ceiling01,True,Review first,2,4,0,0,open edges,art_ceiling,
+ArtRoom,2,art_room_floor01,True,Review first,2,4,0,0,open edges,art_floor,
+ArtRoom,3,art_room_wall01,True,Review first,2,163,0,0,open edges,art_wall,
+ArtRoom,4,door03_1,True,Review first,2,1074,0,0,open edges,door03_1_door,
+ArtRoom,5,glass01_1,True,Review first,1,4,0,0,"alpha, open edges",door03_1_door,
+ArtRoom,6,plate01_art01_1,True,Test single-sided,1,28,1,28,,,plate01_art_room_1
+ArtRoom,7,plate01_art01_2,True,Test single-sided,1,28,1,28,,,plate01_art_room_2
+ArtRoom,8,blackboard01_1,True,Mixed usage,13,1336,9,648,open edges,blackboard01_1,blackboard01_hook | blackboard01_hook__1_ | blackboard01_hook__2_ | blackboard01_hook__3_ | blackboard01_hook__4_ | blackboard01_chalk1 | blackboard01_chalk1__1_ | blackboard01_chalk2 | blackboard01_chalk2__1_
+ArtRoom,9,box01_1,True,Test single-sided,18,1176,18,1176,,,box01_1 | box01_1__1_ | box01_1__2_ | box01_1__3_ | box01_1__4_ | box01_1__5_ | box01_2 | box01_2__1_ | box01_2__2_ | box01_2__3_ | box01_3 | box01_3__1_ | box01_3__2_ | box01_3__3_ | box01_3__4_ | box01_3__5_ | box01_3__6_ | box01_3__7_
+ArtRoom,10,bucket01_1,True,Mixed usage,17,5720,10,1072,open edges,bucket01_1,bucket01_handle | bucket01_handle_1 | bucket01_handle_2 | bucket01_handle_3 | bucket01_handle_4 | bucket01_handle_5 | bucket01_handle_6 | bucket01_sponge | bucket01_sponge__1_ | bucket01_sponge__2_
+ArtRoom,11,bucket02_1,True,Test single-sided,8,4664,8,4664,,,backet02 | backet02_handle | backet02_1 | backet02_handle_1 | backet02_2 | backet02_handle_2 | backet02_3 | backet02_handle_3
+ArtRoom,12,Default,True,Review first,1,46,0,0,open edges,bucket02_water,
+ArtRoom,13,bust01_1,True,Test single-sided,2,14360,2,14360,,,bust01 | bust01__1_
+ArtRoom,14,cabinet01_1,True,Mixed usage,15,1404,6,72,"nonmanifold, open edges",cabinet01_1_1,cabinet01_1_door3 | cabinet01_1_door4 | cabinet01_1_door3_1 | cabinet01_1_door4_1 | cabinet01_1_door3_2 | cabinet01_1_door4_2
+ArtRoom,15,glass01_1_2,True,Review first,6,24,0,0,"alpha, open edges",cabinet01_1_door1,
+ArtRoom,16,cabinet02_1,True,Review first,6,1314,0,0,open edges,cabinet02_1,
+ArtRoom,17,canvas01_1,True,Test single-sided,2,368,2,368,,,canvas01_1 | canvas01_1__1_
+ArtRoom,18,canvas01_2,True,Test single-sided,3,552,3,552,,,canvas01_2 | canvas01_2__1_ | canvas01
+ArtRoom,19,canvas01_3,True,Test single-sided,1,184,1,184,,,canvas01_3
+ArtRoom,20,carrying_case01_1,True,Review first,4,2244,0,0,open edges,carrying_case01_1_1,
+ArtRoom,21,chair01_1,True,Review first,39,16770,0,0,"nonmanifold, open edges",chair01,
+ArtRoom,22,desk01_1,True,Review first,2,464,0,0,open edges,desk01_1,
+ArtRoom,23,locker01_1,True,Mixed usage,17,2952,12,944,open edges,drying_rack01_cloth3,drying_rack01_cloth1 | drying_rack01_cloth1__1_ | drying_rack01_cloth2 | drying_rack01_cloth2__1_ | drying_rack01_cloth2__2_ | drying_rack01_cloth2_1 | drying_rack01_cloth2__1__1 | drying_rack01_cloth2__2__1 | drying_rack01_cloth2_2 | drying_rack01_cloth2__1__2 | drying_rack01_cloth2__2__2 | drying_rack01_cloth2_3
+ArtRoom,24,drying_rack02_1,True,Review first,2,984,0,0,open edges,drying_rack02_1,
+ArtRoom,25,drying_rack03_1,True,Review first,7,3872,0,0,open edges,drying_rack03_1,
+ArtRoom,26,easel01_1,True,Mixed usage,31,3380,11,420,open edges,easel01_1,easel01_stand | easel01_stand_9 | easel01_stand_1 | easel01_stand_2 | easel01_stand_3 | easel01_stand_4 | easel01_stand_5 | easel01_stand_6 | easel01_stand_7 | easel01_stand_8 | easel01_board
+ArtRoom,27,lamp01_1,True,Review first,23,8550,0,0,open edges,lamp01,
+ArtRoom,28,model_stand01_1,True,Review first,4,430,0,0,open edges,model_stand01_1,
+ArtRoom,29,paint01_1,True,Test single-sided,22,3960,22,3960,,,paint01_1__1_ | paint01_box_5 | paint01_box_lid_2 | paint01_box_6 | paint01_box_lid_3 | paint01_box_lid_1 | paint01_10_1 | paint01_10__1__1 | paint01_11_1 | paint01_11__1_ | paint01_12_1 | paint01_1_1 | paint01_2_1 | paint01_3_1 | paint01_4_1 | paint01_5_1 | paint01_6_1 | paint01_7_1 | paint01_8_1 | paint01_9_1 | paint01_9__1_ | paint01_box_3
+ArtRoom,30,paint01_2,True,Test single-sided,15,2976,15,2976,,,paint01_2 | paint01_7 | paint01_8 | paint01_1 | paint01_10 | paint01_10__1_ | paint01_11 | paint01_12 | paint01_3 | paint01_4 | paint01_5 | paint01_6 | paint01_9 | paint01_box_1 | paint01_box_lid
+ArtRoom,31,paint_can01_1,True,Mixed usage,38,7088,22,2112,open edges,paint_can01_1_1,paint_can01_3 | paint_can01_3__1_ | paint_can01_3__2_ | paint_can01_3__3_ | paint_can01_3__4_ | paint_can01_3__5_ | paint_can01_3__6_ | paint_can01_3__7_ | paint_can01_3__8_ | paint_can01_4 | paint_can01_4__10_ | paint_can01_4__11_ | paint_can01_4__12_ | paint_can01_4__1_ | paint_can01_4__2_ | paint_can01_4__3_ | paint_can01_4__4_ | paint_can01_4__5_ | paint_can01_4__6_ | paint_can01_4__7_ | paint_can01_4__8_ | paint_can01_4__9_
+ArtRoom,32,paper01_1,True,Test single-sided,1,12,1,12,,,paper01_1
+ArtRoom,33,paper01_2,True,Test single-sided,1,12,1,12,,,paper01_2
+ArtRoom,34,plaster_cast01_1,True,Mixed usage,4,2518,3,602,open edges,plaster_cast01_3,plaster_cast01_1 | plaster_cast01_2 | plaster_cast01_4
+ArtRoom,35,poster01_1,True,Mixed usage,10,162,3,148,open edges,poster01_2,poster01_1 | poster01_3 | poster01_3__1_
+ArtRoom,36,props01_1,True,Mixed usage,15,2672,7,832,open edges,props01_1_toolbox,props01_2_box | props01_2_box__1_ | props01_2_box__2_ | props01_3_paper | props01_4_paper | props01_5_box | props01_5_box__1_
+ArtRoom,37,sketchebook01_1,True,Mixed usage,15,3076,9,424,open edges,sketchbook01,sketchbook01_cover | sketchbook01_cover_1 | sketchbook01_cover_2 | sketchbook01_cover_3 | sketchbook01_cover_4 | sketchbook01_cover_5 | sketchbook01_eraser | sketchbook01_pencil | sketchbook01_pencil__1_
+ArtRoom,38,props02_1,True,Mixed usage,15,3644,4,464,open edges,props02_1_drawing_board,props02_3_brush | props02_4_brush | props02_4_brush__1_ | props02_5_brush
+ArtRoom,39,props02_2,True,Review first,1,720,0,0,open edges,props02_2_palette,
+ArtRoom,40,props03_2,True,Mixed usage,12,1914,10,1630,open edges,props03_6_knife,props03_1_brush | props03_2_brush | props03_2_brush__1_ | props03_3_brush | props03_3_brush__1_ | props03_4_palette | props03_5_oil_pot | props03_7_oil | props03_7_oil__1_ | props03_8_cleaner
+ArtRoom,41,shelf01_1,True,Review first,6,3860,0,0,open edges,shelf01_1,
+ArtRoom,42,shelf02_1,True,Review first,3,1380,0,0,open edges,shelf02__1_,
+ArtRoom,43,faucet01_1,True,Review first,8,7520,0,0,open edges,faucet01_1,
+ArtRoom,44,sink01_1,True,Review first,1,412,0,0,open edges,sink01_1,
+ArtRoom,45,table01_1,True,Review first,9,4140,0,0,open edges,table01,
+SchoolRestrooms,0,bucket01_1,True,Mixed usage,7,3388,2,608,open edges,bucket01_2,bucket01_1_1 | bucket01_1_2
+SchoolRestrooms,1,hose01_1,True,Mixed usage,4,5496,1,888,normal mismatch,hose01_1__1_,hose01_2
+SchoolRestrooms,2,lamp01_1,True,Review first,8,680,0,0,open edges,lamp01_1,
+SchoolRestrooms,3,lamp02_1,True,Review first,5,820,0,0,open edges,lamp02,
+SchoolRestrooms,4,mirror01_1,True,Review first,5,250,0,0,open edges,mirror01__1_,
+SchoolRestrooms,5,pipe01_1,True,Review first,17,1438,0,0,open edges,pipe01_1,
+SchoolRestrooms,6,restroom_ceiling01,True,Review first,2,4,0,0,open edges,ceiling,
+SchoolRestrooms,7,restroom_floor01_2,True,Review first,2,4,0,0,open edges,floor,
+SchoolRestrooms,8,restroom_floor02,True,Review first,2,4,0,0,open edges,floor,
+SchoolRestrooms,9,restroom_wall02,True,Review first,4,62,0,0,open edges,floor,
+SchoolRestrooms,10,restroom_wall01_blue,True,Review first,1,52,0,0,open edges,wall_men,
+SchoolRestrooms,11,shoes01_2,True,Test single-sided,12,5832,12,5832,,,shoe01_L | shoe01_R | shoe01_L_1 | shoe01_R_1 | shoe01_L_2 | shoe01_R_2 | shoe01_L_3 | shoe01_R_3 | shoe01_L_4 | shoe01_R_4 | shoe01_L_5 | shoe01_R_5
+SchoolRestrooms,12,soap01_1,True,Review first,5,3200,0,0,open edges,soap01,
+SchoolRestrooms,13,sink01_1,True,Review first,5,14100,0,0,open edges,sink01_2,
+SchoolRestrooms,14,sink02_1,True,Review first,2,3036,0,0,open edges,sink02,
+SchoolRestrooms,15,toilet02_1,True,Review first,6,8136,0,0,open edges,toilet02__1_,
+SchoolRestrooms,16,floor01_2,True,Review first,3,232,0,0,open edges,floor01_1,
+SchoolRestrooms,17,partition01_1,True,Mixed usage,36,6364,3,36,open edges,lock,partition01_bar | partition01_bar_1 | partition01_bar_2
+SchoolRestrooms,18,toilet01_1,True,Review first,9,17514,0,0,open edges,toilet01__6_,
+SchoolRestrooms,19,tool01_1,True,Mixed usage,15,2540,6,1064,open edges,tool01_deckbrush,tool01_brush | tool01_detergent | tool01_detergent__1_ | tool01_detergent__2_ | tool01_brush__1_ | tool01_detergent__3_
+SchoolRestrooms,20,tool02_1,True,Review first,11,1848,0,0,open edges,tool02_drain,
+SchoolRestrooms,21,tool03_1,True,Mixed usage,24,5034,15,2772,"nonmanifold, normal mismatch, open edges",tool03_hodler1,tool03_paper__1_ | tool03_paper__2_ | tool03_paper__3_ | tool03_paper | tool03_paper__1__1 | tool03_trashcan | tool03_trashcan__1_ | tool03_trashcan__2_ | tool03_trashcan__3_ | tool03_trashcan__4_ | tool03_trashcan__5_ | tool03_paper__1__2 | tool03_paper__2__2 | tool03_paper__3__1 | tool03_paper__2__1
+SchoolRestrooms,22,trashcan01_1,True,Test single-sided,2,824,2,824,,,trashcan01 | trashcan01_1
+SchoolRestrooms,23,restroom_wall01_pink,True,Review first,1,50,0,0,open edges,wall_women,
+SchoolRestrooms,24,shoes01_1,True,Test single-sided,12,5832,12,5832,,,shoe01_L_6 | shoe01_R_6 | shoe01_L_7 | shoe01_R_7 | shoe01_L_8 | shoe01_R_8 | shoe01_L_9 | shoe01_R_9 | shoe01_L_10 | shoe01_R_10 | shoe01_L_11 | shoe01_R_11
+SchoolLibrary,0,ceiling_lights01,True,Review first,34,1024,0,0,open edges,air_conditioner01,
+SchoolLibrary,1,bench01_1,True,Review first,3,624,0,0,"nonmanifold, open edges",bench01,
+SchoolLibrary,2,book01_1_sample,True,Test single-sided,6,320,6,320,,,book01_1 | book01_1_1 | book01_1_2 | book01_1_3 | book01_2 | book01_3
+SchoolLibrary,3,book01_2_sample,True,Test single-sided,4,332,4,332,,,book01_1_4 | book01_2_1 | book01_2_2 | book01_2_3
+SchoolLibrary,4,book02_1_sample,True,Test single-sided,6,316,6,316,,,book02_1 | book02_1_1 | book02_1_2 | book02_1_3 | book02_1_4 | book02_2
+SchoolLibrary,5,book03_1_sample,True,Test single-sided,18,4400,18,4400,,,book03_1 | book03_1_1 | book03_1L | book03_1L_1 | book03_1L_15 | book03_1L_20 | book03_1L_4 | book03_1L_48 | book03_1L_5 | book03_1L_72 | book03_2L_13 | book03_2L_38 | book03_2L_39 | book03_2L_49 | book03_3 | book03_3L_15 | book03_3L_18 | book03_3L_8
+SchoolLibrary,6,book03_2_sample2,True,Test single-sided,39,8196,39,8196,,,book03_1_2 | book03_1_4 | book03_1L_10 | book03_1L_14 | book03_1L_18 | book03_1L_2 | book03_1L_24 | book03_1L_28 | book03_1L_3 | book03_1L_37 | book03_1L_38 | book03_1L_7 | book03_1L_8 | book03_1L_9 | book03_2 | book03_2L_1 | book03_2L_10 | book03_2L_2 | book03_2L_25 | book03_2L_3 | book03_2L_37 | book03_2L_4 | book03_2L_42 | book03_2L_43 | book03_2L_44 | book03_2L_45 | book03_2L_46 | book03_2L_52 | book03_2L_6 | book03_2L_8 | book03_2L_9 | book03_3_1 | book03_3L_14 | book03_3L_2 | book03_3L_3 | book03_3L_32 | book03_3L_35 | book03_3L_55 | book03_3L_7
+SchoolLibrary,7,book03_4_sample2,True,Test single-sided,34,6456,34,6456,,,book03_1_3 | book03_1L_16 | book03_1L_19 | book03_1L_25 | book03_1L_26 | book03_1L_29 | book03_1L_53 | book03_1L_54 | book03_1L_55 | book03_1L_56 | book03_1L_6 | book03_1L_66 | book03_2_1 | book03_2L_14 | book03_2L_41 | book03_2L_47 | book03_2L_51 | book03_2L_7 | book03_3_4 | book03_3L_12 | book03_3L_22 | book03_3L_24 | book03_3L_28 | book03_3L_38 | book03_3L_39 | book03_3L_40 | book03_3L_41 | book03_3L_42 | book03_3L_46 | book03_3L_47 | book03_3L_48 | book03_3L_56 | book03_3L_57 | book03_3L_58
+SchoolLibrary,8,book03_6_sample2,True,Test single-sided,34,6832,34,6832,,,book03_1_5 | book03_1_7 | book03_1L_11 | book03_1L_12 | book03_1L_23 | book03_1L_27 | book03_1L_32 | book03_1L_33 | book03_1L_36 | book03_1L_58 | book03_1L_59 | book03_1L_62 | book03_1L_64 | book03_1L_74 | book03_2L_11 | book03_2L_12 | book03_2L_16 | book03_2L_17 | book03_2L_29 | book03_2L_36 | book03_2L_48 | book03_3L_1 | book03_3L_17 | book03_3L_19 | book03_3L_26 | book03_3L_27 | book03_3L_33 | book03_3L_36 | book03_3L_37 | book03_3L_49 | book03_3L_5 | book03_3L_52 | book03_3L_53 | book03_3L_59
+SchoolLibrary,9,book03_7_sample2,True,Test single-sided,26,4568,26,4568,,,book03_1_6 | book03_1L_40 | book03_1L_41 | book03_1L_42 | book03_1L_43 | book03_1L_44 | book03_1L_49 | book03_1L_68 | book03_2L_18 | book03_2L_19 | book03_3_3 | book03_3L | book03_3L_20 | book03_3L_23 | book03_3L_30 | book03_3L_31 | book03_3L_34 | book03_3L_43 | book03_3L_44 | book03_3L_45 | book03_3L_50 | book03_3L_51 | book03_3L_54 | book03_3L_6 | book03_3L_60 | book03_3L_61
+SchoolLibrary,10,book03_3_sample2,True,Test single-sided,15,3116,15,3116,,,book03_1L_13 | book03_1L_17 | book03_1L_21 | book03_1L_39 | book03_1L_45 | book03_1L_46 | book03_1L_47 | book03_1L_69 | book03_1L_73 | book03_2L_5 | book03_3L_10 | book03_3L_11 | book03_3L_29 | book03_3L_4 | book03_3L_9
+SchoolLibrary,11,book03_5_sample2,True,Test single-sided,17,3556,17,3556,,,book03_1L_22 | book03_1L_30 | book03_1L_31 | book03_1L_34 | book03_1L_35 | book03_1L_52 | book03_1L_57 | book03_1L_67 | book03_1L_71 | book03_2L_15 | book03_2L_32 | book03_2L_33 | book03_2L_40 | book03_2L_53 | book03_3L_13 | book03_3L_16 | book03_3L_62
+SchoolLibrary,12,book03_8_sample,True,Test single-sided,24,4600,24,4600,,,book03_1L_50 | book03_1L_51 | book03_1L_60 | book03_1L_61 | book03_1L_63 | book03_1L_65 | book03_1L_70 | book03_2L | book03_2L_20 | book03_2L_21 | book03_2L_22 | book03_2L_23 | book03_2L_24 | book03_2L_26 | book03_2L_27 | book03_2L_28 | book03_2L_30 | book03_2L_31 | book03_2L_34 | book03_2L_35 | book03_2L_50 | book03_3_2 | book03_3L_21 | book03_3L_25
+SchoolLibrary,13,book04_1_sample,True,Test single-sided,12,2296,12,2296,,,book04_1 | book04_1_2 | book04_1L_17 | book04_1L_18 | book04_1L_22 | book04_1L_54 | book04_2 | book04_2L_8 | book04_3_1 | book04_3_2 | book04_3_7 | book04_3L_8
+SchoolLibrary,14,book04_4_sample,True,Test single-sided,19,2612,19,2612,,,book04_1_1 | book04_1L_7 | book04_1L_73 | book04_2_2 | book04_2L_13 | book04_2L_15 | book04_2L_2 | book04_2L_24 | book04_2L_25 | book04_2L_3 | book04_2L_39 | book04_2L_6 | book04_2L_7 | book04_3_6 | book04_3L_25 | book04_3L_36 | book04_3L_4 | book04_3L_50 | book04_3L_6
+SchoolLibrary,15,book04_5_sample,True,Test single-sided,13,2004,13,2004,,,book04_1_3 | book04_1L_19 | book04_1L_21 | book04_1L_24 | book04_1L_27 | book04_1L_57 | book04_1L_58 | book04_2L_11 | book04_2L_9 | book04_3L_13 | book04_3L_20 | book04_3L_31 | book04_3L_35
+SchoolLibrary,16,book04_2_sample,True,Test single-sided,26,3472,26,3472,,,book04_1_4 | book04_1L_10 | book04_1L_11 | book04_1L_5 | book04_1L_65 | book04_1L_66 | book04_2_1 | book04_2L_31 | book04_2L_32 | book04_2L_35 | book04_2L_4 | book04_2L_44 | book04_2L_46 | book04_2L_5 | book04_2L_51 | book04_2L_52 | book04_3_3 | book04_3_4 | book04_3L_1 | book04_3L_15 | book04_3L_16 | book04_3L_17 | book04_3L_2 | book04_3L_43 | book04_3L_5 | book04_3L_7
+SchoolLibrary,17,book04_3_sample,True,Test single-sided,35,4676,35,4676,,,book04_1_5 | book04_1L_1 | book04_1L_13 | book04_1L_15 | book04_1L_2 | book04_1L_25 | book04_1L_39 | book04_1L_4 | book04_1L_43 | book04_1L_44 | book04_1L_50 | book04_1L_67 | book04_1L_68 | book04_1L_76 | book04_1L_82 | book04_1L_88 | book04_2L | book04_2L_10 | book04_2L_48 | book04_2L_50 | book04_3_5 | book04_3L | book04_3L_10 | book04_3L_11 | book04_3L_12 | book04_3L_19 | book04_3L_22 | book04_3L_29 | book04_3L_3 | book04_3L_30 | book04_3L_32 | book04_3L_38 | book04_3L_40 | book04_3L_42 | book04_3L_9
+SchoolLibrary,18,book04_11_sample,True,Test single-sided,26,4184,26,4184,,,book04_1L | book04_1L_14 | book04_1L_36 | book04_1L_38 | book04_1L_51 | book04_1L_59 | book04_1L_6 | book04_1L_60 | book04_1L_61 | book04_1L_63 | book04_1L_69 | book04_1L_70 | book04_1L_71 | book04_1L_85 | book04_1L_86 | book04_1L_87 | book04_2L_33 | book04_2L_40 | book04_2L_42 | book04_2L_43 | book04_2L_45 | book04_2L_47 | book04_2L_61 | book04_2L_63 | book04_3L_27 | book04_3L_45
+SchoolLibrary,19,book04_1_1,True,Test single-sided,5,884,5,884,,,book04_1L_12 | book04_1L_16 | book04_1L_3 | book04_1L_8 | book04_2L_1
+SchoolLibrary,20,book04_6_sample,True,Test single-sided,13,1964,13,1964,,,book04_1L_20 | book04_1L_23 | book04_1L_26 | book04_1L_45 | book04_1L_62 | book04_1L_72 | book04_1L_77 | book04_2L_14 | book04_2L_23 | book04_2L_56 | book04_2L_58 | book04_3L_18 | book04_3L_48
+SchoolLibrary,21,book04_8_sample,True,Test single-sided,18,2280,18,2280,,,book04_1L_28 | book04_1L_33 | book04_1L_40 | book04_1L_49 | book04_1L_75 | book04_1L_83 | book04_2L_17 | book04_2L_18 | book04_2L_28 | book04_2L_29 | book04_2L_30 | book04_2L_38 | book04_3L_14 | book04_3L_21 | book04_3L_23 | book04_3L_34 | book04_3L_44 | book04_3L_49
+SchoolLibrary,22,book04_7_sample,True,Test single-sided,12,1464,12,1464,,,book04_1L_29 | book04_1L_34 | book04_1L_42 | book04_2L_16 | book04_2L_57 | book04_2L_59 | book04_2L_60 | book04_2L_62 | book04_3L_24 | book04_3L_26 | book04_3L_28 | book04_3L_41
+SchoolLibrary,23,book04_5_2,True,Test single-sided,5,884,5,884,,,book04_1L_30 | book04_1L_31 | book04_1L_41 | book04_1L_48 | book04_2L_12
+SchoolLibrary,24,book04_1_2,True,Test single-sided,4,552,4,552,,,book04_1L_32 | book04_1L_64 | book04_3 | book04_3L_33
+SchoolLibrary,25,book04_9_sample,True,Test single-sided,9,1340,9,1340,,,book04_1L_35 | book04_1L_46 | book04_1L_47 | book04_1L_81 | book04_2L_20 | book04_2L_26 | book04_2L_27 | book04_2L_49 | book04_3L_47
+SchoolLibrary,26,book04_4_2,True,Test single-sided,1,188,1,188,,,book04_1L_37
+SchoolLibrary,27,book04_10_sample,True,Test single-sided,13,2092,13,2092,,,book04_1L_52 | book04_1L_53 | book04_1L_55 | book04_1L_79 | book04_1L_80 | book04_1L_84 | book04_1L_89 | book04_1L_9 | book04_2L_34 | book04_2L_36 | book04_2L_37 | book04_2L_41 | book04_3L_37
+SchoolLibrary,28,book04_12_sample,True,Test single-sided,8,1080,8,1080,,,book04_1L_56 | book04_1L_74 | book04_1L_78 | book04_2L_53 | book04_2L_54 | book04_2L_55 | book04_3L_39 | book04_3L_46
+SchoolLibrary,29,book04_6_2,True,Test single-sided,2,264,2,264,,,book04_2L_19 | book04_2L_21
+SchoolLibrary,30,book04_2_2,True,Test single-sided,1,132,1,132,,,book04_2L_22
+SchoolLibrary,31,bookend01,True,Test single-sided,7,952,7,952,,,bookend01 | bookend01_1 | bookend01_2 | bookend01_3 | bookend01_4 | bookend01_5 | bookend01_6
+SchoolLibrary,32,library_card01_2,True,Test single-sided,30,360,30,360,,,library_card01_2 | library_card01_2_1 | library_card01_2_10 | library_card01_2_2 | library_card01_2_3 | library_card01_2_4 | library_card01_2_5 | library_card01_2_6 | library_card01_2_7 | library_card01_2_8 | library_card01_2_9 | library_card01_2_11 | library_card01_2_12 | library_card01_2_13 | library_card01_2_14 | library_card01_2_15 | library_card01_2_16 | library_card01_2_17 | library_card01_2_18 | library_card01_2_19 | library_card01_2_20 | library_card01_2_21 | library_card01_2_22 | library_card01_2_23 | library_card01_1 | library_card01_1_2 | library_card01_3 | library_card01_3_1 | library_card01_4 | library_card01_4_1
+SchoolLibrary,33,card_case01_2,True,Test single-sided,3,1236,3,1236,,,card_case01 | card_case01_1 | card_case01_2
+SchoolLibrary,34,ceiling_lights01_ILM,True,Review first,2,52,0,0,open edges,ceiling_lights01,
+SchoolLibrary,35,chair01_1,True,Review first,53,12928,0,0,open edges,chair01,
+SchoolLibrary,36,counter01,True,Review first,4,328,0,0,"degenerate, open edges",counter01_2,
+SchoolLibrary,37,door01,True,Review first,4,768,0,0,open edges,door,
+SchoolLibrary,38,glass01,True,Review first,2,8,0,0,"alpha, open edges",door,
+SchoolLibrary,39,dummy01_sample,True,Test single-sided,12,528,12,528,,,dummy01_1 | dummy01_2 | dummy01_3 | dummy01_4 | dummy01_4_1 | dummy01_4_2 | dummy01_4_3 | dummy01_4_4 | dummy01_4_5 | dummy01_4_6 | dummy01_4_7 | dummy01_4_8
+SchoolLibrary,40,library_card01_1,True,Test single-sided,7,148,7,148,,,library_card01_1_1 | library_card01_3_2 | library_card01_4_2 | library_card01_5 | library_card01_5_1 | library_card01_5_2 | library_card01_5_3
+SchoolLibrary,41,notice_board01,True,Test single-sided,2,104,2,104,,,notice_board01 | notice_board01_1
+SchoolLibrary,42,notice_board01_2,True,Test single-sided,1,52,1,52,,,notice_board01_2
+SchoolLibrary,43,plant01_plant,True,Review first,9,1332,0,0,"alpha, open edges",plant01_plant2_1,
+SchoolLibrary,44,plant01_pot,True,Test single-sided,10,2048,10,2048,,,plant01_tray | plant01_pot | plant01_tray_3 | plant01_tray_5 | plant01_pot_5 | plant01_tray_6 | plant01_pot_6 | plant01_tray_7 | plant01_tray_9 | plant01_pot_9
+SchoolLibrary,45,plant01_pot3,True,Test single-sided,7,1472,7,1472,,,plant01_tray_1 | plant01_pot_1 | plant01_pot_3 | plant01_pot_7 | plant01_tray_8 | plant01_pot_8 | plant01_tray_4
+SchoolLibrary,46,plant01_pot2,True,Test single-sided,3,640,3,640,,,plant01_pot_2 | plant01_pot_4 | plant01_tray_2
+SchoolLibrary,47,poster01,True,Review first,11,22,0,0,open edges,poster01_1,
+SchoolLibrary,48,shelf01,True,Review first,44,9920,0,0,open edges,shelf01_1,
+SchoolLibrary,49,shelf02,True,Review first,5,3100,0,0,open edges,shelf02,
+SchoolLibrary,50,sign01,True,Test single-sided,2,56,2,56,,,sign01_1 | sign01_2
+SchoolLibrary,51,sign01_2,True,Test single-sided,5,140,5,140,,,sign01_1_1 | sign01_1_2 | sign01_1_3 | sign01_2_1 | sign01_2_2
+SchoolLibrary,52,sign02,True,Review first,41,82,0,0,open edges,sign02_0,
+SchoolLibrary,53,step01,True,Review first,4,584,0,0,open edges,step01,
+SchoolLibrary,54,table01,True,Review first,8,1296,0,0,open edges,table01,
+SchoolLibrary,55,wagon01,True,Review first,2,1296,0,0,open edges,wagon01,
+SchoolLibrary,56,wall01,True,Review first,5,32,0,0,open edges,ceiling,
+SchoolLibrary,57,floor01,True,Review first,1,2,0,0,open edges,floor,
+SchoolLibrary,58,wall02,True,Review first,12,174,0,0,open edges,pillar1,
+Gymnasium,0,gym_floor01_1,True,Mixed usage,6,52,4,48,open edges,gym_floor,Entry panelling | Entry panelling.001 | Entry panelling.002 | Bay join
+Gymnasium,1,Wall pads,True,Test single-sided,20,240,20,240,,,End wall pads | End wall pads.001 | End wall pads.002 | End wall pads.003 | End wall pads.004 | End wall pads.005 | End wall pads.006 | End wall pads.007 | End wall pads.008 | End wall pads.009 | End wall pads.010 | End wall pads.011 | End wall pads.012 | End wall pads.013 | End wall pads.014 | End wall pads.015 | End wall pads.016 | End wall pads.017 | End wall pads.018 | End wall pads.019
+Gymnasium,2,Walnut,True,Test single-sided,144,1728,144,1728,,,End wall trim | End wall trim.001 | End wall trim.002 | Rail | Rail.001 | Rail.002 | Rail.003 | Batten | Batten.001 | Batten.002 | Batten.003 | Batten.004 | Batten.005 | Batten.006 | Batten.007 | Batten.008 | Batten.009 | Batten.010 | Batten.011 | Batten.012 | Batten.013 | Batten.014 | Batten.015 | Batten.016 | Batten.017 | Batten.018 | Batten.019 | Batten.020 | Batten.021 | Batten.022 | Batten.023 | Batten.024 | Batten.025 | Batten.026 | Batten.027 | Batten.028 | Batten.029 | Batten.030 | Batten.031 | Batten.032 | Batten.033 | Batten.034 | Batten.035 | Batten.036 | Batten.037 | Batten.038 | Batten.039 | Batten.040 | Batten.041 | Batten.042 | Batten.043 | Batten.044 | Batten.045 | Batten.046 | Batten.047 | Batten.048 | Batten.049 | Batten.050 | Batten.051 | Batten.052 | Batten.053 | Batten.054 | Batten.055 | Batten.056 | Batten.057 | Batten.058 | Batten.059 | Batten.060 | Batten.061 | Batten.062 | Batten.063 | Rail.004 | Rail.005 | Rail.006 | Rail.007 | Batten.064 | Batten.065 | Batten.066 | Batten.067 | Batten.068 | Batten.069 | Batten.070 | Batten.071 | Batten.072 | Batten.073 | Batten.074 | Batten.075 | Batten.076 | Batten.077 | Batten.078 | Batten.079 | Batten.080 | Batten.081 | Batten.082 | Batten.083 | Batten.084 | Batten.085 | Batten.086 | Batten.087 | Batten.088 | Batten.089 | Batten.090 | Batten.091 | Batten.092 | Batten.093 | Batten.094 | Batten.095 | Batten.096 | Batten.097 | Batten.098 | Batten.099 | Batten.100 | Batten.101 | Batten.102 | Batten.103 | Batten.104 | Batten.105 | Batten.106 | Batten.107 | Batten.108 | Batten.109 | Batten.110 | Batten.111 | Batten.112 | Batten.113 | Batten.114 | Batten.115 | Batten.116 | Batten.117 | Batten.118 | Batten.119 | Batten.120 | Batten.121 | Batten.122 | Batten.123 | Batten.124 | Batten.125 | Batten.126 | Batten.127 | Purlin | Purlin.001 | Purlin.002 | Purlin.003 | Purlin.004
+Gymnasium,3,Painted steel,True,Test single-sided,24,288,24,288,,,End post | End post.001 | End post.002 | End post.003 | End post.004 | Column | Column.001 | Column.002 | Column.003 | Column.004 | Column.005 | Column.006 | Column.007 | Column.008 | Column.009 | Basket support | Basket support.001 | Basket support.002 | Basket support.003 | Girder | Girder.001 | Girder.002 | Girder.003 | Girder.004
+Gymnasium,4,school-song01_1,True,Review first,12,176,0,0,open edges,school-song01,
+Gymnasium,5,Plaster,True,Test single-sided,3,36,3,36,,,Closed former opening | Closed former opening.001 | Bay join.001
+Gymnasium,6,chair01_A_6,True,Review first,1,1432,0,0,open edges,chair01_A,
+Gymnasium,7,chair01_B_6,True,Review first,2,2864,0,0,open edges,chair01_B,
+Gymnasium,8,curtain03_1,True,Test single-sided,8,512,8,512,,,curtain03_flower_A | curtain03_flower_A.001 | curtain03_flower_A.002 | curtain03_flower_A.003 | curtain03_flower_B | curtain03_flower_B.001 | curtain03_flower_B.002 | curtain03_flower_B.003
+Gymnasium,9,door02_1,True,Mixed usage,6,368,4,48,open edges,door02_frame.004,door02_door1.004 | door02_door2.004 | door02_door1.002 | door02_door2.002
+Gymnasium,10,fire-extinguisher01_1,True,Mixed usage,4,264,2,24,open edges,fire-extingisher01.003,fire-extinguisher01_sign.004 | fire-extinguisher01_sign.003
+Gymnasium,11,fire-hydrant01_1,True,Review first,1,498,0,0,open edges,fire-hydrant01.001,
+Gymnasium,12,shoe-rack01_2,True,Review first,7,2338,0,0,open edges,shoe-rack01,
+Gymnasium,13,stairs02_1,True,Test single-sided,2,24,2,24,,,stairs02_doormat | stairs02_doormat.001
+Gymnasium,14,table01_A_1,True,Review first,1,1152,0,0,"open edges, winding",table01_A.003,
+Gymnasium,15,umbrella-stand01_1,True,Review first,3,744,0,0,open edges,umbrella-stand01,
+Gymnasium,16,basketball-hoop01_1,True,Review first,14,5656,0,0,"alpha, nonmanifold, open edges",basketball-hoop01,
+Gymnasium,17,court01_3,True,Review first,1,506,0,0,open edges,court01_basketball,
+Gymnasium,18,stall-bar01_1,True,Review first,1,1330,0,0,open edges,stall-bar01,
+Gymnasium,19,lamp01_1,True,Review first,12,14544,0,0,open edges,lamp01,
+Gymnasium,20,blackboard01_1,True,Mixed usage,4,2080,2,152,open edges,blackboard01.001,blackboard01_board.001 | blackboard01_board.002
+Gymnasium,21,box01_1,True,Mixed usage,25,5224,19,4484,open edges,box01_B.001,box01_A | box01_A.006 | box01_E | box01_A.002 | box01_A.004 | box01_A.005 | box01_A.007 | box01_A.008 | box01_A.009 | box01_A.010 | box01_A.011 | box01_C | box01_D | box01_E.001 | box01_E.003 | box01_E.004 | box01_E.005 | box01_E.006 | box01_E.007
+Gymnasium,22,chair02_5,True,Review first,5,3060,0,0,open edges,chair02,
+Gymnasium,23,door01_1,True,Review first,4,2108,0,0,open edges,door01_L_door.002,
+Gymnasium,24,gym_wall05_1,True,Review first,5,132,0,0,open edges,gym_vent.005,
+Gymnasium,25,gym_wall02_1,True,Review first,4,133,0,0,open edges,gym_wall_entrance,
+Gymnasium,26,gym_floor03_2,True,Review first,1,6,0,0,open edges,gym_wall_entrance,
+Gymnasium,27,gym_ceiling01_1,True,Review first,4,12,0,0,open edges,gym_wall_entrance,
+Gymnasium,28,gym_floor02_4,True,Review first,1,8,0,0,open edges,gym_wall_entrance,
+Gymnasium,29,gym_floor02_3,True,Review first,2,4,0,0,open edges,gym_wall_room1,
+Gymnasium,30,lamp02_1,True,Review first,17,2368,0,0,open edges,lamp02_A.005,
+Gymnasium,31,locker01_4,True,Review first,11,4708,0,0,open edges,locker01_close,
+Gymnasium,32,mirror01_1,True,Mixed usage,4,164,2,24,open edges,mirror01_1,mirror01_1_door1 | mirror01_1_door2
+Gymnasium,33,props01_1,True,Test single-sided,16,1520,16,1520,,,props01_chalk1.001 | props01_chalk2.001 | props01_eraser1 | props01_eraser1.001 | props01_magnet1 | props01_magnet2.001 | props01_magnet3.002 | props01_magnet4.002 | props01_chalk1 | props01_chalk2 | props01_eraser1.002 | props01_eraser1.003 | props01_magnet1.002 | props01_magnet2 | props01_magnet3 | props01_magnet4
+Gymnasium,34,trash-can01_1,True,Review first,1,480,0,0,open edges,trash-can01,
+Gymnasium,35,trash-can01_3,True,Review first,3,1440,0,0,open edges,trash-can01.001,
+Gymnasium,36,gym-mat02_2,True,Mixed usage,8,2088,2,384,open edges,balance-beam01,high-jump01_crossbar.001 | high-jump01_crossbar.003
+Gymnasium,37,gym-mat02_1,True,Mixed usage,12,2428,3,476,open edges,balance-beam01.001,gym-mat02_A | high-jump01_crossbar | high-jump01_crossbar.002
+Gymnasium,38,ball-cart01_3,True,Review first,1,1360,0,0,open edges,ball-cart01,
+Gymnasium,39,ball-cart01_1,True,Review first,2,2720,0,0,open edges,ball-cart01.002,
+Gymnasium,40,basketball01_2,True,Test single-sided,16,25280,16,25280,,,basketball01 | basketball01.001 | basketball01.002 | basketball01.003 | basketball01.004 | basketball01.005 | basketball01.006 | basketball01.007 | basketball01.008 | basketball01.009 | basketball01.010 | basketball01.011 | basketball01.012 | basketball01.013 | basketball01.014 | basketball01.015
+Gymnasium,41,cart01_2,True,Review first,1,1348,0,0,open edges,cart01,
+Gymnasium,42,cart01_1,True,Review first,1,1348,0,0,open edges,cart01.001,
+Gymnasium,43,gym-mat01_1,True,Review first,10,4632,0,0,open edges,gym-mat01_A,
+Gymnasium,44,gym-mat01_2,True,Review first,5,2100,0,0,open edges,gym-mat01_B.002,
+Gymnasium,45,scoreboard01_1,True,Review first,1,1660,0,0,open edges,scoreboard01,
+Gymnasium,46,scoreboard01_2,True,Review first,1,1660,0,0,open edges,scoreboard01.001,
+Gymnasium,47,shelf01_1,True,Review first,3,1104,0,0,open edges,shelf01,
+Gymnasium,48,springboard01_1,True,Review first,3,996,0,0,open edges,springboard01_A,
+Gymnasium,49,vaulting-horse01_1,True,Mixed usage,4,7188,2,2428,open edges,vaulting-horse01_A,vaulting-horse01_B | vaulting-horse01_B_top
+Gymnasium,50,shelf01_1.002,True,Review first,1,368,0,0,open edges,shelf01.002,

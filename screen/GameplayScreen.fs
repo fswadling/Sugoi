@@ -259,7 +259,7 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 
     // Static scene: props (placed assets + imported environment parts) batched into
     // one instanced draw per distinct submesh, then the animated actors.
-    do EnvironmentBatch.render zone.Batch scenePass pass.Cmd shared.Gpu.StaticPipeline viewProjection light cameraPos
+    do EnvironmentBatch.render zone.Batch scenePass pass.Cmd shared.Gpu.StaticPipelines viewProjection light cameraPos
 
     let celPipeline = shared.Gpu.CelPipeline
     let outlinePipeline = shared.Gpu.OutlinePipeline
@@ -272,7 +272,7 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 
     // Blended static geometry after all opaque geometry and actors: depth-tested against opaque
     // depth, no depth write, sorted back-to-front by EnvironmentBatch.
-    do EnvironmentBatch.renderTransparent zone.Batch scenePass pass.Cmd shared.Gpu.StaticBlendPipeline viewProjection light cameraPos
+    do EnvironmentBatch.renderTransparent zone.Batch scenePass pass.Cmd shared.Gpu.StaticPipelines viewProjection light cameraPos
 
     // Editor markers + gizmos, depth-tested against the meshes drawn above.
     do DebugDraw.draw state.GizmoDraw viewProjection pass.Cmd scenePass

@@ -372,7 +372,8 @@ let private gltfMaterial (mode: Gltf.AlphaMode) (factorAlpha: float32) (cutoff: 
       NormalTexture = None
       EmissiveTexture = None
       AlphaMode = mode
-      AlphaCutoff = cutoff }
+      AlphaCutoff = cutoff
+      DoubleSided = false }
 
 [<Fact>]
 let ``analyzeAlpha classifies opaque partial and binary pixels`` () =

@@ -36,15 +36,16 @@ let ``planOffsets handles an empty scene`` () =
     Assert.Equal(0, groups)
 
 [<Fact>]
-let ``register keys on submesh identity, not index`` () =
+let ``register keys on submesh identity and facing class, not index`` () =
     // Two assets can both use submesh index 0; their uploaded buffers differ, so
     // they must land in different groups, while a repeat identity reuses its slot.
-    let lookup = Dictionary<nativeint, int>()
+    let lookup = Dictionary<struct (nativeint * bool), int>()
     let assetA = 1000n
     let assetB = 2000n
-    Assert.Equal(0, register lookup 0 assetA)
-    Assert.Equal(1, register lookup 1 assetB)
-    Assert.Equal(0, register lookup 2 assetA)
+    Assert.Equal(0, register lookup 0 assetA false)
+    Assert.Equal(1, register lookup 1 assetB false)
+    Assert.Equal(0, register lookup 2 assetA false)
+    Assert.Equal(2, register lookup 2 assetA true)
 
 // ── the dirty/gather contract (F-11) ──
 
@@ -109,8 +110,9 @@ let ``switching environments resets the batch, so no previous registration survi
 
     do installLinked zone state.Physics assets "a" "a" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    Assert.True(zone.Batch.Lookup.ContainsKey 1n)
-    Assert.Equal(1, zone.Batch.Registry.Count)
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, false)))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, true)))
+    Assert.Equal(2, zone.Batch.Registry.Count)
 
     do installLinked zone state.Physics assets "b" "b" |> ignore
     // Adding a layer reset the batch (clearing the registry and lookup) before activating the incoming one.
@@ -119,9 +121,9 @@ let ``switching environments resets the batch, so no previous registration survi
     Assert.Equal(0, zone.Batch.Lookup.Count)
 
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    Assert.Equal(2, zone.Batch.Registry.Count)
-    Assert.True(zone.Batch.Lookup.ContainsKey 1n)
-    Assert.True(zone.Batch.Lookup.ContainsKey 2n)
+    Assert.Equal(4, zone.Batch.Registry.Count)
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, false)))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (2n, false)))
 
 [<Fact>]
 let ``reset clears every derived count and forces a gather`` () =
@@ -525,14 +527,14 @@ let ``blended submeshes split from opaque groups and count as transparent draws`
     let zone = activeZone state
     do installLinked zone state.Physics assets "mix" "mix" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    Assert.Equal(2, zone.Batch.Registry.Count)
+    Assert.Equal(4, zone.Batch.Registry.Count)
     Assert.Equal(1, zone.Batch.InstanceCount)
     Assert.Equal(1, zone.Batch.TransparentCount)
     Assert.Equal(1, zone.Batch.TransparentDrawCalls)
     Assert.Equal(2, zone.Batch.DrawCalls)
     Assert.Equal(2, zone.Batch.SubmittedTriangles)
-    let opaqueSlot = zone.Batch.Lookup.[101n]
-    let transparentSlot = zone.Batch.Lookup.[102n]
+    let opaqueSlot = zone.Batch.Lookup.[struct (101n, false)]
+    let transparentSlot = zone.Batch.Lookup.[struct (102n, false)]
     Assert.Equal(1, zone.Batch.Counts.[opaqueSlot])
     Assert.Equal(0, zone.Batch.Counts.[transparentSlot])
     Assert.True(zone.Batch.TransparentItems.Length >= 1)
@@ -766,3 +768,116 @@ let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no a
     for i in 1 .. 2 .. 16 do
         Assert.Equal(EnvironmentAsset.NotLoaded, assets.Environments.[sprintf "parked-%d" i].Residency)
     Assert.True(assets.Pool.IsNone)
+
+// ── spec 119 facing and sidedness grouping ──
+
+let private subWithSide (vertexBuffer: nativeint) (doubleSided: bool) : LoadedSubmesh =
+    let baseSub = triangleSubmesh ()
+    { baseSub with
+        Mesh = { Unchecked.defaultof<StaticMesh.StaticMesh> with VertexBuffer = vertexBuffer }
+        Material = { baseSub.Material with DoubleSided = doubleSided } }
+
+let private sideAsset (id: string) (vertexBuffer: nativeint) (doubleSided: bool) : EnvironmentAsset =
+    residentAsset id [| subWithSide vertexBuffer doubleSided |] [| environmentPart "wall" 0 1 |]
+
+let private setLayerPlacementForTest (zone: Zone.Zone) (layerId: uint32) (placement: Transform) : unit =
+    let mutable found = false
+    for i in 0 .. zone.LayerCount - 1 do
+        if zone.Layers.[i].Id = layerId then
+            zone.Layers.[i] <- { zone.Layers.[i] with Placement = placement }
+            found <- true
+    if not found then failwithf "test: layer %d not found" layerId
+
+[<Fact>]
+let ``reversesOrientation detects mirrored, twice-mirrored and collapsed matrices`` () =
+    let mirror = Matrix4x4.CreateScale(-1.0f, 1.0f, 1.0f)
+    Assert.True(reversesOrientation mirror)
+    Assert.False(reversesOrientation (mirror * mirror))
+    Assert.False(reversesOrientation (Matrix4x4.CreateScale(0.0f, 1.0f, 1.0f)))
+    Assert.False(reversesOrientation Matrix4x4.Identity)
+
+[<Fact>]
+let ``single-sided materials split normal and mirrored facing groups`` () =
+    let assets = managerWith [] [] [ "side", sideAsset "side" 501n false ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "side" "side" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    let normal = struct (501n, false)
+    let mirrored = struct (501n, true)
+    Assert.Equal(2, zone.Batch.Registry.Count)
+    Assert.True(zone.Batch.Lookup.ContainsKey normal)
+    Assert.True(zone.Batch.Lookup.ContainsKey mirrored)
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[normal]])
+    Assert.Equal(0, zone.Batch.Counts.[zone.Batch.Lookup.[mirrored]])
+    Assert.Equal(1, zone.Batch.DrawCalls)
+
+    setLayerPlacementForTest zone zone.Layers.[0].Id { transformIdentity with Scale = Vector3(-1.0f, 1.0f, 1.0f) }
+    EnvironmentBatch.markDirty zone.Batch
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(0, zone.Batch.Counts.[zone.Batch.Lookup.[normal]])
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[mirrored]])
+    Assert.Equal(1, zone.Batch.DrawCalls)
+    Assert.True(zone.Batch.Registry.[zone.Batch.Lookup.[mirrored]].Mirrored)
+
+[<Fact>]
+let ``double-sided materials stay in one unmirrored group when placed mirrored`` () =
+    let assets = managerWith [] [] [ "both", sideAsset "both" 502n true ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "both" "both" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.Registry.Count)
+    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, true)))
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, false)]])
+
+    setLayerPlacementForTest zone zone.Layers.[0].Id { transformIdentity with Scale = Vector3(-1.0f, 1.0f, 1.0f) }
+    EnvironmentBatch.markDirty zone.Batch
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.Registry.Count)
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, false)]])
+    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, true)))
+    Assert.Equal(1, zone.Batch.DrawCalls)
+
+[<Fact>]
+let ``mirrored collapsed and ordinary instances of one mesh keep independent facing`` () =
+    let assets = managerWith [] [] [ "side", sideAsset "side" 503n false ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "side" "normal" |> ignore
+    let mirroredId = installLinked zone state.Physics assets "side" "mirrored"
+    let collapsedId = installLinked zone state.Physics assets "side" "collapsed"
+    setLayerPlacementForTest zone mirroredId { transformIdentity with Scale = Vector3(-1.0f, 1.0f, 1.0f) }
+    setLayerPlacementForTest zone collapsedId { transformIdentity with Scale = Vector3(0.0f, 1.0f, 1.0f) }
+    EnvironmentBatch.markDirty zone.Batch
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    let normal = struct (503n, false)
+    let mirrored = struct (503n, true)
+    Assert.Equal(2, zone.Batch.Registry.Count)
+    Assert.Equal(2, zone.Batch.Counts.[zone.Batch.Lookup.[normal]])
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[mirrored]])
+    Assert.Equal(2, zone.Batch.DrawCalls)
+    Assert.Equal(3, zone.Batch.InstanceCount)
+
+[<Fact>]
+let ``single-sided transparent normal and mirrored instances stay sorted and draw separate runs`` () =
+    let asset = residentAsset "pane" [| subWithMode 601n Gltf.Blend |] [| partAt "pane" 0 Vector3.Zero |]
+    let assets = managerWith [] [] [ "pane", asset ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let farId = installLinked zone state.Physics assets "pane" "far"
+    let nearId = installLinked zone state.Physics assets "pane" "near"
+    setLayerPlacementForTest zone farId { transformIdentity with Position = Vector3(0.0f, 0.0f, -5.0f) }
+    setLayerPlacementForTest zone nearId { transformIdentity with Position = Vector3(0.0f, 0.0f, -1.0f); Scale = Vector3(-1.0f, 1.0f, 1.0f) }
+    EnvironmentBatch.markDirty zone.Batch
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.TransparentCount)
+    Assert.Equal(2, zone.Batch.TransparentDrawCalls)
+    Assert.Equal(2, zone.Batch.DrawCalls)
+    Assert.Equal(2, zone.Batch.Registry.Count)
+    let farSlot = zone.Batch.Lookup.[struct (601n, false)]
+    let nearSlot = zone.Batch.Lookup.[struct (601n, true)]
+    Assert.Equal(farSlot, zone.Batch.TransparentItems.[0].Slot)
+    Assert.Equal(nearSlot, zone.Batch.TransparentItems.[1].Slot)
+    Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
+    Assert.Equal(-1.0f, zone.Batch.TransparentItems.[1].Center.Z)

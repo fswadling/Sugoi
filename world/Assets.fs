@@ -427,7 +427,7 @@ let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (preparedO
         let emissive = tex m.EmissiveTexture MaterialRole.Emissive
         let alphaMode = Texture.effectiveAlphaMode m albedoAlpha
         let material =
-            Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive alphaMode m.AlphaCutoff
+            Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive alphaMode m.AlphaCutoff m.DoubleSided
         material, List.ofSeq acquired, added
     with _ ->
         // A missing/corrupt texture partway through, or a failed material build, must not leak the
@@ -497,7 +497,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
                 else Some (loadTracked (Path.Combine(textureDir, mesh.Material)) MaterialRole.Albedo)
             { FirstIndex = mesh.FirstTriangle * 3
               IndexCount = mesh.NumTriangles * 3
-              Material = Texture.makeMaterial loader'.White (Vector4(1.0f, 1.0f, 1.0f, 1.0f)) 0.0f 0.8f Vector3.Zero albedo None None None Gltf.Opaque 0.5f
+              Material = Texture.makeMaterial loader'.White (Vector4(1.0f, 1.0f, 1.0f, 1.0f)) 0.0f 0.8f Vector3.Zero albedo None None None Gltf.Opaque 0.5f false
               IsFace = Mesh.isFaceMeshName mesh.Name })
 
     // Actor bounds from the model's positions, for the capsule collider.

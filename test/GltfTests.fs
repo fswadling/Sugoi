@@ -255,6 +255,40 @@ let ``load parses mask alpha mode cutoff and rejects unknown alpha mode`` () =
         Assert.Contains("SORT_OF_BLEND", message)
         Assert.Contains("unsupported alphaMode", message))
 
+// ── material sidedness parsing (spec 119) ──
+
+[<Fact>]
+let ``load parses doubleSided and defaults an omitted declaration to single-sided`` () =
+    let json =
+        """{"asset":{"version":"2.0"},"materials":[
+            {"name":"defaulted"},
+            {"name":"front","doubleSided":false},
+            {"name":"both","doubleSided":true}]}"""
+    withTempGltf json (fun path ->
+        let m = Gltf.load path
+        Assert.Equal(3, m.Materials.Length)
+        Assert.False(m.Materials.[0].DoubleSided)
+        Assert.False(m.Materials.[1].DoubleSided)
+        Assert.True(m.Materials.[2].DoubleSided))
+
+[<Fact>]
+let ``load rejects a malformed doubleSided with the material identity and raw value`` () =
+    let cases =
+        [ "string", "\"yes\""
+          "number", "1"
+          "null", "null" ]
+    for (label, raw) in cases do
+        let json = sprintf """{"asset":{"version":"2.0"},"materials":[{"name":"badside","doubleSided":%s}]}""" raw
+        withTempGltf json (fun path ->
+            let message =
+                try
+                    Gltf.load path |> ignore
+                    failwithf "%s doubleSided should fail" label
+                with ex -> ex.Message
+            Assert.Contains("badside", message)
+            Assert.Contains("invalid doubleSided", message)
+            Assert.Contains(raw.Trim('"'), message))
+
 // ── scene bounds metadata (spec 118 US2) ──
 
 let private boundsJson (accessors: string) (nodes: string) (meshes: string) (scenes: string) : string =
