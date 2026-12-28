@@ -359,3 +359,135 @@ let ``zoneStatus skips non-wanted proximity layers and reports failures only whe
     | EnvironmentLayer.EnvironmentFailed failures -> Assert.Equal([ "room" ], [ for f in failures -> f.Layer ])
     | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
     Assert.Equal(2, countOf [ active; parked; parkedFailed; proximityLayer defaultLayerProximity true Active ])
+
+// ── selected panes and fade math (spec 120) ──
+
+let private flatPaneBounds : Gltf.Bounds =
+    { Min = Vector3(-0.5f, -0.5f, 0.0f); Max = Vector3(0.5f, 0.5f, 0.0f) }
+
+let private insideNegZ = Vector3(0.0f, 0.0f, -1.0f)
+
+let private paneAt (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+    { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Inside = inside }
+
+[<Fact>]
+let ``validatePanes accepts valid entries and refuses malformed ones`` () =
+    Assert.Equal(Ok (), EnvironmentLayer.validatePanes [| paneAt "window" 0 1 insideNegZ |])
+    Assert.Equal(Ok (), EnvironmentLayer.validatePanes [||])
+    let invalid =
+        [ "empty name", paneAt "" 0 1 insideNegZ
+          "negative index", paneAt "window" -1 1 insideNegZ
+          "zero count", paneAt "window" 0 0 insideNegZ
+          "zero inside", paneAt "window" 0 1 Vector3.Zero
+          "nan inside", paneAt "window" 0 1 (Vector3(Single.NaN, 0.0f, -1.0f)) ]
+    for (label, pane) in invalid do
+        match EnvironmentLayer.validatePanes [| pane |] with
+        | Ok () -> Assert.Fail(sprintf "expected %s to be refused" label)
+        | Error _ -> ()
+    match EnvironmentLayer.validatePanes [| paneAt "window" 0 1 insideNegZ; paneAt "window" 0 1 insideNegZ |] with
+    | Ok () -> Assert.Fail "expected duplicate keys to be refused"
+    | Error reason -> Assert.Contains("duplicated", reason)
+
+[<Fact>]
+let ``paneFadeFactor is near inside and beyond thresholds and smooth in between`` () =
+    let bounds = flatPaneBounds
+    let inside = insideNegZ
+    let fadeAt z = EnvironmentLayer.paneFadeFactor (Vector3(0.0f, 0.0f, z)) Matrix4x4.Identity bounds inside
+    Assert.Equal(0.0f, fadeAt 0.0f)
+    Assert.Equal(0.0f, fadeAt -5.0f)       // inside
+    Assert.Equal(0.0f, fadeAt 6.0f)
+    Assert.Equal(0.0f, fadeAt 5.0f)
+    Assert.Equal(1.0f, fadeAt 7.0f)
+    Assert.Equal(1.0f, fadeAt 8.0f)
+    Assert.Equal(0.5f, fadeAt 6.5f, 6)
+
+[<Fact>]
+let ``outside 0.1 m samples rise monotonically from 18 to 100 percent and agree on return`` () =
+    let bounds = flatPaneBounds
+    let inside = insideNegZ
+    let at distance = EnvironmentLayer.effectiveOpacity 0.18f (EnvironmentLayer.paneFadeFactor (Vector3(0.0f, 0.0f, distance)) Matrix4x4.Identity bounds inside)
+    let forward = [| for i in 0 .. 10 -> at (6.0f + float32 i * 0.1f) |]
+    Assert.Equal(0.18f, forward.[0], 4)
+    Assert.Equal(1.0f, forward.[10], 4)
+    for i in 1 .. 10 do
+        Assert.True(forward.[i] > forward.[i - 1], sprintf "sample %d did not increase" i)
+    let backward = [| for i in 10 .. -1 .. 0 -> at (6.0f + float32 i * 0.1f) |]
+    for i in 0 .. 10 do
+        Assert.True(abs (forward.[i] - backward.[10 - i]) <= 0.01f)
+    // Inside stays at the authored near opacity at the same sampled distances.
+    for i in 0 .. 10 do
+        let d = 6.0f + float32 i * 0.1f
+        let insideValue = EnvironmentLayer.effectiveOpacity 0.18f (EnvironmentLayer.paneFadeFactor (Vector3(0.0f, 0.0f, -d)) Matrix4x4.Identity bounds inside)
+        Assert.Equal(0.18f, insideValue, 4)
+
+[<Fact>]
+let ``inside includes the pane plane and flipping the inside direction swaps the sides`` () =
+    let bounds : Gltf.Bounds = { Min = Vector3(-2.0f, -2.0f, 0.0f); Max = Vector3(2.0f, 2.0f, 0.0f) }
+    let inside = Vector3.UnitZ
+    let outsideCam = Vector3(0.0f, 0.0f, 8.0f)
+    let insideCam = Vector3(0.0f, 0.0f, -8.0f)
+    Assert.Equal(0.0f, EnvironmentLayer.paneFadeFactor outsideCam Matrix4x4.Identity bounds inside)
+    Assert.Equal(1.0f, EnvironmentLayer.paneFadeFactor insideCam Matrix4x4.Identity bounds inside)
+    // On the plane (dot = 0) counts as inside even far from the pane centre.
+    Assert.Equal(0.0f, EnvironmentLayer.paneFadeFactor (Vector3(10.0f, 0.0f, 0.0f)) Matrix4x4.Identity bounds inside)
+    // Flipping swaps which side is inside.
+    Assert.Equal(1.0f, EnvironmentLayer.paneFadeFactor outsideCam Matrix4x4.Identity bounds -inside)
+    Assert.Equal(0.0f, EnvironmentLayer.paneFadeFactor insideCam Matrix4x4.Identity bounds -inside)
+
+[<Fact>]
+let ``paneFadeFactor follows oriented and translated bounds and a wide pane from the side`` () =
+    let world =
+        Matrix4x4.CreateRotationY(0.7f)
+        * Matrix4x4.CreateRotationX(-0.25f)
+        * Matrix4x4.CreateTranslation(Vector3(3.0f, 1.0f, -2.0f))
+    let outsideDir =
+        let insideWorld = Vector3.TransformNormal(insideNegZ, Gpu.normalMatrix world)
+        -Vector3.Normalize insideWorld
+    let center = Vector3.Transform((flatPaneBounds.Min + flatPaneBounds.Max) * 0.5f, world)
+    let fade = EnvironmentLayer.paneFadeFactor (center + outsideDir * 6.5f) world flatPaneBounds insideNegZ
+    Assert.Equal(0.5f, fade, 5)
+    let insideFade = EnvironmentLayer.paneFadeFactor (center - outsideDir * 8.0f) world flatPaneBounds insideNegZ
+    Assert.Equal(0.0f, insideFade)
+    // Beside a wide pane its centre is 8 m away, but the nearest surface is about 1 m away.
+    let wide : Gltf.Bounds = { Min = Vector3(-5.0f, -0.5f, 0.0f); Max = Vector3(5.0f, 0.5f, 0.0f) }
+    let side = EnvironmentLayer.paneFadeFactor (Vector3(6.0f, 0.0f, 0.05f)) Matrix4x4.Identity wide insideNegZ
+    Assert.Equal(0.0f, side, 4)
+    let centre = EnvironmentLayer.paneFadeFactor (Vector3(0.0f, 0.0f, 8.0f)) Matrix4x4.Identity wide insideNegZ
+    Assert.Equal(1.0f, centre)
+
+[<Fact>]
+let ``proposeInsideDirection chooses the thin axis toward room bounds and flips with the room side`` () =
+    let paneW = 2.0f
+    let world = Matrix4x4.CreateTranslation(Vector3(0.0f, 0.0f, 5.0f))
+    let roomOnNegativeZ : Gltf.Bounds = { Min = Vector3(-1.0f, -1.0f, -1.0f); Max = Vector3(1.0f, 1.0f, 1.0f) }
+    let roomOnPositiveZ : Gltf.Bounds = { Min = Vector3(-1.0f, -1.0f, 9.0f); Max = Vector3(1.0f, 1.0f, 11.0f) }
+    match EnvironmentLayer.proposeInsideDirection flatPaneBounds world (ValueSome roomOnNegativeZ) with
+    | ValueSome dir -> assertVec3 0.0001f -Vector3.UnitZ dir
+    | ValueNone -> Assert.Fail "expected a proposed inside direction"
+    match EnvironmentLayer.proposeInsideDirection flatPaneBounds world (ValueSome roomOnPositiveZ) with
+    | ValueSome dir -> assertVec3 0.0001f Vector3.UnitZ dir
+    | ValueNone -> Assert.Fail "expected a proposed inside direction"
+    match EnvironmentLayer.proposeInsideDirection flatPaneBounds world (ValueSome { Min = Vector3(-paneW, -paneW, -1.0f); Max = Vector3(paneW, paneW, 1.0f) }) with
+    | ValueSome dir -> assertVec3 0.0001f -Vector3.UnitZ dir
+    | ValueNone -> Assert.Fail "expected a proposed inside direction"
+    match EnvironmentLayer.proposeInsideDirection flatPaneBounds world ValueNone with
+    | ValueSome dir -> assertVec3 0.0001f Vector3.UnitZ dir
+    | ValueNone -> Assert.Fail "expected the positive-axis fallback"
+    let inverted : Gltf.Bounds = { Min = Vector3.One; Max = Vector3.Zero }
+    Assert.Equal(ValueNone, EnvironmentLayer.proposeInsideDirection inverted world ValueNone)
+
+[<Fact>]
+let ``unresolvedPanes reports missing and non-glass panes and keeps valid ones`` () =
+    let blendSub =
+        { triangleSubmesh () with
+            Material = { opaqueMaterial () with AlphaMode = Gltf.Blend } }
+    let asset = residentAsset "room" [| blendSub |] [| environmentPart "pane" 0 1 |]
+    let parts = withPart "pane" 0 1
+    Assert.Empty(EnvironmentLayer.unresolvedPanes asset parts [| paneAt "pane" 0 1 insideNegZ |])
+    let missing = EnvironmentLayer.unresolvedPanes asset parts [| paneAt "other" 0 1 insideNegZ |]
+    Assert.Equal(1, missing.Length)
+    Assert.Contains("matching", snd missing.[0])
+    let opaqueAsset = residentAsset "opaque" [| triangleSubmesh () |] [| environmentPart "frame" 0 1 |]
+    let noGlass = EnvironmentLayer.unresolvedPanes opaqueAsset (withPart "frame" 0 1) [| paneAt "frame" 0 1 insideNegZ |]
+    Assert.Equal(1, noGlass.Length)
+    Assert.Contains("glass", snd noGlass.[0])

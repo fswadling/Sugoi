@@ -559,6 +559,38 @@ let private drawWaypointChain
         do ImGui.endDisabled()
         do ImGui.endPopup()
 
+// Part-level window-fade authoring (spec 120): select/deselect a placed pane, show its
+// inside direction and offer flipping it.
+let private drawPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
+    match Zone.tryLayerForPart zone ref with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    let handle = handleOf ref
+    if layer.State <> Active || not (layer.Parts.IsAlive handle) then () else
+    let part = layer.Parts.Get handle
+    let partState = part.State
+    let renderer = part.Renderer
+    if not (EnvironmentLayer.hasBlendedGlass renderer) then
+        do ImGui.text("Window fade: (no blended glass surface)")
+    elif not (Gltf.boundsValid renderer.Bounds) then
+        do ImGui.text("Window fade: (invalid bounds)")
+    else
+        do ImGui.textUnformatted("Window fade")
+        let existing = EnvironmentLayer.findSelectedPane layer.Settings.Panes partState.Base.Name partState.SubmeshIndex partState.SubmeshCount
+        let selected =
+            match existing with
+            | ValueSome _ -> true
+            | ValueNone -> false
+        let mutable fade = selected
+        if ImGui.checkbox("Fade from outside", &fade) then
+            do Selection.setPaneFade shared &state layer.Id partState.Base.Name partState.SubmeshIndex partState.SubmeshCount fade
+        match existing with
+        | ValueSome pane ->
+            do ImGui.textUnformatted(sprintf "Inside: %.2f, %.2f, %.2f" pane.Inside.X pane.Inside.Y pane.Inside.Z)
+            if ImGui.button("Flip inside", ImGui.ImVec2(0.0f, 0.0f)) then
+                do Selection.flipPaneInside shared &state layer.Id partState.Base.Name partState.SubmeshIndex partState.SubmeshCount
+        | ValueNone -> ()
+
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) =
     if state.Editor.Selection.IsSome && (state.Editor.SkyPendingPanoramic || state.Editor.SkyPickError.IsSome) then
         state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None; SkyUiZone = None }
@@ -609,6 +641,9 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             do ImGui.textUnformatted position
             do ImGui.textUnformatted rotation
             do ImGui.textUnformatted scale
+
+            if ref.Kind = EntityKind.Part then
+                do drawPaneFade shared &state zone ref
 
             // Waypoint-only: its link in a chain, authored as a property of the selected waypoint.
             if ref.Kind = EntityKind.Waypoint then

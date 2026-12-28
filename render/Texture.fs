@@ -74,6 +74,7 @@ let toLight (settings: LightSettings) : Light =
 // white placeholder and are skipped via the has* flags.
 type Material =
     { BaseColor : Vector4
+      PaneFinish : Vector4 option // linear RGB and roughness at full fade
       Metallic : float32
       Roughness : float32
       Emissive : Vector3
@@ -309,7 +310,8 @@ let makeMaterial
            binding n
            binding mr
            binding e |]
-    { BaseColor = baseColor
+    { PaneFinish = None
+      BaseColor = baseColor
       Metallic = metallic
       Roughness = roughness
       Emissive = emissive

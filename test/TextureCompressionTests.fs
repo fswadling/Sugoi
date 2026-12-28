@@ -363,7 +363,8 @@ let ``raw and excluded payloads are not written to the cache`` () =
 // ── alpha classification and cache (spec 116) ──
 
 let private gltfMaterial (mode: Gltf.AlphaMode) (factorAlpha: float32) (cutoff: float32) : Gltf.Material =
-    { BaseColor = System.Numerics.Vector4(1.0f, 1.0f, 1.0f, factorAlpha)
+    { PaneFinish = None
+      BaseColor = System.Numerics.Vector4(1.0f, 1.0f, 1.0f, factorAlpha)
       Metallic = 0.0f
       Roughness = 0.8f
       Emissive = System.Numerics.Vector3.Zero

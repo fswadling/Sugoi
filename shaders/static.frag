@@ -3,6 +3,7 @@
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vWorldNormal;
 layout(location = 2) in vec2 vUV;
+layout(location = 3) in float vFade;
 
 layout(location = 0) out vec4 outColor;
 
@@ -22,6 +23,7 @@ layout(set = 3, binding = 0) uniform MaterialUniform {
     vec4 uLightColor;   // xyz
     vec4 uAmbient;      // xyz
     vec4 uCameraPos;    // xyz
+    vec4 uPaneFinish;   // linear RGB and roughness, w < 0 disables the override
 } mat;
 
 const float PI = 3.14159265359;
@@ -52,6 +54,7 @@ void main() {
     float alpha = sampled.a * mat.uBaseColor.a;
     float alphaMode = mat.uFactors.w;   // 0 opaque, 1 mask/cutout, 2 blend
     if (alphaMode > 0.5 && alphaMode < 1.5 && alpha < mat.uFactors.z) discard;
+    float fadedAlpha = mix(alpha, 1.0, clamp(vFade, 0.0, 1.0));
     vec3 albedo = sampled.rgb * mat.uBaseColor.rgb;
 
     vec3 N = normalize(vWorldNormal);
@@ -77,6 +80,10 @@ void main() {
     }
 
     float roughness = clamp(mat.uFactors.y * (mat.uFlags.z > 0.5 ? texture(uMetallicRoughnessMap, vUV).g : 1.0), 0.05, 1.0);
+    if (vFade > 0.0 && mat.uPaneFinish.w >= 0.0) {
+        albedo = mix(albedo, mat.uPaneFinish.rgb, vFade);
+        roughness = mix(roughness, max(mat.uPaneFinish.w, 0.05), vFade);
+    }
     float metallic  = mat.uFactors.x * (mat.uFlags.z > 0.5 ? texture(uMetallicRoughnessMap, vUV).b : 1.0);
 
     vec3 V = normalize(mat.uCameraPos.xyz - vWorldPos);
@@ -103,5 +110,5 @@ void main() {
 
     vec3 color = direct + ambient + emissive;
     color = pow(color, vec3(1.0 / 2.2));
-    outColor = vec4(color, alphaMode > 1.5 ? alpha : 1.0);
+    outColor = vec4(color, alphaMode > 1.5 ? fadedAlpha : 1.0);
 }

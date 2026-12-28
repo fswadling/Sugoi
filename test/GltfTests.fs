@@ -214,6 +214,15 @@ let private withTempGltf (json: string) (body: string -> unit) : unit =
         tmp.Delete(recursive = true)
 
 [<Fact>]
+let ``pane finish is optional and independent of the close glass colour`` () =
+    let json = """{"asset":{"version":"2.0"},"materials":[{},{"alphaMode":"BLEND","extras":{"sugoiPaneFinish":[0.105,0.235,0.32,0.5]}}]}"""
+    withTempGltf json (fun path ->
+        let materials = (Gltf.load path).Materials
+        Assert.True(materials.[0].PaneFinish.IsNone)
+        Assert.Equal(Vector4.One, materials.[1].BaseColor)
+        Assert.Equal(Vector4(0.105f, 0.235f, 0.32f, 0.5f), materials.[1].PaneFinish.Value))
+
+[<Fact>]
 let ``load parses alpha mode default blend and base colour alpha`` () =
     let json =
         """{"asset":{"version":"2.0"},"materials":[

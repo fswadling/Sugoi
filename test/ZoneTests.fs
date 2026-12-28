@@ -1804,3 +1804,61 @@ let ``buildResetLayer preserves a proximity mode and payload while normalizing r
         Assert.False(next.Wanted)
         Assert.Equal(0.0f, next.ProximityDwellSeconds)
         Assert.Equal(Proximity proximity, next.Settings.Streaming)
+
+// ── Selected window panes: validation, unresolved diagnostics and integrity (spec 120 US3) ──
+
+let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Inside = inside }
+
+[<Fact>]
+let ``setLayerSettings rejects invalid panes without partially updating settings or collision bodies`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets ()
+    let layerId = installLinked zone world assets "room" "room"
+    let before = (Zone.tryLayer zone layerId).Value
+    let bodyBefore = (before.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
+    let invalid =
+        [ [| paneSelection "" 0 1 Vector3.UnitZ |]
+          [| paneSelection "wall" 0 1 Vector3.Zero |]
+          [| paneSelection "wall" 0 1 Vector3.UnitZ; paneSelection "wall" 0 1 Vector3.UnitZ |] ]
+    for panes in invalid do
+        Assert.Throws<InvalidOperationException>(fun () ->
+            Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with Panes = panes }) |> ignore
+        let after = (Zone.tryLayer zone layerId).Value
+        Assert.Equal(before.Settings, after.Settings)
+        Assert.Equal(before.Placement, after.Placement)
+        Assert.Equal(before.State, after.State)
+        Assert.Equal(1u, after.Parts.Count)
+        Assert.Equal(bodyBefore, (after.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body)
+        Assert.Equal(1, zone.BodyToEntity.Count)
+
+[<Fact>]
+let ``unresolved pane selections are reported on activation and pane edits and are retained`` () =
+    do Diagnostics.clear ()
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = roomAssets () // wall part, opaque submesh
+    let ghost = paneSelection "ghost" 0 1 Vector3.UnitZ
+    let wall = paneSelection "wall" 0 1 Vector3.UnitZ
+    let layer = Zone.createLayer zone "room" "room"
+    let layer = { layer with Settings = { defaultLayerSettings with Panes = [| ghost; wall |] } }
+    do Zone.installLayer zone world assets layer
+    let stored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, stored.State)
+    Assert.Equal<SelectedPane array>([| ghost; wall |], stored.Settings.Panes)
+    let messages = [ for report in Diagnostics.recent () -> report.Message ]
+    Assert.True(messages |> List.exists (fun message -> message.Contains "ghost" && message.Contains "no matching part" && message.Contains "room"))
+    Assert.True(messages |> List.exists (fun message -> message.Contains "wall" && message.Contains "blended glass"))
+
+    // Changing panes reports unresolved entries again and retains them.
+    do Diagnostics.clear ()
+    let edited = { defaultLayerSettings with Panes = [| ghost |] }
+    do Zone.setLayerSettings zone world assets layer.Id edited
+    let current = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal<SelectedPane array>([| ghost |], current.Settings.Panes)
+    Assert.True((Diagnostics.lastMessage ()).Contains "ghost")
+    Assert.Equal(LayerState.Active, current.State)

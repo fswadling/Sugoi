@@ -61,14 +61,17 @@ heap-allocated per entity.
     project) is `Dynamic`.
   - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
     of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
-    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`), `Link` (`Linked` or `Editable`),
+    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `Panes`), `Link` (`Linked` or `Editable`),
     `PartEpoch`, its own `Parts : SlotMap<Prop>` (the imported glTF parts), derived runtime `State`
     (`Unloaded | Loading | Active | Failed | Incompatible`), and runtime-only `Wanted` /
     `ProximityDwellSeconds`. `Streaming` is `Manual of Loaded : bool` (the editor toggle) or
     `Proximity of LayerProximity` (load/unload margins and dwell, evaluated per frame against the
-    active zone's bound player and the layer's world AABB from the source's JSON scene bounds). A
-    zone holds an ordered compact array of layers; inactive zones are not requested, streamed or
-    pinned.
+    active zone's bound player and the layer's world AABB from the source's JSON scene bounds).
+    `Panes` lists the layer's selected architectural panes (`SelectedPane`: part name, submesh range,
+    pane-local inside direction) for the directional 6–7 m glass fade (`specs/120-fade-window-glass`);
+    only those `Gltf.Blend` submeshes fade, selections persist with settings, and unresolved entries
+    are reported rather than dropped. A zone holds an ordered compact array of layers; inactive zones
+    are not requested, streamed or pinned.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
     params. Environment parts reuse the same shape.
   - `Waypoint`, `Trigger` — compose the base like the rest, carrying no renderer,

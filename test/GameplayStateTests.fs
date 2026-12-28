@@ -2353,3 +2353,139 @@ let ``proximity unload and restore leave sibling actors props and layers unchang
     Assert.Equal(propPhysics, (zone.Props.Get(handleOf prop)).Physics)
     Assert.Equal(3, zone.BodyToEntity.Count)
     do assertSiblingUnchanged ()
+
+// ── Selected window panes: persistence, unresolved reporting and streaming integrity (spec 120) ──
+
+let private glassRoomAsset () : EnvironmentAsset =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    residentAsset "glass" [| blendSub |] [| environmentPart "pane" 0 1 |]
+
+let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Inside = inside }
+
+[<Fact>]
+let ``pane selections survive link changes reset to source and layer removal undo while unresolved entries report and remain`` () =
+    do Diagnostics.clear ()
+    let shared = sharedState (managerWith [] [] [ "glass", glassRoomAsset () ])
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
+    let ghost = paneSelection "ghost" 5 1 (Vector3.UnitZ)
+    let panes = [| pane; ghost |]
+    let settings = { defaultLayerSettings with Panes = panes }
+    let layer = { Zone.createLayer zone "glass" "glass" with Settings = settings }
+    GameplayState.addLayer shared &state mainPlace layer
+
+    let installed = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, installed.State)
+    Assert.Equal<SelectedPane array>(panes, installed.Settings.Panes)
+    let messages = [ for report in Diagnostics.recent () -> report.Message ]
+    Assert.True(messages |> List.exists (fun message -> message.Contains "ghost" && message.Contains "no matching part"))
+    Assert.False(messages |> List.exists (fun message -> message.Contains "'pane'"))
+
+    // Making the layer editable and undoing the link change preserve the selections.
+    Selection.makeLayerEditable shared &state layer.Id
+    Assert.Equal(Editable, (Zone.tryLayer zone layer.Id).Value.Link)
+    Assert.Equal<SelectedPane array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.Panes)
+    do Undo.undoHistory shared &state
+    Assert.Equal(Linked, (Zone.tryLayer zone layer.Id).Value.Link)
+    Assert.Equal<SelectedPane array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.Panes)
+
+    // Reset to source keeps the selections and reports the unresolved entry again.
+    Selection.makeLayerEditable shared &state layer.Id
+    do Diagnostics.clear ()
+    Selection.resetLayer shared &state layer.Id
+    do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
+    let reset = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, reset.State)
+    Assert.Equal<SelectedPane array>(panes, reset.Settings.Panes)
+    Assert.Contains("ghost", Diagnostics.lastMessage ())
+
+    // Removing the layer and undoing restores its selections.
+    Selection.removeLayer shared &state layer.Id
+    Assert.Equal(0, zone.LayerCount)
+    do Undo.undoHistory shared &state
+    let restored = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal<SelectedPane array>(panes, restored.Settings.Panes)
+
+[<Fact>]
+let ``selecting panes leaves collision bodies placement parts and proximity streaming sequence unchanged`` () =
+    let shared = sharedState (managerWith [] [] [ "glass", glassRoomAsset () ])
+    let mutable state = newState ()
+    state.Editing <- false
+    let zone = GameplayState.activeZone state
+    let placement = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let layer =
+        { placedLayer zone "glass" "glass" Vector3.Zero with
+            Placement = placement
+            Settings = proximitySettings 2.0f 4.0f 0.0f }
+    let player = bindPlayer zone state.Physics (Vector3(2.5f, 0.5f, 0.5f))
+    GameplayState.addLayer shared &state mainPlace layer
+    let before = (Zone.tryLayer zone layer.Id).Value
+    let partRefBefore = partRef before.PartEpoch 0u 0u
+    let partPhysicsBefore = (before.Parts.Get { Index = 0u; Generation = 0u }).Physics
+    let revisionBefore = zone.LayersRevision
+    let bodiesBefore = zone.BodyToEntity.Count
+    Assert.Equal(LayerState.Active, before.State)
+    Assert.True before.Wanted
+    Assert.Equal(1, bodiesBefore)
+    Assert.True partPhysicsBefore.IsSome
+
+    let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
+    Selection.setLayerSettings shared &state layer.Id { before.Settings with Panes = [| pane |] }
+    let after = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal<SelectedPane array>([| pane |], after.Settings.Panes)
+    Assert.Equal(LayerState.Active, after.State)
+    Assert.True after.Wanted
+    Assert.Equal(before.Placement, after.Placement)
+    Assert.Equal(before.PartEpoch, after.PartEpoch)
+    Assert.Equal(before.Parts.Count, after.Parts.Count)
+    Assert.Equal(revisionBefore, zone.LayersRevision)
+    Assert.Equal(bodiesBefore, zone.BodyToEntity.Count)
+    Assert.True(Zone.isAlive zone partRefBefore)
+    Assert.Equal(partPhysicsBefore, (after.Parts.Get { Index = 0u; Generation = 0u }).Physics)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+
+    // Leaving and re-entering the proximity range unloads and reloads exactly as before, keeping the selection.
+    movePlayer zone state.Physics player (Vector3(100.0f, 0.0f, 0.0f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let unloaded = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal(0, zone.BodyToEntity.Count)
+    Assert.Equal<SelectedPane array>([| pane |], unloaded.Settings.Panes)
+    movePlayer zone state.Physics player (Vector3(2.5f, 0.5f, 0.5f))
+    do GameplayState.updateLayerStreaming shared &state 0.1f
+    do GameplayState.reconcileZoneLayers shared &state mainPlace
+    let reloaded = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Active, reloaded.State)
+    Assert.Equal(1, zone.BodyToEntity.Count)
+    Assert.Equal<SelectedPane array>([| pane |], reloaded.Settings.Panes)
+    Assert.Equal(placement, reloaded.Placement)
+
+[<Fact>]
+let ``camera motion over a selected pane in an active zone allocates nothing and uploads nothing`` () =
+    let shared = sharedState (managerWith [] [] [ "glass", glassRoomAsset () ])
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
+    let layer =
+        { Zone.createLayer zone "glass" "glass" with
+            Settings = { defaultLayerSettings with Panes = [| pane |] } }
+    GameplayState.addLayer shared &state mainPlace layer
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    let fadeBefore = zone.Batch.TransparentItems.[0].Fade
+    let mutable frame = 0
+    TestSupport.assertAllocatesNothing 50 600 (fun () ->
+        let camera = Vector3(float32 (frame % 10) * 0.1f, 0.0f, float32 (frame % 5) * 0.2f)
+        frame <- frame + 1
+        if Zone.gatherStatic 0n zone ValueNone camera then failwith "a camera-only move gathered")
+    Assert.False zone.Batch.OpaqueUploadDirty
+    Assert.False zone.Batch.TransparentUploadDirty
+    Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Fade)

@@ -686,6 +686,83 @@ let ``legacy environment migration falls back to the asset id when the base enti
     Assert.Equal("hall", zone.Staging.Layers.[0].Name)
     Assert.Empty(zone.Staging.Layers.[0].Parts)
 
+// ── Layer selected panes persistence (spec 120 US1) ──
+
+let private selectedPane (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Inside = inside }
+
+let private withLayerPanes (panes: SelectedPane array) (contents: ScenarioContents) : ScenarioContents =
+    let zone = Map.find "start" contents.Zones
+    let layers = zone.Staging.Layers |> Array.map (fun layer -> { layer with Settings = { layer.Settings with Panes = panes } })
+    { contents with Zones = contents.Zones.Add("start", { zone with Staging = { zone.Staging with Layers = layers } }) }
+
+[<Fact>]
+let ``empty pane selections encode without the field and decode to empty`` () =
+    let contents = withLayerPanes [||] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.DoesNotContain("Panes", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        for layer in (Map.find "start" reloaded.Zones).Staging.Layers do
+            Assert.Empty(layer.Settings.Panes)
+
+[<Fact>]
+let ``selected panes with inside directions round-trip through scenario contents and the project file`` () =
+    let panes =
+        [| selectedPane "window01_1" 2 1 (Vector3(0.0f, 0.0f, -1.0f))
+           selectedPane "door01_1" 0 2 (Vector3(1.0f, 0.0f, 0.0f)) |]
+    let contents = withLayerPanes panes { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.Contains("Panes", text)
+    Assert.Contains("Inside", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        let layers = (Map.find "start" reloaded.Zones).Staging.Layers
+        Assert.Equal<SelectedPane array>(panes, layers.[0].Settings.Panes)
+        Assert.Equal<SelectedPane array>(panes, layers.[1].Settings.Panes)
+    let registry = setContents "Intro" (Some contents) (create ())
+    let upgraded = Project.encode registry
+    Assert.Contains("[Version 3]", upgraded)
+    let reloadedRegistry = Project.decode upgraded
+    Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
+
+[<Fact>]
+let ``decoding a scenario with invalid pane selection data fails loudly`` () =
+    let cases =
+        [ "empty name", selectedPane "" 0 1 (Vector3.UnitZ)
+          "negative index", selectedPane "window" -1 1 (Vector3.UnitZ)
+          "zero count", selectedPane "window" 0 0 (Vector3.UnitZ)
+          "zero inside", selectedPane "window" 0 1 Vector3.Zero
+          "infinite inside", selectedPane "window" 0 1 (Vector3(Single.PositiveInfinity, 0.0f, 0.0f)) ]
+    for (label, pane) in cases do
+        let contents = withLayerPanes [| pane |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+        let text = Project.encodeContents contents
+        match Project.tryDecodeContents text with
+        | Ok _ -> Assert.Fail(sprintf "expected %s to fail decode" label)
+        | Error message -> Assert.Contains("LayerSettings.Panes", message)
+    let duplicate = selectedPane "window" 0 1 Vector3.UnitZ
+    let duplicateContents = withLayerPanes [| duplicate; duplicate |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    match Project.tryDecodeContents (Project.encodeContents duplicateContents) with
+    | Ok _ -> Assert.Fail "expected duplicate keys to fail decode"
+    | Error message -> Assert.Contains("duplicated", message)
+
+[<Fact>]
+let ``project version stays 3 with optional pane selections`` () =
+    Assert.Equal(3, Project.projectVersion)
+    let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
+    let text = Project.encode registry
+    Assert.Contains("[Version 3]", text)
+    Assert.DoesNotContain("Panes", text)
+    let reloaded = Project.decode text
+    Assert.Equal(Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }, tryContents "Intro" reloaded)
+
 // ── Layer streaming mode persistence (spec 118 US4) ──
 
 let private mixedStreamingZone () : ScenarioZone =

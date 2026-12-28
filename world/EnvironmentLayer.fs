@@ -106,6 +106,170 @@ let validateParts (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Pro
     | None -> Ok ()
     | Some reason -> Error reason
 
+// ── selected window panes (spec 120) ──
+
+/// Fixed fade thresholds in metres (spec 120 FR-003/FR-004).
+[<Literal>]
+let NearFadeDistance = 6.0f
+
+[<Literal>]
+let FarFadeDistance = 7.0f
+
+let private samePaneKey (name: string) (submeshIndex: int) (submeshCount: int) (pane: SelectedPane) : bool =
+    pane.SubmeshIndex = submeshIndex
+    && pane.SubmeshCount = submeshCount
+    && System.String.Equals(pane.Name, name, System.StringComparison.Ordinal)
+
+/// Find the selected-pane entry matching a part identity (name + submesh range).
+let findSelectedPane (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane voption =
+    let mutable found = ValueNone
+    let mutable i = 0
+    while i < panes.Length && found.IsNone do
+        if samePaneKey name submeshIndex submeshCount panes.[i] then found <- ValueSome panes.[i]
+        i <- i + 1
+    found
+
+/// Insert or replace one selected pane entry (cold authoring path).
+let upsertPane (panes: SelectedPane array) (pane: SelectedPane) : SelectedPane array =
+    let existing = findSelectedPane panes pane.Name pane.SubmeshIndex pane.SubmeshCount
+    match existing with
+    | ValueSome _ ->
+        Array.map (fun p -> if samePaneKey pane.Name pane.SubmeshIndex pane.SubmeshCount p then pane else p) panes
+    | ValueNone -> Array.append panes [| pane |]
+
+/// Remove one selected pane entry (cold authoring path).
+let removePane (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane array =
+    if findSelectedPane panes name submeshIndex submeshCount |> ValueOption.isNone then panes else
+    let kept = ResizeArray<SelectedPane>(panes.Length)
+    for p in panes do
+        if not (samePaneKey name submeshIndex submeshCount p) then kept.Add p
+    kept.ToArray()
+
+/// Negate the stored inside direction of one selected pane (cold authoring path).
+let flipPaneInside (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane array =
+    if findSelectedPane panes name submeshIndex submeshCount |> ValueOption.isNone then panes else
+    Array.map (fun p -> if samePaneKey name submeshIndex submeshCount p then { p with Inside = -p.Inside } else p) panes
+
+/// Validate authored selected panes: names, ranges, finite non-zero inside directions and unique keys.
+let validatePanes (panes: SelectedPane array) : Result<unit, string> =
+    let finite (v: Vector3) =
+        System.Single.IsFinite v.X && System.Single.IsFinite v.Y && System.Single.IsFinite v.Z
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < panes.Length do
+        let p = panes.[i]
+        if System.String.IsNullOrWhiteSpace p.Name then
+            failure <- Some (sprintf "selected pane %d has an empty name" i)
+        elif p.SubmeshIndex < 0 then
+            failure <- Some (sprintf "selected pane '%s' has a negative submesh index %d" p.Name p.SubmeshIndex)
+        elif p.SubmeshCount <= 0 then
+            failure <- Some (sprintf "selected pane '%s' has a non-positive submesh count %d" p.Name p.SubmeshCount)
+        elif not (finite p.Inside) || p.Inside.LengthSquared() <= 1e-12f then
+            failure <- Some (sprintf "selected pane '%s' has an invalid inside direction" p.Name)
+        else
+            let mutable j = 0
+            while failure.IsNone && j < i do
+                if samePaneKey p.Name p.SubmeshIndex p.SubmeshCount panes.[j] then
+                    failure <- Some (sprintf "selected pane '%s' (submeshes %d..%d) is duplicated" p.Name p.SubmeshIndex (p.SubmeshIndex + p.SubmeshCount - 1))
+                j <- j + 1
+        i <- i + 1
+    match failure with
+    | None -> Ok ()
+    | Some reason -> Error reason
+
+/// Propose the initial pane-local interior direction from the pane's thinnest local bounds axis,
+/// oriented toward the owning layer's world-bounds centre when available (spec 120 FR-005).
+let proposeInsideDirection (paneBoundsLocal: Gltf.Bounds) (paneWorld: Matrix4x4) (roomBoundsWorld: Gltf.Bounds voption) : Vector3 voption =
+    if not (Gltf.boundsValid paneBoundsLocal) then ValueNone else
+    let extents = paneBoundsLocal.Max - paneBoundsLocal.Min
+    let localAxis =
+        if extents.X <= extents.Y && extents.X <= extents.Z then Vector3.UnitX
+        elif extents.Y <= extents.Z then Vector3.UnitY
+        else Vector3.UnitZ
+    let normal = Gpu.normalMatrix paneWorld
+    let worldAxis = Vector3.TransformNormal(localAxis, normal)
+    let mutable sign = 1.0f
+    match roomBoundsWorld with
+    | ValueSome bounds when Gltf.boundsValid bounds && worldAxis.LengthSquared() > 1e-12f ->
+        let centerWorld = Vector3.Transform((paneBoundsLocal.Min + paneBoundsLocal.Max) * 0.5f, paneWorld)
+        let roomCenter = (bounds.Min + bounds.Max) * 0.5f
+        if Vector3.Dot(roomCenter - centerWorld, worldAxis) < 0.0f then sign <- -1.0f
+    | _ -> ()
+    ValueSome (localAxis * sign)
+
+/// Whether an active part renderer has at least one runtime-blended glass submesh.
+let hasBlendedGlass (r: EnvironmentRender.EnvironmentRender) : bool =
+    match r.Asset.Residency with
+    | EnvironmentAsset.Resident _ ->
+        let subs = EnvironmentAsset.submeshes r.Asset
+        let first = max 0 r.SubmeshIndex
+        let last = min (subs.Length - 1) (r.SubmeshIndex + r.SubmeshCount - 1)
+        let mutable found = false
+        let mutable i = first
+        while i <= last && not found do
+            if subs.[i].Material.AlphaMode = Gltf.Blend then found <- true
+            i <- i + 1
+        found
+    | _ -> false
+
+/// Selected panes that no longer resolve to a live part or to any blended glass submesh.
+let unresolvedPanes (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Prop>) (panes: SelectedPane array) : (SelectedPane * string) array =
+    if panes.Length = 0 then [||] else
+    let subs = EnvironmentAsset.submeshes asset
+    let issues = ResizeArray<SelectedPane * string>()
+    let slots = parts.Slots
+    for pane in panes do
+        let mutable matched = false
+        let mutable glass = false
+        let mutable i = 0
+        while i < slots.Length do
+            let slot = &slots.[i]
+            if slot.Alive then
+                let state = slot.Value.State
+                if samePaneKey state.Base.Name state.SubmeshIndex state.SubmeshCount pane then
+                    matched <- true
+                    if state.SubmeshIndex >= 0 && state.SubmeshIndex + state.SubmeshCount <= subs.Length then
+                        for k in state.SubmeshIndex .. state.SubmeshIndex + state.SubmeshCount - 1 do
+                            if subs.[k].Material.AlphaMode = Gltf.Blend then glass <- true
+            i <- i + 1
+        if not matched then issues.Add(pane, "has no matching part")
+        elif not glass then issues.Add(pane, "has no blended glass surface")
+    issues.ToArray()
+
+let private clamp01 (v: float32) : float32 = max 0.0f (min 1.0f v)
+
+/// Pure CPU reference for the shader's per-pane fade factor (spec 120 FR-002–FR-005).
+/// `paneWorld` maps pane-local coordinates to world; `paneBounds` is the pane part's local AABB.
+let paneFadeFactor (cameraPos: Vector3) (paneWorld: Matrix4x4) (paneBounds: Gltf.Bounds) (inside: Vector3) : float32 =
+    if not (Gltf.boundsValid paneBounds) then 0.0f else
+    let localCenter = (paneBounds.Min + paneBounds.Max) * 0.5f
+    let localHalf = (paneBounds.Max - paneBounds.Min) * 0.5f
+    let centerWorld = Vector3.Transform(localCenter, paneWorld)
+    let normal = Gpu.normalMatrix paneWorld
+    let insideWorldRaw = Vector3.TransformNormal(inside, normal)
+    let insideLen = insideWorldRaw.Length()
+    if insideLen <= 1e-6f then 0.0f else
+    let insideWorld = insideWorldRaw / insideLen
+    let toCamera = cameraPos - centerWorld
+    if Vector3.Dot(toCamera, insideWorld) >= 0.0f then 0.0f else
+    let mutable closest = centerWorld
+    let clampAxis (axis: Vector3) : unit =
+        let len = axis.Length()
+        if len > 1e-6f then
+            let unit = axis / len
+            let q = System.Math.Clamp(Vector3.Dot(toCamera, unit), -len, len)
+            closest <- closest + unit * q
+    clampAxis (Vector3.TransformNormal(Vector3(localHalf.X, 0.0f, 0.0f), paneWorld))
+    clampAxis (Vector3.TransformNormal(Vector3(0.0f, localHalf.Y, 0.0f), paneWorld))
+    clampAxis (Vector3.TransformNormal(Vector3(0.0f, 0.0f, localHalf.Z), paneWorld))
+    let distance = Vector3.Distance(cameraPos, closest)
+    let t = clamp01 ((distance - NearFadeDistance) / (FarFadeDistance - NearFadeDistance))
+    t * t * (3.0f - 2.0f * t)
+
+/// Effective opacity after applying fade (near authored alpha -> 1.0).
+let effectiveOpacity (nearAlpha: float32) (fade: float32) : float32 =
+    nearAlpha + (1.0f - nearAlpha) * clamp01 fade
+
 /// One failed/incompatible layer entry for aggregate status and diagnostics.
 type LayerFailure =
     { Zone : string

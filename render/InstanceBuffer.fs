@@ -1,9 +1,9 @@
 module InstanceBuffer
 
 // Grow-only per-frame instance vertex buffer for the static instancing batch.
-// One instance is 112 bytes: four model rows then three normal-matrix rows, all
-// Float4, bound at vertex slot 1 with InputRate.Instance (see shaders/static.vert
-// and docs/RENDERING_NOTES.md §7).
+// One instance is 160 bytes: four model rows, three normal-matrix rows, then
+// three window-fade rows (spec 120), all Float4, bound at vertex slot 1 with
+// InputRate.Instance (see shaders/static.vert and docs/RENDERING_NOTES.md §7).
 //
 // Buffers are allocated lazily on the first `ensure` and the device is passed where
 // memory is used, so an unrendered buffer (e.g. a zone created headlessly) never
@@ -16,7 +16,7 @@ open SDL3
 open Gpu
 
 // ── layout ──
-let stride = 112
+let stride = 160
 
 // Frames a superseded buffer must outlive before it can be released
 // (SDL_gpu keeps MAX_FRAMES_IN_FLIGHT = 3 frames in flight).
@@ -111,7 +111,7 @@ let upload (device: Gpu.Device) (buf: InstanceBuffer) (cmd: Gpu.CommandBuffer) (
     do SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
     do SDL.EndGPUCopyPass(copyPass)
 
-// The slot-1 binding for a group starting at instance `start` (byte offset start*112).
+// The slot-1 binding for a group starting at instance `start` (byte offset start*160).
 let binding (buf: InstanceBuffer) (start: int) : SDL.GPUBufferBinding =
     let mutable b = SDL.GPUBufferBinding()
     b.Buffer <- buf.Buffer

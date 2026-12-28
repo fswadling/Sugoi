@@ -428,7 +428,7 @@ let private resolveMaterial (loader: Loader) (batch: Gpu.UploadBatch) (preparedO
         let alphaMode = Texture.effectiveAlphaMode m albedoAlpha
         let material =
             Texture.makeMaterial loader.White m.BaseColor m.Metallic m.Roughness m.Emissive albedo normal metallicRoughness emissive alphaMode m.AlphaCutoff m.DoubleSided
-        material, List.ofSeq acquired, added
+        { material with PaneFinish = m.PaneFinish }, List.ofSeq acquired, added
     with _ ->
         // A missing/corrupt texture partway through, or a failed material build, must not leak the
         // acquires already made: release them (per occurrence, matching the acquires) and reraise.

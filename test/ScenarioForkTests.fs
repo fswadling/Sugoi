@@ -844,3 +844,54 @@ let ``forking restaging deleting and undoing a zone preserve mixed streaming mod
     Assert.False(restored.Layers.[2].Wanted)
     Assert.Equal(0.0f, restored.Layers.[2].ProximityDwellSeconds)
     Assert.Equal(Proximity proximity, restored.Layers.[2].Settings.Streaming)
+
+[<Fact>]
+let ``pane selections and inside directions survive fork restage undo delete restore and project round-trip`` () =
+    let shared = layerShared ()
+    let mutable state = newState ()
+    let inside = Vector3(0.0f, 0.0f, -1.0f)
+    let panes : SelectedPane array =
+        [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Inside = inside } |]
+    let paneSettings = { defaultLayerSettings with Panes = panes }
+    let linked : LayerTemplate =
+        { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||] }
+    let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
+    let c = contents [ GameplayState.startZone, { emptyZone with Staging = zoneStaging } ] Cue.Fin
+    do register shared &state c
+
+    do ScenarioPanel.fork shared &state "Intro"
+    let start = GameplayState.activeZone state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal<SelectedPane array>(panes, start.Layers.[0].Settings.Panes)
+    Assert.Equal<ZoneStaging>(zoneStaging, ScenarioZone.captureStaging start)
+
+    // Undo and redo the restage: the selection survives both.
+    do Undo.undoHistory shared &state
+    Assert.Equal(0, start.LayerCount)
+    do Undo.redoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal<SelectedPane array>(panes, start.Layers.[0].Settings.Panes)
+
+    // Delete and restore the zone: selections and inside directions survive on the captured zone.
+    GameplayState.addZone shared &state "Moon"
+    let moon = state.Zones.["Moon"]
+    let moonLayer = { Zone.createLayer moon "room" "moon" with Settings = paneSettings }
+    GameplayState.addLayer shared &state "Moon" moonLayer
+    Assert.Equal<SelectedPane array>(panes, moon.Layers.[0].Settings.Panes)
+    let captured = Zone.captureZone moon
+    GameplayState.switchZone shared &state GameplayState.startZone
+    do Undo.apply shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    do Undo.undo shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    let restored = state.Zones.["Moon"]
+    Assert.Equal(1, restored.LayerCount)
+    Assert.Equal<SelectedPane array>(panes, restored.Layers.[0].Settings.Panes)
+
+    // The project file round-trips the captured selection and inside direction.
+    let contentsNow =
+        { Zones = Map.ofList [ GameplayState.startZone, ScenarioZone.capture start ]; Cue = Cue.Fin }
+    let text = Project.encodeContents contentsNow
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        let layers = (Map.find GameplayState.startZone reloaded.Zones).Staging.Layers
+        Assert.Equal<SelectedPane array>(panes, layers.[0].Settings.Panes)

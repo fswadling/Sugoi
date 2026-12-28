@@ -447,6 +447,35 @@ single-sided panel from behind contributes zero visible samples while a double-s
 and matched frame-time comparisons; a material flag or audit triangle count alone is not evidence of
 savings.
 
+## 19. Distance-based window glass fade (spec 120)
+
+`LayerSettings.Panes : SelectedPane array` opts placed parts into the directional window fade. Each
+`SelectedPane` carries `(Name, SubmeshIndex, SubmeshCount)` identifying a layer part plus a pane-local
+`Inside` direction; entries are validated on decode, editor edits and `Zone.setLayerSettings`, and
+unresolved keys are reported through `Diagnostics` on activation/source changes/pane edits and kept.
+Only submeshes whose runtime material is `Gltf.Blend` fade; frames, opaque/mask submeshes, props and
+unselected glass are untouched.
+
+The unified static instance record grows from 112 to 160 bytes: after the model (64 bytes) and normal
+(48 bytes) rows, locations 10–12 are Float4 `(Min.xyz, Enabled ? 1 : 0)`, `(Max.xyz, 0)` and
+`(Inside.xyz, 0)` (offsets 112, 128, 144; pipeline `Pitch = 160`). The PerDraw vertex uniform grows to
+80 bytes with `cameraPos` after the 64-byte `viewProj`; both `render` and `renderTransparent` push it.
+`EnvironmentBatch` fills enabled params only for a matched selected part's blend submeshes during the
+content-dirty fill and stores them on `TransparentInstance.Fade` so transparent reordering preserves
+them.
+
+`static.vert` transforms the pane bounds/inside, tests the camera against the authored inside plane,
+computes the shortest distance to the oriented bounds box (clamped along the transformed local axes),
+then evaluates a smoothstep from 6 m (near authored appearance) to 7 m (opaque); inside or at the plane
+`vFade = 0`. `static.frag` mixes the blend alpha toward 1.0 with `vFade` while keeping mask cutoff and
+opaque alpha unchanged. The fade is evaluated entirely in the shader from the camera uniform: a fixed
+camera with an unchanged scene rebuilds/uploads nothing, camera motion changes no fade parameters and
+performs no fade-driven instance writes/uploads or managed allocations (existing spec 116 transparent
+ordering/re-staging remains unchanged), and only a content or pane-selection change marks the batch
+dirty and rewrites staging. `EnvironmentLayer.paneFadeFactor`/`effectiveOpacity` are the pure CPU
+reference used by headless tests. `shaders/static.vert.spv` and `shaders/static.frag.spv` are rebuilt
+with `glslc`.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

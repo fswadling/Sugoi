@@ -61,7 +61,7 @@ let create (batch: Gpu.UploadBatch) (device: Gpu.Device) (positions: float32 arr
       VertexBuffer = vertexBuffer
       IndexBuffer = indexBuffer
       IndexCount = indices.Length
-      MaterialUniformBytes = Array.zeroCreate<byte> 128  // 8 x vec4 material/light
+      MaterialUniformBytes = Array.zeroCreate<byte> 144  // 9 x vec4 material/light
       VertexBinding = Array.zeroCreate<SDL.GPUBufferBinding> 2
       IndexBinding = indexBinding }
 
@@ -95,7 +95,9 @@ let drawInstanced (m: StaticMesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.Command
     do writeVector4 m.MaterialUniformBytes 96 (Vector4(light.Ambient, 0.0f))
     do writeVector4 m.MaterialUniformBytes 112 (Vector4(cameraPos, 0.0f))
 
-    do SDL.PushGPUFragmentUniformData(cmd, 0u, m.MaterialUniformBytes, 128u)
+    // Negative roughness leaves the authored surface unchanged during opacity fades.
+    do writeVector4 m.MaterialUniformBytes 128 (defaultArg material.PaneFinish (Vector4(0.0f, 0.0f, 0.0f, -1.0f)))
+    do SDL.PushGPUFragmentUniformData(cmd, 0u, m.MaterialUniformBytes, uint32 m.MaterialUniformBytes.Length)
 
     let bindings = m.VertexBinding
     bindings.[0].Buffer <- m.VertexBuffer

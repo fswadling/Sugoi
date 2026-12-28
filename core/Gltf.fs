@@ -57,6 +57,7 @@ type AlphaMode =
 
 type Material =
     { BaseColor : Vector4
+      PaneFinish : Vector4 option // linear RGB and roughness at full fade
       Metallic : float32
       Roughness : float32
       Emissive : Vector3
@@ -286,7 +287,16 @@ let load (path: string) : Model =
                 match block.TryGetProperty(name) with
                 | true, t -> Some (textureRef (reqInt t "index"))
                 | false, _ -> None
-            { BaseColor = Vector4(baseColor.[0], baseColor.[1], baseColor.[2], baseColor.[3])
+            let paneFinish =
+                match m.TryGetProperty("extras") with
+                | true, extras when extras.ValueKind = JsonValueKind.Object && (extras.TryGetProperty("sugoiPaneFinish") |> fst) ->
+                    let c = floatArray extras "sugoiPaneFinish" 4
+                    if c |> Array.exists (fun x -> not (System.Single.IsFinite x) || x < 0.0f || x > 1.0f) then
+                        failwithf "gltf: '%s': material %d ('%s') requires sugoiPaneFinish components in [0,1]" path index name
+                    Some (Vector4(c.[0], c.[1], c.[2], c.[3]))
+                | _ -> None
+            { PaneFinish = paneFinish
+              BaseColor = Vector4(baseColor.[0], baseColor.[1], baseColor.[2], baseColor.[3])
               Metallic = metallic
               Roughness = roughness
               Emissive = Vector3(emissive.[0], emissive.[1], emissive.[2])

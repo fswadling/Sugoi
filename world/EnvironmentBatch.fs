@@ -35,11 +35,22 @@ type LayerSnapshot =
       mutable Flags : bool array }   // one per part slot of the layer, from the last visibility pass
 
 [<Struct>]
+type PaneFadeParams =
+    { Enabled : bool
+      Min : Vector3
+      Max : Vector3
+      Inside : Vector3 }
+
+let disabledPaneFade : PaneFadeParams =
+    { Enabled = false; Min = Vector3.Zero; Max = Vector3.Zero; Inside = Vector3.Zero }
+
+[<Struct>]
 type TransparentInstance =
     { Slot : int
       World : Matrix4x4
       Normal : Matrix4x4
-      Center : Vector3 }   // world-space centre of the submesh bounds
+      Center : Vector3        // world-space centre of the submesh bounds
+      Fade : PaneFadeParams }
 
 [<Struct>]
 type DrawGroup =
@@ -53,7 +64,7 @@ type EnvironmentBatch =
       mutable Counts : int array
       mutable Starts : int array
       mutable Cursor : int array
-      ViewProjBytes : byte array
+      ViewProjBytes : byte array           // viewProj (64) + cameraPos (16)
       mutable DrawCalls : int
       mutable InstanceCount : int
       mutable Dirty : bool                   // the static scene changed since the last gather
@@ -88,7 +99,7 @@ let create () : EnvironmentBatch =
       Counts = Array.empty
       Starts = Array.empty
       Cursor = Array.empty
-      ViewProjBytes = Array.zeroCreate<byte> 64
+      ViewProjBytes = Array.zeroCreate<byte> 80
       DrawCalls = 0
       InstanceCount = 0
       Dirty = true
@@ -283,45 +294,57 @@ let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: Sl
                     batch.Counts.[s] <- batch.Counts.[s] + 1
                 triangles <- triangles + sub.Indices.Length / 3
 
-// One instance = the model matrix's four rows then the normal matrix's three rows.
-let private writeInstance (offset: int) (model: Matrix4x4) (normal: Matrix4x4) (staging: byte array) : unit =
+// One instance = model rows (64), normal rows (48), then window fade rows (48).
+let private writeInstance (offset: int) (model: Matrix4x4) (normal: Matrix4x4) (fade: PaneFadeParams) (staging: byte array) : unit =
     do writeMatrix staging offset model
     let rows = MemoryMarshal.Cast<byte, float32>(staging.AsSpan(offset + 64, 48))
     rows.[0] <- normal.M11; rows.[1] <- normal.M12; rows.[2] <- normal.M13; rows.[3] <- normal.M14
     rows.[4] <- normal.M21; rows.[5] <- normal.M22; rows.[6] <- normal.M23; rows.[7] <- normal.M24
     rows.[8] <- normal.M31; rows.[9] <- normal.M32; rows.[10] <- normal.M33; rows.[11] <- normal.M34
+    do writeVector4 staging (offset + 112) (Vector4(fade.Min, (if fade.Enabled then 1.0f else 0.0f)))
+    do writeVector4 staging (offset + 128) (Vector4(fade.Max, 0.0f))
+    do writeVector4 staging (offset + 144) (Vector4(fade.Inside, 0.0f))
 
 let private writeTransparentStaging (batch: EnvironmentBatch) : unit =
     for i in 0 .. batch.TransparentCount - 1 do
         let item = batch.TransparentItems.[i]
-        writeInstance (i * InstanceBuffer.stride) item.World item.Normal batch.TransparentBuffer.Staging
+        writeInstance (i * InstanceBuffer.stride) item.World item.Normal item.Fade batch.TransparentBuffer.Staging
 
-let private fillEntity (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) (transparentIndex: byref<int>) : unit =
+let private fillEntity (batch: EnvironmentBatch) (panes: SelectedPane array) (partName: string) (partSubmeshIndex: int) (partSubmeshCount: int) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) (transparentIndex: byref<int>) : unit =
     let subs = submeshes r.Asset
     let world = model * r.OrientationMatrix * layerPlacement
     let normal = normalMatrix world
     let mirroredWorld = world.GetDeterminant() < 0.0f
+    let pane = EnvironmentLayer.findSelectedPane panes partName partSubmeshIndex partSubmeshCount
     let last = r.SubmeshIndex + r.SubmeshCount - 1
     for i in r.SubmeshIndex .. last do
         let sub = subs.[i]
         // Every group was registered by the dirty full-scene pass, so the slot is a plain lookup here.
         let mirrored = not sub.Material.DoubleSided && mirroredWorld
         let slot = batch.Lookup.[struct (sub.Mesh.VertexBuffer, mirrored)]
+        let fade =
+            if sub.Material.AlphaMode = Gltf.Blend then
+                match pane with
+                | ValueSome selected when Gltf.boundsValid r.Bounds ->
+                    { Enabled = true; Min = r.Bounds.Min; Max = r.Bounds.Max; Inside = selected.Inside }
+                | _ -> disabledPaneFade
+            else disabledPaneFade
         if sub.Material.AlphaMode = Gltf.Blend then
             let center = Vector3.Transform((sub.Bounds.Min + sub.Bounds.Max) * 0.5f, world)
-            batch.TransparentItems.[transparentIndex] <- { Slot = slot; World = world; Normal = normal; Center = center }
+            batch.TransparentItems.[transparentIndex] <- { Slot = slot; World = world; Normal = normal; Center = center; Fade = fade }
             transparentIndex <- transparentIndex + 1
         else
             let index = batch.Cursor.[slot]
             batch.Cursor.[slot] <- index + 1
-            writeInstance (index * InstanceBuffer.stride) world normal batch.Instances.Staging
+            writeInstance (index * InstanceBuffer.stride) world normal fade batch.Instances.Staging
 
-let private fillRetained (batch: EnvironmentBatch) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) (transparentIndex: byref<int>) : unit =
+let private fillRetained (batch: EnvironmentBatch) (panes: SelectedPane array) (flags: bool array) (map: SlotMap<Prop>) (layerPlacement: Matrix4x4) (transparentIndex: byref<int>) : unit =
     let slots = map.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
-            do fillEntity batch (Entity.modelMatrix slot.Value.State.Base.Transform) layerPlacement slot.Value.Renderer &transparentIndex
+            let state = slot.Value.State
+            do fillEntity batch panes state.Base.Name state.SubmeshIndex state.SubmeshCount (Entity.modelMatrix state.Base.Transform) layerPlacement slot.Value.Renderer &transparentIndex
 
 let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : Culling.Decision =
     match frustum with
@@ -475,13 +498,13 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
     do InstanceBuffer.ensure device &batch.TransparentBuffer transparentCount
     ensureTransparentItems batch transparentCount
     let mutable transparentIndex = 0
-    do fillRetained batch batch.PropRetainedFlags props Matrix4x4.Identity &transparentIndex
+    do fillRetained batch [||] batch.PropRetainedFlags props Matrix4x4.Identity &transparentIndex
     for li in 0 .. layerCount - 1 do
         let layer = layers.[li]
         if layer.State = Active && layer.Settings.Visible then
             let si = snapshotIndex batch layer.PartEpoch
             let flags = batch.LayerSnapshots.[si].Flags
-            do fillRetained batch flags layer.Parts (EnvironmentLayer.placementMatrix layer) &transparentIndex
+            do fillRetained batch layer.Settings.Panes flags layer.Parts (EnvironmentLayer.placementMatrix layer) &transparentIndex
     if transparentIndex <> transparentCount then
         invalidOp (sprintf "environment batch: filled %d transparent instances, expected %d" transparentIndex transparentCount)
 
@@ -530,7 +553,8 @@ let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.Comm
     if batch.InstanceCount = 0 then () else
 
     do writeMatrix batch.ViewProjBytes 0 viewProjection
-    do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 64u)
+    do writeVector4 batch.ViewProjBytes 64 (Vector4(cameraPos, 0.0f))
+    do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 80u)
     let mutable bound = IntPtr.Zero
     for slot in 0 .. batch.Registry.Count - 1 do
         let count = batch.Counts.[slot]
@@ -550,7 +574,8 @@ let renderTransparent (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cm
     if batch.TransparentCount = 0 then () else
 
     do writeMatrix batch.ViewProjBytes 0 viewProjection
-    do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 64u)
+    do writeVector4 batch.ViewProjBytes 64 (Vector4(cameraPos, 0.0f))
+    do SDL.PushGPUVertexUniformData(cmd, 0u, batch.ViewProjBytes, 80u)
     let mutable bound = IntPtr.Zero
     let items = batch.TransparentItems
     let count = batch.TransparentCount

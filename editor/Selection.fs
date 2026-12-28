@@ -269,13 +269,87 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     | ValueNone -> ()
     | ValueSome layer ->
     let validation =
-        match settings.Streaming with
-        | Proximity proximity -> EnvironmentLayer.validateProximity proximity
-        | _ -> Ok ()
+        match EnvironmentLayer.validatePanes settings.Panes with
+        | Error reason -> Error reason
+        | Ok () ->
+            match settings.Streaming with
+            | Proximity proximity -> EnvironmentLayer.validateProximity proximity
+            | _ -> Ok ()
     match validation with
     | Error reason -> do Diagnostics.reportf "layer '%s': %s" layer.Name reason
     | Ok () when settings = layer.Settings -> ()
     | Ok () -> do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
+
+let private findPanePart (layer: EnvironmentLayer) (name: string) (submeshIndex: int) (submeshCount: int) : (PropState * EnvironmentRender.EnvironmentRender) option =
+    let slots = layer.Parts.Slots
+    let mutable found = None
+    let mutable i = 0
+    while found.IsNone && i < slots.Length do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let part = slot.Value.State
+            if part.SubmeshIndex = submeshIndex
+               && part.SubmeshCount = submeshCount
+               && System.String.Equals(part.Base.Name, name, System.StringComparison.Ordinal) then
+                found <- Some (part, slot.Value.Renderer)
+        i <- i + 1
+    found
+
+/// Enable or disable one placed pane as a fade pane (one LayerSettingsSet step; linked/editable alike).
+let setPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (enabled: bool) : unit =
+    let zone = GameplayState.activeZone state
+    match Zone.tryLayer zone layerId with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    let range = submeshIndex + submeshCount - 1
+    if enabled then
+        match findPanePart layer partName submeshIndex submeshCount with
+        | None ->
+            do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) is not present" layer.Name partName submeshIndex range
+        | Some (part, renderer) ->
+        if not (EnvironmentLayer.hasBlendedGlass renderer) then
+            do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has no blended glass surface" layer.Name partName submeshIndex range
+        else
+        match EnvironmentLayer.findSelectedPane layer.Settings.Panes part.Base.Name part.SubmeshIndex part.SubmeshCount with
+        | ValueSome _ -> ()
+        | ValueNone ->
+            let paneWorld = Entity.modelMatrix part.Base.Transform * renderer.OrientationMatrix * EnvironmentLayer.placementMatrix layer
+            let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+            let roomBounds =
+                if shared.Assets.Environments.TryGetValue(layer.AssetId, &asset) then EnvironmentLayer.worldBounds layer asset
+                else ValueNone
+            match roomBounds with
+            | ValueNone ->
+                do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has no layer bounds; using the pane's positive axis" layer.Name partName submeshIndex range
+            | ValueSome _ -> ()
+            match EnvironmentLayer.proposeInsideDirection renderer.Bounds paneWorld roomBounds with
+            | ValueNone ->
+                do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has invalid bounds" layer.Name partName submeshIndex range
+            | ValueSome inside ->
+                let pane : SelectedPane =
+                    { Name = part.Base.Name
+                      SubmeshIndex = part.SubmeshIndex
+                      SubmeshCount = part.SubmeshCount
+                      Inside = inside }
+                let panes = EnvironmentLayer.upsertPane layer.Settings.Panes pane
+                do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
+    else
+        let panes = EnvironmentLayer.removePane layer.Settings.Panes partName submeshIndex submeshCount
+        if panes <> layer.Settings.Panes then
+            do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
+
+/// Flip one selected pane's inside direction (one LayerSettingsSet step).
+let flipPaneInside (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) : unit =
+    let zone = GameplayState.activeZone state
+    match Zone.tryLayer zone layerId with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    match EnvironmentLayer.findSelectedPane layer.Settings.Panes partName submeshIndex submeshCount with
+    | ValueNone ->
+        do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) is not enabled" layer.Name partName submeshIndex (submeshIndex + submeshCount - 1)
+    | ValueSome pane ->
+        let panes = EnvironmentLayer.upsertPane layer.Settings.Panes { pane with Inside = -pane.Inside }
+        do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
 
 let makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     let zone = GameplayState.activeZone state

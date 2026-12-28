@@ -21,7 +21,8 @@ let bounds : Gltf.Bounds =
 
 // A device-free opaque material for data-only fixtures (never dereferenced on headless paths).
 let opaqueMaterial () : Texture.Material =
-    { BaseColor = Vector4.One
+    { PaneFinish = None
+      BaseColor = Vector4.One
       Metallic = 0.0f
       Roughness = 0.8f
       Emissive = Vector3.Zero

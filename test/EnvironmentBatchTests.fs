@@ -518,7 +518,33 @@ let private transparentItem (slot: int) (center: Vector3) : TransparentInstance 
     { Slot = slot
       World = Matrix4x4.Identity
       Normal = Matrix4x4.Identity
-      Center = center }
+      Center = center
+      Fade = disabledPaneFade }
+
+let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Inside = inside }
+
+let private fadeFloats (staging: byte array) (index: int) : float32 array =
+    MemoryMarshal.Cast<byte, float32>(staging.AsSpan(index * InstanceBuffer.stride + 112, 48)).ToArray()
+
+let private assertDisabledFade (staging: byte array) (index: int) : unit =
+    for value in fadeFloats staging index do Assert.Equal(0.0f, value)
+
+let private assertEnabledFade (staging: byte array) (index: int) (inside: Vector3) : unit =
+    let fade = fadeFloats staging index
+    Assert.Equal(0.0f, fade.[0])
+    Assert.Equal(0.0f, fade.[1])
+    Assert.Equal(0.0f, fade.[2])
+    Assert.Equal(1.0f, fade.[3])
+    Assert.Equal(1.0f, fade.[4])
+    Assert.Equal(1.0f, fade.[5])
+    Assert.Equal(1.0f, fade.[6])
+    Assert.Equal(inside.X, fade.[8])
+    Assert.Equal(inside.Y, fade.[9])
+    Assert.Equal(inside.Z, fade.[10])
 
 [<Fact>]
 let ``blended submeshes split from opaque groups and count as transparent draws`` () =
@@ -881,3 +907,176 @@ let ``single-sided transparent normal and mirrored instances stay sorted and dra
     Assert.Equal(nearSlot, zone.Batch.TransparentItems.[1].Slot)
     Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
     Assert.Equal(-1.0f, zone.Batch.TransparentItems.[1].Center.Z)
+
+// ── spec 120 window fade: pane parameters, selection updates and camera-motion cost ──
+
+let private paneAsset (id: string) : EnvironmentAsset =
+    let part = partAt "pane" 0 (Vector3(0.0f, 0.0f, -5.0f))
+    residentAsset id [| subWithMode 701n Gltf.Blend |] [| part |]
+
+let private paneLayer (zone: Zone.Zone) (state: GameplayState.GameplayState) (assets: Assets.AssetManager) (assetId: string) (name: string) : uint32 =
+    installLinked zone state.Physics assets assetId name
+
+[<Fact>]
+let ``a selected pane enables fade only on its blend submesh and leaves opaque frame and unselected glass disabled`` () =
+    let mixedPart =
+        { Name = "mix"
+          HierarchyPath = "mix"
+          World = Matrix4x4.CreateTranslation(Vector3(0.0f, 0.0f, -5.0f))
+          Bounds = bounds
+          SubmeshIndex = 0
+          SubmeshCount = 2 }
+    let otherPart = partAt "plain" 2 (Vector3(0.0f, 0.0f, -3.0f))
+    let asset =
+        residentAsset "mix"
+            [| subWithMode 101n Gltf.Opaque; subWithMode 102n Gltf.Blend; subWithMode 103n Gltf.Blend |]
+            [| mixedPart; otherPart |]
+    let assets = managerWith [] [] [ "mix", asset ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = installLinked zone state.Physics assets "mix" "mix"
+    let inside = Vector3.UnitZ
+    do Zone.setLayerSettings zone state.Physics assets layerId
+        { defaultLayerSettings with Panes = [| paneSelection "mix" 0 2 inside |] }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.InstanceCount)
+    Assert.Equal(2, zone.Batch.TransparentCount)
+    // The opaque frame keeps disabled fade parameters.
+    assertDisabledFade zone.Batch.Instances.Staging 0
+    let mutable enabled = 0
+    for i in 0 .. zone.Batch.TransparentCount - 1 do
+        let item = zone.Batch.TransparentItems.[i]
+        if item.Fade.Enabled then
+            enabled <- enabled + 1
+            Assert.Equal(bounds.Min, item.Fade.Min)
+            Assert.Equal(bounds.Max, item.Fade.Max)
+            Assert.Equal(inside, item.Fade.Inside)
+            assertEnabledFade zone.Batch.TransparentBuffer.Staging i inside
+        else
+            assertDisabledFade zone.Batch.TransparentBuffer.Staging i
+    Assert.Equal(1, enabled)
+
+[<Fact>]
+let ``unselected glass and standalone glass props receive disabled fade parameters`` () =
+    let asset = residentAsset "glass" [| subWithMode 104n Gltf.Blend |] [| partAt "other" 0 (Vector3(0.0f, 0.0f, -4.0f)) |]
+    let propAsset = residentAsset "glassprop" [| subWithMode 105n Gltf.Blend |] [||]
+    let assets = managerWith [] [ "glassprop", propAsset ] [ "glass", asset ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    do installLinked zone state.Physics assets "glass" "glass" |> ignore
+    do spawnProp zone state.Physics assets (entity "glass prop") "glassprop" |> ignore
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(2, zone.Batch.TransparentCount)
+    for i in 0 .. zone.Batch.TransparentCount - 1 do
+        Assert.False(zone.Batch.TransparentItems.[i].Fade.Enabled)
+        assertDisabledFade zone.Batch.TransparentBuffer.Staging i
+
+[<Fact>]
+let ``toggling and clearing a pane selection dirties the batch and rewrites staging`` () =
+    let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = paneLayer zone state assets "pane" "pane"
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(1, zone.Batch.TransparentCount)
+    Assert.False(zone.Batch.TransparentItems.[0].Fade.Enabled)
+    assertDisabledFade zone.Batch.TransparentBuffer.Staging 0
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+
+    let inside = Vector3(0.0f, 0.0f, -1.0f)
+    let selected = { defaultLayerSettings with Panes = [| paneSelection "pane" 0 1 inside |] }
+    do Zone.setLayerSettings zone state.Physics assets layerId selected
+    Assert.True(zone.Batch.Dirty)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(zone.Batch.TransparentUploadDirty)
+    let item = zone.Batch.TransparentItems.[0]
+    Assert.True(item.Fade.Enabled)
+    Assert.Equal(inside, item.Fade.Inside)
+    Assert.Equal(bounds.Min, item.Fade.Min)
+    Assert.Equal(bounds.Max, item.Fade.Max)
+    assertEnabledFade zone.Batch.TransparentBuffer.Staging 0 inside
+
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    do Zone.setLayerSettings zone state.Physics assets layerId selected
+    Assert.False(zone.Batch.Dirty)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+
+    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    Assert.True(zone.Batch.Dirty)
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(zone.Batch.TransparentUploadDirty)
+    Assert.False(zone.Batch.TransparentItems.[0].Fade.Enabled)
+    assertDisabledFade zone.Batch.TransparentBuffer.Staging 0
+
+[<Fact>]
+let ``transparent reordering preserves fade parameters with their items`` () =
+    let parts =
+        [| partAt "far" 0 (Vector3(0.0f, 0.0f, -5.0f))
+           partAt "near" 0 (Vector3(0.0f, 0.0f, -1.0f)) |]
+    let asset = residentAsset "panes" [| subWithMode 111n Gltf.Blend |] parts
+    let assets = managerWith [] [] [ "panes", asset ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = installLinked zone state.Physics assets "panes" "panes"
+    let inside = Vector3.UnitZ
+    do Zone.setLayerSettings zone state.Physics assets layerId
+        { defaultLayerSettings with Panes = [| paneSelection "far" 0 1 inside |] }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
+    Assert.True(zone.Batch.TransparentItems.[0].Fade.Enabled)
+    Assert.False(zone.Batch.TransparentItems.[1].Fade.Enabled)
+    // Looking from the opposite side reverses the order; fade parameters follow their instance.
+    Assert.True(gatherStatic 0n zone ValueNone (Vector3(0.0f, 0.0f, -10.0f)))
+    Assert.Equal(-1.0f, zone.Batch.TransparentItems.[0].Center.Z)
+    Assert.False(zone.Batch.TransparentItems.[0].Fade.Enabled)
+    Assert.Equal(-5.0f, zone.Batch.TransparentItems.[1].Center.Z)
+    Assert.True(zone.Batch.TransparentItems.[1].Fade.Enabled)
+    assertDisabledFade zone.Batch.TransparentBuffer.Staging 0
+    assertEnabledFade zone.Batch.TransparentBuffer.Staging 1 inside
+
+[<Fact>]
+let ``clean fixed camera rebuilds and uploads nothing with a selected pane`` () =
+    let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = paneLayer zone state assets "pane" "pane"
+    do Zone.setLayerSettings zone state.Physics assets layerId
+        { defaultLayerSettings with Panes = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    let before = Array.copy zone.Batch.TransparentBuffer.Staging
+    let fadeBefore = zone.Batch.TransparentItems.[0].Fade
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+    Assert.Equal(before, zone.Batch.TransparentBuffer.Staging)
+    Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Fade)
+
+[<Fact>]
+let ``warmed camera motion keeps fade parameters unchanged and allocates nothing over 600 frames`` () =
+    let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
+    let state = stateWithZone (Zone.create ())
+    let zone = activeZone state
+    let layerId = paneLayer zone state assets "pane" "pane"
+    let inside = Vector3.UnitZ
+    do Zone.setLayerSettings zone state.Physics assets layerId
+        { defaultLayerSettings with Panes = [| paneSelection "pane" 0 1 inside |] }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    zone.Batch.OpaqueUploadDirty <- false
+    zone.Batch.TransparentUploadDirty <- false
+    let fadeBefore = zone.Batch.TransparentItems.[0].Fade
+    let stagingBefore = fadeFloats zone.Batch.TransparentBuffer.Staging 0
+    let mutable frame = 0
+    TestSupport.assertAllocatesNothing 50 600 (fun () ->
+        let camera = Vector3(float32 (frame % 10) * 0.1f, 0.0f, float32 (frame % 5) * 0.2f)
+        frame <- frame + 1
+        if gatherStatic 0n zone ValueNone camera then failwith "a camera-only move gathered")
+    Assert.False(zone.Batch.OpaqueUploadDirty)
+    Assert.False(zone.Batch.TransparentUploadDirty)
+    Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Fade)
+    let stagingAfter = fadeFloats zone.Batch.TransparentBuffer.Staging 0
+    Assert.Equal<float32 array>(stagingBefore, stagingAfter)

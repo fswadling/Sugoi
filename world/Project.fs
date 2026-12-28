@@ -102,10 +102,18 @@ type LayerStreamingDto =
     | Proximity of Proximity : LayerProximityDto
 
 [<SymbolicExpansion>]
+type PaneSelectionDto =
+    { Name : string
+      SubmeshIndex : int
+      SubmeshCount : int
+      Inside : Vec3Dto }
+
+[<SymbolicExpansion>]
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
-      Streaming : LayerStreamingDto }
+      Streaming : LayerStreamingDto
+      Panes : PaneSelectionDto array option }
 
 [<SymbolicExpansion>]
 type LayerDto =
@@ -241,11 +249,36 @@ let private ofLayerStreamingDto (s: LayerStreamingDto) : LayerStreaming =
         | Ok () -> Entity.Proximity proximity
         | Error reason -> invalidArg "LayerSettings.Streaming" reason
 
+let private toPaneSelectionDto (p: SelectedPane) : PaneSelectionDto =
+    { Name = p.Name
+      SubmeshIndex = p.SubmeshIndex
+      SubmeshCount = p.SubmeshCount
+      Inside = toVec3 p.Inside }
+
+let private ofPaneSelectionDto (p: PaneSelectionDto) : SelectedPane =
+    { Name = p.Name
+      SubmeshIndex = p.SubmeshIndex
+      SubmeshCount = p.SubmeshCount
+      Inside = ofVec3 p.Inside }
+
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
-    { Visible = s.Visible; Collision = s.Collision; Streaming = toLayerStreamingDto s.Streaming }
+    { Visible = s.Visible
+      Collision = s.Collision
+      Streaming = toLayerStreamingDto s.Streaming
+      Panes = if s.Panes.Length = 0 then None else Some (Array.map toPaneSelectionDto s.Panes) }
 
 let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
-    { Visible = s.Visible; Collision = s.Collision; Streaming = ofLayerStreamingDto s.Streaming }
+    let panes =
+        match s.Panes with
+        | Some panes -> Array.map ofPaneSelectionDto panes
+        | None -> [||]
+    match EnvironmentLayer.validatePanes panes with
+    | Error reason -> invalidArg "LayerSettings.Panes" reason
+    | Ok () ->
+        { Visible = s.Visible
+          Collision = s.Collision
+          Streaming = ofLayerStreamingDto s.Streaming
+          Panes = panes }
 
 let private toLayerDto (l: LayerTemplate) : LayerDto =
     { Name = l.Name
@@ -366,9 +399,29 @@ let private ofProject (project: Project) : Registry =
 
 // ── the codec ──
 
+/// Pretty-printing always emits every record field, including `None`. Pane selections are optional
+/// and absent in most layers, so strip an empty `Panes` field to keep existing project text unchanged.
+let rec private stripEmptyPanes (symbol: Symbol) : Symbol =
+    match symbol with
+    | Symbol.Symbols (items, origin) ->
+        let filtered =
+            items
+            |> List.map stripEmptyPanes
+            |> List.filter (fun item ->
+                match item with
+                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "Panes" -> false
+                | _ -> true)
+        Symbol.Symbols(filtered, origin)
+    | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPanes inner, origin)
+    | other -> other
+
+let private prettyPrintProject (value: 'a) : string =
+    let symbol = valueToSymbol value |> stripEmptyPanes
+    PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
+
 /// The library as s-syntax text (FR-002).
 let encode (registry: Registry) : string =
-    PrettyPrinter.prettyPrintValue (toProject registry) PrettyPrinter.defaultPrinter
+    prettyPrintProject (toProject registry)
 
 /// Text back to a library. Raises on malformed text or an unsupported version — both are the loader's to report.
 let decode (text: string) : Registry =
@@ -376,7 +429,7 @@ let decode (text: string) : Registry =
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
-    PrettyPrinter.prettyPrintValue (toContentsDto contents) PrettyPrinter.defaultPrinter
+    prettyPrintProject (toContentsDto contents)
 
 /// Bare scenario-contents fragment text back to contents, or the failure's message when it cannot be read.
 let tryDecodeContents (text: string) : Result<ScenarioContents, string> =

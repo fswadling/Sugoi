@@ -1040,6 +1040,19 @@ let private reportLayerFailure (zoneName: string voption) (oldState: LayerState)
         do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): %s" name layer.Name layer.AssetId reason
     | _ -> ()
 
+let private reportUnresolvedPanes (zoneName: string voption) (layer: EnvironmentLayer) (assets: Assets.AssetManager) : unit =
+    if layer.Settings.Panes.Length = 0 || layer.State <> Active then () else
+    let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+    if assets.Environments.TryGetValue(layer.AssetId, &asset) && EnvironmentAsset.isResident asset then
+        let issues = EnvironmentLayer.unresolvedPanes asset layer.Parts layer.Settings.Panes
+        for (pane, reason) in issues do
+            let range = sprintf "%d..%d" pane.SubmeshIndex (pane.SubmeshIndex + pane.SubmeshCount - 1)
+            match zoneName with
+            | ValueSome zname ->
+                do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" zname layer.Name layer.AssetId pane.Name range reason
+            | ValueNone ->
+                do Diagnostics.reportf "layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" layer.Name layer.AssetId pane.Name range reason
+
 let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
     if not zone.Active then () else
     let mutable layer = zone.Layers.[index]
@@ -1088,6 +1101,7 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
             layer <- { layer with State = Active; SourceRevision = revision }
             zone.Layers.[index] <- layer
             do attachLayerParts zone world assets index
+            do reportUnresolvedPanes zoneName layer assets
     else
         // source not resident: tear down any active resources so no stale geometry survives
         if layer.State = Active then
@@ -1230,6 +1244,9 @@ let setLayerPlacement (zone: Zone) (world: Physics.World) (assets: Assets.AssetM
         do EnvironmentBatch.markDirty zone.Batch
 
 let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerId: uint32) (settings: LayerSettings) : unit =
+    match EnvironmentLayer.validatePanes settings.Panes with
+    | Error reason -> invalidOp (sprintf "layer panes: %s" reason)
+    | Ok () ->
     match tryLayerIndex zone layerId with
     | None -> ()
     | Some index ->
@@ -1249,8 +1266,10 @@ let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
         do bumpLayersRevision zone
     if old.Settings.Collision <> settings.Collision && old.State = Active then
         do setLayerCollision zone world assets index settings.Collision
-    if old.Settings.Visible <> settings.Visible then
+    if old.Settings.Visible <> settings.Visible || old.Settings.Panes <> settings.Panes then
         do EnvironmentBatch.markDirty zone.Batch
+    if old.Settings.Panes <> settings.Panes then
+        do reportUnresolvedPanes ValueNone updated assets
 
 /// One layer's streaming decision. Fresh evaluation closes the load margin immediately (no stale wanted
 /// bit or accumulated dwell); normal evaluation applies the hysteresis/dwell step.

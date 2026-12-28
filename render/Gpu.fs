@@ -666,13 +666,13 @@ let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fr
     vbufDesc.InputRate <- SDL.GPUVertexInputRate.Vertex
     vbufDesc.InstanceStepRate <- 0u
 
-    // Instance transform stream (slot 1): one 112-byte record per instance — four
-    // model rows then three normal-matrix rows, all Float4 (see shaders/static.vert
-    // and render/InstanceBuffer.fs). InputRate.Instance advances one record per
-    // instance; SDL_gpu requires instance_step_rate to be 0.
+    // Instance stream (slot 1): one 160-byte record per instance — four model rows,
+    // three normal-matrix rows, and three window-fade rows (spec 120), all Float4
+    // (see shaders/static.vert and render/InstanceBuffer.fs). InputRate.Instance
+    // advances one record per instance; SDL_gpu requires instance_step_rate to be 0.
     let mutable instanceDesc = SDL.GPUVertexBufferDescription()
     instanceDesc.Slot <- 1u
-    instanceDesc.Pitch <- 112u
+    instanceDesc.Pitch <- 160u
     instanceDesc.InputRate <- SDL.GPUVertexInputRate.Instance
     instanceDesc.InstanceStepRate <- 0u
 
@@ -707,7 +707,8 @@ let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fr
         [| attr0; attr1; attr2
            instanceAttr 3u 0u; instanceAttr 4u 16u; instanceAttr 5u 32u
            instanceAttr 6u 48u; instanceAttr 7u 64u; instanceAttr 8u 80u
-           instanceAttr 9u 96u |]
+           instanceAttr 9u 96u; instanceAttr 10u 112u; instanceAttr 11u 128u
+           instanceAttr 12u 144u |]
 
     let mutable raster = SDL.GPURasterizerState()
     raster.FillMode <- SDL.GPUFillMode.Fill

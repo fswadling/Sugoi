@@ -406,6 +406,17 @@ let ``transforms merge only within one place`` () =
 
 // ── Layer gates, conversion, placement, reset and stale selections (spec 114) ──
 
+let private glassRig () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * uint32 =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let asset = residentAsset "glass" [| blendSub |] [| environmentPart "pane" 0 1 |]
+    let assets = managerWith [] [] [ "glass", asset ]
+    let shared = headlessSharedWith assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let layerId = installLinked zone state.Physics assets "glass" "glass"
+    shared, state, zone, layerId
+
 let private roomRig () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * uint32 * EntityRef =
     let assets = managerWith [] [] [ "room", roomAsset () ]
     let shared = headlessSharedWith assets
@@ -921,3 +932,125 @@ let ``resetLayer preserves proximity mode and payload`` () =
     let redone = (Zone.tryLayer zone layerId).Value
     Assert.Equal(Proximity custom, redone.Settings.Streaming)
     Assert.Equal(reset.PartEpoch, redone.PartEpoch)
+
+// ── Selected window pane authoring (spec 120 US1/US2/US3) ──
+
+[<Fact>]
+let ``enabling a pane fade commits one step with a proposed inside and disabling removes it in one step`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    let depth = state.Editor.Undo.Applied.Length
+
+    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    let layer = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(1, layer.Settings.Panes.Length)
+    let pane = layer.Settings.Panes.[0]
+    Assert.Equal("pane", pane.Name)
+    Assert.Equal(0, pane.SubmeshIndex)
+    Assert.Equal(1, pane.SubmeshCount)
+    assertVec3 0.0001f Vector3.UnitX pane.Inside
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Assert.True(zone.Batch.Dirty)
+
+    // Re-enabling an already selected pane is a no-op.
+    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+
+    do Undo.undoHistory shared &state
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    do Undo.redoHistory shared &state
+    Assert.Equal<SelectedPane array>([| pane |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+
+    Selection.setPaneFade shared &state layerId "pane" 0 1 false
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
+    // Disabling an absent pane is a no-op.
+    Selection.setPaneFade shared &state layerId "pane" 0 1 false
+    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.Equal<SelectedPane array>([| pane |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+
+[<Fact>]
+let ``flip inside negates the pane direction in one step and undo redo restore it`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    let depth0 = state.Editor.Undo.Applied.Length
+
+    // Flipping an unselected pane is refused with a diagnostic and no step.
+    Selection.flipPaneInside shared &state layerId "pane" 0 1
+    Assert.Equal(depth0, state.Editor.Undo.Applied.Length)
+    Assert.Contains("not enabled", Diagnostics.lastMessage ())
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+
+    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    let before = (Zone.tryLayer zone layerId).Value.Settings.Panes.[0]
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.flipPaneInside shared &state layerId "pane" 0 1
+    let flipped = (Zone.tryLayer zone layerId).Value.Settings.Panes.[0]
+    assertVec3 0.0001f (-before.Inside) flipped.Inside
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.Equal<SelectedPane array>([| before |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+    do Undo.redoHistory shared &state
+    Assert.Equal<SelectedPane array>([| flipped |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+
+[<Fact>]
+let ``pane authoring works on editable layers as well as linked layers`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
+    Assert.Equal(1, (Zone.tryLayer zone layerId).Value.Settings.Panes.Length)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Selection.flipPaneInside shared &state layerId "pane" 0 1
+    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
+    Selection.setPaneFade shared &state layerId "pane" 0 1 false
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(depth + 3, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``ineligible pane parts and invalid pane settings are refused with diagnostics and no step`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId, _ = roomRig ()
+    let mutable state = initial
+    let depth = state.Editor.Undo.Applied.Length
+
+    // The opaque room wall has no blended glass submesh.
+    Selection.setPaneFade shared &state layerId "wall" 0 1 true
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("blended glass", Diagnostics.lastMessage ())
+
+    // A part that is not present in the layer cannot be selected.
+    Selection.setPaneFade shared &state layerId "missing" 0 1 true
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("not present", Diagnostics.lastMessage ())
+
+    // Invalid layer settings are refused without recording a step.
+    let invalidPanes = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Inside = Vector3.Zero } |]
+    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Panes = invalidPanes }
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.False(String.IsNullOrEmpty(Diagnostics.lastMessage ()))
+
+    // A part with invalid bounds cannot propose an inside direction.
+    do Diagnostics.clear ()
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let invalidPart = { environmentPart "pane" 0 1 with Bounds = { Min = Vector3.One; Max = Vector3.Zero } }
+    let assets = managerWith [] [] [ "bad", residentAsset "bad" [| blendSub |] [| invalidPart |] ]
+    let shared2 = headlessSharedWith assets
+    let zone2 = Zone.create ()
+    let mutable state2 = gameplayState zone2
+    let layerId2 = installLinked zone2 state2.Physics assets "bad" "bad"
+    let depth2 = state2.Editor.Undo.Applied.Length
+    Selection.setPaneFade shared2 &state2 layerId2 "pane" 0 1 true
+    Assert.Empty((Zone.tryLayer zone2 layerId2).Value.Settings.Panes)
+    Assert.Equal(depth2, state2.Editor.Undo.Applied.Length)
+    Assert.Contains("invalid bounds", Diagnostics.lastMessage ())

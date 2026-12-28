@@ -266,15 +266,26 @@ type LayerStreaming =
     | Manual of Loaded : bool
     | Proximity of LayerProximity
 
-/// One environment layer's independent settings (spec 114 FR-004; streaming mode spec 118).
+/// One placed architectural pane selected for the distance fade (spec 120): identifies the placed
+/// part by its authored name and submesh range; `Inside` is the pane-local direction toward the room.
+[<Struct>]
+type SelectedPane =
+    { Name : string
+      SubmeshIndex : int
+      SubmeshCount : int
+      Inside : Vector3 }
+
+/// One environment layer's independent settings (spec 114 FR-004; streaming mode spec 118;
+/// selected window panes spec 120).
 [<Struct>]
 type LayerSettings =
     { Visible : bool           // render, viewport selection and rendering/culling part statistics
       Collision : bool         // physics bodies exist for the layer's active parts
-      Streaming : LayerStreaming }  // authored residency intent: manual or proximity
+      Streaming : LayerStreaming   // authored residency intent: manual or proximity
+      Panes : SelectedPane array } // authored window panes participating in the distance fade
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Streaming = Manual true }
+    { Visible = true; Collision = true; Streaming = Manual true; Panes = [||] }
 
 let defaultLayerProximity : LayerProximity =
     { LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }
