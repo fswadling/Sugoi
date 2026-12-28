@@ -73,6 +73,18 @@ type Drag =
       Start : Transform
       Grab : Vector3 }
 
+// The Inspector's in-progress layer edit (spec 118): the selected layer's placement and settings
+// as its numeric controls currently show them. Retained across frames while a control is live so
+// ImGui's drag accumulation is not reset from the committed layer, then committed once on release.
+// `Euler` is the working rotation in degrees, kept alongside the quaternion for the rotation fields.
+// Transient editor state: not undoable and not persisted.
+[<Struct>]
+type LayerEdit =
+    { LayerId : uint32
+      Placement : Transform
+      Euler : Vector3
+      Settings : LayerSettings }
+
 [<Struct>]
 type EditorState =
     { Selection : EntityRef option
@@ -161,6 +173,9 @@ type EditorState =
       LayerNameBuffer : byte[]
       LayerNameEditLayer : uint32 option
       LayerNameEditing : bool
+      // The Inspector's in-progress numeric layer edit (spec 118); transient UI scaffolding, cleared when
+      // the layer is left or a control finishes.
+      LayerEdit : LayerEdit option
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
       // so it is typed into a reused buffer, as the add-zone field is.
       AdventNameBuffer : byte[]
@@ -242,6 +257,7 @@ let create () : EditorState =
       LayerNameBuffer = Array.zeroCreate entityNameBufferSize
       LayerNameEditLayer = None
       LayerNameEditing = false
+      LayerEdit = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize
       TriggerCueSelection = None

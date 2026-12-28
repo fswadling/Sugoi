@@ -40,6 +40,11 @@ let private slotRows
             entityRow shared &state (nameOf slot.Value) ref
             do ImGui.popId()
 
+/// The tree row label for a layer: the visible text plus a stable `###` identity keyed only by the
+/// layer id, so renaming, selecting or changing its state never changes the node's ImGui ID.
+let layerRowLabel (layer: EnvironmentLayer) (selected: bool) : string =
+    sprintf "%s%s [%s] (%s)###layer_%d" (if selected then "* " else "") layer.Name (EnvironmentLayer.stateLabel layer) layer.AssetId layer.Id
+
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     let visible = ImGui.beginWindow("Outliner", System.IntPtr.Zero, 0)
     if visible then
@@ -109,10 +114,10 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do ImGui.indent(0.0f)
                 for li in 0 .. zone.LayerCount - 1 do
                     let layer = zone.Layers.[li]
-                    let stateText = EnvironmentLayer.stateLabel layer
                     let selected = state.Editor.SelectedLayer = Some layer.Id
-                    let label = sprintf "%s%s [%s] (%s)##layer_%d" (if selected then "* " else "") layer.Name stateText layer.AssetId layer.Id
+                    let label = layerRowLabel layer selected
                     let opened = ImGui.treeNodeEx(label, if selected then ImGui.treeNodeSelected else 0)
+                    if ImGui.isItemClicked(0) then do Selection.selectLayer &state layer.Id
 
                     do ImGui.sameLine(0.0f, -1.0f)
                     let visibilityLabel = if layer.Settings.Visible then "Hide" else "Show"
@@ -124,8 +129,6 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
                     if opened then
                         do ImGui.pushId(sprintf "layerbody_%d" layer.Id)
-                        if ImGui.button(sprintf "Select Layer##selectlayer_%d" layer.Id, ImGui.ImVec2(0.0f, 0.0f)) then
-                            state.Editor <- { state.Editor with SelectedLayer = Some layer.Id; Selection = None; Drag = None }
                         do ImGui.beginDisabled(not layer.Wanted)
                         if layer.Parts.Count = 0u then
                             do ImGui.text("(no parts)")

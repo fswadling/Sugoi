@@ -163,6 +163,11 @@ extern bool inputText(string label, byte[] buf, unativeint bufSize, int flags, n
 [<DllImport("cimgui", EntryPoint = "igIsItemDeactivatedAfterEdit", CallingConvention = CallingConvention.Cdecl)>]
 extern bool isItemDeactivatedAfterEdit()
 
+// True for the frame the last item was clicked with the given mouse button
+// (cimgui's igIsItemClicked; 0 is the left button).
+[<DllImport("cimgui", EntryPoint = "igIsItemClicked", CallingConvention = CallingConvention.Cdecl)>]
+extern bool isItemClicked(int mouseButton)
+
 // True while the last item is the active one (cimgui's igIsItemActive), i.e. it still has
 // the keyboard or mouse focus, so an edit of it may be in progress. Read straight after the
 // widget, like `isItemDeactivatedAfterEdit`.

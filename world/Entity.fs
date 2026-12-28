@@ -50,6 +50,14 @@ let eulerDegrees (q: Quaternion) : Vector3 =
     let deg = 180.0f / MathF.PI
     Vector3(roll * deg, pitch * deg, yaw * deg)
 
+// The inverse of `eulerDegrees`: compose the X/Y/Z axis rotations from angles in degrees.
+// `Quaternion.CreateFromYawPitchRoll` applies its axes in a different order, so it cannot be used directly.
+let quaternionFromEulerDegrees (euler: Vector3) : Quaternion =
+    let deg = MathF.PI / 180.0f
+    Quaternion.CreateFromAxisAngle(Vector3.UnitZ, euler.Z * deg)
+    * Quaternion.CreateFromAxisAngle(Vector3.UnitY, euler.Y * deg)
+    * Quaternion.CreateFromAxisAngle(Vector3.UnitX, euler.X * deg)
+
 // Editor-only handles. These aren't hot-path data (systems scan slot maps
 // directly), so plain reference types are fine here.
 type EntityKind =

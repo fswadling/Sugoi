@@ -251,7 +251,9 @@ let private streamingForChoice (choice: StreamingChoice) : LayerStreaming =
 
 let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (layerId: uint32) : unit =
     match Zone.tryLayer zone layerId with
-    | ValueNone -> do ImGui.text("(layer not found)")
+    | ValueNone ->
+        if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
+        do ImGui.text("(layer not found)")
     | ValueSome layer ->
 
     // ── Name (committed text field with re-seed rule) ──
@@ -270,81 +272,103 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     do ImGui.textUnformatted (sprintf "Link: %s" (match layer.Link with Linked -> "Linked" | Editable -> "Editable"))
     do ImGui.textUnformatted (sprintf "Parts: %d / %d" layer.Parts.Count layer.Parts.Capacity)
 
+    // ── Working copy (spec 118): bind the numeric controls to one retained layer value so an
+    // active drag accumulates (or a text edit finishes) before the single commit on release. ──
+    let prior =
+        match state.Editor.LayerEdit with
+        | Some edit when edit.LayerId = layerId -> Some edit
+        | Some _ ->
+            state.Editor <- { state.Editor with LayerEdit = None }
+            None
+        | None -> None
+    let fresh : EditorState.LayerEdit =
+        { LayerId = layerId
+          Placement = layer.Placement
+          Euler = eulerDegrees layer.Placement.Rotation
+          Settings = layer.Settings }
+    let mutable working =
+        match prior with
+        | Some edit -> edit
+        | None -> fresh
+    let mutable live = false
+    let drag (label: string) (get: EditorState.LayerEdit -> float32) (set: EditorState.LayerEdit -> float32 -> EditorState.LayerEdit) (speed: float32) (minimum: float32) (maximum: float32) (format: string) : bool =
+        let mutable value = get working
+        do ImGui.dragFloat(label, &value, speed, minimum, maximum, format, 0) |> ignore
+        let active = ImGui.isItemActive()
+        let committed = ImGui.isItemDeactivatedAfterEdit()
+        if active then live <- true
+        if active || committed then working <- set working value
+        committed
+    let proximityOf (edit: EditorState.LayerEdit) : LayerProximity =
+        match edit.Settings.Streaming with
+        | Proximity proximity -> proximity
+        | Manual _ -> defaultLayerProximity
+    let setProximity (change: LayerProximity -> float32 -> LayerProximity) (edit: EditorState.LayerEdit) (value: float32) : EditorState.LayerEdit =
+        { edit with Settings = { edit.Settings with Streaming = Proximity (change (proximityOf edit) value) } }
+    let position (axis: int) (edit: EditorState.LayerEdit) (value: float32) : EditorState.LayerEdit =
+        let p = edit.Placement.Position
+        let next =
+            match axis with
+            | 0 -> Vector3(value, p.Y, p.Z)
+            | 1 -> Vector3(p.X, value, p.Z)
+            | _ -> Vector3(p.X, p.Y, value)
+        { edit with Placement = { edit.Placement with Position = next } }
+    let rotation (edit: EditorState.LayerEdit) (euler: Vector3) : EditorState.LayerEdit =
+        { edit with
+            Euler = euler
+            Placement = { edit.Placement with Rotation = quaternionFromEulerDegrees euler } }
+    let scale (edit: EditorState.LayerEdit) (value: float32) : EditorState.LayerEdit =
+        { edit with Placement = { edit.Placement with Scale = Vector3(value, value, value) } }
+
     // ── Placement (validated, one step per released drag) ──
-    let mutable pos = layer.Placement.Position
-    let euler = eulerDegrees layer.Placement.Rotation
-    let mutable rot = euler
-    let mutable scale = layer.Placement.Scale.X
-    let mutable v = pos.X
-    do ImGui.dragFloat("Pos X", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
-    pos <- Vector3(v, pos.Y, pos.Z)
-    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
-    v <- pos.Y
-    do ImGui.dragFloat("Pos Y", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
-    pos <- Vector3(pos.X, v, pos.Z)
-    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
-    v <- pos.Z
-    do ImGui.dragFloat("Pos Z", &v, 0.05f, 0.0f, 0.0f, "%.3f", 0) |> ignore
-    pos <- Vector3(pos.X, pos.Y, v)
-    if ImGui.isItemDeactivatedAfterEdit() && pos <> layer.Placement.Position then
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Position = pos }
-    let mutable e = rot.X
-    do ImGui.dragFloat("Rot X", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
-    rot <- Vector3(e, rot.Y, rot.Z)
-    if ImGui.isItemDeactivatedAfterEdit() then
-        let deg = System.MathF.PI / 180.0f
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
-    e <- rot.Y
-    do ImGui.dragFloat("Rot Y", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
-    rot <- Vector3(rot.X, e, rot.Z)
-    if ImGui.isItemDeactivatedAfterEdit() then
-        let deg = System.MathF.PI / 180.0f
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
-    e <- rot.Z
-    do ImGui.dragFloat("Rot Z", &e, 0.5f, 0.0f, 0.0f, "%.1f", 0) |> ignore
-    rot <- Vector3(rot.X, rot.Y, e)
-    if ImGui.isItemDeactivatedAfterEdit() then
-        let deg = System.MathF.PI / 180.0f
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Rotation = Quaternion.CreateFromYawPitchRoll(rot.Z * deg, rot.Y * deg, rot.X * deg) }
-    do ImGui.dragFloat("Scale", &scale, 0.01f, 0.001f, 1000.0f, "%.3f", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() && scale <> layer.Placement.Scale.X then
-        do Selection.setLayerPlacement shared &state layerId { layer.Placement with Scale = Vector3(scale, scale, scale) }
+    if drag "Pos X" (fun e -> e.Placement.Position.X) (position 0) 0.05f 0.0f 0.0f "%.3f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Pos Y" (fun e -> e.Placement.Position.Y) (position 1) 0.05f 0.0f 0.0f "%.3f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Pos Z" (fun e -> e.Placement.Position.Z) (position 2) 0.05f 0.0f 0.0f "%.3f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Rot X" (fun e -> e.Euler.X) (fun e v -> rotation e (Vector3(v, e.Euler.Y, e.Euler.Z))) 0.5f 0.0f 0.0f "%.1f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Rot Y" (fun e -> e.Euler.Y) (fun e v -> rotation e (Vector3(e.Euler.X, v, e.Euler.Z))) 0.5f 0.0f 0.0f "%.1f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Rot Z" (fun e -> e.Euler.Z) (fun e v -> rotation e (Vector3(e.Euler.X, e.Euler.Y, v))) 0.5f 0.0f 0.0f "%.1f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
+    if drag "Scale" (fun e -> e.Placement.Scale.X) scale 0.01f 0.001f 1000.0f "%.3f" then
+        do Selection.setLayerPlacement shared &state layerId working.Placement
 
     // ── Settings ──
-    let mutable visible = layer.Settings.Visible
-    if ImGui.checkbox("Visible", &visible) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Visible = visible }
-    let mutable collision = layer.Settings.Collision
-    if ImGui.checkbox("Collision", &collision) then do Selection.setLayerSettings shared &state layerId { layer.Settings with Collision = collision }
+    let mutable visible = working.Settings.Visible
+    if ImGui.checkbox("Visible", &visible) then
+        working <- { working with Settings = { working.Settings with Visible = visible } }
+        do Selection.setLayerSettings shared &state layerId working.Settings
+    let mutable collision = working.Settings.Collision
+    if ImGui.checkbox("Collision", &collision) then
+        working <- { working with Settings = { working.Settings with Collision = collision } }
+        do Selection.setLayerSettings shared &state layerId working.Settings
 
     // ── Streaming mode (spec 118): mode switch carries deterministic destination defaults ──
-    let currentChoice = streamingChoiceOf layer.Settings.Streaming
+    let currentChoice = streamingChoiceOf working.Settings.Streaming
     if ImGui.beginCombo("Streaming", streamingChoiceName currentChoice, 0) then
         for candidate in streamingChoices do
             if ImGui.selectable (streamingChoiceName candidate) (candidate = currentChoice) then
                 if candidate <> currentChoice then
-                    do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = streamingForChoice candidate }
+                    working <- { working with Settings = { working.Settings with Streaming = streamingForChoice candidate } }
+                    do Selection.setLayerSettings shared &state layerId working.Settings
         do ImGui.endCombo()
 
-    match layer.Settings.Streaming with
+    match working.Settings.Streaming with
     | Manual loaded ->
         let mutable l = loaded
         if ImGui.checkbox("Loaded", &l) then
-            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Manual l }
-    | Proximity proximity ->
-        let mutable loadDistance = proximity.LoadDistance
-        do ImGui.dragFloat("Load distance", &loadDistance, 0.1f, 0.0f, 10000.0f, "%.2f", 0) |> ignore
-        if ImGui.isItemDeactivatedAfterEdit() then
-            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with LoadDistance = loadDistance } }
-        let mutable unloadDistance = proximity.UnloadDistance
-        do ImGui.dragFloat("Unload distance", &unloadDistance, 0.1f, 0.0f, 10000.0f, "%.2f", 0) |> ignore
-        if ImGui.isItemDeactivatedAfterEdit() then
-            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with UnloadDistance = unloadDistance } }
-        let mutable dwellSeconds = proximity.DwellSeconds
-        do ImGui.dragFloat("Dwell seconds", &dwellSeconds, 0.05f, 0.0f, 3600.0f, "%.2f", 0) |> ignore
-        if ImGui.isItemDeactivatedAfterEdit() then
-            do Selection.setLayerSettings shared &state layerId { layer.Settings with Streaming = Proximity { proximity with DwellSeconds = dwellSeconds } }
+            working <- { working with Settings = { working.Settings with Streaming = Manual l } }
+            do Selection.setLayerSettings shared &state layerId working.Settings
+    | Proximity _ ->
+        if drag "Load distance" (fun e -> (proximityOf e).LoadDistance) (setProximity (fun p v -> { p with LoadDistance = v })) 0.1f 0.0f 10000.0f "%.2f" then
+            do Selection.setLayerSettings shared &state layerId working.Settings
+        if drag "Unload distance" (fun e -> (proximityOf e).UnloadDistance) (setProximity (fun p v -> { p with UnloadDistance = v })) 0.1f 0.0f 10000.0f "%.2f" then
+            do Selection.setLayerSettings shared &state layerId working.Settings
+        if drag "Dwell seconds" (fun e -> (proximityOf e).DwellSeconds) (setProximity (fun p v -> { p with DwellSeconds = v })) 0.05f 0.0f 3600.0f "%.2f" then
+            do Selection.setLayerSettings shared &state layerId working.Settings
 
     // ── Link / compatibility actions ──
     if layer.Link = Linked && layer.State = Active then
@@ -352,6 +376,15 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     if layer.Link = Editable then
         if ImGui.button("Reset to Source", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.resetLayer shared &state layerId
     if ImGui.button("Remove Layer", ImGui.ImVec2(0.0f, 0.0f)) then do Selection.removeLayer shared &state layerId
+
+    // Retain the working copy only while a numeric control is live; finishing or leaving the layer drops it
+    // so the controls re-seed from the committed layer next frame.
+    if live then
+        state.Editor <- { state.Editor with LayerEdit = Some working }
+    else
+        match state.Editor.LayerEdit with
+        | Some edit when edit.LayerId = layerId -> state.Editor <- { state.Editor with LayerEdit = None }
+        | _ -> ()
 
 // The active zone's lighting (spec 043, FR-003): the Inspector's fallback subject, drawn when no
 // entity is selected. Each control commits one `SetLight` step when it is released or left — the
@@ -536,6 +569,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
         match state.Editor.Selection with
         | Some ref ->
+            if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
             let entity = Zone.tryEntityAt zone ref
             match entity with
             | None -> do ImGui.text("(no selection)")
@@ -689,6 +723,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             | Some layerId ->
                 do drawLayer shared &state zone layerId
             | None ->
+                if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
                 // No entity or layer selected: the Inspector falls back to the active zone's aggregate
                 // environment status and lighting/sky (spec 043, spec 114).
                 do drawEnvironment state.ActiveZone zone

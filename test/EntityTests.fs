@@ -76,3 +76,9 @@ let ``eulerDegrees of a quarter turn about Y is about 90 degrees`` () =
     Assert.True(abs e.X < 0.001f)
     Assert.True(abs (e.Y - 90.0f) < 0.1f)
     Assert.True(abs e.Z < 0.001f)
+
+[<Fact>]
+let ``quaternionFromEulerDegrees round-trips eulerDegrees on each axis and combined angles`` () =
+    for expected in [ Vector3(30.0f, 0.0f, 0.0f); Vector3(0.0f, 30.0f, 0.0f); Vector3(0.0f, 0.0f, 30.0f); Vector3(30.0f, 20.0f, 10.0f) ] do
+        let actual = eulerDegrees (quaternionFromEulerDegrees expected)
+        Assert.True(Vector3.Distance(expected, actual) < 0.01f, sprintf "expected %A, got %A" expected actual)

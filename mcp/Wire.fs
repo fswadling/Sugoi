@@ -112,11 +112,7 @@ let tryVec3 (name: string) (el: JsonElement) : Result<Vector3, string> =
 /// The engine's Euler convention (degrees), matching `Entity.eulerDegrees`; pitch/yaw/roll are labelled
 /// explicitly so the JSON is unambiguous.
 let quatOfEulerDegrees (pitch: float32) (yaw: float32) (roll: float32) : Quaternion =
-    let rad (degrees: float32) = degrees * MathF.PI / 180.0f
-    let aboutZ = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, rad yaw)
-    let aboutY = Quaternion.CreateFromAxisAngle(Vector3.UnitY, rad pitch)
-    let aboutX = Quaternion.CreateFromAxisAngle(Vector3.UnitX, rad roll)
-    aboutZ * aboutY * aboutX
+    Entity.quaternionFromEulerDegrees (Vector3(roll, pitch, yaw))
 
 let rotationJson (q: Quaternion) : JsonNode =
     let e = Entity.eulerDegrees q

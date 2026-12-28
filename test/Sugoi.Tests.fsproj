@@ -51,6 +51,7 @@
     <Compile Include="ActorPhysicsTests.fs" />
     <Compile Include="SpawningTests.fs" />
     <Compile Include="SelectionTests.fs" />
+    <Compile Include="OutlinerTests.fs" />
     <Compile Include="PlayerTests.fs" />
     <Compile Include="SystemsTests.fs" />
     <Compile Include="GameplayStateTests.fs" />

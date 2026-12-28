@@ -64,14 +64,15 @@ void cimgui_sdl3_render_draw_data(ImDrawData* draw_data, SDL_GPUCommandBuffer* c
     ImGui_ImplSDLGPU3_RenderDrawData(draw_data, command_buffer, render_pass, nullptr);
 }
 
-// Enable docking + keyboard nav and disable layout persistence. Call once,
-// right after the ImGui context is created, so the default dock layout is
-// rebuilt deterministically each run (see cimgui_setup_dock_layout).
+// Enable docking + keyboard nav, click-to-type on drag controls, and disable layout
+// persistence. Call once, right after the ImGui context is created, so the default dock
+// layout is rebuilt deterministically each run (see cimgui_setup_dock_layout).
 void cimgui_enable_docking()
 {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigDragClickToInputText = true;
     io.IniFilename = nullptr; // no persistent layout
 }
 
