@@ -832,7 +832,15 @@
                  [Parts []]
                  [PartMotions
                  [Some
-                  [["door01_1.001"
+                  [["Main entrance left" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["Main entrance right" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["Rear entrance left" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["Rear entrance right" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["fence01_gate4_door1.001" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["fence01_gate4_door2.001" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["fence01_gate4_door1_1.001" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["fence01_gate4_door2_1.001" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["door01_1.001"
                     [Slide
                      [[X 0.92] [Y 0] [Z 0]]]]
                    ["door01_1_1.001"
@@ -1121,7 +1129,13 @@
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]]]
                  [Link Linked]
-                 [Parts []]]
+                 [Parts []]
+                 [PartMotions [Some [["door02_door1.004" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["door02_door2.004" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["door02_door1.002" [Swing [[X 0] [Y 1] [Z 0]] -90]]
+                   ["door02_door2.002" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["door01_L_door.003" [Swing [[X 0] [Y 1] [Z 0]] 90]]
+                   ["door01_L_door.002" [Swing [[X 0] [Y 1] [Z 0]] 90]]]]]]
                 [[Name Infirmary]
                  [AssetId infirmary]
                  [Placement
@@ -1403,7 +1417,7 @@
              [[Base
                [[Name "Pool clubhouse"]
                 [Position
-                 [[X 22.792] [Y -0.5] [Z -33.936]]]
+                 [[X 23.25] [Y -0.5] [Z -33.905]]]
                 [Rotation
                  [[X 0] [Y 0] [Z 0] [W 1]]]
                 [Scale
@@ -1456,5 +1470,157 @@
               [Cues
                [[Enter [OpenPart start "Midori School" "door01_2_door.001" 0.5]]
                 [Exit [ClosePart start "Midori School" "door01_2_door.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Main entrance"]
+                [Position
+                 [[X -8.25] [Y -0.5] [Z 8.21]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.95]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start "Midori School" "Main entrance left" 0.5] [OpenPart start "Midori School" "Main entrance right" 0.5]]]
+                [Exit [Parallel [ClosePart start "Midori School" "Main entrance left" 0.5] [ClosePart start "Midori School" "Main entrance right" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Rear entrance"]
+                [Position
+                 [[X -3] [Y -0.5] [Z -11.32]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.95]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start "Midori School" "Rear entrance left" 0.5] [OpenPart start "Midori School" "Rear entrance right" 0.5]]]
+                [Exit [Parallel [ClosePart start "Midori School" "Rear entrance left" 0.5] [ClosePart start "Midori School" "Rear entrance right" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Pool entry gate"]
+                [Position
+                 [[X 26] [Y -0.5] [Z -24.27]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.45]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start "Midori School" "fence01_gate4_door1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
+                [Exit [Parallel [ClosePart start "Midori School" "fence01_gate4_door1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Pool deck gate"]
+                [Position
+                 [[X 28] [Y -0.5] [Z -33.37]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.55]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
+                [Exit [Parallel [ClosePart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Gym court"]
+                [Position
+                 [[X -20.925] [Y -0.5] [Z -34]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.7]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start Gymnasium "door02_door1.004" 0.5] [OpenPart start Gymnasium "door02_door2.004" 0.5]]]
+                [Exit [Parallel [ClosePart start Gymnasium "door02_door1.004" 0.5] [ClosePart start Gymnasium "door02_door2.004" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Gym storeroom"]
+                [Position
+                 [[X -20.925] [Y -0.5] [Z -28]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.7]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [Parallel [OpenPart start Gymnasium "door02_door1.002" 0.5] [OpenPart start Gymnasium "door02_door2.002" 0.5]]]
+                [Exit [Parallel [ClosePart start Gymnasium "door02_door1.002" 0.5] [ClosePart start Gymnasium "door02_door2.002" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Gym changing room 1"]
+                [Position
+                 [[X -17.735] [Y -0.5] [Z -41.5]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start Gymnasium "door01_L_door.003" 0.5]]
+                [Exit [ClosePart start Gymnasium "door01_L_door.003" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Gym changing room 2"]
+                [Position
+                 [[X -17.735] [Y -0.5] [Z -45.5]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start Gymnasium "door01_L_door.002" 0.5]]
+                [Exit [ClosePart start Gymnasium "door01_L_door.002" 0.5]]
                 [Interact Fin]]]]]]]]]]
        [Cue Fin]]]]]]]]

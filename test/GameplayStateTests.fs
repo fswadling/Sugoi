@@ -1184,10 +1184,10 @@ let ``linked layers in two rooms refresh to a revised source layout at their own
     Assert.Equal(p1, (Zone.tryLayer mainZone roomA.Id).Value.Placement)
 
 [<Fact>]
-let ``supplied classroom and school grounds install as two ordered layers with 238 plus 458 owned parts`` () =
+let ``supplied classroom and school grounds install as two ordered layers with 234 plus 458 owned parts`` () =
     let classroomModel = Gltf.load (findAsset "assets/environments/Classroom/Classroom.gltf")
     let schoolModel = Gltf.load (findAsset "assets/environments/SchoolGrounds/SchoolGrounds.gltf")
-    Assert.Equal(238, classroomModel.Parts.Length)
+    Assert.Equal(234, classroomModel.Parts.Length)
     Assert.False(classroomModel.Parts |> Array.exists (fun part -> part.Name = "SummerCity"))
     Assert.Equal(458, schoolModel.Parts.Length)
     for prefix, expected in [ "Court backstop ", 15; "Promenade paving ", 19; "Fence end ", 1 ] do
@@ -1216,7 +1216,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 2
     let groundsStored = (Zone.tryLayer zone grounds.Id).Value
     Assert.Equal(LayerState.Active, classroomStored.State)
     Assert.Equal(LayerState.Active, groundsStored.State)
-    Assert.Equal(238u, classroomStored.Parts.Count)
+    Assert.Equal(234u, classroomStored.Parts.Count)
     Assert.Equal(458u, groundsStored.Parts.Count)
 
     // Ownership: every part resolves to its own layer and no part is shared between them.
@@ -1230,7 +1230,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 2
             | ValueNone -> Assert.Fail(sprintf "part %d of layer '%s' has no owning layer" index layer.Name)
             count <- count + 1)
         count
-    Assert.Equal(238, ownCount classroomStored)
+    Assert.Equal(234, ownCount classroomStored)
     Assert.Equal(458, ownCount groundsStored)
 
     // Standalone props stay outside the layers.
@@ -1247,7 +1247,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 2
     let groundsAfter = (Zone.tryLayer zone grounds.Id).Value
     Assert.Equal(classroomStored.Placement, classroomAfter.Placement)
     Assert.Equal(moved, groundsAfter.Placement)
-    Assert.Equal(238u, classroomAfter.Parts.Count)
+    Assert.Equal(234u, classroomAfter.Parts.Count)
     Assert.Equal(458u, groundsAfter.Parts.Count)
     Assert.Equal(classroomPartBefore, (classroomAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)
     Assert.Equal(groundsPartBefore, (groundsAfter.Parts.Get { Index = 0u; Generation = 0u }).State.Base.Transform)

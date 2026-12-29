@@ -967,7 +967,7 @@ let ``part motion cues round-trip through cue text and scenario contents`` () =
     Assert.Equal(describe sequence, describe (Map.find "start" restored.Zones).Triggers.[0].Cues.Enter)
 
 [<Fact>]
-let ``the shipped Midori manifest carries all 20 definitions and 12 triggers with one operated leaf per sliding pair`` () =
+let ``the shipped Midori manifest carries all 34 definitions and 20 triggers with one operated leaf per sliding pair`` () =
     let manifestPath = Path.Combine(__SOURCE_DIRECTORY__, "..", "project.manifest")
     let registry = Project.decode (File.ReadAllText manifestPath)
     let contents = Option.get (tryContents "Midori School" registry)
@@ -987,10 +987,28 @@ let ``the shipped Midori manifest carries all 20 definitions and 12 triggers wit
               "door02_door1.001", slide -0.92f; "door02_door1_1.001", slide -0.92f; "door02_door1_2.001", slide -0.92f
               "door02_door2.001", slide 0.92f; "door02_door2_1.001", slide 0.92f; "door02_door2_2.001", slide 0.92f
               "door04_door1.001", swing 90.0f; "door04_door2.001", swing -90.0f
-              "door1.005", swing -90.0f; "door2.005", swing 90.0f ]
-    Assert.Equal(20, layer.PartMotions.Count)
+              "door1.005", swing -90.0f; "door2.005", swing 90.0f
+              "Main entrance left", swing -90.0f
+              "Main entrance right", swing 90.0f
+              "Rear entrance left", swing 90.0f
+              "Rear entrance right", swing -90.0f
+              "fence01_gate4_door1.001", swing -90.0f
+              "fence01_gate4_door2.001", swing 90.0f
+              "fence01_gate4_door1_1.001", swing 90.0f
+              "fence01_gate4_door2_1.001", swing -90.0f ]
+    Assert.Equal(28, layer.PartMotions.Count)
     Assert.Equal<Map<string, PartMotionDefinition>>(expectedMotions, layer.PartMotions)
-    Assert.Equal(12, zone.Triggers.Length)
+    let gym = zone.Staging.Layers |> Array.find (fun l -> l.Name = "Gymnasium")
+    let gymMotions =
+        Map.ofList
+            [ "door02_door1.004", swing -90.0f
+              "door02_door2.004", swing 90.0f
+              "door02_door1.002", swing -90.0f
+              "door02_door2.002", swing 90.0f
+              "door01_L_door.003", swing 90.0f
+              "door01_L_door.002", swing 90.0f ]
+    Assert.Equal<Map<string, PartMotionDefinition>>(gymMotions, gym.PartMotions)
+    Assert.Equal(20, zone.Triggers.Length)
 
     let expectedTriggers : (string * Vector3 * float32 * float32 * string list) list =
         [ "Art room near X -20", Vector3(-20.0f, -0.5f, -3.075f), 1.1604f, 4.5f, [ "door02_door1_2.001" ]
@@ -1002,15 +1020,24 @@ let ``the shipped Midori manifest carries all 20 definitions and 12 triggers wit
           "Infirmary near X -12.5", Vector3(-12.052f, -0.5f, -0.031f), 1.25f, 4.5f, [ "door01_door.001" ]
           "Infirmary near X -20", Vector3(-20.0f, -0.5f, -0.031f), 1.648f, 4.5f, [ "door01_door1.001"; "door01_door2.001" ]
           "Library", Vector3(6.266f, -0.5f, -3.158f), 1.664f, 4.5f, [ "door1.005"; "door2.005" ]
-          "Pool clubhouse", Vector3(22.792f, -0.5f, -33.936f), 1.25f, 4.5f, [ "door01_door_4.001" ]
+          "Pool clubhouse", Vector3(23.25f, -0.5f, -33.905f), 1.25f, 4.5f, [ "door01_door_4.001" ]
           "Restrooms near X 14.75", Vector3(15.209f, -0.5f, 0.181f), 1.25f, 4.5f, [ "door01_1_door.001" ]
-          "Restrooms near X 18.25", Vector3(17.792f, -0.5f, 0.181f), 1.25f, 4.5f, [ "door01_2_door.001" ] ]
+          "Restrooms near X 18.25", Vector3(17.792f, -0.5f, 0.181f), 1.25f, 4.5f, [ "door01_2_door.001" ]
+          "Main entrance", Vector3(-8.25f, -0.5f, 8.21f), 1.95f, 4.5f, [ "Main entrance left"; "Main entrance right" ]
+          "Rear entrance", Vector3(-3.0f, -0.5f, -11.32f), 1.95f, 4.5f, [ "Rear entrance left"; "Rear entrance right" ]
+          "Pool entry gate", Vector3(26.0f, -0.5f, -24.27f), 1.45f, 4.5f, [ "fence01_gate4_door1.001"; "fence01_gate4_door2.001" ]
+          "Pool deck gate", Vector3(28.0f, -0.5f, -33.37f), 1.55f, 4.5f, [ "fence01_gate4_door1_1.001"; "fence01_gate4_door2_1.001" ]
+          "Gym court", Vector3(-20.925f, -0.5f, -34.0f), 1.7f, 4.5f, [ "door02_door1.004"; "door02_door2.004" ]
+          "Gym storeroom", Vector3(-20.925f, -0.5f, -28.0f), 1.7f, 4.5f, [ "door02_door1.002"; "door02_door2.002" ]
+          "Gym changing room 1", Vector3(-17.735f, -0.5f, -41.5f), 1.25f, 4.5f, [ "door01_L_door.003" ]
+          "Gym changing room 2", Vector3(-17.735f, -0.5f, -45.5f), 1.25f, 4.5f, [ "door01_L_door.002" ] ]
     let triggers = zone.Triggers |> Array.map (fun t -> t.Base.Name, t) |> Map.ofArray
+    let expectedLayer part = if Map.containsKey part gymMotions then "Gymnasium" else "Midori School"
     let cueTargets (isClose: bool) (cue: Cue) : string list =
         let leafOf (op: Cue) =
             match op with
-            | OpenPart (place, layerName, part, duration) when not isClose && place = "start" && layerName = "Midori School" && duration = 0.5 -> part
-            | ClosePart (place, layerName, part, duration) when isClose && place = "start" && layerName = "Midori School" && duration = 0.5 -> part
+            | OpenPart (place, layerName, part, duration) when not isClose && place = "start" && layerName = expectedLayer part && duration = 0.5 -> part
+            | ClosePart (place, layerName, part, duration) when isClose && place = "start" && layerName = expectedLayer part && duration = 0.5 -> part
             | other -> failwithf "unexpected %s cue %A" (if isClose then "close" else "open") other
         match cue with
         | Parallel (left, right) -> [ leafOf left; leafOf right ]
@@ -1034,7 +1061,7 @@ let ``the shipped Midori manifest carries all 20 definitions and 12 triggers wit
             match trigger.Cues.Enter with
             | Parallel _ -> trigger.Base.Name
             | _ -> () ]
-    Assert.Equal<string list>([ "Gym"; "Infirmary near X -20"; "Library" ], List.sort parallelTriggers)
+    Assert.Equal<string list>([ "Gym"; "Gym court"; "Gym storeroom"; "Infirmary near X -20"; "Library"; "Main entrance"; "Pool deck gate"; "Pool entry gate"; "Rear entrance" ], List.sort parallelTriggers)
     let slidingPairs : (string * string * string) list =
         [ "Art room near X -20", "door02_door1_2.001", "door02_door2_2.001"
           "Art room near X -24.75", "door02_door1_1.001", "door02_door2_1.001"
