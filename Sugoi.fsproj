@@ -85,6 +85,8 @@
          zone, screen, asset or device. Listed before `Entity.fs`, which names it (a trigger owns a cue, spec 058). -->
     <Compile Include="world/Cue.fs" />
     <Compile Include="world/Entity.fs" />
+    <!-- Pure part-motion validation and pose math (spec 122), immediately after the records it names. -->
+    <Compile Include="world/PartMotion.fs" />
     <!-- Pure layer helpers (spec 114): placement validation/composition, editable part lookup
          validation and aggregate zone environment status. Listed after Entity (the layer types)
          and before EnvironmentBatch/ZoneTemplate/Zone. -->

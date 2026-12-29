@@ -162,7 +162,8 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           Placement = transformIdentity
           Settings = defaultLayerSettings
           Link = Linked
-          Parts = [||] }
+          Parts = [||]
+          PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [| layer |]
           Light = light
@@ -976,6 +977,125 @@ let ``environment parts are addressable, editable and epoch-scoped`` () =
     Assert.Equal(1u, zone.Layers.[0].Parts.Count)
 
 [<Fact>]
+let ``part motion definitions are read and written over MCP with validation and undo`` () =
+    let shared, initial = withRoom ()
+    let mutable state = initial
+    let zone = GameplayState.activeZone state
+    let layer = zone.Layers.[0]
+    let partRefText = refString (partRef layer.PartEpoch 0u 0u)
+
+    // Initially no definition: the part JSON carries a null motion and the layer count is zero.
+    let initialEntity = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText)).GetProperty "entity"
+    Assert.Equal(JsonValueKind.Null, initialEntity.GetProperty("motion").ValueKind)
+    let initialZone = (callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty "zone"
+    Assert.Equal(JsonValueKind.Null, (List.head (arrItems initialZone "parts")).GetProperty("motion").ValueKind)
+    let layerSummary () =
+        let summary = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
+        List.head (arrItems summary "layers")
+    Assert.Equal(0, intOf (layerSummary ()) "partMotionCount")
+
+    // Slide on a linked resident layer: accepted as one step and readable from entity and zone JSON.
+    let depth = undoDepth state
+    let slideArgs = sprintf """{"zone":"start","ref":"%s","kind":"Slide","offset":{"x":0,"y":0,"z":1.5}}""" partRefText
+    let setSlide = callOk shared &state "set_part_motion" slideArgs
+    Assert.True(boolOf setSlide "changed")
+    Assert.False(boolOf setSlide "persisted")
+    Assert.Equal(depth + 1, undoDepth state)
+    let slideMotion = (setSlide.GetProperty "entity").GetProperty "motion"
+    Assert.Equal("Slide", str slideMotion "kind")
+    assertNear 0.0001f 1.5f (slideMotion.GetProperty("offset").GetProperty("z").GetSingle())
+    let readEntity = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText)).GetProperty "entity"
+    Assert.Equal("Slide", str (readEntity.GetProperty "motion") "kind")
+    let readZone = (callOk shared &state "get_zone" """{"zone":"start"}""").GetProperty "zone"
+    let readPart = arrItems readZone "parts" |> List.find (fun p -> str p "ref" = partRefText)
+    Assert.Equal("Slide", str (readPart.GetProperty "motion") "kind")
+    Assert.Equal(1, intOf (layerSummary ()) "partMotionCount")
+
+    // Re-applying the same definition changes nothing and records no step.
+    let same = callOk shared &state "set_part_motion" slideArgs
+    Assert.False(boolOf same "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+
+    // Swing replaces the definition as one step; invalid payloads are refused.
+    let swingArgs = sprintf """{"zone":"start","ref":"%s","kind":"Swing","axis":{"x":0,"y":1,"z":0},"degrees":-90}""" partRefText
+    let setSwing = callOk shared &state "set_part_motion" swingArgs
+    Assert.True(boolOf setSwing "changed")
+    Assert.Equal(depth + 2, undoDepth state)
+    let swingMotion = (setSwing.GetProperty "entity").GetProperty "motion"
+    Assert.Equal("Swing", str swingMotion "kind")
+    assertNear 0.0001f -90.0f (swingMotion.GetProperty("degrees").GetSingle())
+    assertNear 0.0001f 1.0f (swingMotion.GetProperty("axis").GetProperty("y").GetSingle())
+    let payload (body: string) = sprintf """{"zone":"start","ref":"%s",%s}""" partRefText body
+    Assert.Contains("between -180 and 180", callErr shared &state "set_part_motion" (payload "\"kind\":\"Swing\",\"axis\":{\"x\":0,\"y\":1,\"z\":0},\"degrees\":180"))
+    Assert.Contains("between -180 and 180", callErr shared &state "set_part_motion" (payload "\"kind\":\"Swing\",\"axis\":{\"x\":0,\"y\":1,\"z\":0},\"degrees\":270"))
+    Assert.Contains("non-zero", callErr shared &state "set_part_motion" (payload "\"kind\":\"Slide\",\"offset\":{\"x\":0,\"y\":0,\"z\":0}"))
+    Assert.Contains("'offset' is required", callErr shared &state "set_part_motion" (payload "\"kind\":\"Slide\""))
+    Assert.Contains("'degrees' is required", callErr shared &state "set_part_motion" (payload "\"kind\":\"Swing\",\"axis\":{\"x\":0,\"y\":1,\"z\":0}"))
+    Assert.Contains("unknown motion kind", callErr shared &state "set_part_motion" (payload "\"kind\":\"Spin\""))
+    Assert.Equal(depth + 2, undoDepth state)
+
+    // Clear with None, then undo/redo across the steps.
+    let cleared = callOk shared &state "set_part_motion" (payload "\"kind\":\"None\"")
+    Assert.True(boolOf cleared "changed")
+    Assert.Equal(depth + 3, undoDepth state)
+    Assert.Equal(JsonValueKind.Null, ((cleared.GetProperty "entity").GetProperty "motion").ValueKind)
+    Assert.Equal(0, intOf (layerSummary ()) "partMotionCount")
+    let clearAgain = callOk shared &state "set_part_motion" (payload "\"kind\":\"None\"")
+    Assert.False(boolOf clearAgain "changed")
+    Assert.Equal(depth + 3, undoDepth state)
+    let motionNow () =
+        (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" partRefText)).GetProperty("entity").GetProperty("motion")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal("Swing", str (motionNow ()) "kind")
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal("Slide", str (motionNow ()) "kind")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal("Swing", str (motionNow ()) "kind")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal(JsonValueKind.Null, (motionNow ()).ValueKind)
+
+    // A non-part reference and a missing kind are refused.
+    Assert.Contains("requires a part ref", callErr shared &state "set_part_motion" """{"zone":"start","ref":"actor:0:0:0","kind":"None"}""")
+    Assert.Contains("kind", callErr shared &state "set_part_motion" (sprintf """{"zone":"start","ref":"%s"}""" partRefText))
+
+[<Fact>]
+let ``set_part_motion refuses an ambiguous part name and rename_entity propagates refusals`` () =
+    // Two parts sharing one name make the target ambiguous and the intent unexecutable.
+    let dupRoom =
+        residentAsset "room" [| triangleSubmesh (); triangleSubmesh () |]
+            [| environmentPart "wall" 0 1; environmentPart "wall" 1 1 |]
+    let shared = headlessSharedWith (managerWith [] [ "crate", { crateAsset () with Name = "Crate" } ] [ "room", dupRoom ])
+    let mutable state = headlessState ()
+    do ignore (callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}""")
+    let zone = GameplayState.activeZone state
+    let layer = zone.Layers.[0]
+    let firstRef = refString (partRef layer.PartEpoch 0u 0u)
+    let depth = undoDepth state
+    Assert.Contains("ambiguous", callErr shared &state "set_part_motion" (sprintf """{"zone":"start","ref":"%s","kind":"Slide","offset":{"x":1,"y":0,"z":0}}""" firstRef))
+    Assert.Equal(depth, undoDepth state)
+
+    // A refused rename reports an error outcome rather than success.
+    let shared2, initial = withRoom ()
+    let mutable state2 = initial
+    let zone2 = GameplayState.activeZone state2
+    let layer2 = zone2.Layers.[0]
+    do Selection.makeLayerEditable shared2 &state2 layer2.Id
+    let wallRef = refString (partRef layer2.PartEpoch 0u 0u)
+    let dup = callOk shared2 &state2 "duplicate_entity" (sprintf """{"zone":"start","ref":"%s"}""" wallRef)
+    let copyRef = str dup "ref"
+    let copyName = str ((callOk shared2 &state2 "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" copyRef)).GetProperty "entity") "name"
+    Assert.Equal("wall (copy)", copyName)
+    let depthRename = undoDepth state2
+    Assert.Contains("already used", callErr shared2 &state2 "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"wall"}""" copyRef))
+    Assert.Equal(depthRename, undoDepth state2)
+    // A retained motion definition also blocks rename after the live part is deleted.
+    do ignore (callOk shared2 &state2 "set_part_motion" (sprintf """{"zone":"start","ref":"%s","kind":"Slide","offset":{"x":0,"y":0,"z":1}}""" wallRef))
+    do ignore (callOk shared2 &state2 "delete_entity" (sprintf """{"zone":"start","ref":"%s"}""" wallRef))
+    let depthRetained = undoDepth state2
+    Assert.Contains("already used", callErr shared2 &state2 "rename_entity" (sprintf """{"zone":"start","ref":"%s","name":"wall"}""" copyRef))
+    Assert.Equal(depthRetained, undoDepth state2)
+
+[<Fact>]
 let ``zones expose ordered layers and MCP edits respect linked and capacity gates`` () =
     let shared, initial = fixture ()
     let mutable state = initial
@@ -1032,7 +1152,7 @@ let ``zones expose ordered layers and MCP edits respect linked and capacity gate
     let sample = (zone.Layers.[0].Parts.Get { Index = 0u; Generation = 0u }).State
     let baseLayer = Zone.createLayer zone "room" "small"
     let smallParts = SlotMap.SlotMap<Prop>(1u)
-    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }) |> ignore
     let smallLayer = { baseLayer with Link = Editable; Parts = smallParts }
     do Zone.installLayerNamed "start" zone state.Physics shared.Assets smallLayer
     let smallRef = partRef smallLayer.PartEpoch 0u 0u
@@ -1343,6 +1463,8 @@ let ``the screen cue reads and writes as s-syntax and refuses malformed or run-s
     let runText = Project.encodeCue (Cue.WaitState(2.0, 10.0))
     let runArg = sprintf """{"cue":%s}""" (JsonSerializer.Serialize runText)
     Assert.Contains("run-state", callErr shared &state "set_cue" runArg)
+    let motionRunArg = sprintf """{"cue":%s}""" (JsonSerializer.Serialize (Project.encodeCue (Cue.PartMotionState("Open part", "start", 7UL))))
+    Assert.Contains("run-state", callErr shared &state "set_cue" motionRunArg)
     Assert.Equal(depth, undoDepth state)
     Assert.Equal(Cue.Print "hello", state.Cue)
 
@@ -1393,6 +1515,10 @@ let ``trigger cues read and write as s-syntax with the same guards`` () =
         "run-state",
         callErr shared &state "set_trigger_cue"
             (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize runText)))
+    Assert.Contains(
+        "run-state",
+        callErr shared &state "set_trigger_cue"
+            (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize (Project.encodeCue (Cue.PartMotionState("Open part", "start", 7UL))))))
     Assert.Equal(depth, undoDepth state)
     Assert.Contains("requires a trigger", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"actor:0:0:0","event":"enter","cue":"Fin"}""")
     Assert.Contains("not live", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"trigger:5:0:0","event":"enter","cue":"Fin"}""")
@@ -1403,6 +1529,37 @@ let ``trigger cues read and write as s-syntax with the same guards`` () =
     let readOther = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter"}""" trigRef)
     Assert.Equal(trigCue, str readOther "cue")
     Assert.Contains("not the active zone", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":"Fin"}""" trigRef))
+
+[<Fact>]
+let ``part motion cues are authored and round-trip over MCP through undo and redo`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let openCue = Cue.OpenPart("start", "Midori School", "door01_1.001", 0.5)
+    let openText = Project.encodeCue openCue
+    let depth = undoDepth state
+    let set = callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize openText))
+    Assert.True(boolOf set "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.Equal(openText, str (callOk shared &state "get_cue" "{}") "cue")
+    Assert.Equal(describe openCue, describe state.Cue)
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.True(state.Cue.IsFin)
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal(openText, str (callOk shared &state "get_cue" "{}") "cue")
+
+    // Hinged leaves use Parallel; trigger cues round-trip the close and openness forms too.
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Door"}""") "ref"
+    let hinged = Cue.Parallel(Cue.OpenPart("start", "Midori School", "door04_door1.001", 0.5), Cue.OpenPart("start", "Midori School", "door04_door2.001", 0.5))
+    let hingedText = Project.encodeCue hinged
+    let setTrigger = callOk shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize hingedText))
+    Assert.True(boolOf setTrigger "changed")
+    Assert.Equal(hingedText, str (callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter"}""" trigRef)) "cue")
+    let closedText = Project.encodeCue (Cue.ClosePart("start", "Midori School", "door04_door1.001", 0.5))
+    do ignore (callOk shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"exit","cue":%s}""" trigRef (JsonSerializer.Serialize closedText)))
+    Assert.Equal(closedText, str (callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"exit"}""" trigRef)) "cue")
+    let opennessText = Project.encodeCue (Cue.SetPartOpenness("start", "Midori School", "door01_1.001", 0.25, 1.25))
+    do ignore (callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize opennessText)))
+    Assert.Equal(opennessText, str (callOk shared &state "get_cue" "{}") "cue")
 
 [<Fact>]
 let ``adventure flags add, list and remove by exact name with one step each`` () =
@@ -1744,7 +1901,8 @@ let ``the cue reference describes the vocabulary and authored forms`` () =
           "EnablePlayer"; "DisablePlayer"; "EnableTrigger"; "DisableTrigger"; "SetCamera"; "FlyCamera";
           "AddAdvent"; "RemoveAdvent"; "Await"; "If"; "ForkScenario"; "AddMusic"; "RemoveMusic";
           "PlayMusic"; "StopMusic"; "PlayBed"; "StopBed"; "SetMusicLevel"; "SetMusicMaster";
-          "CrossFadeMusic"; "PlaySound"; "Loop" ] do
+          "CrossFadeMusic"; "PlaySound"; "Loop"; "OpenPart"; "ClosePart"; "SetPartOpenness";
+          "PartMotionState" ] do
         Assert.Contains(operation, text)
     Assert.Equal(Mcp.Tools.cueReference, text)
     Assert.Equal(0, undoDepth state)
@@ -2014,7 +2172,7 @@ let ``the tool catalog exposes exactly the editor surface and no play, runtime, 
           "list_entities"; "get_entity";
           "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
           "duplicate_entity"; "rename_entity"; "set_transform"; "set_entity_flags"; "set_actor_physics";
-          "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
+          "set_part_motion"; "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
           "set_trigger_cue"; "list_advents"; "add_advent"; "remove_advent"; "list_scenarios";
           "get_scenario"; "add_scenario"; "clear_scenario"; "delete_scenario"; "register_scenario";
           "fork_scenario"; "set_scenario_contents" ]
@@ -2185,6 +2343,31 @@ let ``scenario contents reject a run-state cue in any trigger event`` () =
             callErr shared &state "set_scenario_contents"
                 (setContentsArgs "Rich" (Project.encodeContents badContents)))
     Assert.True((ScenarioRegistry.tryContents "Rich" state.Scenarios).IsNone)
+
+[<Fact>]
+let ``nested part motion run-state cues are rejected by every authoring path`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let run = Cue.PartMotionState("Open part", "start", 7UL)
+    let nested : Cue.Cue list =
+        [ Cue.Loop(Cue.LoopCondition.Always, run)
+          Cue.If("advent", Cue.Fin, run)
+          Cue.Sequence(Cue.Fin, FDeque.ofList [ run ]) ]
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Door"}""") "ref"
+    let baseContents = scenarioContents ()
+    let depth = undoDepth state
+    for cue in nested do
+        let text = Project.encodeCue cue
+        Assert.Contains("run-state", callErr shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize text)))
+        Assert.Contains("run-state", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize text)))
+        let badContents = { baseContents with Cue = cue }
+        Assert.Contains("run-state cue", callErr shared &state "set_scenario_contents" (setContentsArgs "Nested" (Project.encodeContents badContents)))
+        let badTrigger = { Base = entity "area"; Radius = 1.0f; Height = 2.0f; Prompt = ""; Cues = { noTriggerCues with Enter = cue } }
+        let start = Map.find "start" baseContents.Zones
+        let badWithTrigger = { baseContents with Zones = Map.ofList [ "start", { start with Triggers = [| badTrigger |] } ] }
+        Assert.Contains("run-state cue", callErr shared &state "set_scenario_contents" (setContentsArgs "Nested" (Project.encodeContents badWithTrigger)))
+    Assert.Equal(depth, undoDepth state)
+    Assert.True(state.Cue.IsFin)
 
 [<Fact>]
 let ``trigger automation schemas require the event selector and omit interactable`` () =

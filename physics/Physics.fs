@@ -229,6 +229,16 @@ let setBodyTransform (world: World) (BodyId id) (position: Vector3) (rotation: Q
     let mutable rot = rotation
     do world.System.BodyInterface.SetPositionAndRotation(&bodyId, &pos, &rot, Activation.DontActivate)
 
+// ── Sensors (spec 122) ──
+
+let setBodySensor (world: World) (BodyId id) (isSensor: bool) : unit =
+    let mutable bodyId = BodyID(id)
+    world.System.BodyInterface.SetIsSensor(&bodyId, isSensor)
+
+let isBodySensor (world: World) (BodyId id) : bool =
+    let mutable bodyId = BodyID(id)
+    world.System.BodyInterface.IsSensor(&bodyId)
+
 let raycast (world: World) (origin: Vector3) (dir: Vector3) : (BodyId * float32) option =
     let mutable o = origin
     let mutable d = dir

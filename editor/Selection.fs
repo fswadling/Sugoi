@@ -92,20 +92,65 @@ let renameTarget (owner: EntityRef option) (finished: bool) (text: string) : (En
 // or the name is unchanged; an empty or whitespace-only name is refused (the inspector
 // never commits one). Selection and drag are left alone: a rename is a label change,
 // not a change of what is being edited.
-let renameRef (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (name: string) : unit =
+let renameRef (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (name: string) : Result<bool, string> =
     let name = name.Trim()
-    if name = "" then invalidOp "renameRef: the name is empty" else
+    if name = "" then Error "renameRef: the name is empty" else
 
     let zone = GameplayState.activeZone state
-    let entity = Zone.tryEntityAt zone ref
-    match entity with
-    | None -> ()
-    | Some e when name = e.Name -> ()
-    | Some _ when not (partEditAllowed zone ref) -> ()
+    match Zone.tryEntityAt zone ref with
+    | None -> Error (sprintf "rename refused: %A is not live" ref)
+    | Some e when name = e.Name -> Ok false
+    | Some _ when not (partEditAllowed zone ref) -> Error "rename refused: the target is not editable"
     | Some e ->
+    match ref.Kind with
+    | EntityKind.Part ->
+        match Zone.tryLayerForPart zone ref with
+        | ValueNone -> Error "rename refused: the part's layer is not loaded"
+        | ValueSome layer when not (Zone.partNameAvailable layer name) ->
+            Error (sprintf "rename refused: '%s' is already used by a live part or motion definition in layer '%s'" name layer.Name)
+        | ValueSome _ ->
+            let cmd = Rename (state.ActiveZone, ref, e.Name, name)
+            do Undo.commit shared &state cmd
+            Ok true
+    | _ ->
+        let cmd = Rename (state.ActiveZone, ref, e.Name, name)
+        do Undo.commit shared &state cmd
+        Ok true
 
-    let cmd = Rename (state.ActiveZone, ref, e.Name, name)
-    do Undo.commit shared &state cmd
+// Author or clear a part's motion definition as one undoable step. Linked resident layers are allowed.
+let setPartMotion (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (definition: PartMotionDefinition option) : Result<bool, string> =
+    let fail (message: string) : Result<bool, string> =
+        do Diagnostics.reportf "%s" message
+        Error message
+    let zone = GameplayState.activeZone state
+    if ref.Kind <> EntityKind.Part then fail "setPartMotion: the ref is not a part" else
+    match Zone.tryEntityAt zone ref with
+    | None -> fail "setPartMotion: the part is not live"
+    | Some part ->
+    match Zone.tryLayerForPart zone ref with
+    | ValueNone -> fail "setPartMotion: the part's layer is not loaded"
+    | ValueSome layer ->
+    if layer.State <> Active then fail (sprintf "setPartMotion: layer '%s' is not resident" layer.Name) else
+    if not (Zone.hasUniqueLivePartName zone ref) then
+        fail (sprintf "setPartMotion: part name '%s' is ambiguous in layer '%s'" part.Name layer.Name) else
+    match definition with
+    | Some d ->
+        match PartMotion.validate d with
+        | Error reason -> fail (sprintf "setPartMotion: %s" reason)
+        | Ok () ->
+            let before = layer.PartMotions.TryFind part.Name
+            if before = Some d then Ok false else
+            let cmd = PartMotionSet(state.ActiveZone, layer.Id, part.Name, before, Some d)
+            do Undo.commit shared &state cmd
+            Ok true
+    | None ->
+        let before = layer.PartMotions.TryFind part.Name
+        match before with
+        | None -> Ok false
+        | Some _ ->
+            let cmd = PartMotionSet(state.ActiveZone, layer.Id, part.Name, before, None)
+            do Undo.commit shared &state cmd
+            Ok true
 
 // Point a waypoint at another (`Some`), or end its chain (`None`), as one undoable
 // step. No-op when it already points there. Selection and drag are left alone: the
@@ -280,7 +325,7 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     | Ok () when settings = layer.Settings -> ()
     | Ok () -> do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
 
-let private findPanePart (layer: EnvironmentLayer) (name: string) (submeshIndex: int) (submeshCount: int) : (PropState * EnvironmentRender.EnvironmentRender) option =
+let private findPanePart (layer: EnvironmentLayer) (name: string) (submeshIndex: int) (submeshCount: int) : (PropState * Transform * EnvironmentRender.EnvironmentRender) option =
     let slots = layer.Parts.Slots
     let mutable found = None
     let mutable i = 0
@@ -291,7 +336,7 @@ let private findPanePart (layer: EnvironmentLayer) (name: string) (submeshIndex:
             if part.SubmeshIndex = submeshIndex
                && part.SubmeshCount = submeshCount
                && System.String.Equals(part.Base.Name, name, System.StringComparison.Ordinal) then
-                found <- Some (part, slot.Value.Renderer)
+                found <- Some (part, Entity.effectiveTransform slot.Value, slot.Value.Renderer)
         i <- i + 1
     found
 
@@ -306,14 +351,14 @@ let setPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
         match findPanePart layer partName submeshIndex submeshCount with
         | None ->
             do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) is not present" layer.Name partName submeshIndex range
-        | Some (part, renderer) ->
+        | Some (part, partTransform, renderer) ->
         if not (EnvironmentLayer.hasBlendedGlass renderer) then
             do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has no blended glass surface" layer.Name partName submeshIndex range
         else
         match EnvironmentLayer.findSelectedPane layer.Settings.Panes part.Base.Name part.SubmeshIndex part.SubmeshCount with
         | ValueSome _ -> ()
         | ValueNone ->
-            let paneWorld = Entity.modelMatrix part.Base.Transform * renderer.OrientationMatrix * EnvironmentLayer.placementMatrix layer
+            let paneWorld = Entity.modelMatrix partTransform * renderer.OrientationMatrix * EnvironmentLayer.placementMatrix layer
             let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
             let roomBounds =
                 if shared.Assets.Environments.TryGetValue(layer.AssetId, &asset) then EnvironmentLayer.worldBounds layer asset

@@ -61,6 +61,8 @@ type GameplayState =
       // chain, so an edit freezes it and Play resumes a cue rather than leaping it forward (FR-002).
       mutable Cue : Cue.Cue
       mutable PlayTime : float
+      // Session-wide monotonic allocator for active part-motion tokens (spec 122); never reset with a zone.
+      mutable NextPartMotionToken : uint64
       // The screen's fade level (0 = the game view untouched, 1 = fully black). Screen-scoped and
       // runtime-only: a zone switch does not touch it, and it is never authored, persisted, or a step
       // on the undo history. The cue ops FadeOut/FadeIn will drive it when they arrive.
@@ -97,6 +99,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       InteractableTrigger = ValueNone
       Cue = Cue.Fin
       PlayTime = 0.0
+      NextPartMotionToken = 0UL
       Fade = 0.0f
       PinnedZone = ""
       PinnedRevision = System.UInt64.MaxValue
@@ -238,6 +241,7 @@ let private swapZone (shared: SharedState.SharedState) (state: byref<GameplaySta
     incoming.Active <- true
     do updateZoneStreamingFresh shared incoming
     do requestZoneLayers shared incoming
+    do Zone.clearZonePartMotions outgoingZone state.Physics
     outgoingZone.Active <- false
     do Zone.deactivatePhysics outgoingZone state.Physics
     state.ActiveZone <- next
@@ -413,6 +417,7 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
                 Settings = template.Settings
                 Link = template.Link
                 Parts = parts
+                PartMotions = template.PartMotions
                 Wanted = EnvironmentLayer.initialWanted template.Settings
                 ProximityDwellSeconds = 0.0f }
         do Zone.installLayerNamed name zone physics shared.Assets layer

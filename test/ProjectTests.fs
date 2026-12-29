@@ -506,14 +506,14 @@ let private layeredZone () : ScenarioZone =
     let s1 = { defaultLayerSettings with Visible = false }
     let s2 = { defaultLayerSettings with Collision = false }
     let linked : LayerTemplate =
-        { Name = "Linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||] }
+        { Name = "Linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let editedPart : PropState =
         { Base = { entity "edited wall" with Transform = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) } }
           AssetId = None
           SubmeshIndex = 0
           SubmeshCount = 1 }
     let editable : LayerTemplate =
-        { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |] }
+        { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |]; PartMotions = Map.empty }
     { Staging =
         { Layers = [| linked; editable |]
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
@@ -618,9 +618,10 @@ let ``a v1 single environment decodes to one editable layer preserving parts pla
     Assert.Equal(1, layer.Parts.[0].SubmeshCount)
     Assert.Equal(1, zone.Staging.Props.Length)
     Assert.Equal("crate", zone.Staging.Props.[0].Base.Name)
+    Assert.Empty(zone.Staging.Layers.[0].PartMotions)
 
 [<Fact>]
-let ``re-encoding a decoded v1 project writes v4 and preserves the same layer arrangement`` () =
+let ``re-encoding a decoded v1 project writes v5 and preserves the same layer arrangement`` () =
     let part : Project.PropDto =
         { Base = legacyEntityDto "legacy part" 1.0f; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
     let template : Project.TemplateDto =
@@ -635,7 +636,7 @@ let ``re-encoding a decoded v1 project writes v4 and preserves the same layer ar
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
     let registry = Project.decode text
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 4]", upgraded)
+    Assert.Contains("[Version 5]", upgraded)
     let reloaded = Project.decode upgraded
     let zone = Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones
     Assert.Equal(1, zone.Staging.Layers.Length)
@@ -646,7 +647,7 @@ let ``re-encoding a decoded v1 project writes v4 and preserves the same layer ar
     Assert.Equal(legacyLight.Pitch, reloaded |> tryContents "Legacy" |> Option.get |> fun c -> (Map.find "start" c.Zones).Staging.Light.Pitch)
 
 [<Fact>]
-let ``a version 4 project with no layers decodes to zero layers even when a legacy environment is present`` () =
+let ``a version 5 project with no layers decodes to zero layers even when a legacy environment is present`` () =
     let template : Project.TemplateDto =
         { AssetId = "hall"
           Base = legacyEntityDto "Hall Base" 2.0f
@@ -666,12 +667,21 @@ let ``a version 4 project with no layers decodes to zero layers even when a lega
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 4
-          Scenarios = [| { Name = "V4"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
+        { Version = 5
+          Scenarios = [| { Name = "V5"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
     let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
     let registry = Project.decode text
-    let decoded = Map.find "start" (Option.get (tryContents "V4" registry)).Zones
+    let decoded = Map.find "start" (Option.get (tryContents "V5" registry)).Zones
     Assert.Empty(decoded.Staging.Layers)
+
+[<Fact>]
+let ``a version 4 project is rejected by the breaking part-motion format change`` () =
+    let raised =
+        try
+            Project.decode "[[Version 4] [Scenarios []]]" |> ignore
+            false
+        with _ -> true
+    Assert.True(raised)
 
 [<Fact>]
 let ``a version 2 project is rejected with no legacy loaded migration`` () =
@@ -706,6 +716,49 @@ let ``legacy environment migration falls back to the asset id when the base enti
     Assert.Empty(zone.Staging.Layers.[0].Parts)
 
 // ── Layer selected panes persistence (spec 120 US1) ──
+
+// ── Part motion definitions persistence (spec 122 US2) ──
+
+let private withLayerMotions (motions: Map<string, PartMotionDefinition>) (contents: ScenarioContents) : ScenarioContents =
+    let zone = Map.find "start" contents.Zones
+    let layers = zone.Staging.Layers |> Array.map (fun layer -> { layer with PartMotions = motions })
+    { contents with Zones = contents.Zones.Add("start", { zone with Staging = { zone.Staging with Layers = layers } }) }
+
+[<Fact>]
+let ``part motion definitions round-trip through scenario contents and the project file`` () =
+    let motions =
+        Map.ofList
+            [ "door", Entity.Slide(Vector3(0.0f, 0.0f, 1.25f))
+              "gate", Entity.Swing(Vector3.UnitY, -90.0f) ]
+    let contents = withLayerMotions motions { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.Contains("PartMotions", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        for layer in (Map.find "start" reloaded.Zones).Staging.Layers do
+            Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
+    let registry = setContents "Intro" (Some contents) (create ())
+    let upgraded = Project.encode registry
+    Assert.Contains("[Version 5]", upgraded)
+    let reloadedRegistry = Project.decode upgraded
+    Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
+
+[<Fact>]
+let ``a stored invalid part motion definition fails decode loudly`` () =
+    let cases =
+        [ "zero slide", Entity.Slide Vector3.Zero, "slide offset must be non-zero"
+          "half turn swing", Entity.Swing(Vector3.UnitY, 180.0f), "swing degrees must be between -180 and 180"
+          "zero axis swing", Entity.Swing(Vector3.Zero, 90.0f), "swing axis must be non-zero" ]
+    for (label, definition, expected) in cases do
+        let contents = withLayerMotions (Map.ofList [ "door", definition ]) { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+        let text = Project.encodeContents contents
+        match Project.tryDecodeContents text with
+        | Ok _ -> Assert.Fail(sprintf "expected %s to fail decode" label)
+        | Error message ->
+            Assert.Contains("Layer.PartMotions", message)
+            Assert.Contains(expected, message)
 
 let private selectedPane (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
     { Name = name
@@ -748,7 +801,7 @@ let ``selected panes with inside directions round-trip through scenario contents
         Assert.Equal<SelectedPane array>(panes, layers.[1].Settings.Panes)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 4]", upgraded)
+    Assert.Contains("[Version 5]", upgraded)
     let reloadedRegistry = Project.decode upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -773,11 +826,11 @@ let ``decoding a scenario with invalid pane selection data fails loudly`` () =
     | Error message -> Assert.Contains("duplicated", message)
 
 [<Fact>]
-let ``project version is 4 with optional pane selections`` () =
-    Assert.Equal(4, Project.projectVersion)
+let ``project version is 5 with optional pane selections`` () =
+    Assert.Equal(5, Project.projectVersion)
     let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
     let text = Project.encode registry
-    Assert.Contains("[Version 4]", text)
+    Assert.Contains("[Version 5]", text)
     Assert.DoesNotContain("Panes", text)
     let reloaded = Project.decode text
     Assert.Equal(Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }, tryContents "Intro" reloaded)
@@ -797,7 +850,8 @@ let private mixedStreamingZone () : ScenarioZone =
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
               Settings = { settings with Visible = i % 3 <> 0; Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
-              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||] } ]
+              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||]
+              PartMotions = Map.empty } ]
         |> Array.ofList
     { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
       Actors = [||]
@@ -839,7 +893,8 @@ let ``decoding a scenario with invalid proximity values fails loudly`` () =
               Placement = transformIdentity
               Settings = { defaultLayerSettings with Streaming = Proximity { LoadDistance = 10.0f; UnloadDistance = 5.0f; DwellSeconds = 1.0f } }
               Link = Linked
-              Parts = [||] }
+              Parts = [||]
+              PartMotions = Map.empty }
         { Zones = Map.ofList [ "start", { Staging = { ZoneTemplate.empty with Layers = [| layer |] }; Actors = [||]; Waypoints = [||]; Triggers = [||] } ]
           Cue = Fin }
     let text = Project.encodeContents invalid
@@ -887,3 +942,112 @@ let ``trigger event cues round-trip through scenario contents including all-empt
             Assert.Equal(describe cues.Enter, describe restored.Enter)
             Assert.Equal(describe cues.Exit, describe restored.Exit)
             Assert.Equal(describe cues.Interact, describe restored.Interact)
+
+// ── Part motion cues persistence (spec 122 US4) ──
+
+[<Fact>]
+let ``part motion cues round-trip through cue text and scenario contents`` () =
+    let openDoor = OpenPart("start", "Midori School", "door01_1.001", 0.5)
+    let closeDoor = ClosePart("start", "Midori School", "door01_1.001", 0.5)
+    let partOpen = SetPartOpenness("start", "Midori School", "door01_1.001", 0.25, 1.5)
+    let hinged = Parallel(OpenPart("start", "Midori School", "door04_door1.001", 0.5), OpenPart("start", "Midori School", "door04_door2.001", 0.5))
+    let sequence = Sequence(openDoor, FDeque.ofList [ closeDoor ])
+    let cues : Cue list = [ openDoor; closeDoor; partOpen; hinged; sequence ]
+    for cue in cues do
+        let text = Project.encodeCue cue
+        match Project.tryDecodeCue text with
+        | Error message -> Assert.Fail message
+        | Ok decoded -> Assert.Equal(describe cue, describe decoded)
+        Assert.Equal(describe cue, describe (cueRoundTrip cue))
+    let contents = { Zones = Map.ofList [ "start", zoneWithCue sequence ]; Cue = hinged }
+    let registry = setContents "Intro" (Some contents) (create ())
+    let reloaded = Project.decode (Project.encode registry)
+    let restored = Option.get (tryContents "Intro" reloaded)
+    Assert.Equal(describe hinged, describe restored.Cue)
+    Assert.Equal(describe sequence, describe (Map.find "start" restored.Zones).Triggers.[0].Cues.Enter)
+
+[<Fact>]
+let ``the shipped Midori manifest carries all 20 definitions and 12 triggers with one operated leaf per sliding pair`` () =
+    let manifestPath = Path.Combine(__SOURCE_DIRECTORY__, "..", "project.manifest")
+    let registry = Project.decode (File.ReadAllText manifestPath)
+    let contents = Option.get (tryContents "Midori School" registry)
+    let zone = Map.find "start" contents.Zones
+    let layer = zone.Staging.Layers |> Array.find (fun l -> l.Name = "Midori School")
+    let slide (x: float32) = Entity.Slide(Vector3(x, 0.0f, 0.0f))
+    let swing (degrees: float32) = Entity.Swing(Vector3.UnitY, degrees)
+    let expectedMotions : Map<string, PartMotionDefinition> =
+        Map.ofList
+            [ "door01_1.001", slide 0.92f; "door01_1_1.001", slide 0.92f
+              "door01_1_door.001", swing 90.0f
+              "door01_2.001", slide -0.92f; "door01_2_1.001", slide -0.92f
+              "door01_2_door.001", swing -90.0f
+              "door01_door.001", swing 90.0f
+              "door01_door1.001", swing 90.0f; "door01_door2.001", swing -90.0f
+              "door01_door_4.001", swing 90.0f
+              "door02_door1.001", slide -0.92f; "door02_door1_1.001", slide -0.92f; "door02_door1_2.001", slide -0.92f
+              "door02_door2.001", slide 0.92f; "door02_door2_1.001", slide 0.92f; "door02_door2_2.001", slide 0.92f
+              "door04_door1.001", swing 90.0f; "door04_door2.001", swing -90.0f
+              "door1.005", swing -90.0f; "door2.005", swing 90.0f ]
+    Assert.Equal(20, layer.PartMotions.Count)
+    Assert.Equal<Map<string, PartMotionDefinition>>(expectedMotions, layer.PartMotions)
+    Assert.Equal(12, zone.Triggers.Length)
+
+    let expectedTriggers : (string * Vector3 * float32 * float32 * string list) list =
+        [ "Art room near X -20", Vector3(-20.0f, -0.5f, -3.075f), 1.1604f, 4.5f, [ "door02_door1_2.001" ]
+          "Art room near X -24.75", Vector3(-24.75f, -0.5f, -3.075f), 1.1604f, 4.5f, [ "door02_door1_1.001" ]
+          "Art room near X -8.25", Vector3(-8.25f, -0.5f, -3.075f), 1.1604f, 4.5f, [ "door02_door1.001" ]
+          "Classroom near X 2", Vector3(2.0f, -0.5f, 0.074f), 1.1604f, 4.5f, [ "door01_1.001" ]
+          "Classroom near X 9", Vector3(9.0f, -0.5f, 0.074f), 1.1604f, 4.5f, [ "door01_1_1.001" ]
+          "Gym", Vector3(-13.175f, -0.5f, -34.0f), 1.7f, 4.5f, [ "door04_door1.001"; "door04_door2.001" ]
+          "Infirmary near X -12.5", Vector3(-12.052f, -0.5f, -0.031f), 1.25f, 4.5f, [ "door01_door.001" ]
+          "Infirmary near X -20", Vector3(-20.0f, -0.5f, -0.031f), 1.648f, 4.5f, [ "door01_door1.001"; "door01_door2.001" ]
+          "Library", Vector3(6.266f, -0.5f, -3.158f), 1.664f, 4.5f, [ "door1.005"; "door2.005" ]
+          "Pool clubhouse", Vector3(22.792f, -0.5f, -33.936f), 1.25f, 4.5f, [ "door01_door_4.001" ]
+          "Restrooms near X 14.75", Vector3(15.209f, -0.5f, 0.181f), 1.25f, 4.5f, [ "door01_1_door.001" ]
+          "Restrooms near X 18.25", Vector3(17.792f, -0.5f, 0.181f), 1.25f, 4.5f, [ "door01_2_door.001" ] ]
+    let triggers = zone.Triggers |> Array.map (fun t -> t.Base.Name, t) |> Map.ofArray
+    let cueTargets (isClose: bool) (cue: Cue) : string list =
+        let leafOf (op: Cue) =
+            match op with
+            | OpenPart (place, layerName, part, duration) when not isClose && place = "start" && layerName = "Midori School" && duration = 0.5 -> part
+            | ClosePart (place, layerName, part, duration) when isClose && place = "start" && layerName = "Midori School" && duration = 0.5 -> part
+            | other -> failwithf "unexpected %s cue %A" (if isClose then "close" else "open") other
+        match cue with
+        | Parallel (left, right) -> [ leafOf left; leafOf right ]
+        | leaf -> [ leafOf leaf ]
+    for (name, position, radius, height, leaves) in expectedTriggers do
+        let trigger = Map.find name triggers
+        assertNear 0.0001f position.X trigger.Base.Transform.Position.X
+        assertNear 0.0001f position.Y trigger.Base.Transform.Position.Y
+        assertNear 0.0001f position.Z trigger.Base.Transform.Position.Z
+        assertNear 0.0001f radius trigger.Radius
+        assertNear 0.0001f height trigger.Height
+        Assert.Equal("", trigger.Prompt)
+        Assert.Equal(Fin, trigger.Cues.Interact)
+        Assert.True(trigger.Base.Enabled)
+        Assert.Equal<string list>(List.sort leaves, List.sort (cueTargets false trigger.Cues.Enter))
+        Assert.Equal<string list>(List.sort leaves, List.sort (cueTargets true trigger.Cues.Exit))
+
+    // Only genuinely hinged double doors use Parallel; sliding bypass pairs operate one leaf.
+    let parallelTriggers =
+        [ for trigger in zone.Triggers do
+            match trigger.Cues.Enter with
+            | Parallel _ -> trigger.Base.Name
+            | _ -> () ]
+    Assert.Equal<string list>([ "Gym"; "Infirmary near X -20"; "Library" ], List.sort parallelTriggers)
+    let slidingPairs : (string * string * string) list =
+        [ "Art room near X -20", "door02_door1_2.001", "door02_door2_2.001"
+          "Art room near X -24.75", "door02_door1_1.001", "door02_door2_1.001"
+          "Art room near X -8.25", "door02_door1.001", "door02_door2.001"
+          "Classroom near X 2", "door01_1.001", "door01_2.001"
+          "Classroom near X 9", "door01_1_1.001", "door01_2_1.001" ]
+    for (name, operated, sibling) in slidingPairs do
+        let trigger = Map.find name triggers
+        Assert.Equal<string list>([ operated ], cueTargets false trigger.Cues.Enter)
+        Assert.Equal<string list>([ operated ], cueTargets true trigger.Cues.Exit)
+        Assert.True(layer.PartMotions.ContainsKey sibling)
+        let text = Project.encodeCue trigger.Cues.Enter + Project.encodeCue trigger.Cues.Exit
+        Assert.DoesNotContain(sibling, text)
+        match layer.PartMotions.[operated] with
+        | Entity.Slide offset -> assertNear 0.0001f 0.92f (abs offset.X)
+        | other -> Assert.Fail(sprintf "operated sliding leaf '%s' should slide, got %A" operated other)

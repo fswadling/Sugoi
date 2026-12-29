@@ -1025,3 +1025,63 @@ let ``both morph choosers offer only manual controls and preserve clips`` () =
         let clips, names = CueEditor.assetNamesOfAsset assets "aiko"
         Assert.Equal<string list>(["Idle";"Sit"],clips)
         Assert.Equal<string list>(expected,names)
+
+// ══════ part-motion cue kinds (spec 122 US4) ══════
+
+[<Fact>]
+let ``part motion kinds default, label and write their layer part openness and duration`` () =
+    // defaults: the place is the panel's default zone, layer and part start blank, duration 1s, openness 0.5
+    Assert.Equal(OpenPart("Island", "", "", 1.0), defaultOfKind "Island" "Open part")
+    Assert.Equal(ClosePart("Island", "", "", 1.0), defaultOfKind "Island" "Close part")
+    Assert.Equal(SetPartOpenness("Island", "", "", 0.5, 1.0), defaultOfKind "Island" "Set part openness")
+    for kind in [ "Open part"; "Close part"; "Set part openness" ] do
+        let cue = defaultOfKind "Island" kind
+        Assert.Equal(ValueSome "Island", placeOf cue)
+        Assert.Equal<Cue list>([], children cue)
+        Assert.False(executing cue)
+        Assert.Equal(ValueNone, textOf cue)
+        Assert.Equal(ValueNone, textOf2 cue)
+        Assert.Equal(kind, kindName cue)
+
+    // rows label the layer, part and numbers; authored ops are editable
+    let labelOf (cue: Cue) : string = (List.head (rows cue)).Label
+    Assert.Equal("Open part hall/door 1.5", labelOf (OpenPart("Island", "hall", "door", 1.5)))
+    Assert.Equal("Close part hall/door 1", labelOf (ClosePart("Island", "hall", "door", 1.0)))
+    Assert.Equal("Set part openness hall/door 0.5 2", labelOf (SetPartOpenness("Island", "hall", "door", 0.5, 2.0)))
+    Assert.Equal<int list list>([], lockedPaths (OpenPart("Island", "hall", "door", 1.0)))
+
+    // the layer and part choosers replace exactly their field and keep the rest
+    let opening = OpenPart("Island", "hall", "door", 1.5)
+    Assert.Equal("OpenPart(start,hall,door,1.5)", describe (withPlace "start" opening))
+    Assert.Equal("OpenPart(Island,room,door,1.5)", describe (withLayer "room" opening))
+    Assert.Equal("OpenPart(Island,hall,gate,1.5)", describe (withPart "gate" opening))
+    let setting = SetPartOpenness("Island", "hall", "door", 0.5, 2.0)
+    Assert.Equal("SetPartOpenness(Island,room,door,0.5,2)", describe (withLayer "room" setting))
+    Assert.Equal("SetPartOpenness(Island,hall,gate,0.5,2)", describe (withPart "gate" setting))
+    Assert.True(raises (fun () -> withLayer "room" (Wait 1.0) |> ignore))
+    Assert.True(raises (fun () -> withPart "door" (Wait 1.0) |> ignore))
+
+    // the numeric editor's commits write the duration and the bounded openness
+    Assert.Equal("OpenPart(Island,hall,door,2.5)", describe (withAt [] (OpenPart("Island", "hall", "door", 2.5)) opening))
+    Assert.Equal("ClosePart(Island,hall,door,3)", describe (withAt [] (ClosePart("Island", "hall", "door", 3.0)) (ClosePart("Island", "hall", "door", 1.0))))
+    Assert.Equal("SetPartOpenness(Island,hall,door,0.75,2)", describe (withAt [] (SetPartOpenness("Island", "hall", "door", 0.75, 2.0)) setting))
+    Assert.Equal("SetPartOpenness(Island,hall,door,0.5,3)", describe (withAt [] (SetPartOpenness("Island", "hall", "door", 0.5, 3.0)) setting))
+
+[<Fact>]
+let ``a running part motion is a locked leaf that reads as the op it came from`` () =
+    let running = PartMotionState("Open part", "Island", 42UL)
+    let rs = rows running
+    Assert.Equal(1, List.length rs)
+    Assert.Equal("Open part", (List.head rs).Label)
+    Assert.True((List.head rs).Locked)
+    Assert.Equal<int list list>([ [] ], lockedPaths running)
+    Assert.Equal("Open part", kindName running)
+    Assert.True(executing running)
+    Assert.Equal<Cue list>([], children running)
+    Assert.Equal(ValueSome "Island", placeOf running)
+    Assert.Equal(ValueNone, textOf running)
+    Assert.Equal("Close part", kindName (PartMotionState("Close part", "Island", 7UL)))
+    Assert.Equal("Set part openness", kindName (PartMotionState("Set part openness", "Island", 9UL)))
+    Assert.Equal("PartMotionState(Open part,start,42)", describe (withPlace "start" running))
+    Assert.True(raises (fun () -> withLayer "room" running |> ignore))
+    Assert.True(raises (fun () -> withPart "door" running |> ignore))

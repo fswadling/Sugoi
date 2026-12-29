@@ -476,6 +476,34 @@ dirty and rewrites staging. `EnvironmentLayer.paneFadeFactor`/`effectiveOpacity`
 reference used by headless tests. `shaders/static.vert.spv` and `shaders/static.frag.spv` are rebuilt
 with `glslc`.
 
+## 20. Part-authored motion (spec 122)
+
+Environment parts carry an optional authored definition (`Slide` offset or `Swing` axis/degrees)
+on `EnvironmentLayer.PartMotions`. Play-time motion is zone-owned: a compact `ActiveMotions`
+array holds only moving parts, and `Zone.advancePartMotions` walks that array each tick.
+`Prop.Runtime` / `Entity.effectiveTransform` supply the live pose to rendering, physics and
+picking, so static parts keep their authored transform with no per-frame motion work.
+
+While a part moves its Jolt body is a sensor; completion restores solid collision at the
+target pose. Translation and rotation keep the existing body identity (rebuilds are decided
+from the authored part and layer scales, not from decomposed world-transform equality).
+
+Steady-state motion updates allocate nothing: headless tests assert 0 managed bytes for
+both an idle part-motion zone tick and an in-flight motion tick, and that advance cost
+scales with the active motion count rather than the layer's part count. A headless
+measurement on a Midori-sized 1,533-part layer (Debug build, 10,000 ticks) cost about
+0.002 ms per tick with one active door and 0.003–0.006 ms per tick with two active doors
+(idle below 0.001 ms per tick); the costs are the same order of magnitude and negligible
+against a 60 fps frame budget.
+
+As agreed in research D12, every runtime pose write still calls
+`EnvironmentBatch.markDirty` and accepts the existing full environment refresh; no
+incremental batch path was added. A live Release measurement of Midori School
+(2,955 parts, 12 authored doors, manual door traversal) stayed at the 60 fps
+vsync cap (avg 16.85 ms/frame, last 16.76–16.94 ms) with update 0.25–0.40 ms,
+record 1.8–4.2 ms and phases 2.5–5.1 ms; the full-batch refresh stays within the
+frame budget, so incremental batch work remains deferred.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

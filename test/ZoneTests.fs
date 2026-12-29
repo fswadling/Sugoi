@@ -16,6 +16,8 @@ open System
 open System.Collections.Generic
 open System.Numerics
 open Command
+open Cue
+open CueEngine
 open Entity
 open EnvironmentAsset
 open TestSupport
@@ -35,6 +37,7 @@ let private environment (epoch: uint32) (parts: SlotMap<Prop>) : EnvironmentLaye
       Link = Editable
       PartEpoch = epoch
       Parts = parts
+      PartMotions = Map.empty
       SourceRevision = 0UL
       State = Active
       Wanted = EnvironmentLayer.initialWanted defaultLayerSettings
@@ -1385,7 +1388,7 @@ let ``an editable layer template captures moves, renames, deletions and duplicat
     let world = Physics.create ()
     let assets = hallAssets ()
     let layerId = installLinked zone world assets "hall" "hall"
-    do Zone.setLayerLink zone layerId Editable
+    do Zone.setLayerLink zone world layerId Editable
     let layer = (Zone.tryLayer zone layerId).Value
     Assert.Equal(3u, layer.Parts.Count)
     let north = partRef layer.PartEpoch 0u 0u
@@ -1588,7 +1591,7 @@ let ``an editable unloaded layer keeps its edits and settings across source evic
         match assets.Environments.["room"].Residency with
         | Resident loaded -> loaded
         | _ -> failwith "room fixture is not resident"
-    do Zone.setLayerLink zone layerId Editable
+    do Zone.setLayerLink zone world layerId Editable
     let layer = (Zone.tryLayer zone layerId).Value
     let partReference = partRef layer.PartEpoch 0u 0u
     do Zone.setName zone partReference "renamed-wall"
@@ -1873,3 +1876,343 @@ let ``unresolved pane selections are reported on activation and pane edits and a
     Assert.Equal<SelectedPane array>([| ghost |], current.Settings.Panes)
     Assert.True((Diagnostics.lastMessage ()).Contains "ghost")
     Assert.Equal(LayerState.Active, current.State)
+
+// ── Part-authored motion collision, body identity and reset boundaries (spec 122) ──
+
+let private motionDefs () : Map<string, PartMotionDefinition> =
+    Map.ofList [
+        "left", Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))
+        "right", Entity.Swing(Vector3.UnitY, 90.0f) ]
+
+let private motionFixture () =
+    let shared = headlessSharedWith (managerWith [] [] [ "room", motionRoomAsset () ])
+    let mutable state = headlessState ()
+    let layer = installMotionLayer shared &state "room" "room" (motionDefs ())
+    shared, state, GameplayState.activeZone state, layer
+
+let private motionBody (zone: Zone) (ref: EntityRef) : BodyId =
+    (partAttachment zone ref).Body
+
+let private motionPose (zone: Zone) (ref: EntityRef) : Transform =
+    let layer = (Zone.tryLayerForPart zone ref).Value
+    Entity.effectiveTransform (layer.Parts.Get { Index = ref.Index; Generation = ref.Generation })
+
+let private playerCapsuleSettings : Physics.CapsuleSettings =
+    { Motion = Physics.dynamicMotion
+      Friction = 0.5f
+      Restitution = 0.0f
+      Mass = 75.0f
+      GravityFactor = 0.0f
+      AllowSleeping = false }
+
+[<Fact>]
+let ``a moving part is a sensor and translation reuses its body identity`` () =
+    let shared, initial, zone, _layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    let bodyBefore = motionBody zone left
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    Assert.True(Physics.isBodySensor state.Physics bodyBefore)
+    tick shared &state 0.5
+    Assert.Equal(bodyBefore, motionBody zone left)
+    Assert.True(Physics.isBodySensor state.Physics (motionBody zone left))
+    tick shared &state 1.0
+    Assert.Equal(bodyBefore, motionBody zone left)
+    Assert.False(Physics.isBodySensor state.Physics bodyBefore)
+
+[<Fact>]
+let ``a ninety degree swing under an actual Midori door transform keeps the body identity every frame`` () =
+    // door01_1.001 from assets/environments/MidoriSchool/MidoriSchool.gltf.
+    let midoriDoorTransform : Transform =
+        { Position = Vector3(1.5397856f, 7.125053e-8f, 0.05420557f)
+          Rotation = Quaternion(0.0f, -0.7071069f, 0.70710665f, 3.090862e-8f)
+          Scale = Vector3(0.01000054f, 0.01000054f, 0.01000054f) }
+    let doorAsset =
+        residentAsset "door" [| triangleSubmesh () |]
+            [| { environmentPart "door" 0 1 with World = Entity.modelMatrix midoriDoorTransform } |]
+    let shared = headlessSharedWith (managerWith [] [] [ "door", doorAsset ])
+    let mutable state = headlessState ()
+    let definitions : Map<string, PartMotionDefinition> =
+        Map.ofList [ "door", Entity.Swing(Vector3.UnitY, 90.0f) ]
+    ignore (installMotionLayer shared &state "door" "door" definitions)
+    let zone = GameplayState.activeZone state
+    let door = motionRef zone "door" "door"
+    state.Cue <- OpenPart(GameplayState.startZone, "door", "door", 1.0)
+    tick shared &state 0.0
+    let bodyId = motionBody zone door
+    Assert.True(Physics.isBodySensor state.Physics bodyId)
+    for frame in 1 .. 19 do
+        tick shared &state (float frame * 0.05)
+        Assert.Equal(bodyId, motionBody zone door)
+        Assert.True(Physics.isBodySensor state.Physics bodyId)
+    tick shared &state 1.0
+    Assert.Equal(bodyId, motionBody zone door)
+    Assert.False(Physics.isBodySensor state.Physics bodyId)
+
+[<Fact>]
+let ``closed sliding door blocks, a moving door does not obstruct and the open doorway is traversable`` () =
+    let doorAsset =
+        residentAsset "door" [| triangleSubmesh () |] [| environmentPart "door" 0 1 |]
+    let shared = headlessSharedWith (managerWith [] [] [ "door", doorAsset ])
+    let mutable state = headlessState ()
+    let definitions : Map<string, PartMotionDefinition> =
+        Map.ofList [ "door", Entity.Slide(Vector3(3.0f, 0.0f, 0.0f)) ]
+    let layer = installMotionLayer shared &state "door" "door" definitions
+    let zone = GameplayState.activeZone state
+    let door = motionRef zone "door" "door"
+    let stepBody (position: Vector3) =
+        let body = Physics.createCapsuleBody state.Physics position Quaternion.Identity 0.15f 0.35f playerCapsuleSettings
+        Physics.setBodyVelocity state.Physics body (Vector3(0.0f, 0.0f, -2.0f))
+        body
+    let stepFrames body frames =
+        for _ in 1 .. frames do Physics.step state.Physics (1.0f / 60.0f)
+        let struct (position, _) = Physics.getBodyTransform state.Physics body
+        position
+
+    // Closed door blocks the capsule before it reaches z = 0.
+    let blocked = stepBody (Vector3(0.5f, 0.5f, 1.0f))
+    let blockedPos = stepFrames blocked 60
+    Assert.True(blockedPos.Z > 0.0f, sprintf "expected the closed door to block, got %A" blockedPos)
+    do Physics.releaseBody state.Physics blocked
+
+    // Moving door is a sensor: the same capsule passes while the slide runs.
+    state.Cue <- OpenPart(GameplayState.startZone, "door", "door", 1.0)
+    tick shared &state 0.0
+    let moving = stepBody (Vector3(0.5f, 0.5f, 1.0f))
+    for frame in 1 .. 60 do
+        do Physics.step state.Physics (1.0f / 60.0f)
+        tick shared &state (float frame / 60.0)
+    let struct (movingPos, _) = Physics.getBodyTransform state.Physics moving
+    Assert.True(movingPos.Z < -0.5f, sprintf "expected the moving sensor not to obstruct, got %A" movingPos)
+    do Physics.releaseBody state.Physics moving
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(Vector3.Distance((motionPose zone door).Position, Vector3(3.0f, 0.0f, 0.0f)) < 1e-3f)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone door))
+
+    // After the animation and solid restoration, the opening is traversable.
+    let through = stepBody (Vector3(0.5f, 0.5f, 1.0f))
+    let throughPos = stepFrames through 60
+    Assert.True(throughPos.Z < -0.5f, sprintf "expected the open doorway to be traversable, got %A" throughPos)
+    do Physics.releaseBody state.Physics through
+    ignore layer
+
+[<Fact>]
+let ``changing a moving part scale updates its runtime pose and motion target`` () =
+    let shared, initial, zone, _layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    let oldBody = motionBody zone left
+    let authored = (Zone.tryEntityAt zone left).Value.Transform
+    let scaled = { authored with Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    do Zone.setTransform zone state.Physics left scaled
+
+    Assert.NotEqual(oldBody, motionBody zone left)
+    Assert.True(Physics.isBodySensor state.Physics (motionBody zone left))
+    Assert.Equal(Vector3(2.0f, 2.0f, 2.0f), (motionPose zone left).Scale)
+    Assert.Equal(Vector3(2.0f, 2.0f, 2.0f), zone.ActiveMotions.[0].StartPose.Scale)
+    Assert.Equal(Vector3(2.0f, 2.0f, 2.0f), zone.ActiveMotions.[0].TargetPose.Scale)
+
+    tick shared &state 1.0
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone left))
+    Assert.Equal(Vector3(2.0f, 2.0f, 2.0f), (motionPose zone left).Scale)
+    Assert.Equal(Vector3(2.0f, 2.0f, 2.0f), (Zone.tryEntityAt zone left).Value.Transform.Scale)
+
+[<Fact>]
+let ``clearing part motions skips untouched parts but clears an active motion without a runtime pose`` () =
+    let shared, initial, zone, _layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+
+    // With no runtime pose and no active motion, clearing invalidates nothing.
+    zone.Batch.Dirty <- false
+    do Zone.clearZonePartMotions zone state.Physics
+    Assert.False zone.Batch.Dirty
+
+    // A motion started but not yet stepped has a sensor and no runtime pose; clearing restores solid.
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.True(Physics.isBodySensor state.Physics (motionBody zone left))
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (motionPose zone left))
+    do Zone.clearZonePartMotions zone state.Physics
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone left))
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (motionPose zone left))
+
+[<Fact>]
+let ``edit play transition clears runtime poses and motions in every zone and restores solid collision`` () =
+    let shared, initial, zone, _layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    let second = Zone.create ()
+    let secondLayer = Zone.createLayer second "room" "room"
+    let secondLayer = { secondLayer with Link = Linked; PartMotions = motionDefs () }
+    do Zone.installLayer second state.Physics shared.Assets secondLayer
+    do Zone.setLayerLink second state.Physics secondLayer.Id Editable
+    state.Zones.["other"] <- second
+    let otherRef = motionRef second "room" "left"
+    let closed = (Zone.tryEntityAt second otherRef).Value.Transform
+    let target = PartMotion.targetPose closed (Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))) 1.0
+    do Zone.beginPartMotion second state.Physics otherRef closed target 0.0 1.0 777UL
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.Equal(1, second.ActiveMotionCount)
+
+    state.Editing <- false
+    GameplayScreen.applyModeTransition true &state
+
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.Equal(0, second.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (motionPose zone left))
+    Assert.True(PartMotion.sameTransform closed (motionPose second otherRef))
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone left))
+
+[<Fact>]
+let ``zone switch clears the outgoing zone motions and keeps the incoming zone's active motion`` () =
+    let shared, initial, zone, _layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    let other = Zone.create ()
+    let otherLayer = Zone.createLayer other "room" "room"
+    let otherLayer = { otherLayer with Link = Linked; PartMotions = motionDefs () }
+    do Zone.installLayer other state.Physics shared.Assets otherLayer
+    do Zone.setLayerLink other state.Physics otherLayer.Id Editable
+    other.Active <- false
+    do Zone.deactivatePhysics other state.Physics
+    state.Zones.["other"] <- other
+    let otherRef = motionRef other "room" "left"
+    let closed = (Zone.tryEntityAt other otherRef).Value.Transform
+    let target = PartMotion.targetPose closed (Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))) 1.0
+    do Zone.beginPartMotion other state.Physics otherRef closed target 0.0 1.0 778UL
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.Equal(1, other.ActiveMotionCount)
+
+    GameplayState.switchZone shared &state "other"
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.Equal(1, other.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (motionPose zone left))
+    Assert.True(Physics.isBodySensor state.Physics (motionBody other otherRef))
+
+[<Fact>]
+let ``layer unload link change reset and part delete clear runtime motion while retaining definitions`` () =
+    let shared, initial, zone, layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    // Unload by streaming mode: runtime and motion clear, definitions stay.
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { layer.Settings with Streaming = Manual false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(0, zone.ActiveMotionCount)
+    let unloaded = (Zone.tryLayer zone layer.Id).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.True(unloaded.PartMotions.ContainsKey "left")
+    // Reload: parts return at the authored pose with no runtime overlay.
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { layer.Settings with Streaming = Manual true }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    let reloadedRef = motionRef zone "room" "left"
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone reloadedRef).Value.Transform (motionPose zone reloadedRef))
+
+    // Link change clears that layer's runtime/motion.
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 1.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    do Zone.setLayerLink zone state.Physics layer.Id Linked
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone reloadedRef))
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
+
+    // Part delete drops its motion and removes the slot.
+    do Zone.setLayerLink zone state.Physics layer.Id Editable
+    let liveRef = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 2.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    do Zone.removePart zone state.Physics liveRef
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Zone.isAlive zone liveRef)
+
+[<Fact>]
+let ``collision toggle and scale placement rebuild preserve the sensor until completion`` () =
+    let shared, initial, zone, layer = motionFixture ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(GameplayState.startZone, "room", "left", 1.0)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    Assert.True(Physics.isBodySensor state.Physics (motionBody zone left))
+
+    // Collision off destroys the body; collision on rebuilds it at the effective pose as a sensor.
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { layer.Settings with Collision = false }
+    let disabledPart = (Zone.tryLayerForPart zone left).Value.Parts.Get { Index = left.Index; Generation = left.Generation }
+    Assert.True(disabledPart.Physics.IsNone)
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { layer.Settings with Collision = true }
+    let rebuilt = motionBody zone left
+    Assert.True(Physics.isBodySensor state.Physics rebuilt)
+    let struct (bodyPos, _) = Physics.getBodyTransform state.Physics rebuilt
+    let expectedWorld = Entity.composeTransform (Zone.tryLayer zone layer.Id).Value.Placement (motionPose zone left)
+    Assert.True(Vector3.Distance(bodyPos, expectedWorld.Position) < 1e-3f)
+
+    // Translation keeps the body; a scale change rebuilds it and preserves the sensor.
+    let beforeMove = rebuilt
+    do Zone.setLayerPlacement zone state.Physics shared.Assets layer.Id
+        { (Zone.tryLayer zone layer.Id).Value.Placement with Position = Vector3(1.0f, 0.0f, 0.0f) }
+    Assert.Equal(beforeMove, motionBody zone left)
+    do Zone.setLayerPlacement zone state.Physics shared.Assets layer.Id
+        { (Zone.tryLayer zone layer.Id).Value.Placement with Scale = Vector3(2.0f, 2.0f, 2.0f) }
+    let scaled = motionBody zone left
+    Assert.NotEqual(beforeMove, scaled)
+    Assert.True(Physics.isBodySensor state.Physics scaled)
+
+    tick shared &state 1.0
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone left))
+
+[<Fact>]
+let ``a closing leaf overlapping an actor resolves stably and the actor can move clear`` () =
+    let doorAsset = residentAsset "door" [| triangleSubmesh () |] [| environmentPart "door" 0 1 |]
+    let shared = headlessSharedWith (managerWith [] [] [ "door", doorAsset ])
+    let mutable state = headlessState ()
+    let definitions : Map<string, PartMotionDefinition> =
+        Map.ofList [ "door", Entity.Slide(Vector3(2.0f, 0.0f, 0.0f)) ]
+    ignore (installMotionLayer shared &state "door" "door" definitions)
+    let zone = GameplayState.activeZone state
+    let door = motionRef zone "door" "door"
+    let closed = (Zone.tryEntityAt zone door).Value.Transform
+    // Open the single leaf immediately, place an actor at the closed destination, then close onto it.
+    let openPose = PartMotion.targetPose closed (Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))) 1.0
+    do Zone.settlePartMotion zone state.Physics door openPose
+    let capsule = Physics.createCapsuleBody state.Physics (Vector3(0.5f, 0.5f, 0.0f)) Quaternion.Identity 0.15f 0.35f playerCapsuleSettings
+    state.Cue <- ClosePart(GameplayState.startZone, "door", "door", 0.5)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    for _ in 1 .. 60 do Physics.step state.Physics (1.0f / 60.0f)
+    let struct (position, rotation) = Physics.getBodyTransform state.Physics capsule
+    let finite (v: Vector3) = Single.IsFinite v.X && Single.IsFinite v.Y && Single.IsFinite v.Z
+    let finiteQ (q: Quaternion) = Single.IsFinite q.X && Single.IsFinite q.Y && Single.IsFinite q.Z && Single.IsFinite q.W
+    Assert.True(finite position)
+    Assert.True(finiteQ rotation)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (motionBody zone door))
+    // The overlap resolves and the capsule is not trapped: drive it away from the leaf plane and
+    // assert a real displacement with finite transforms.
+    let away = if position.Z >= 0.0f then Vector3(0.0f, 0.0f, 2.0f) else Vector3(0.0f, 0.0f, -2.0f)
+    do Physics.setBodyVelocity state.Physics capsule away
+    for _ in 1 .. 60 do Physics.step state.Physics (1.0f / 60.0f)
+    let struct (moved, movedRotation) = Physics.getBodyTransform state.Physics capsule
+    Assert.True(finite moved)
+    Assert.True(finiteQ movedRotation)
+    Assert.True(Vector3.Distance(position, moved) > 0.25f, sprintf "expected the capsule to move clear, stayed at %A" moved)
+    do Physics.releaseBody state.Physics capsule

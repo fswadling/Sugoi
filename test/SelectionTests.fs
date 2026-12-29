@@ -32,7 +32,7 @@ let ``renaming records one Rename step and undo and redo swap the names`` () =
     let ref = Zone.spawnWaypoint zone (entity "start")
     let mutable state = gameplayState zone
 
-    Selection.renameRef shared &state ref "entrance"
+    ignore (Selection.renameRef shared &state ref "entrance")
 
     Assert.Equal("entrance", (Zone.tryEntityAt zone ref).Value.Name)
     // Exactly one step, carrying both sides of the change.
@@ -59,8 +59,8 @@ let ``consecutive renames are separate undo steps and leave the selection alone`
     let selected = Zone.spawnWaypoint zone (entity "other")
     state.Editor <- { state.Editor with Selection = Some selected }
 
-    Selection.renameRef shared &state ref "one"
-    Selection.renameRef shared &state ref "two"
+    ignore (Selection.renameRef shared &state ref "one")
+    ignore (Selection.renameRef shared &state ref "two")
 
     // Most recent first, and not folded into one another (only transforms merge).
     match state.Editor.Undo.Applied with
@@ -75,7 +75,7 @@ let ``a rename trims the name it commits`` () =
     let ref = Zone.spawnWaypoint zone (entity "start")
     let mutable state = gameplayState zone
 
-    Selection.renameRef shared &state ref "  entrance  "
+    ignore (Selection.renameRef shared &state ref "  entrance  ")
 
     Assert.Equal("entrance", (Zone.tryEntityAt zone ref).Value.Name)
 
@@ -120,12 +120,9 @@ let ``an empty or whitespace-only name is refused`` () =
     let mutable state = gameplayState zone
 
     for name in [ ""; "   "; "\t" ] do
-        let mutable message = ""
-        try
-            Selection.renameRef shared &state ref name
-        with ex ->
-            message <- ex.Message
-        Assert.Contains("the name is empty", message)
+        match Selection.renameRef shared &state ref name with
+        | Error message -> Assert.Contains("the name is empty", message)
+        | Ok _ -> Assert.Fail (sprintf "expected a blank rename %A to fail" name)
 
     Assert.Equal("start", (Zone.tryEntityAt zone ref).Value.Name)
     Assert.Empty(state.Editor.Undo.Applied)
@@ -137,7 +134,9 @@ let ``renaming to the name the entity already has records nothing`` () =
     let ref = Zone.spawnWaypoint zone (entity "start")
     let mutable state = gameplayState zone
 
-    Selection.renameRef shared &state ref "start"
+    match Selection.renameRef shared &state ref "start" with
+    | Ok false -> ()
+    | other -> Assert.Fail (sprintf "expected unchanged rename to be Ok false, got %A" other)
 
     Assert.Equal("start", (Zone.tryEntityAt zone ref).Value.Name)
     Assert.Empty(state.Editor.Undo.Applied)
@@ -151,7 +150,9 @@ let ``renaming a ref that no longer resolves changes and records nothing`` () =
 
     Zone.removeWaypoint zone ref
 
-    Selection.renameRef shared &state ref "ghost"
+    match Selection.renameRef shared &state ref "ghost" with
+    | Error _ -> ()
+    | Ok _ -> Assert.Fail "expected rename of a dead ref to fail"
 
     // Nothing is resurrected, nothing is created, and no step is recorded.
     Assert.True(Option.isNone (Zone.tryEntityAt zone ref))
@@ -442,7 +443,9 @@ let ``linked layers refuse part delete duplicate rename and transforms while mak
     state.Editor <- { state.Editor with Selection = Some reference }
 
     // Linked: every part edit is refused with a reason and leaves the selection/parts alone.
-    Selection.renameRef shared &state reference "nope"
+    match Selection.renameRef shared &state reference "nope" with
+    | Error _ -> ()
+    | Ok _ -> Assert.Fail "expected a linked part rename to be refused"
     Selection.deleteRef shared &state reference
     Selection.duplicateRef shared &state reference
     Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
@@ -459,7 +462,7 @@ let ``linked layers refuse part delete duplicate rename and transforms while mak
     Assert.Equal(Linked, (Zone.tryLayer zone layerId).Value.Link)
     do Undo.redoHistory shared &state
     Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
-    Selection.renameRef shared &state reference "renamed"
+    ignore (Selection.renameRef shared &state reference "renamed")
     Assert.Equal("renamed", (Zone.tryEntityAt zone reference).Value.Name)
 
 [<Fact>]
@@ -480,7 +483,7 @@ let ``selections clear on layer selection and stale part or layer selections dro
     let shared, initial, zone, layerId, reference = roomRig ()
     let mutable state = initial
     let loadedResidency = shared.Assets.Environments.["room"].Residency
-    do Zone.setLayerLink zone layerId Editable
+    do Zone.setLayerLink zone state.Physics layerId Editable
     let layer = (Zone.tryLayer zone layerId).Value
     let reference = partRef layer.PartEpoch 0u 0u
 
@@ -595,14 +598,14 @@ let ``refused drag and nudge on a linked part leave transform undo history and r
     let mutable state = initial
     // A no-op rename (the Inspector re-seeds the field every frame) must not report a refusal.
     do Diagnostics.clear ()
-    Selection.renameRef shared &state reference "wall"
+    ignore (Selection.renameRef shared &state reference "wall")
     Assert.Equal(0, Diagnostics.errorCount ())
     checkRefusedGesture shared zone reference &state
 
     // A permitted nudge still moves the part and records one Transform step.
     let shared3, initial3, zone3, layerId3, _ = roomRig ()
     let mutable state3 = initial3
-    do Zone.setLayerLink zone3 layerId3 Editable
+    do Zone.setLayerLink zone3 state3.Physics layerId3 Editable
     let editable3 = (Zone.tryLayer zone3 layerId3).Value
     let reference3 = partRef editable3.PartEpoch 0u 0u
     state3.Editor <- { state3.Editor with Selection = Some reference3; Tool = EditorState.Move; Snap = false }
@@ -644,7 +647,7 @@ let ``undoing layer removal restores its original index through undo redo and re
             yield { layer with Placement = placement; Settings = settings } ]
     for (index, layer) in List.indexed layers do
         GameplayState.addLayer shared &state GameplayState.startZone layer
-        do Zone.setLayerLink zone layer.Id Editable
+        do Zone.setLayerLink zone state.Physics layer.Id Editable
         let installed = (Zone.tryLayer zone layer.Id).Value
         let partReference = partRef installed.PartEpoch 0u 0u
         do Zone.setName zone partReference ("part-" + layer.Name)
@@ -721,7 +724,9 @@ let ``part selection drops and part edits are refused when a layer becomes unloa
     Assert.Equal(Some layerId, state.Editor.SelectedLayer)
 
     Assert.False(Selection.partEditAllowedQuiet zone reference)
-    Selection.renameRef shared &state reference "nope"
+    match Selection.renameRef shared &state reference "nope" with
+    | Error _ -> ()
+    | Ok _ -> Assert.Fail "expected an unloaded part rename to be refused"
     Assert.Contains("unloaded", Diagnostics.lastMessage ())
     Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
     Selection.deleteRef shared &state reference
@@ -838,7 +843,9 @@ let ``proximity-unwanted layers refuse part edits and drop part selection while 
     Assert.True(state.Editor.Selection.IsNone)
     Assert.Equal(Some layerId, state.Editor.SelectedLayer)
     Assert.False(Selection.partEditAllowedQuiet zone reference)
-    Selection.renameRef shared &state reference "nope"
+    match Selection.renameRef shared &state reference "nope" with
+    | Error _ -> ()
+    | Ok _ -> Assert.Fail "expected an unwanted part rename to be refused"
     Assert.Contains("unloaded", Diagnostics.lastMessage ())
     Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
     // Layer-level edits still commit while the layer is not wanted.
@@ -861,7 +868,9 @@ let ``editable proximity layer allows part edits while wanted and editing toggle
     // Editing mode does not force Proximity layers wanted: a far player leaves it unloaded and read-only.
     do GameplayState.updateLayerStreaming shared &state 0.1f
     Assert.False((Zone.tryLayer zone layerId).Value.Wanted)
-    Selection.renameRef shared &state reference "nope"
+    match Selection.renameRef shared &state reference "nope" with
+    | Error _ -> ()
+    | Ok _ -> Assert.Fail "expected an unwanted proximity part rename to be refused"
     Assert.Contains("unloaded", Diagnostics.lastMessage ())
     Assert.Equal("wall", (Zone.tryEntityAt zone reference).Value.Name)
 
@@ -870,7 +879,7 @@ let ``editable proximity layer allows part edits while wanted and editing toggle
     do GameplayState.updateLayerStreaming shared &state 0.1f
     Assert.True((Zone.tryLayer zone layerId).Value.Wanted)
     Assert.True(Selection.partEditAllowedQuiet zone reference)
-    Selection.renameRef shared &state reference "renamed"
+    ignore (Selection.renameRef shared &state reference "renamed")
     Assert.Equal("renamed", (Zone.tryEntityAt zone reference).Value.Name)
 
     // Switching play/edit with the player in range leaves it wanted.
@@ -1062,3 +1071,139 @@ let ``ineligible pane parts and invalid pane settings are refused with diagnosti
     Assert.Empty((Zone.tryLayer zone2 layerId2).Value.Settings.Panes)
     Assert.Equal(depth2, state2.Editor.Undo.Applied.Length)
     Assert.Contains("invalid bounds", Diagnostics.lastMessage ())
+
+// ── Part motion authoring, rename and duplicate (spec 122) ──
+
+let private motionRig () =
+    let shared = headlessSharedWith (managerWith [] [] [ "room", motionRoomAsset () ])
+    let mutable state = headlessState ()
+    let layer = installMotionLayer shared &state "room" "room" Map.empty
+    let zone = GameplayState.activeZone state
+    shared, state, zone, layer
+
+let private slideDef = Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))
+
+[<Fact>]
+let ``setPartMotion allows a linked active part validates and records one undo step`` () =
+    let shared, initial, zone, layer = motionRig ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    do Zone.setLayerLink zone state.Physics layer.Id Linked
+    let depth = state.Editor.Undo.Applied.Length
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected a committed definition, got %A" other)
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    match state.Editor.Undo.Applied with
+    | PartMotionSet (_, layerId, "left", None, Some def) :: _ ->
+        Assert.Equal(layer.Id, layerId)
+        Assert.Equal(slideDef, def)
+    | other -> Assert.Fail(sprintf "expected one PartMotionSet step, got %A" other)
+    // Repeating the same value is a no-op.
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Ok false -> ()
+    | other -> Assert.Fail(sprintf "expected no-op definition edit, got %A" other)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.Equal(None, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")
+    do Undo.redoHistory shared &state
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")
+
+    // Invalid definitions are refused with diagnostics and record nothing.
+    let depthInvalid = state.Editor.Undo.Applied.Length
+    do Diagnostics.clear ()
+    match Selection.setPartMotion shared &state left (Some (Entity.Slide Vector3.Zero)) with
+    | Error message -> Assert.Contains("non-zero", message)
+    | Ok _ -> Assert.Fail "expected a zero slide offset to be refused"
+    Assert.Equal(depthInvalid, state.Editor.Undo.Applied.Length)
+    Assert.NotEqual("", Diagnostics.lastMessage ())
+
+[<Fact>]
+let ``setPartMotion refuses an ambiguously named live part`` () =
+    let shared, initial, zone, layer = motionRig ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    let binding = { AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
+    ignore (Zone.spawnPartBinding zone state.Physics shared.Assets layer.PartEpoch (entity "left") binding)
+    let depth = state.Editor.Undo.Applied.Length
+    do Diagnostics.clear ()
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Error message -> Assert.Contains("ambiguous", message)
+    | Ok _ -> Assert.Fail "expected an ambiguous part name to be refused"
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("ambiguous", Diagnostics.lastMessage ())
+
+[<Fact>]
+let ``rename moves the definition and refuses live or retained definition collisions`` () =
+    let shared, initial, zone, layer = motionRig ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected definition, got %A" other)
+    let depth = state.Editor.Undo.Applied.Length
+    match Selection.renameRef shared &state left "left-renamed" with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected a free rename, got %A" other)
+    let current = (Zone.tryLayer zone layer.Id).Value
+    Assert.True(current.PartMotions.ContainsKey "left-renamed")
+    Assert.False(current.PartMotions.ContainsKey "left")
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
+    do Undo.redoHistory shared &state
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left-renamed")
+
+    // Retained definition collision (no live part) and live part collision are refused.
+    Zone.setPartMotion zone layer.Id "ghost" (Some slideDef)
+    let depthCollision = state.Editor.Undo.Applied.Length
+    match Selection.renameRef shared &state left "ghost" with
+    | Error message -> Assert.Contains("ghost", message)
+    | Ok _ -> Assert.Fail "expected retained definition collision refusal"
+    match Selection.renameRef shared &state left "right" with
+    | Error message -> Assert.Contains("right", message)
+    | Ok _ -> Assert.Fail "expected live part collision refusal"
+    Assert.Equal(depthCollision, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``duplicating a part with a definition applies it initially and undo redo each behave independently`` () =
+    let shared, initial, zone, layer = motionRig ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected definition, got %A" other)
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.duplicateRef shared &state left
+    let copyRef = state.Editor.Selection.Value
+    let copyName = (Zone.tryEntityAt zone copyRef).Value.Name
+    Assert.Equal("left (copy)", copyName)
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind copyName)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Assert.True(Zone.isAlive zone copyRef)
+
+    do Undo.undoHistory shared &state
+    Assert.False(Zone.isAlive zone copyRef)
+    Assert.Equal(None, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind copyName)
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")
+
+    do Undo.redoHistory shared &state
+    Assert.True(Zone.isAlive zone copyRef)
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind copyName)
+
+[<Fact>]
+let ``reset to source and link changes preserve authored definitions`` () =
+    let shared, initial, zone, layer = motionRig ()
+    let mutable state = initial
+    let left = motionRef zone "room" "left"
+    match Selection.setPartMotion shared &state left (Some slideDef) with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected definition, got %A" other)
+    do Zone.setLayerLink zone state.Physics layer.Id Linked
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
+    do Zone.setLayerLink zone state.Physics layer.Id Editable
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
+    ignore (Zone.resetLayerToSource zone state.Physics shared.Assets layer.Id)
+    Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
+    Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")

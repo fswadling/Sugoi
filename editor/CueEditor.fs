@@ -245,6 +245,40 @@ let private drawNodeText
         | Some zone -> do drawNameCombo (slotNames zone.Triggers (fun (t: Trigger) -> t.State.Base.Name)) "Trigger" filter idPrefix path node cue trigger CueTree.withTrigger onCommit
         | None -> ()
 
+    let layerNames () : string list =
+        match zoneFor node with
+        | Some zone -> [ for i in 0 .. zone.LayerCount - 1 -> zone.Layers.[i].Name ]
+        | None -> []
+
+    let partNamesInto (layerName: string) : string list =
+        match zoneFor node with
+        | None -> []
+        | Some zone ->
+            let mutable layerOpt = None
+            let mutable i = 0
+            while layerOpt.IsNone && i < zone.LayerCount do
+                if System.String.Equals(zone.Layers.[i].Name, layerName, System.StringComparison.Ordinal) then
+                    layerOpt <- Some zone.Layers.[i]
+                i <- i + 1
+            match layerOpt with
+            | Some layer when layer.State = Active ->
+                let names = ResizeArray<string>()
+                layer.Parts.IteriAlive (fun _ _ p -> names.Add p.State.Base.Name)
+                List.ofSeq names
+            | _ -> []
+
+    let drawLayerField (layerName: string) : unit =
+        let comboId = CueTree.rowId idPrefix path + "/layer"
+        let preview = if layerName = "" then "(none)" else layerName
+        CueTree.filteredNameCombo filter ("Layer##" + comboId) preview layerNames layerName (fun candidate ->
+            onCommit (CueTree.withAt path (CueTree.withLayer candidate node) cue))
+
+    let drawPartField (layerName: string) (partName: string) : unit =
+        let comboId = CueTree.rowId idPrefix path + "/part"
+        let preview = if partName = "" then "(none)" else partName
+        CueTree.filteredNameCombo filter ("Part##" + comboId) preview (fun () -> partNamesInto layerName) partName (fun candidate ->
+            onCommit (CueTree.withAt path (CueTree.withPart candidate node) cue))
+
     match node with
     | SetCamera (_, waypoint) | FlyCamera (_, waypoint, _) ->
         do drawWaypointField waypoint
@@ -287,6 +321,10 @@ let private drawNodeText
     | RemoveActor (_, actor) ->
         do drawActorField actor
         (textPath, editing), (textPath2, editing2)
+    | OpenPart (_, layer, part, _) | ClosePart (_, layer, part, _) | SetPartOpenness (_, layer, part, _, _) ->
+        do drawLayerField layer
+        do drawPartField layer part
+        (textPath, editing), (textPath2, editing2)
     | EnableTrigger (place, current) | DisableTrigger (place, current) ->
         // the trigger is chosen in the place the op names (the cross-zone convention); an absent place falls
         // back to the typed field, as the set op's waypoint does
@@ -303,7 +341,7 @@ let private drawNodeText
         // the scenario is chosen from the current library or typed — a name may be authored before it is added, so
         // the combo commits a typed fallback and adds nothing to the library itself (`specs/074`'s speaker rule,
         // `specs/083` FR-009). A scenario needs no zone read, so it is offered where a zone name could not be.
-        CueTree.filteredNameCombo filter ("Scenario##" + CueTree.rowId idPrefix path) scenario scenarios scenario (fun candidate ->
+        CueTree.filteredNameCombo filter ("Scenario##" + CueTree.rowId idPrefix path) scenario (fun () -> scenarios) scenario (fun candidate ->
             onCommit (CueTree.withAt path (CueTree.withScenario (ScenarioRegistry.normalise candidate) node) cue))
         (textPath, editing), (textPath2, editing2)
     | AddMusic song | RemoveMusic song | PlayMusic song | StopMusic song | SetMusicLevel (song, _, _) ->
@@ -386,7 +424,7 @@ let private drawCue
 
     match current with
     | Some nodePath ->
-        current <- CueTree.drawEditor idPrefix state.ActiveZone zoneNames state.Editor.ComboFilter (Assets.actorNames shared.Assets) (OSet.toSeq shared.Advents |> List.ofSeq) cue nodePath (fun next -> editorNext <- Some next)
+        current <- CueTree.drawEditor idPrefix state.ActiveZone zoneNames state.Editor.ComboFilter state.Editor.CueNumbers (Assets.actorNames shared.Assets) (OSet.toSeq shared.Advents |> List.ofSeq) cue nodePath (fun next -> editorNext <- Some next)
         structural <- current <> Some nodePath
 
         // The text fields read the cue the property editor just produced, so one frame's edits compose.

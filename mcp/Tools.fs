@@ -136,6 +136,15 @@ let private findEntityByName (zone: Zone) (kind: EntityKind option) (name: strin
     | [] -> Error (sprintf "no entity named '%s' in the zone" name)
     | _ -> Error (sprintf "entity name '%s' is ambiguous; use a ref" name)
 
+let private partMotionJson (zone: Zone) (ref: EntityRef) (state: PropState) : JsonNode =
+    match Zone.tryLayerForPart zone ref with
+    | ValueSome layer ->
+        match layer.PartMotions.TryFind state.Base.Name with
+        | None -> jnull
+        | Some (Entity.Slide offset) -> jobj [ "kind", jstr "Slide"; "offset", vec3Json offset ]
+        | Some (Entity.Swing (axis, degrees)) -> jobj [ "kind", jstr "Swing"; "axis", vec3Json axis; "degrees", jfloat degrees ]
+    | ValueNone -> jnull
+
 let private entityJson (zone: Zone) (ref: EntityRef) : Result<JsonNode, string> =
     match ref.Kind with
     | EntityKind.Actor ->
@@ -152,7 +161,9 @@ let private entityJson (zone: Zone) (ref: EntityRef) : Result<JsonNode, string> 
         match partsFor zone ref with
         | Some parts when parts.IsAlive(handleOf ref) ->
             let p = &parts.Get(handleOf ref)
-            Ok (propJson ref "part" p.State)
+            let node = propJson ref "part" p.State
+            node.AsObject().["motion"] <- partMotionJson zone ref p.State
+            Ok node
         | _ -> Error (sprintf "entity '%s' is not live" (refString ref))
     | EntityKind.Waypoint ->
         if zone.Waypoints.IsAlive(handleOf ref) then
@@ -235,6 +246,7 @@ let private layerJson (layer: EnvironmentLayer) : JsonNode =
         "scale", vec3Json layer.Placement.Scale
         "partCount", jint (int layer.Parts.Count)
         "partCapacity", jint (int layer.Parts.Capacity)
+        "partMotionCount", jint (Map.count layer.PartMotions)
     ]
 
 let private layersJson (zone: Zone) : JsonNode =
@@ -901,9 +913,10 @@ let private renameEntity (shared: SharedState.SharedState) (state: byref<Gamepla
         match tryEditableLiveRef zone ref with
         | Error message -> fail message
         | Ok ref ->
-            let before = (Zone.tryEntityAt zone ref).Value.Name
-            do Selection.renameRef shared &state ref name
-            okOutcome [ "changed", jbool (before <> name); "persisted", jbool false; "ref", jstr (refString ref); "name", jstr name ]
+            match Selection.renameRef shared &state ref name with
+            | Error message -> fail message
+            | Ok changed ->
+                okOutcome [ "changed", jbool changed; "persisted", jbool false; "ref", jstr (refString ref); "name", jstr name ]
     | Error message, _ | _, Error message -> fail message
 
 let private setTransform (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
@@ -976,6 +989,62 @@ let private setActorPhysics (shared: SharedState.SharedState) (state: byref<Game
             if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "physics", actorPhysicsJson after ] else
             do Selection.updateActorPhysicsRef shared &state ref (fun _ -> after)
             okOutcome [ "changed", jbool true; "persisted", jbool false; "physics", actorPhysicsJson after ]
+
+let private setPartMotion (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    let requiredVec name =
+        match rawProp name args with
+        | Some v -> tryVec3 name v
+        | None -> Error (sprintf "'%s' is required" name)
+    let requiredFloat name =
+        match tryFloat args name with
+        | Ok (Some v) -> Ok v
+        | Ok None -> Error (sprintf "'%s' is required" name)
+        | Error message -> Error message
+    let parseDefinition () =
+        match getString args "kind" with
+        | Error message -> Error message
+        | Ok kind ->
+            match kind.Trim() with
+            | "None" -> Ok None
+            | "Slide" ->
+                match requiredVec "offset" with
+                | Ok offset ->
+                    let definition = Entity.Slide offset
+                    match PartMotion.validate definition with
+                    | Ok () -> Ok (Some definition)
+                    | Error reason -> Error reason
+                | Error message -> Error message
+            | "Swing" ->
+                match requiredVec "axis", requiredFloat "degrees" with
+                | Ok axis, Ok degrees ->
+                    let definition = Entity.Swing(axis, degrees)
+                    match PartMotion.validate definition with
+                    | Ok () -> Ok (Some definition)
+                    | Error reason -> Error reason
+                | Error message, _ | _, Error message -> Error message
+            | other -> Error (sprintf "unknown motion kind '%s'" other)
+    match getString args "zone" with
+    | Error message -> fail message
+    | Ok zoneName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match parseRef args with
+    | Error message -> fail message
+    | Ok ref when ref.Kind <> EntityKind.Part -> fail "set_part_motion requires a part ref"
+    | Ok ref ->
+    match tryLiveRef zone ref with
+    | Error message -> fail message
+    | Ok ref ->
+    match parseDefinition () with
+    | Error message -> fail message
+    | Ok definition ->
+        match Selection.setPartMotion shared &state ref definition with
+        | Error message -> fail message
+        | Ok changed ->
+            match entityJson zone ref with
+            | Error message -> fail message
+            | Ok entity -> okOutcome [ "changed", jbool changed; "persisted", jbool false; "entity", entity ]
 
 let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -1396,10 +1465,15 @@ Music (music is global, no place):
   [SetMusicLevel "song" level duration] [SetMusicMaster level duration]
   [CrossFadeMusic "fromSong" "toSong" duration]
 
+Part motion (definitions live on the environment layer; cues carry no geometry):
+  [OpenPart "zone" "layer" "part" duration]
+  [ClosePart "zone" "layer" "part" duration]
+  [SetPartOpenness "zone" "layer" "part" openness duration]
+
 Run-state forms (produced while a cue runs, never authored; rejected by set_cue/set_trigger_cue):
   WaitState, FadeOutState, FadeInState, ExpositWaitState, BlendState, MoveActorState,
   RotateActorState, FlyCameraState, AwaitState,
-  MusicLevelState, MusicMasterState, CrossFadeMusicState
+  MusicLevelState, MusicMasterState, CrossFadeMusicState, PartMotionState
 
 Cue values use the same symbolic encoding as project.manifest. Valid authored cues contain no run-state
 operations; read them with get_cue and pass the text to set_cue/set_trigger_cue.
@@ -1483,6 +1557,7 @@ let tools : ToolDef list =
       tool "set_transform" "Edit an entity's position, rotation and/or scale" [ "zone", sString; "ref", sString; "position", sObject; "rotation", sObject; "scale", sObject ] [ "zone"; "ref" ]
       tool "set_entity_flags" "Edit an entity's enabled/visible/selectable/draggable flags" [ "zone", sString; "ref", sString; "enabled", sBool; "visible", sBool; "selectable", sBool; "draggable", sBool ] [ "zone"; "ref" ]
       tool "set_actor_physics" "Edit an actor's authored physics" [ "zone", sString; "ref", sString; "mobility", sString; "mass", sNumber; "friction", sNumber; "restitution", sNumber; "gravityFactor", sNumber ] [ "zone"; "ref" ]
+      tool "set_part_motion" "Author or clear an environment part's motion definition" [ "zone", sString; "ref", sString; "kind", sString; "offset", sObject; "axis", sObject; "degrees", sNumber ] [ "zone"; "ref"; "kind" ]
       tool "set_trigger" "Edit a trigger's shape and prompt" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "prompt", sString ] [ "zone"; "ref" ]
       tool "link_waypoint" "Set or clear a waypoint chain link" [ "zone", sString; "ref", sString; "next", sNullableString ] [ "zone"; "ref" ]
       tool "set_player" "Set or clear the active zone's player actor" [ "zone", sString; "ref", sNullableString ] [ "zone" ]
@@ -1545,6 +1620,7 @@ let invoke (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
         | "set_transform" -> setTransform shared &state args
         | "set_entity_flags" -> setEntityFlags shared &state args
         | "set_actor_physics" -> setActorPhysics shared &state args
+        | "set_part_motion" -> setPartMotion shared &state args
         | "set_trigger" -> setTrigger shared &state args
         | "link_waypoint" -> linkWaypoint shared &state args
         | "set_player" -> setPlayer shared &state args

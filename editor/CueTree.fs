@@ -32,16 +32,19 @@ open CueView
 /// structure or an op that has not begun. A suite can therefore assert the lock with no device.
 let rec executing (cue: Cue) : bool =
     match cue with
-    | WaitState _ | FlyCameraState _ | FadeOutState _ | FadeInState _ | AwaitState _ | ExpositWaitState _ | BlendState _ | MoveActorState _ | RotateActorState _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusicState _ -> true
-    | Sequence (current, _) -> executing current
+    | WaitState _ | FlyCameraState _ | FadeOutState _ | FadeInState _ | AwaitState _ | ExpositWaitState _ | BlendState _ | MoveActorState _ | RotateActorState _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusicState _ | PartMotionState _ -> true
+    | Sequence (current, rest) -> executing current || (FDeque.toSeq rest |> Seq.exists executing)
     | Parallel (left, right) -> executing left || executing right
     | Fork inner -> executing inner
+    | Loop (_, body) -> executing body
+    | If (_, thenCue, elseCue) -> executing thenCue || executing elseCue
     | Fin | Wait _ | FadeOut _ | FadeIn _ | Exposit _ | ExpositWith _ | ExpositWait _ | CloseExposition | Print _ | SetZone _ | RemoveZone _
     | AddActor _ | RemoveActor _ | Animate _ | CrossFadeAnimation _ | Morph _ | CrossFadeMorph _ | MoveActor _ | RotateActor _
     | EnablePlayer _ | DisablePlayer _ | EnableTrigger _ | DisableTrigger _
-    | SetCamera _ | FlyCamera _ | AddAdvent _ | RemoveAdvent _ | Await _ | If _ | ForkScenario _
+    | SetCamera _ | FlyCamera _ | AddAdvent _ | RemoveAdvent _ | Await _ | ForkScenario _
     | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed
-    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _ | Loop _ -> false
+    | SetMusicLevel _ | SetMusicMaster _ | CrossFadeMusic _ | PlaySound _
+    | OpenPart _ | ClosePart _ | SetPartOpenness _ -> false
 
 /// The name a blend shows as: `from = to` is the single-slot op, otherwise the cross-fade, and `morph` picks the
 /// morph family. One rule, so an op and its in-flight `BlendState` read the same.
@@ -115,6 +118,10 @@ let private label (cue: Cue) : string =
     | SetMusicMaster _ | MusicMasterState _ -> "Music master"
     | CrossFadeMusic (fromSong, toSong, _) | CrossFadeMusicState (fromSong, toSong, _, _, _, _) -> sprintf "Cross fade music: %s -> %s" fromSong toSong
     | PlaySound sound -> namedLabel "Play sound" sound
+    | OpenPart (_, layer, part, duration) -> sprintf "Open part %s/%s %g" layer part duration
+    | ClosePart (_, layer, part, duration) -> sprintf "Close part %s/%s %g" layer part duration
+    | SetPartOpenness (_, layer, part, openness, duration) -> sprintf "Set part openness %s/%s %g %g" layer part openness duration
+    | PartMotionState (op, _, _) -> op
 
 /// A `Sequence`'s children in index order: the op in flight first, then the queue behind it.
 let private sequenceChildren (current: Cue) (rest: Cue FDeque) : Cue list =
@@ -135,7 +142,8 @@ let children (cue: Cue) : Cue list =
     | Print _
     | FlyCamera _ | FlyCameraState _ | AddAdvent _ | RemoveAdvent _ | Await _ | AwaitState _ | ForkScenario _
     | AddMusic _ | RemoveMusic _ | PlayMusic _ | StopMusic _ | PlayBed | StopBed
-    | SetMusicLevel _ | SetMusicMaster _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusic _ | CrossFadeMusicState _ | PlaySound _ -> []
+    | SetMusicLevel _ | SetMusicMaster _ | MusicLevelState _ | MusicMasterState _ | CrossFadeMusic _ | CrossFadeMusicState _ | PlaySound _
+    | OpenPart _ | ClosePart _ | SetPartOpenness _ | PartMotionState _ -> []
 
 /// Every row of the cue as the panel shows it, in display order: a row per container with its children
 /// indented beneath it, the queue behind a running op in its own order, and `Fin` its own row. An `If`'s two
@@ -286,13 +294,14 @@ let private kinds : (string * string list) array = [|
     "Triggers",  [ "Enable trigger"; "Disable trigger" ]
     "Music",     [ "Add music"; "Remove music"; "Play music"; "Stop music"; "Play bed"; "Stop bed"; "Music level"; "Music master"; "Cross fade music" ]
     "Sound",     [ "Play sound" ]
+    "Parts",     [ "Open part"; "Close part"; "Set part openness" ]
     "Scenarios", [ "Fork scenario" ]
     "Debug",     [ "Print" ]
 |]
 
 /// What the dropdown shows for a node: its authored kind. The in-flight `…State` cases show as the op they
 /// came from, so re-choosing a kind never shows a name the author did not write.
-let private kindName (cue: Cue) : string =
+let kindName (cue: Cue) : string =
     match cue with
     | Fin -> "Fin"
     | Sequence _ -> "Sequence"
@@ -338,6 +347,10 @@ let private kindName (cue: Cue) : string =
     | SetMusicMaster _ | MusicMasterState _ -> "Music master"
     | CrossFadeMusic _ | CrossFadeMusicState _ -> "Cross fade music"
     | PlaySound _ -> "Play sound"
+    | OpenPart _ -> "Open part"
+    | ClosePart _ -> "Close part"
+    | SetPartOpenness _ -> "Set part openness"
+    | PartMotionState (op, _, _) -> op
 
 /// What choosing a kind replaces the node with. Every op is reachable without an editor per op.
 ///
@@ -388,6 +401,9 @@ let defaultOfKind (place: string) (kind: string) : Cue =
     | "Music master" -> SetMusicMaster(1.0f, 1.0)
     | "Cross fade music" -> CrossFadeMusic("", "", 1.0)
     | "Play sound" -> PlaySound ""
+    | "Open part" -> OpenPart(place, "", "", 1.0)
+    | "Close part" -> ClosePart(place, "", "", 1.0)
+    | "Set part openness" -> SetPartOpenness(place, "", "", 0.5, 1.0)
     | _ -> FlyCamera(place, "", 1.0)
 
 /// The node's editable text, or `ValueNone` when it has none. The field that edits it belongs to the caller
@@ -527,7 +543,27 @@ let withPlace (place: string) (cue: Cue) : Cue =
     | DisableTrigger (_, trigger) -> DisableTrigger(place, trigger)
     | SetCamera (_, waypoint) -> SetCamera(place, waypoint)
     | FlyCamera (_, path, speed) -> FlyCamera(place, path, speed)
+    | OpenPart (_, layer, part, duration) -> OpenPart(place, layer, part, duration)
+    | ClosePart (_, layer, part, duration) -> ClosePart(place, layer, part, duration)
+    | SetPartOpenness (_, layer, part, openness, duration) -> SetPartOpenness(place, layer, part, openness, duration)
+    | PartMotionState (op, _, token) -> PartMotionState(op, place, token)
     | _ -> invalidOp (sprintf "CueTree: a %s carries no place" (label cue))
+
+/// The node with its layer name replaced — the write the part-motion layer chooser commits.
+let withLayer (layer: string) (cue: Cue) : Cue =
+    match cue with
+    | OpenPart (place, _, part, duration) -> OpenPart(place, layer, part, duration)
+    | ClosePart (place, _, part, duration) -> ClosePart(place, layer, part, duration)
+    | SetPartOpenness (place, _, part, openness, duration) -> SetPartOpenness(place, layer, part, openness, duration)
+    | _ -> invalidOp (sprintf "CueTree: a %s carries no layer" (label cue))
+
+/// The node with its part name replaced — the write the part-motion part chooser commits.
+let withPart (part: string) (cue: Cue) : Cue =
+    match cue with
+    | OpenPart (place, layer, _, duration) -> OpenPart(place, layer, part, duration)
+    | ClosePart (place, layer, _, duration) -> ClosePart(place, layer, part, duration)
+    | SetPartOpenness (place, layer, _, openness, duration) -> SetPartOpenness(place, layer, part, openness, duration)
+    | _ -> invalidOp (sprintf "CueTree: a %s carries no part" (label cue))
 
 /// The node with its scenario replaced — the write the scenario chooser commits. Only `ForkScenario` carries one.
 let withScenario (scenario: string) (cue: Cue) : Cue =
@@ -585,6 +621,8 @@ let placeOf (cue: Cue) : string voption =
     | EnablePlayer (p, _) | DisablePlayer (p, _) -> ValueSome p
     | EnableTrigger (p, _) | DisableTrigger (p, _) -> ValueSome p
     | SetCamera (p, _) | FlyCamera (p, _, _) -> ValueSome p
+    | OpenPart (p, _, _, _) | ClosePart (p, _, _, _) | SetPartOpenness (p, _, _, _, _) -> ValueSome p
+    | PartMotionState (_, p, _) -> ValueSome p
     | _ -> ValueNone
 
 // ── the drawing ──
@@ -616,18 +654,48 @@ let drawTree (cache: Cache) (idPrefix: string) (selection: int list option) (foc
     clicked
 
 /// One draggable number, committing when the gesture ends **and** the value actually moved — one gesture, one
-/// undo step, and a click into the field and out again is not a step at all (research D4).
-let private dragNumber (idBase: string) (label: string) (value: float32) (onCommit: float32 -> unit) : unit =
-    let mutable edited = value
-    do ImGui.dragFloat(label + "##" + idBase, &edited, 0.05f, -10000.0f, 10000.0f, "%.2f", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
+/// undo step, and a click into the field and out again is not a step at all (research D4). The live value is
+/// retained in `cache` while the control is active so ImGui's drag accumulation is not reset from the committed
+/// cue every frame; it is dropped on release so the next frame re-seeds from the authored value.
+let private dragFloatCached (cache: CueView.NumberCache) (idBase: string) (label: string) (value: float32) (speed: float32) (minimum: float32) (maximum: float32) (format: string) : float32 option =
+    let key = label + "##" + idBase
+    let mutable edited =
+        match cache.TryGetValue key with
+        | true, live -> live
+        | false, _ -> value
+    do ImGui.dragFloat(key, &edited, speed, minimum, maximum, format, 0) |> ignore
+    // Ctrl+click allows manual entry; clamp it to the control's range before display and commit
+    // (e.g. SetPartOpenness stays within 0..1, matching the runtime's clamp).
+    let edited = max minimum (min maximum edited)
+    let active = ImGui.isItemActive()
+    let committed = ImGui.isItemDeactivatedAfterEdit()
+    if active then cache.[key] <- edited else cache.Remove key |> ignore
+    if committed && edited <> value then Some edited else None
+
+let private dragNumberCached (cache: CueView.NumberCache) (idBase: string) (label: string) (value: float32) (onCommit: float32 -> unit) : unit =
+    match dragFloatCached cache idBase label value 0.05f -10000.0f 10000.0f "%.2f" with
+    | Some edited -> onCommit edited
+    | None -> ()
 
 /// One draggable whole number, committing when the gesture ends and the value actually moved — the integer
 /// counterpart of `dragNumber`. The loop count is bounded to the spec's 0..1,000,000 range.
-let private dragIntValue (idBase: string) (label: string) (value: int) (onCommit: int -> unit) : unit =
-    let mutable edited = value
-    do ImGui.dragInt(label + "##" + idBase, &edited, 0.1f, 0, 1_000_000, "%d", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() && edited <> value then onCommit edited
+let private dragNumberBoundedCached (cache: CueView.NumberCache) (idBase: string) (label: string) (value: float32) (minimum: float32) (maximum: float32) (onCommit: float32 -> unit) : unit =
+    match dragFloatCached cache idBase label value 0.05f minimum maximum "%.2f" with
+    | Some edited -> onCommit edited
+    | None -> ()
+
+let private dragIntValueCached (cache: CueView.NumberCache) (idBase: string) (label: string) (value: int) (onCommit: int -> unit) : unit =
+    let key = label + "##" + idBase
+    let mutable edited =
+        match cache.TryGetValue key with
+        | true, live -> int live
+        | false, _ -> value
+    do ImGui.dragInt(key, &edited, 0.1f, 0, 1_000_000, "%d", 0) |> ignore
+    let edited = max 0 (min 1_000_000 edited)
+    let active = ImGui.isItemActive()
+    let committed = ImGui.isItemDeactivatedAfterEdit()
+    if active then cache.[key] <- float32 edited else cache.Remove key |> ignore
+    if committed && edited <> value then onCommit edited
 
 /// The shared ending control: the player and timeout conditions plus the timeout seconds. Returns
 /// the next set and timeout; the caller commits or assigns. A cue can always close or replace a line,
@@ -693,14 +761,14 @@ let filteredCombo (buffer: byte[]) (label: string) (preview: string) (items: 'a 
 /// A `filteredCombo` over string names that also commits a **typed** name: Enter takes the top match, or the typed
 /// text itself when it matches none, so a name may be authored before its asset exists (`specs/074` FR-009). The
 /// speaker choosers use it; a plain `filteredCombo` is pick-only.
-let filteredNameCombo (buffer: byte[]) (label: string) (preview: string) (items: string list) (current: string) (onPick: string -> unit) : unit =
+let filteredNameCombo (buffer: byte[]) (label: string) (preview: string) (items: unit -> string list) (current: string) (onPick: string -> unit) : unit =
     if ImGui.beginCombo(label, preview, 0) then
         if ImGui.isWindowAppearing() then
             do Array.Clear(buffer, 0, buffer.Length)
             do ImGui.setKeyboardFocusHere(0)
         let submitted = ImGui.inputText("##filter" + label, buffer, unativeint buffer.Length, ImGui.enterReturnsTrue, IntPtr.Zero, IntPtr.Zero)
         let query = ImGui.bufferText buffer
-        let visible = items |> List.filter (matches query)
+        let visible = items () |> List.filter (matches query)
         for item in visible do
             if ImGui.selectable (item + "##" + label + item) (item = current) && item <> current then
                 do onPick item
@@ -736,7 +804,7 @@ let dialogueControl (filter: byte[]) (names: string list) (idSuffix: string) (ki
 
     match next with
     | Dialogue.Kind.PortraitDialogue (speaker, emotion) ->
-        filteredNameCombo filter ("Speaker##" + idSuffix) speaker names speaker (fun candidate ->
+        filteredNameCombo filter ("Speaker##" + idSuffix) speaker (fun () -> names) speaker (fun candidate ->
             next <- Dialogue.Kind.PortraitDialogue(candidate, emotion))
         match next with
         | Dialogue.Kind.PortraitDialogue (speaker, emotion) ->
@@ -763,6 +831,7 @@ let drawEditor
     (defaultPlace: string)
     (zones: string list)
     (filter: byte[])
+    (numbers: CueView.NumberCache)
     (names: string list)
     (advents: string list)
     (cue: Cue)
@@ -771,6 +840,9 @@ let drawEditor
     : int list option =
 
     let idBase = rowId idPrefix selection
+    let dragNumber idBase label value onCommit = dragNumberCached numbers idBase label value onCommit
+    let dragNumberBounded idBase label value minimum maximum onCommit = dragNumberBoundedCached numbers idBase label value minimum maximum onCommit
+    let dragIntValue idBase label value onCommit = dragIntValueCached numbers idBase label value onCommit
 
     match tryAt selection cue with
     | None -> None
@@ -857,7 +929,7 @@ let drawEditor
             // the milestone, chosen from the current advents or typed — a name may be authored before it is added
             // to the set, so the combo commits a typed fallback and adds nothing to the set itself (`specs/074`'s
             // speaker rule, `specs/082` FR-007).
-            filteredNameCombo filter ("Advent##" + idBase) advent advents advent (fun candidate ->
+            filteredNameCombo filter ("Advent##" + idBase) advent (fun () -> advents) advent (fun candidate ->
                 do commit (withAt selection (withAdvent (candidate.Trim()) node) cue))
 
         | Exposit (_, kind) | ExpositWith (_, kind, _, _) | ExpositWait (_, kind, _, _) ->
@@ -936,6 +1008,18 @@ let drawEditor
             // the place is drawn above; the trigger name is the caller's field (`CueEditor`)
             ()
 
+        | OpenPart (place, layer, part, duration) ->
+            dragNumber idBase "Seconds" (float32 duration) (fun v -> commit (withAt selection (OpenPart(place, layer, part, float v)) cue))
+
+        | ClosePart (place, layer, part, duration) ->
+            dragNumber idBase "Seconds" (float32 duration) (fun v -> commit (withAt selection (ClosePart(place, layer, part, float v)) cue))
+
+        | SetPartOpenness (place, layer, part, openness, duration) ->
+            dragNumberBounded idBase "Openness" (float32 openness) 0.0f 1.0f (fun v -> commit (withAt selection (SetPartOpenness(place, layer, part, float v, duration)) cue))
+            dragNumber idBase "Seconds" (float32 duration) (fun v -> commit (withAt selection (SetPartOpenness(place, layer, part, openness, float v)) cue))
+
+        | PartMotionState _ -> ()
+
         | Loop (condition, _) ->
             let conditionName =
                 match condition with
@@ -958,7 +1042,7 @@ let drawEditor
             | Times count ->
                 dragIntValue idBase "Count" count (fun v -> commit (withAt selection (withLoopCondition (Times v) node) cue))
             | Until advent ->
-                filteredNameCombo filter ("Advent##" + idBase) advent advents advent (fun candidate ->
+                filteredNameCombo filter ("Advent##" + idBase) advent (fun () -> advents) advent (fun candidate ->
                     do commit (withAt selection (withLoopCondition (Until(candidate.Trim())) node) cue))
             | LoopCondition.Always -> ()
 

@@ -27,6 +27,9 @@ let activate (_shared: SharedState.SharedState) (state: byref<GameplayState.Game
 // fresh entry. Kept separate from `update` so the transition rule is assertable headlessly.
 let applyModeTransition (wasEditing: bool) (state: byref<GameplayState.GameplayState>) : unit =
     if wasEditing <> state.Editing then
+        // Every edit/play boundary clears runtime poses and active motions in all zones.
+        for KeyValue (_, zone) in state.Zones do
+            do Zone.clearZonePartMotions zone state.Physics
         do Systems.resetTriggers (GameplayState.activeZone state)
         state.InteractableTrigger <- ValueNone
 

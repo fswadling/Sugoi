@@ -70,10 +70,17 @@ heap-allocated per entity.
     `Panes` lists the layer's selected architectural panes (`SelectedPane`: part name, submesh range,
     pane-local inside direction) for the directional 6–7 m glass fade (`specs/120-fade-window-glass`);
     only those `Gltf.Blend` submeshes fade, selections persist with settings, and unresolved entries
-    are reported rather than dropped. A zone holds an ordered compact array of layers; inactive zones
-    are not requested, streamed or pinned.
+    are reported rather than dropped. `PartMotions` maps exact part names to authored motion definitions
+    (`Slide` offset or `Swing` axis/degrees, `world/PartMotion.fs`) relative to each part's authored closed
+    pose; definitions are validated (`0 < |degrees| < 180`), survive rename/duplicate/reset/link changes,
+    and are persisted in project format version 5 (`specs/122-part-motion`).
+    A zone holds an ordered compact array of layers; inactive zones are not requested, streamed or pinned.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
-    params. Environment parts reuse the same shape.
+    params. Environment parts reuse the same shape and add a runtime-only `PartRuntimePose` overlay
+    (`HasPose`/`Pose`); `Entity.effectiveTransform` is the pose physics, rendering and picking use. While
+    a part moves its Jolt body is a sensor; completion clears the sensor and restores the solid body in
+    place, reusing its identity for translation/rotation (rebuilds are decided from the authored part and
+    layer scales, never from decomposed world-transform equality).
   - `Waypoint`, `Trigger` — compose the base like the rest, carrying no renderer,
     collider, or asset binding. A waypoint adds the ref of the waypoint its chain
     continues at; a trigger adds its volume, prompt, and three authored event cues
@@ -97,6 +104,14 @@ set today; wind and ocean are still to come. Layer commands (`LayerAdd`, `LayerR
 `LayerTransform`, `LayerRename`, `LayerSettingsSet`, `LayerLinkSet`, `LayerReset`) are
 undoable; add/remove/reset are state-level so source pinning and residency are
 reassessed on both directions (`specs/114-environment-layers`).
+
+A zone also owns its motion runtime (`specs/122-part-motion`): a compact `ActiveMotions` array plus
+`ActiveMotionCount`, holding only moving parts. `Zone.advancePartMotions` walks that array (an idle zone
+returns immediately), interpolates each motion from its captured start pose to the absolute target, syncs
+the body and marks the environment batch dirty. Completion, cancellation, layer link changes, layer
+unload/reset/delete, part deletion, play/edit transitions and zone switches clear runtime poses and
+restore solid authored collision. Motion tokens come from a session-wide allocator on `GameplayState`
+(`NextPartMotionToken`), so a zone recreated under the same name cannot match an old waiting cue.
 
 Two zone containers exist on purpose:
 
@@ -137,6 +152,17 @@ actor chooser offers the op's own place's live actors, and the clip/morph choose
 An actor op resolves its actor by name **once**, when it begins; its in-flight `…State` (a move, a turn, a blend)
 carries the resolved slot handle and place, so each tick is an O(1) slot-map lookup rather than a fresh scan, and
 the op stays on the actor it began with (`specs/074`).
+Part-authored motion (`specs/122-part-motion`) is driven by `OpenPart` (place, layer, exact part name,
+duration), `ClosePart` (same, closing), and `SetPartOpenness` (same plus a 0–1 openness, confined to
+range). Each resolves zone → first matching layer → unique exact live part → authored definition; a
+missing zone/layer/part, duplicate part name, static part or non-resident layer is a reported no-op that
+the sequence continues past, and a non-finite duration/openness is rejected before any motion starts. A
+positive-duration op begins a zone-owned motion and yields the run-state `PartMotionState(op, place,
+token)`; the wait finishes when that token is no longer active. Stationary targets and duration ≤ 0 settle
+immediately and stay solid. `Parallel` moves leaves concurrently and reverses both together; each sliding
+bypass pair operates only one leaf (moving both swaps their closed positions), while hinged double doors
+use `Parallel` (`specs/122-part-motion`).
+
 `specs/074-retire-cast` then retires the cast outright:
 the look vocabulary, the slot → asset binding, the Cast panel and the roster itself leave the game, and a
 portrait line's speaker becomes a plain **string**, resolved to her actor asset by name in the asset
@@ -213,8 +239,11 @@ redo of a change; the file is read once at startup and, **while editing**, polle
 (`specs/096-external-reload`) — an edit made outside the game, by the author or an agent, is picked up within a
 fraction of a second, the game's own writes are recognised and never reloaded, and a damaged or deleted file leaves
 the running library alone (play itself does no file I/O). A missing file is not an error; a damaged one at startup is
-reported and leaves an empty library. Runtime/player save state is out of scope, and only the scenario library is
-persisted — the cast and zone registry were retired (`specs/074`, `specs/079`).
+reported and leaves an empty library. The format is version 5 (`specs/122-part-motion`, adding
+`LayerDto.PartMotions`); version 1 projects still migrate, while versions 2–4 are rejected, and the shipped
+`project.manifest` carries the Midori School definitions and approach/leave triggers. Runtime/player save state is
+out of scope, and only the scenario library is persisted — the cast and zone registry were retired (`specs/074`,
+`specs/079`).
 
 ## Assets
 
@@ -283,9 +312,11 @@ graph TD
     Z --> LAYERS["layers: EnvironmentLayer array"]
     Z --> SW["waypoints: Slot_Map(Waypoint)"]
     Z --> ST["triggers: Slot_Map(Trigger)"]
+    Z --> AM["active motions: compact ActivePartMotion array"]
 
     LAYERS --> ENV["layer: EnvironmentLayer (Id, AssetId, Placement, Settings, Link, PartEpoch, State)"]
     ENV --> SP["parts: Slot_Map(Prop_Entity)"]
+    ENV --> PM["PartMotions: Map(string, PartMotionDefinition)"]
 
     C --> CQ["the vocabulary and the run — one type"]
     C --> CF["Fin: what a finished cue is"]

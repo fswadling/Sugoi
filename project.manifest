@@ -1,4 +1,4 @@
-[[Version 4]
+[[Version 5]
  [Scenarios
   [[[Name "Midori School"]
     [Contents
@@ -829,7 +829,79 @@
                        [Inside
                         [[X 0] [Y -1] [Z 0]]]]]]]]]
                  [Link Linked]
-                 [Parts []]]
+                 [Parts []]
+                 [PartMotions
+                 [Some
+                  [["door01_1.001"
+                    [Slide
+                     [[X 0.92] [Y 0] [Z 0]]]]
+                   ["door01_1_1.001"
+                    [Slide
+                     [[X 0.92] [Y 0] [Z 0]]]]
+                   ["door01_1_door.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]
+                   ["door01_2.001"
+                    [Slide
+                     [[X -0.92] [Y 0] [Z 0]]]]
+                   ["door01_2_1.001"
+                    [Slide
+                     [[X -0.92] [Y 0] [Z 0]]]]
+                   ["door01_2_door.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     -90]]
+                   ["door01_door.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]
+                   ["door01_door1.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]
+                   ["door01_door2.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     -90]]
+                   ["door01_door_4.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]
+                   ["door02_door1.001"
+                    [Slide
+                     [[X -0.92] [Y 0] [Z 0]]]]
+                   ["door02_door1_1.001"
+                    [Slide
+                     [[X -0.92] [Y 0] [Z 0]]]]
+                   ["door02_door1_2.001"
+                    [Slide
+                     [[X -0.92] [Y 0] [Z 0]]]]
+                   ["door02_door2.001"
+                    [Slide
+                     [[X 0.92] [Y 0] [Z 0]]]]
+                   ["door02_door2_1.001"
+                    [Slide
+                     [[X 0.92] [Y 0] [Z 0]]]]
+                   ["door02_door2_2.001"
+                    [Slide
+                     [[X 0.92] [Y 0] [Z 0]]]]
+                   ["door04_door1.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]
+                   ["door04_door2.001"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     -90]]
+                   ["door1.005"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     -90]]
+                   ["door2.005"
+                    [Swing
+                     [[X 0] [Y 1] [Z 0]]
+                     90]]]]]]
                 [[Name "Art Room"]
                  [AssetId artroom]
                  [Placement
@@ -1150,5 +1222,239 @@
              [Props []]]]
            [Actors []]
            [Waypoints []]
-           [Triggers []]]]]]
+           [Triggers
+            [[[Base
+               [[Name "Art room near X -20"]
+                [Position
+                 [[X -20] [Y -0.5] [Z -3.075]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.1604]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door02_door1_2.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door02_door1_2.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Art room near X -24.75"]
+                [Position
+                 [[X -24.75] [Y -0.5] [Z -3.075]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.1604]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door02_door1_1.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door02_door1_1.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Art room near X -8.25"]
+                [Position
+                 [[X -8.25] [Y -0.5] [Z -3.075]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.1604]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door02_door1.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door02_door1.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Classroom near X 2"]
+                [Position
+                 [[X 2] [Y -0.5] [Z 0.074]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.1604]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_1.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_1.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Classroom near X 9"]
+                [Position
+                 [[X 9] [Y -0.5] [Z 0.074]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.1604]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_1_1.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_1_1.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name Gym]
+                [Position
+                 [[X -13.175] [Y -0.5] [Z -34]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.7]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "door04_door1.001" 0.5] [OpenPart start "Midori School" "door04_door2.001" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "door04_door1.001" 0.5] [ClosePart start "Midori School" "door04_door2.001" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Infirmary near X -12.5"]
+                [Position
+                 [[X -12.052] [Y -0.5] [Z -0.031]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_door.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_door.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Infirmary near X -20"]
+                [Position
+                 [[X -20] [Y -0.5] [Z -0.031]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.648]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "door01_door1.001" 0.5] [OpenPart start "Midori School" "door01_door2.001" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "door01_door1.001" 0.5] [ClosePart start "Midori School" "door01_door2.001" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name Library]
+                [Position
+                 [[X 6.266] [Y -0.5] [Z -3.158]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.664]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "door1.005" 0.5] [OpenPart start "Midori School" "door2.005" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "door1.005" 0.5] [ClosePart start "Midori School" "door2.005" 0.5]]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Pool clubhouse"]
+                [Position
+                 [[X 22.792] [Y -0.5] [Z -33.936]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_door_4.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_door_4.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Restrooms near X 14.75"]
+                [Position
+                 [[X 15.209] [Y -0.5] [Z 0.181]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_1_door.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_1_door.001" 0.5]]
+                [Interact Fin]]]]
+             [[Base
+               [[Name "Restrooms near X 18.25"]
+                [Position
+                 [[X 17.792] [Y -0.5] [Z 0.181]]]
+                [Rotation
+                 [[X 0] [Y 0] [Z 0] [W 1]]]
+                [Scale
+                 [[X 1] [Y 1] [Z 1]]]
+                [Enabled True]
+                [Visible True]
+                [Selectable True]
+                [Draggable True]]]
+              [Radius 1.25]
+              [Height 4.5]
+              [Prompt ""]
+              [Cues
+               [[Enter [OpenPart start "Midori School" "door01_2_door.001" 0.5]]
+                [Exit [ClosePart start "Midori School" "door01_2_door.001" 0.5]]
+                [Interact Fin]]]]]]]]]]
        [Cue Fin]]]]]]]]

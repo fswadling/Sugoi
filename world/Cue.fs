@@ -172,6 +172,12 @@ type Cue =
     // until a named milestone is set (`Until`). The body is one cue; the run expands a loop into a `Sequence`,
     // so there is no `LoopState`. A body that never blocks under `Always` is an accepted authoring hazard.
     | Loop of condition: LoopCondition * body: Cue
+    // Part-authored motion (spec 122): start a zone-owned motion for one environment part and wait
+    // for its session-wide token. The authored forms carry no geometry.
+    | OpenPart of place: string * layer: string * part: string * duration: float
+    | ClosePart of place: string * layer: string * part: string * duration: float
+    | SetPartOpenness of place: string * layer: string * part: string * openness: float * duration: float
+    | PartMotionState of op: string * place: string * token: uint64
 
 // ── Forking ──
 

@@ -18,6 +18,7 @@ let private layer (name: string) (state: LayerState) : EnvironmentLayer =
       Link = Linked
       PartEpoch = 1u
       Parts = SlotMap<Prop>(1u)
+      PartMotions = Map.empty
       SourceRevision = 0UL
       State = state
       Wanted = true

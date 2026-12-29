@@ -92,7 +92,7 @@ let ``duplicating a part spawns a copy, selects it, and pushes the reversing com
     let mutable state = gameplayState (Zone.create ())
     let zone = GameplayState.activeZone state
     let layerId = installLinked zone state.Physics assets "room" "room"
-    do Zone.setLayerLink zone layerId Editable
+    do Zone.setLayerLink zone state.Physics layerId Editable
     let layer = (Zone.tryLayer zone layerId).Value
     let source = partRef layer.PartEpoch 0u 0u
 
@@ -147,12 +147,12 @@ let ``duplicate capacity is checked per layer and a full layer refuses without c
     let sample = (Zone.tryLayer zone sourceLayer).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.State
     let small = Zone.createLayer zone "room" "small"
     let smallParts = SlotMap<Prop>(1u)
-    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    do smallParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }) |> ignore
     let smallLayer = { small with Link = Editable; Parts = smallParts }
     do Zone.installLayer zone state.Physics assets smallLayer
     let other = Zone.createLayer zone "room" "other"
     let otherParts = SlotMap<Prop>(4u)
-    do otherParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }) |> ignore
+    do otherParts.Add({ State = sample; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }) |> ignore
     let otherLayer = { other with Link = Editable; Parts = otherParts }
     do Zone.installLayer zone state.Physics assets otherLayer
     let smallRef = partRef smallLayer.PartEpoch 0u 0u
@@ -179,8 +179,8 @@ let ``duplicate names in separate editable layers resolve and edit only their ow
     let zone = GameplayState.activeZone state
     let firstId = installLinked zone state.Physics assets "room" "first"
     let secondId = installLinked zone state.Physics assets "room" "second"
-    do Zone.setLayerLink zone firstId Editable
-    do Zone.setLayerLink zone secondId Editable
+    do Zone.setLayerLink zone state.Physics firstId Editable
+    do Zone.setLayerLink zone state.Physics secondId Editable
     // Both linked layers materialised the same part name `wall`; rename only the first layer's part.
     let first = (Zone.tryLayer zone firstId).Value
     let second = (Zone.tryLayer zone secondId).Value
@@ -189,7 +189,7 @@ let ``duplicate names in separate editable layers resolve and edit only their ow
     Assert.Equal("wall", (Zone.tryEntityAt zone firstRef).Value.Name)
     Assert.Equal("wall", (Zone.tryEntityAt zone secondRef).Value.Name)
 
-    Selection.renameRef shared &state firstRef "first wall"
+    ignore (Selection.renameRef shared &state firstRef "first wall")
     Assert.Equal("first wall", (Zone.tryEntityAt zone firstRef).Value.Name)
     Assert.Equal("wall", (Zone.tryEntityAt zone secondRef).Value.Name)
 
@@ -208,7 +208,7 @@ let ``seventeen editable layers keep surviving edits and selection after removin
     let layerIds =
         [ for i in 0 .. 16 do
             let id = installLinked zone state.Physics assets "room" (sprintf "layer-%d" i)
-            do Zone.setLayerLink zone id Editable
+            do Zone.setLayerLink zone state.Physics id Editable
             let layer = (Zone.tryLayer zone id).Value
             let partRefValue = partRef layer.PartEpoch 0u 0u
             do Zone.setName zone partRefValue (sprintf "edited-%d" i)
@@ -388,7 +388,7 @@ let ``creation names waypoints per anchor and reuses the lowest free number`` ()
     Assert.Equal("Origin 1", (Zone.tryEntityAt zone origin1).Value.Name)
 
     // A rename frees the number for the next creation at that anchor.
-    Selection.renameRef shared &state camera1 "Hall"
+    ignore (Selection.renameRef shared &state camera1 "Hall")
     Spawning.spawnWaypointAt &state EditorState.Camera
     Assert.Equal("Camera 1", (Zone.tryEntityAt zone state.Editor.Selection.Value).Value.Name)
 
@@ -621,7 +621,7 @@ let ``trigger creation names per anchor and reuses the lowest free number`` () =
     Assert.Equal("Player 1", (Zone.tryTriggerAt zone state.Editor.Selection.Value).Value.State.Base.Name)
 
     // A rename frees the number for the next creation at that anchor.
-    Selection.renameRef shared &state camera1 "Hall"
+    ignore (Selection.renameRef shared &state camera1 "Hall")
     Spawning.spawnTriggerAt &state EditorState.Camera
     Assert.Equal("Camera 1", (Zone.tryTriggerAt zone state.Editor.Selection.Value).Value.State.Base.Name)
 

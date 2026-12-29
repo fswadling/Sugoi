@@ -21,6 +21,7 @@ let private layerWith (name: string) (assetId: string) (placement: Transform) (s
       Link = Linked
       PartEpoch = 1u
       Parts = SlotMap<Prop>(4u)
+      PartMotions = Map.empty
       SourceRevision = 0UL
       State = state
       Wanted = EnvironmentLayer.initialWanted settings
@@ -35,7 +36,8 @@ let private withPart (name: string) (submeshIndex: int) (submeshCount: int) : Sl
               SubmeshIndex = submeshIndex
               SubmeshCount = submeshCount }
           Physics = None
-          Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+          Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+          Runtime = noPartRuntimePose }
     map.Add prop |> ignore
     map
 

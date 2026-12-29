@@ -28,3 +28,9 @@ type Row =
 type Cache = Dictionary<string, Cue * Row list>
 
 let createCache () : Cache = Dictionary()
+
+/// Working values for the cue editor's numeric drag widgets, keyed by widget id. Retained across
+/// frames while a drag is live so ImGui's accumulator is not reset from the committed cue value.
+type NumberCache = Dictionary<string, float32>
+
+let createNumberCache () : NumberCache = Dictionary()

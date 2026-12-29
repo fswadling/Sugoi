@@ -17,6 +17,22 @@ open Entity
 open SlotMap
 open ZoneTemplate
 
+[<Struct>]
+type ActivePartMotion =
+    { Token : uint64
+      Part : EntityRef
+      StartPose : Transform
+      TargetPose : Transform
+      StartTime : float
+      Duration : float }
+
+[<Struct>]
+type PartMotionTarget =
+    { Ref : EntityRef
+      Definition : PartMotionDefinition
+      ClosedPose : Transform
+      EffectivePose : Transform }
+
 type Zone =
     { Actors : SlotMap<Actor>
       // Ordered environment layers (spec 114): a compact array with an explicit live count.
@@ -49,7 +65,10 @@ type Zone =
       mutable Player : Handle voption
       // The player designation last observed by the trigger system: runtime-only state
       // used to clear trigger occupancy silently when the designation changes (spec 121).
-      mutable TriggerPlayer : Handle voption }
+      mutable TriggerPlayer : Handle voption
+      // Compact list of active part motions (spec 122): only moving parts are stored.
+      mutable ActiveMotions : ActivePartMotion array
+      mutable ActiveMotionCount : int }
 
 // The capacities a fresh zone is built with. Exported so a capacity pre-check (the scenario fork) reads
 // the same numbers without allocating a throwaway zone (F-44).
@@ -81,7 +100,9 @@ let create () : Zone =
       Batch = EnvironmentBatch.create ()
       BodyToEntity = Dictionary<Physics.BodyId, EntityRef>()
       Player = ValueNone
-      TriggerPlayer = ValueNone }
+      TriggerPlayer = ValueNone
+      ActiveMotions = Array.empty
+      ActiveMotionCount = 0 }
 
 // ── sky residency (spec 112) ──
 
@@ -141,26 +162,26 @@ let gatherStatic (device: Gpu.Device) (zone: Zone) (frustum: Camera.Frustum vopt
 
 // ── Ref resolution ──
 
-// The live layer index whose PartEpoch owns a part ref, or None for a stale/removed layer.
-let tryLayerIndexForPart (zone: Zone) (ref: EntityRef) : int option =
-    let mutable found = None
+// The live layer index whose PartEpoch owns a part ref, or ValueNone for a stale/removed layer.
+let tryLayerIndexForPart (zone: Zone) (ref: EntityRef) : int voption =
+    let mutable found = ValueNone
     let mutable i = 0
     while found.IsNone && i < zone.LayerCount do
-        if zone.Layers.[i].PartEpoch = ref.Epoch then found <- Some i
+        if zone.Layers.[i].PartEpoch = ref.Epoch then found <- ValueSome i
         i <- i + 1
     found
 
 // The live layer whose PartEpoch owns a part ref, or ValueNone for a stale/removed epoch.
 let tryLayerForPart (zone: Zone) (ref: EntityRef) : EnvironmentLayer voption =
     match tryLayerIndexForPart zone ref with
-    | Some i -> ValueSome zone.Layers.[i]
-    | None -> ValueNone
+    | ValueSome i -> ValueSome zone.Layers.[i]
+    | ValueNone -> ValueNone
 
 // The parts map a Part ref belongs to, or None for a stale/removed part epoch.
 let partsFor (zone: Zone) (ref: EntityRef) : SlotMap<Prop> option =
     match tryLayerIndexForPart zone ref with
-    | Some i -> Some zone.Layers.[i].Parts
-    | None -> None
+    | ValueSome i -> Some zone.Layers.[i].Parts
+    | ValueNone -> None
 
 // Whether the ref addresses the live slot it originally named. Kinds without slot
 // storage (environment, trigger) are never alive.
@@ -232,6 +253,267 @@ let tryLayerIndex (zone: Zone) (layerId: uint32) : int option =
         if zone.Layers.[i].Id = layerId then found <- Some i
         i <- i + 1
     found
+
+// ── Part motion runtime (spec 122) ──
+
+let private removeMotionAt (zone: Zone) (index: int) : unit =
+    for k in index .. zone.ActiveMotionCount - 2 do
+        zone.ActiveMotions.[k] <- zone.ActiveMotions.[k + 1]
+    zone.ActiveMotionCount <- zone.ActiveMotionCount - 1
+
+let private dropPartMotionsForRef (zone: Zone) (ref: EntityRef) : bool =
+    let mutable removed = false
+    let mutable i = 0
+    while i < zone.ActiveMotionCount do
+        if zone.ActiveMotions.[i].Part = ref then
+            do removeMotionAt zone i
+            removed <- true
+        else i <- i + 1
+    removed
+
+let private dropLayerMotions (zone: Zone) (epoch: uint32) : bool =
+    let mutable removed = false
+    let mutable i = 0
+    while i < zone.ActiveMotionCount do
+        if zone.ActiveMotions.[i].Part.Epoch = epoch then
+            do removeMotionAt zone i
+            removed <- true
+        else i <- i + 1
+    removed
+
+/// Whether a pending cue's session-wide token still names an active motion in this zone.
+let hasActiveMotion (zone: Zone) (token: uint64) : bool =
+    let mutable found = false
+    let mutable i = 0
+    while not found && i < zone.ActiveMotionCount do
+        if zone.ActiveMotions.[i].Token = token then found <- true
+        i <- i + 1
+    found
+
+/// Whether a part currently has an active motion (used by collider rebuilds and collision toggles).
+let partMotionActiveForRef (zone: Zone) (ref: EntityRef) : bool =
+    let mutable found = false
+    let mutable i = 0
+    while not found && i < zone.ActiveMotionCount do
+        if zone.ActiveMotions.[i].Part = ref then found <- true
+        i <- i + 1
+    found
+
+let private syncPartBodyAtRef (zone: Zone) (world: Physics.World) (ref: EntityRef) (local: Transform) (sensor: bool) : unit =
+    match tryLayerIndexForPart zone ref with
+    | ValueNone -> ()
+    | ValueSome li ->
+        let layer = zone.Layers.[li]
+        if layer.Parts.IsAlive(handleOf ref) then
+            let p = &layer.Parts.Get(handleOf ref)
+            match p.Physics with
+            | Some ph ->
+                let worldPose = Entity.composeTransform layer.Placement local
+                do Physics.setBodyTransform world ph.Body worldPose.Position worldPose.Rotation
+                do Physics.setBodySensor world ph.Body sensor
+            | None -> ()
+
+let private writePartRuntimePose (zone: Zone) (world: Physics.World) (ref: EntityRef) (pose: Transform) : unit =
+    match tryLayerIndexForPart zone ref with
+    | ValueNone -> ()
+    | ValueSome li ->
+        let layer = zone.Layers.[li]
+        if layer.Parts.IsAlive(handleOf ref) then
+            let p = &layer.Parts.Get(handleOf ref)
+            let closed = p.State.Base.Transform
+            if PartMotion.sameTransform pose closed then p.Runtime <- noPartRuntimePose
+            else p.Runtime <- { HasPose = true; Pose = pose }
+            match p.Physics with
+            | Some ph ->
+                let worldPose = Entity.composeTransform layer.Placement pose
+                do Physics.setBodyTransform world ph.Body worldPose.Position worldPose.Rotation
+                do Physics.setBodySensor world ph.Body false
+            | None -> ()
+            do EnvironmentBatch.markDirty zone.Batch
+
+/// Resolve an authored part-motion target: first exact layer in zone order, resident,
+/// exactly one live exact part name, and an authored definition for that name.
+let tryResolvePartMotion (zone: Zone) (layerName: string) (partName: string) : Result<PartMotionTarget, string> =
+    let mutable layerIndex = None
+    let mutable i = 0
+    while layerIndex.IsNone && i < zone.LayerCount do
+        if String.Equals(zone.Layers.[i].Name, layerName, StringComparison.Ordinal) then layerIndex <- Some i
+        i <- i + 1
+    match layerIndex with
+    | None -> Error (sprintf "no layer named '%s'" layerName)
+    | Some li ->
+    let layer = zone.Layers.[li]
+    if layer.State <> Active then Error (sprintf "layer '%s' is not resident" layerName) else
+
+    let slots = layer.Parts.Slots
+    let mutable count = 0
+    let mutable foundRef = None
+    let mutable j = 0
+    while j < slots.Length do
+        let slot = &slots.[j]
+        if slot.Alive && String.Equals(slot.Value.State.Base.Name, partName, StringComparison.Ordinal) then
+            count <- count + 1
+            foundRef <- Some (partRef layer.PartEpoch (uint32 j) slot.Generation)
+        j <- j + 1
+    if count = 0 then Error (sprintf "no part named '%s' in layer '%s'" partName layerName) else
+    if count > 1 then Error (sprintf "part name '%s' is ambiguous in layer '%s'" partName layerName) else
+
+    let ref = foundRef.Value
+    match layer.PartMotions.TryFind partName with
+    | None -> Error (sprintf "part '%s' has no motion definition" partName)
+    | Some definition ->
+        let p = &layer.Parts.Get(handleOf ref)
+        let closed = p.State.Base.Transform
+        let effective = effectiveTransform p
+        Ok { Ref = ref; Definition = definition; ClosedPose = closed; EffectivePose = effective }
+
+/// Begin a positive-duration motion, superseding any existing motion for the part. The caller
+/// supplies the session-wide token and the absolute local target pose.
+let beginPartMotion (zone: Zone) (world: Physics.World) (ref: EntityRef) (startPose: Transform) (targetPose: Transform) (now: float) (duration: float) (token: uint64) : unit =
+    ignore (dropPartMotionsForRef zone ref)
+    if zone.ActiveMotionCount = zone.ActiveMotions.Length then
+        let capacity = max 4 (if zone.ActiveMotions.Length = 0 then 4 else zone.ActiveMotions.Length * 2)
+        let next = Array.zeroCreate capacity
+        if zone.ActiveMotionCount > 0 then Array.blit zone.ActiveMotions 0 next 0 zone.ActiveMotionCount
+        zone.ActiveMotions <- next
+    zone.ActiveMotions.[zone.ActiveMotionCount] <-
+        { Token = token
+          Part = ref
+          StartPose = startPose
+          TargetPose = targetPose
+          StartTime = now
+          Duration = duration }
+    zone.ActiveMotionCount <- zone.ActiveMotionCount + 1
+    do syncPartBodyAtRef zone world ref startPose true
+    do EnvironmentBatch.markDirty zone.Batch
+
+/// Cancel any motion for a part, restoring solid collision at its current effective pose.
+let cancelPartMotion (zone: Zone) (world: Physics.World) (ref: EntityRef) : bool =
+    let removed = dropPartMotionsForRef zone ref
+    if removed then
+        match tryLayerIndexForPart zone ref with
+        | ValueNone -> ()
+        | ValueSome li ->
+            let layer = zone.Layers.[li]
+            if layer.Parts.IsAlive(handleOf ref) then
+                let p = &layer.Parts.Get(handleOf ref)
+                do syncPartBodyAtRef zone world ref (effectiveTransform p) false
+            do EnvironmentBatch.markDirty zone.Batch
+    removed
+
+/// Land a part immediately on an absolute local target pose with solid collision, dropping any motion.
+let settlePartMotion (zone: Zone) (world: Physics.World) (ref: EntityRef) (targetPose: Transform) : unit =
+    ignore (dropPartMotionsForRef zone ref)
+    do writePartRuntimePose zone world ref targetPose
+
+/// Advance every active motion in the zone against play time `now`.
+let advancePartMotions (zone: Zone) (world: Physics.World) (now: float) : unit =
+    if zone.ActiveMotionCount = 0 then () else
+
+    let mutable i = 0
+    while i < zone.ActiveMotionCount do
+        let motion = zone.ActiveMotions.[i]
+        let mutable remove = false
+        match tryLayerIndexForPart zone motion.Part with
+        | ValueNone -> remove <- true
+        | ValueSome li ->
+            let layer = zone.Layers.[li]
+            if not (layer.Parts.IsAlive(handleOf motion.Part)) then remove <- true else
+
+            let p = &layer.Parts.Get(handleOf motion.Part)
+            let deadline = motion.StartTime + motion.Duration
+            let mutable localPose = motion.TargetPose
+            let mutable sensor = false
+            if now >= deadline then
+                let settled = motion.TargetPose
+                if PartMotion.sameTransform settled p.State.Base.Transform then p.Runtime <- noPartRuntimePose
+                else p.Runtime <- { HasPose = true; Pose = settled }
+                remove <- true
+                localPose <- settled
+                sensor <- false
+            else
+                let t = float32 ((now - motion.StartTime) / motion.Duration)
+                let pose = PartMotion.interpolate motion.StartPose motion.TargetPose (max 0.0f (min 1.0f t))
+                p.Runtime <- { HasPose = true; Pose = pose }
+                localPose <- pose
+                sensor <- true
+            match p.Physics with
+            | Some ph ->
+                let worldPose = Entity.composeTransform layer.Placement localPose
+                do Physics.setBodyTransform world ph.Body worldPose.Position worldPose.Rotation
+                do Physics.setBodySensor world ph.Body sensor
+            | None -> ()
+            do EnvironmentBatch.markDirty zone.Batch
+        if remove then do removeMotionAt zone i else i <- i + 1
+
+/// Drop all motions and runtime poses in one layer, restoring authored poses and solid bodies.
+let private clearLayerRuntimeAndMotions (zone: Zone) (world: Physics.World) (layerIndex: int) : unit =
+    let layer = zone.Layers.[layerIndex]
+    let mutable layerHasMotions = false
+    let mutable mi = 0
+    while not layerHasMotions && mi < zone.ActiveMotionCount do
+        if zone.ActiveMotions.[mi].Part.Epoch = layer.PartEpoch then layerHasMotions <- true
+        mi <- mi + 1
+    let slots = layer.Parts.Slots
+    let mutable changed = false
+    for k in 0 .. slots.Length - 1 do
+        let slot = &slots.[k]
+        if slot.Alive then
+            let p = &layer.Parts.Get { Index = uint32 k; Generation = slot.Generation }
+            let activeRef = layerHasMotions && partMotionActiveForRef zone (partRef layer.PartEpoch (uint32 k) slot.Generation)
+            if p.Runtime.HasPose || activeRef then
+                changed <- true
+                p.Runtime <- noPartRuntimePose
+                match p.Physics with
+                | Some ph ->
+                    let worldPose = Entity.composeTransform layer.Placement p.State.Base.Transform
+                    do Physics.setBodyTransform world ph.Body worldPose.Position worldPose.Rotation
+                    do Physics.setBodySensor world ph.Body false
+                | None -> ()
+    let dropped = dropLayerMotions zone layer.PartEpoch
+    if changed || dropped then do EnvironmentBatch.markDirty zone.Batch
+
+/// Drop all motions and runtime poses for one layer (by id), restoring authored poses and solid bodies.
+let clearLayerPartMotions (zone: Zone) (world: Physics.World) (layerId: uint32) : unit =
+    match tryLayerIndex zone layerId with
+    | None -> ()
+    | Some index -> do clearLayerRuntimeAndMotions zone world index
+
+/// Drop all motions and runtime poses in the zone, restoring authored poses and solid bodies.
+let clearZonePartMotions (zone: Zone) (world: Physics.World) : unit =
+    for i in 0 .. zone.LayerCount - 1 do
+        do clearLayerRuntimeAndMotions zone world i
+
+/// Write a layer's authored motion map entry (used by PartMotionSet apply/undo).
+let setPartMotion (zone: Zone) (layerId: uint32) (partName: string) (definition: PartMotionDefinition option) : unit =
+    match tryLayerIndex zone layerId with
+    | None -> ()
+    | Some index ->
+        let layer = zone.Layers.[index]
+        let next =
+            match definition with
+            | Some d -> Map.add partName d layer.PartMotions
+            | None -> Map.remove partName layer.PartMotions
+        zone.Layers.[index] <- { layer with PartMotions = next }
+
+let private countLivePartsNamed (layer: EnvironmentLayer) (name: string) : int =
+    let mutable count = 0
+    layer.Parts.IteriAlive (fun _ _ part ->
+        if String.Equals(part.State.Base.Name, name, StringComparison.Ordinal) then count <- count + 1)
+    count
+
+/// Whether a name is free for a new/renamed part: no live part and no retained definition key.
+let partNameAvailable (layer: EnvironmentLayer) (name: string) : bool =
+    not (layer.PartMotions.ContainsKey name) && countLivePartsNamed layer name = 0
+
+/// Whether a part's exact name resolves to exactly one live part in its layer.
+let hasUniqueLivePartName (zone: Zone) (ref: EntityRef) : bool =
+    match tryLayerForPart zone ref with
+    | ValueNone -> false
+    | ValueSome layer ->
+        match tryEntityAt zone ref with
+        | None -> false
+        | Some e -> countLivePartsNamed layer e.Name = 1
 
 let private bumpLayersRevision (zone: Zone) : unit =
     zone.LayersRevision <- zone.LayersRevision + 1UL
@@ -479,22 +761,35 @@ let private setMeshTransform (zone: Zone) (world: Physics.World) (map: SlotMap<P
     if not (map.IsAlive(handleOf ref)) then () else
 
     let p = &map.Get(handleOf ref)
-    let oldWorld =
-        match placement with
-        | ValueSome parent -> Entity.composeTransform parent p.State.Base.Transform
-        | ValueNone -> p.State.Base.Transform
+    // Scale rebuilds compare the authored local scale directly, never the decomposed world scale.
+    let scaleChanged = p.State.Base.Transform.Scale <> transform.Scale
+    if scaleChanged && p.Runtime.HasPose then
+        p.Runtime <- { p.Runtime with Pose = { p.Runtime.Pose with Scale = transform.Scale } }
+    if scaleChanged && ref.Kind = EntityKind.Part then
+        let mutable i = 0
+        while i < zone.ActiveMotionCount do
+            let motion = zone.ActiveMotions.[i]
+            if motion.Part = ref then
+                zone.ActiveMotions.[i] <-
+                    { motion with
+                        StartPose = { motion.StartPose with Scale = transform.Scale }
+                        TargetPose = { motion.TargetPose with Scale = transform.Scale } }
+            i <- i + 1
+    let newLocal = if p.Runtime.HasPose then p.Runtime.Pose else transform
     let newWorld =
         match placement with
-        | ValueSome parent -> Entity.composeTransform parent transform
-        | ValueNone -> transform
+        | ValueSome parent -> Entity.composeTransform parent newLocal
+        | ValueNone -> newLocal
     let attachment =
         match p.Physics with
-        | Some ph when oldWorld.Scale = newWorld.Scale ->
+        | Some ph when not scaleChanged ->
             do Physics.setBodyTransform world ph.Body newWorld.Position newWorld.Rotation
             Some ph
         | Some ph ->
             do destroyBody world zone p.Physics
-            Some { ph with Body = meshBody world ph.Collider newWorld }
+            let body = meshBody world ph.Collider newWorld
+            if partMotionActiveForRef zone ref then do Physics.setBodySensor world body true
+            Some { ph with Body = body }
         | None -> None
     do mapBody zone attachment ref
     p <- { p with State.Base.Transform = transform; Physics = attachment }
@@ -537,8 +832,8 @@ let setTransform (zone: Zone) (world: Physics.World) (ref: EntityRef) (transform
 
     | EntityKind.Part ->
         match tryLayerIndexForPart zone ref with
-        | None -> ()
-        | Some i ->
+        | ValueNone -> ()
+        | ValueSome i ->
         let layer = zone.Layers.[i]
         do setMeshTransform zone world layer.Parts (ValueSome layer.Placement) ref transform
 
@@ -570,12 +865,20 @@ let setName (zone: Zone) (ref: EntityRef) (name: string) : unit =
             trigger <- { trigger with State.Base.Name = name }
 
     | EntityKind.Part ->
-        match partsFor zone ref with
-        | None -> ()
-        | Some parts ->
-        if parts.IsAlive(handleOf ref) then
-            let p = &parts.Get(handleOf ref)
-            p <- { p with State.Base.Name = name }
+        match tryLayerIndexForPart zone ref with
+        | ValueNone -> ()
+        | ValueSome index ->
+            let layer = zone.Layers.[index]
+            if layer.Parts.IsAlive(handleOf ref) then
+                let p = &layer.Parts.Get(handleOf ref)
+                let oldName = p.State.Base.Name
+                p <- { p with State.Base.Name = name }
+                if oldName <> name then
+                    match layer.PartMotions.TryFind oldName with
+                    | Some definition ->
+                        let next = layer.PartMotions |> Map.remove oldName |> Map.add name definition
+                        zone.Layers.[index] <- { layer with PartMotions = next }
+                    | None -> ()
 
     | EntityKind.Environment -> ()
 
@@ -669,7 +972,8 @@ let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
     let attachment = attachPropPhysics world zone assets ValueNone binding state.Base.Transform
     do zone.Props.Occupy(handleOf ref, { State = state
                                          Physics = attachment
-                                         Renderer = renderer })
+                                         Renderer = renderer
+                                         Runtime = noPartRuntimePose })
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
 
@@ -677,8 +981,8 @@ let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
 // broken invariant, not a no-op). Resources are rebuilt from the layer's placement/collision.
 let occupyPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
     match tryLayerIndexForPart zone ref with
-    | None -> failwithf "occupyPart: part ref %A does not belong to a live layer" ref
-    | Some i ->
+    | ValueNone -> failwithf "occupyPart: part ref %A does not belong to a live layer" ref
+    | ValueSome i ->
     let layer = zone.Layers.[i]
     do ensureSlotFree layer.Parts ref
     let binding = bindingOf state
@@ -689,7 +993,8 @@ let occupyPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
         else None
     do layer.Parts.Occupy(handleOf ref, { State = state
                                           Physics = attachment
-                                          Renderer = renderer })
+                                          Renderer = renderer
+                                          Runtime = noPartRuntimePose })
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
 
@@ -732,6 +1037,7 @@ let removeProp (zone: Zone) (world: Physics.World) (ref: EntityRef) : unit =
     do removeMeshEntity zone world zone.Props ref
 
 let removePart (zone: Zone) (world: Physics.World) (ref: EntityRef) : unit =
+    ignore (dropPartMotionsForRef zone ref)
     match partsFor zone ref with
     | Some parts -> do removeMeshEntity zone world parts ref
     | None -> ()
@@ -816,7 +1122,8 @@ let private meshProp (entity: Entity) (binding: AssetBinding) : Prop =
     let state = { Base = entity; AssetId = binding.AssetId; SubmeshIndex = binding.SubmeshIndex; SubmeshCount = binding.SubmeshCount }
     { State = state
       Physics = None
-      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+      Runtime = noPartRuntimePose }
 
 // Spawn a placed prop from a full binding (a prop asset, whole model).
 let spawnPropBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (entity: Entity) (binding: AssetBinding) : EntityRef =
@@ -963,21 +1270,25 @@ let private clearPartAttachments (parts: SlotMap<Prop>) : unit =
         let slot = &slots.[i]
         if slot.Alive then
             let p = slot.Value
-            slot.Value <- { p with Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+            slot.Value <- { p with Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }
 
 let private attachPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) (handle: Handle) : unit =
     let layer = zone.Layers.[layerIndex]
     let p = &layer.Parts.Get(handle)
-    let local = p.State.Base.Transform
+    let local = effectiveTransform p
     let binding = bindingOf p.State
     let renderer = propRenderer assets (ValueSome layer) binding
     let worldTransform = Entity.composeTransform layer.Placement local
     let attachment =
         if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
         else None
+    let ref = partRef layer.PartEpoch handle.Index handle.Generation
+    match attachment with
+    | Some ph when partMotionActiveForRef zone ref -> do Physics.setBodySensor world ph.Body true
+    | _ -> ()
     p.Renderer <- renderer
     p.Physics <- attachment
-    do mapBody zone attachment (partRef layer.PartEpoch handle.Index handle.Generation)
+    do mapBody zone attachment ref
 
 let private attachLayerParts (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) : unit =
     let layer = zone.Layers.[layerIndex]
@@ -994,6 +1305,7 @@ let private destroyLayerParts (zone: Zone) (world: Physics.World) (layer: Enviro
         let slot = &slots.[i]
         if slot.Alive then do destroyBody world zone slot.Value.Physics
     do clearPartAttachments layer.Parts
+    ignore (dropLayerMotions zone layer.PartEpoch)
 
 let private setLayerCollision (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) (enabled: bool) : unit =
     let layer = zone.Layers.[layerIndex]
@@ -1003,14 +1315,18 @@ let private setLayerCollision (zone: Zone) (world: Physics.World) (assets: Asset
         if slot.Alive then
             let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
             let binding = bindingOf p.State
+            let ref = partRef layer.PartEpoch (uint32 i) slot.Generation
             if enabled then
                 match p.Physics with
                 | Some _ -> ()
                 | None ->
-                    let worldTransform = Entity.composeTransform layer.Placement p.State.Base.Transform
+                    let worldTransform = Entity.composeTransform layer.Placement (effectiveTransform p)
                     let attachment = attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
+                    match attachment with
+                    | Some ph when partMotionActiveForRef zone ref -> do Physics.setBodySensor world ph.Body true
+                    | _ -> ()
                     p.Physics <- attachment
-                    do mapBody zone attachment (partRef layer.PartEpoch (uint32 i) slot.Generation)
+                    do mapBody zone attachment ref
             else
                 match p.Physics with
                 | Some _ ->
@@ -1030,6 +1346,7 @@ let createLayer (zone: Zone) (assetId: string) (name: string) : EnvironmentLayer
       Link = Linked
       PartEpoch = epoch
       Parts = SlotMap<Prop>(ZoneTemplate.PartsCapacity)
+      PartMotions = Map.empty
       SourceRevision = 0UL
       State = Unloaded
       Wanted = EnvironmentLayer.initialWanted defaultLayerSettings
@@ -1055,6 +1372,16 @@ let private reportUnresolvedPanes (zoneName: string voption) (layer: Environment
                 do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" zname layer.Name layer.AssetId pane.Name range reason
             | ValueNone ->
                 do Diagnostics.reportf "layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" layer.Name layer.AssetId pane.Name range reason
+
+let private reportUnresolvedMotions (zoneName: string voption) (layer: EnvironmentLayer) : unit =
+    if layer.PartMotions.IsEmpty || layer.State <> Active then () else
+    let issues = EnvironmentLayer.unresolvedMotions layer.Parts layer.PartMotions
+    for name in issues do
+        match zoneName with
+        | ValueSome zname ->
+            do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): motion definition '%s' has no matching part" zname layer.Name layer.AssetId name
+        | ValueNone ->
+            do Diagnostics.reportf "layer '%s' (source '%s'): motion definition '%s' has no matching part" layer.Name layer.AssetId name
 
 let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
     if not zone.Active then () else
@@ -1105,6 +1432,7 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
             zone.Layers.[index] <- layer
             do attachLayerParts zone world assets index
             do reportUnresolvedPanes zoneName layer assets
+            do reportUnresolvedMotions zoneName layer
     else
         // source not resident: tear down any active resources so no stale geometry survives
         if layer.State = Active then
@@ -1225,24 +1553,27 @@ let setLayerPlacement (zone: Zone) (world: Physics.World) (assets: Assets.AssetM
     zone.Layers.[index] <- updated
     if oldLayer.State = Active then
         let slots = updated.Parts.Slots
+        let scaleChanged = oldLayer.Placement.Scale <> placement.Scale
         for i in 0 .. slots.Length - 1 do
             let slot = &slots.[i]
             if slot.Alive then
                 let p = &updated.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                let ref = partRef updated.PartEpoch (uint32 i) slot.Generation
+                let local = effectiveTransform p
+                let newWorld = Entity.composeTransform placement local
                 match p.Physics with
                 | Some ph ->
-                    let local = p.State.Base.Transform
-                    let oldWorld = Entity.composeTransform oldLayer.Placement local
-                    let newWorld = Entity.composeTransform placement local
                     let attachment =
-                        if oldWorld.Scale = newWorld.Scale then
+                        if not scaleChanged then
                             do Physics.setBodyTransform world ph.Body newWorld.Position newWorld.Rotation
                             Some ph
                         else
                             do destroyBody world zone (Some ph)
-                            Some { ph with Body = meshBody world ph.Collider newWorld }
+                            let body = meshBody world ph.Collider newWorld
+                            if partMotionActiveForRef zone ref then do Physics.setBodySensor world body true
+                            Some { ph with Body = body }
                     p.Physics <- attachment
-                    do mapBody zone attachment (partRef updated.PartEpoch (uint32 i) slot.Generation)
+                    do mapBody zone attachment ref
                 | None -> ()
         do EnvironmentBatch.markDirty zone.Batch
 
@@ -1328,12 +1659,13 @@ let updateLayerStreamingFresh (assets: Assets.AssetManager) (streaming: bool) (p
             zone.Layers.[index] <- { layer with Wanted = wanted; ProximityDwellSeconds = dwell }
             if wanted <> layer.Wanted then do bumpLayersRevision zone
 
-let setLayerLink (zone: Zone) (layerId: uint32) (link: LayerLink) : unit =
+let setLayerLink (zone: Zone) (world: Physics.World) (layerId: uint32) (link: LayerLink) : unit =
     match tryLayerIndex zone layerId with
     | None -> ()
     | Some index ->
         let layer = zone.Layers.[index]
         zone.Layers.[index] <- { layer with Link = link }
+        do clearLayerRuntimeAndMotions zone world index
 
 /// The before/next layer values for a Reset to Source (spec 114 FR-013), or None when refused.
 let buildResetLayer (zone: Zone) (assets: Assets.AssetManager) (layerId: uint32) : (EnvironmentLayer * EnvironmentLayer) option =
@@ -1373,8 +1705,8 @@ let resetLayerToSource (zone: Zone) (world: Physics.World) (assets: Assets.Asset
 /// Spawn a duplicate of an editable layer's part into that same layer.
 let spawnPartBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (partEpoch: uint32) (entity: Entity) (binding: AssetBinding) : EntityRef =
     match tryLayerIndexForPart zone { Kind = EntityKind.Part; Index = 0u; Generation = 0u; Epoch = partEpoch } with
-    | None -> failwith "environment part without an owning layer"
-    | Some layerIndex ->
+    | ValueNone -> failwith "environment part without an owning layer"
+    | ValueSome layerIndex ->
     let layer = zone.Layers.[layerIndex]
     if layer.Link <> Editable then invalidOp "spawnPartBinding: layer is linked; make it editable first" else
     let handle = layer.Parts.Add(meshProp entity binding)
@@ -1510,6 +1842,21 @@ let activatePhysics (zone: Zone) (world: Physics.World) : unit =
         | Some ph when not (Physics.isAdded world ph.Body) -> Physics.addBody world ph.Body
         | _ -> ()
     do forEachEntity zone (fun a -> attach a.Physics) (fun p -> attach p.Physics)
+    // Re-sync part bodies from their effective poses and active-motion sensor state.
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        let slots = layer.Parts.Slots
+        for i in 0 .. slots.Length - 1 do
+            let slot = &slots.[i]
+            if slot.Alive then
+                let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                match p.Physics with
+                | Some ph ->
+                    let ref = partRef layer.PartEpoch (uint32 i) slot.Generation
+                    let worldPose = Entity.composeTransform layer.Placement (effectiveTransform p)
+                    do Physics.setBodyTransform world ph.Body worldPose.Position worldPose.Rotation
+                    do Physics.setBodySensor world ph.Body (partMotionActiveForRef zone ref)
+                | None -> ()
     Physics.optimizeBroadPhase world
 
 // Delete-time cleanup: destroy every body the zone owns (it is inactive, so the

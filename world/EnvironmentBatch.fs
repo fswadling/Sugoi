@@ -281,7 +281,7 @@ let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: Sl
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
             let r = slot.Value.Renderer
-            let world = Entity.modelMatrix slot.Value.State.Base.Transform * r.OrientationMatrix * layerPlacement
+            let world = Entity.modelMatrix (Entity.effectiveTransform slot.Value) * r.OrientationMatrix * layerPlacement
             let mirroredWorld = world.GetDeterminant() < 0.0f
             let subs = submeshes r.Asset
             let last = r.SubmeshIndex + r.SubmeshCount - 1
@@ -344,7 +344,7 @@ let private fillRetained (batch: EnvironmentBatch) (panes: SelectedPane array) (
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
             let state = slot.Value.State
-            do fillEntity batch panes state.Base.Name state.SubmeshIndex state.SubmeshCount (Entity.modelMatrix state.Base.Transform) layerPlacement slot.Value.Renderer &transparentIndex
+            do fillEntity batch panes state.Base.Name state.SubmeshIndex state.SubmeshCount (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) layerPlacement slot.Value.Renderer &transparentIndex
 
 let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) : Culling.Decision =
     match frustum with
@@ -382,7 +382,7 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
             if slot.Alive then
                 propEligible <- propEligible + 1
                 let r = slot.Value.Renderer
-                let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) Matrix4x4.Identity r
+                let decision = staticDecision frustum (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) Matrix4x4.Identity r
                 match decision with
                 | Culling.Retain -> true
                 | Culling.RetainUncertain ->
@@ -414,7 +414,7 @@ let gather (device: Gpu.Device) (batch: EnvironmentBatch) (props: SlotMap<Prop>)
                     if slot.Alive then
                         partEligible <- partEligible + 1
                         let r = slot.Value.Renderer
-                        let decision = staticDecision frustum (Entity.modelMatrix slot.Value.State.Base.Transform) placement r
+                        let decision = staticDecision frustum (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) placement r
                         match decision with
                         | Culling.Retain -> true
                         | Culling.RetainUncertain ->

@@ -174,7 +174,7 @@ let ``staging capture keeps ordered layers with their settings link and editable
     do Zone.installLayer zone state.Physics assets first
     let second = let l = Zone.createLayer zone "twin" "second" in { l with Placement = p2; Settings = s2 }
     do Zone.installLayer zone state.Physics assets second
-    do Zone.setLayerLink zone second.Id Editable
+    do Zone.setLayerLink zone state.Physics second.Id Editable
     let secondLayer = (Zone.tryLayer zone second.Id).Value
     let leftRef = partRef secondLayer.PartEpoch 0u 0u
     let moved = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) }

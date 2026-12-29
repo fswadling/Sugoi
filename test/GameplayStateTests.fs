@@ -74,7 +74,7 @@ let ``presentZone makes an absent place present with its template and leaves the
     let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
     let layerTemplate : ZoneTemplate.LayerTemplate =
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
-          Settings = defaultLayerSettings; Link = Editable; Parts = [| part |] }
+          Settings = defaultLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [| layerTemplate |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
 
@@ -467,6 +467,7 @@ let ``a switch to a zone naming an unknown environment asset reports a failed la
           Link = Linked
           PartEpoch = 1u
           Parts = SlotMap<Prop>(4u)
+          PartMotions = Map.empty
           SourceRevision = 0UL
           State = Active
           Wanted = true
@@ -1642,7 +1643,7 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "twin", twin ])
     let mutable state = newState ()
     let live : ZoneTemplate.LayerTemplate =
-        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
     let parked : ZoneTemplate.LayerTemplate =
         { Name = "parked"
@@ -1650,7 +1651,8 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
           Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
           Settings = off
           Link = Linked
-          Parts = [||] }
+          Parts = [||]
+          PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [| live; parked |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
     GameplayState.presentZone shared &state atriumPlace staging
@@ -2036,10 +2038,10 @@ let ``active-zone proximity install and staging evaluate freshly without request
     // an in-range resident layer attaches.
     let near : ZoneTemplate.LayerTemplate =
         { Name = "near"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(99.0f, 0.0f, 0.0f) }
-          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||] }
+          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let far : ZoneTemplate.LayerTemplate =
         { Name = "far"; AssetId = "dormant"; Placement = transformIdentity
-          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||] }
+          Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [| far; near |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
     GameplayState.stageZone shared &state mainPlace staging

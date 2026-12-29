@@ -30,6 +30,7 @@ let ``EnvironmentLayer carries identity, placement and settings`` () =
           Link = Linked
           PartEpoch = 1u
           Parts = SlotMap<Prop>(1u)
+          PartMotions = Map.empty
           SourceRevision = 0UL
           State = Unloaded
           Wanted = true
@@ -40,7 +41,7 @@ let ``EnvironmentLayer carries identity, placement and settings`` () =
 
 [<Fact>]
 let ``Prop composes the shared Entity base`` () =
-    let prop : Prop = { State = { Base = baseEntity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0 }; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+    let prop : Prop = { State = { Base = baseEntity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0 }; Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }
     Assert.Equal("crate", prop.State.Base.Name)
     Assert.True(prop.State.Base.Selectable)
 

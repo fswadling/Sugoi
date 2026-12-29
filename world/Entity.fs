@@ -41,6 +41,23 @@ let composeTransform (parent: Transform) (local: Transform) : Transform =
     else
         invalidOp "composeTransform: the composed matrix cannot be decomposed into TRS"
 
+// ── Part motion (spec 122) ──
+
+/// One environment part's authored motion, relative to its closed pose in layer space.
+[<Struct>]
+type PartMotionDefinition =
+    | Slide of offset: Vector3
+    | Swing of axis: Vector3 * degrees: float32
+
+/// Live play-time pose overlay for an environment part; never authored or persisted.
+[<Struct>]
+type PartRuntimePose =
+    { mutable HasPose : bool
+      mutable Pose : Transform }
+
+let noPartRuntimePose : PartRuntimePose =
+    { HasPose = false; Pose = transformIdentity }
+
 // Convert a rotation quaternion to ZYX Euler angles in degrees (for display).
 let eulerDegrees (q: Quaternion) : Vector3 =
     let x, y, z, w = q.X, q.Y, q.Z, q.W
@@ -251,7 +268,12 @@ type PropState =
 type Prop =
     { State : PropState
       mutable Physics : PhysicsAttachment<MeshCollider> option
-      mutable Renderer : EnvironmentRender.EnvironmentRender }
+      mutable Renderer : EnvironmentRender.EnvironmentRender
+      mutable Runtime : PartRuntimePose }
+
+/// The pose consumers and physics use: the live runtime overlay when present, otherwise the authored closed pose.
+let effectiveTransform (p : Prop) : Transform =
+    if p.Runtime.HasPose then p.Runtime.Pose else p.State.Base.Transform
 
 /// A Proximity layer's authored streaming thresholds (spec 118): margins beyond its world AABB and the time
 /// outside the unload margin before it stops being wanted.
@@ -317,6 +339,7 @@ type EnvironmentLayer =
       Link : LayerLink
       PartEpoch : uint32          // scopes this layer's part refs; never reused
       Parts : SlotMap<Prop>
+      PartMotions : Map<string, PartMotionDefinition>
       // The source load revision the layer's parts/layout were built from (0 before materialising).
       SourceRevision : uint64
       mutable State : LayerState

@@ -159,7 +159,7 @@ let buildLines (state: byref<GameplayState.GameplayState>) : unit =
             layer.Parts.IteriAlive(fun i gen p ->
                 let isSelected = selection = Some (partRef layer.PartEpoch i gen)
                 let c = if isSelected then selectedColor else white
-                let worldTransform = Entity.composeTransform layer.Placement p.State.Base.Transform
+                let worldTransform = Entity.composeTransform layer.Placement (Entity.effectiveTransform p)
                 DebugDraw.wireframeBox &dd worldTransform.Position halfExtent c)
 
     zone.Waypoints.IteriAlive(fun i gen w ->
@@ -260,14 +260,14 @@ let pick (assets: Assets.AssetManager) (physics: Physics.World) (state: Gameplay
             let placement = EnvironmentLayer.placementMatrix layer
             layer.Parts.IteriAlive(fun i gen p ->
                 let rnd = p.Renderer
-                let world = Entity.modelMatrix p.State.Base.Transform * rnd.OrientationMatrix * placement
+                let world = Entity.modelMatrix (Entity.effectiveTransform p) * rnd.OrientationMatrix * placement
                 let bounds = Gltf.transformBounds world rnd.Bounds
                 match rayBoxDistance r bounds.Min bounds.Max with
                 | Some d -> consider (partRef layer.PartEpoch i gen) d
                 | None -> ())
     zone.Props.IteriAlive(fun i gen p ->
         let rnd = p.Renderer
-        let world = Entity.modelMatrix p.State.Base.Transform * rnd.OrientationMatrix
+        let world = Entity.modelMatrix (Entity.effectiveTransform p) * rnd.OrientationMatrix
         let bounds = Gltf.transformBounds world rnd.Bounds
         match rayBoxDistance r bounds.Min bounds.Max with
         | Some d -> consider (propRef i gen) d

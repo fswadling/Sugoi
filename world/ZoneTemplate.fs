@@ -18,7 +18,8 @@ type LayerTemplate =
       Placement : Transform
       Settings : LayerSettings
       Link : LayerLink
-      Parts : PropState array }
+      Parts : PropState array
+      PartMotions : Map<string, PartMotionDefinition> }
 
 /// A zone's authored staging: ordered layers plus its own light, sky and placed props.
 type ZoneStaging =
@@ -46,7 +47,8 @@ let layerTemplateOf (layer: EnvironmentLayer) : LayerTemplate =
       Placement = layer.Placement
       Settings = layer.Settings
       Link = layer.Link
-      Parts = parts }
+      Parts = parts
+      PartMotions = layer.PartMotions }
 
 /// Default per-layer part capacity; enough headroom for part duplication, sized larger only when
 /// an editable template or materialized asset needs it.
@@ -61,6 +63,7 @@ let layerPartsFromTemplate (parts: PropState array) : SlotMap.SlotMap<Prop> =
         let prop =
             { Prop.State = state
               Physics = None
-              Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+              Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+              Runtime = noPartRuntimePose }
         map.Add prop |> ignore
     map

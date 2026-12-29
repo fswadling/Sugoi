@@ -14,6 +14,7 @@
          pinning/drop and the pool's concurrent-decode bound. Device-free. -->
     <Compile Include="AssetLoadTests.fs" />
     <Compile Include="EntityTests.fs" />
+    <Compile Include="PartMotionTests.fs" />
     <Compile Include="AssetsTests.fs" />
     <!-- BC7/BC5 compression (spec 110): byte math, mip/padding, eligibility, cache, residency/report,
          startup capability and encode/decode fidelity. All device-free. -->

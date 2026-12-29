@@ -559,6 +559,87 @@ let private drawWaypointChain
         do ImGui.endDisabled()
         do ImGui.endPopup()
 
+// Part-level authored motion (spec 122): static, slide offset, or swing axis and signed degrees.
+let private drawMotion (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
+    match Zone.tryLayerForPart zone ref with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    let handle = handleOf ref
+    if layer.State <> Active || not (layer.Parts.IsAlive handle) then
+        if state.Editor.PartMotionEdit.IsSome then state.Editor <- { state.Editor with PartMotionEdit = None }
+        do ImGui.textUnformatted "Motion: (layer not loaded)"
+    else
+    let part = layer.Parts.Get handle
+    let partName = part.State.Base.Name
+    let current = layer.PartMotions.TryFind partName
+    // Retain the working definition across frames while a drag is live so ImGui's accumulator
+    // is not reset from the committed definition; clear it on release so the controls re-seed.
+    let prior =
+        match state.Editor.PartMotionEdit with
+        | Some edit when edit.Ref = ref -> Some edit
+        | Some _ ->
+            state.Editor <- { state.Editor with PartMotionEdit = None }
+            None
+        | None -> None
+    let mutable working =
+        match prior with
+        | Some edit -> edit.Definition
+        | None -> current
+    let kindOf (definition: PartMotionDefinition option) : string =
+        match definition with
+        | None -> "None"
+        | Some (Entity.Slide _) -> "Slide"
+        | Some (Entity.Swing _) -> "Swing"
+    let kind = kindOf working
+    do ImGui.textUnformatted "Motion"
+    if ImGui.beginCombo("Kind##motion", kind, 0) then
+        for candidate in [ "None"; "Slide"; "Swing" ] do
+            if ImGui.selectable (candidate + "##motionKind" + candidate) (candidate = kind) then
+                if candidate <> kind then
+                    let next =
+                        match candidate with
+                        | "None" -> None
+                        | "Slide" -> Some PartMotion.defaultSlide
+                        | _ -> Some PartMotion.defaultSwing
+                    match Selection.setPartMotion shared &state ref next with
+                    | Ok _ -> working <- next
+                    | Error _ -> ()
+                do ImGui.closeCurrentPopup()
+        do ImGui.endCombo()
+    let mutable live = false
+    let drag (label: string) (value: float32) (apply: float32 -> unit) (speed: float32) (minimum: float32) (maximum: float32) : bool =
+        let mutable v = value
+        do ImGui.dragFloat(label, &v, speed, minimum, maximum, "%.3f", 0) |> ignore
+        let active = ImGui.isItemActive()
+        let committed = ImGui.isItemDeactivatedAfterEdit()
+        if active then live <- true
+        if active || committed then apply v
+        committed
+    match working with
+    | None -> do ImGui.textUnformatted "Static"
+    | Some (Entity.Slide offset) ->
+        if drag "Offset X##motion" offset.X (fun v -> match working with Some (Entity.Slide o) -> working <- Some (Entity.Slide(Vector3(v, o.Y, o.Z))) | _ -> ()) 0.01f -1000.0f 1000.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+        if drag "Offset Y##motion" offset.Y (fun v -> match working with Some (Entity.Slide o) -> working <- Some (Entity.Slide(Vector3(o.X, v, o.Z))) | _ -> ()) 0.01f -1000.0f 1000.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+        if drag "Offset Z##motion" offset.Z (fun v -> match working with Some (Entity.Slide o) -> working <- Some (Entity.Slide(Vector3(o.X, o.Y, v))) | _ -> ()) 0.01f -1000.0f 1000.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+    | Some (Entity.Swing (axis, degrees)) ->
+        if drag "Axis X##motion" axis.X (fun v -> match working with Some (Entity.Swing (a, d)) -> working <- Some (Entity.Swing(Vector3(v, a.Y, a.Z), d)) | _ -> ()) 0.01f -10.0f 10.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+        if drag "Axis Y##motion" axis.Y (fun v -> match working with Some (Entity.Swing (a, d)) -> working <- Some (Entity.Swing(Vector3(a.X, v, a.Z), d)) | _ -> ()) 0.01f -10.0f 10.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+        if drag "Axis Z##motion" axis.Z (fun v -> match working with Some (Entity.Swing (a, d)) -> working <- Some (Entity.Swing(Vector3(a.X, a.Y, v), d)) | _ -> ()) 0.01f -10.0f 10.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+        if drag "Degrees##motion" degrees (fun v -> match working with Some (Entity.Swing (a, _)) -> working <- Some (Entity.Swing(a, v)) | _ -> ()) 0.5f -180.0f 180.0f then
+            Selection.setPartMotion shared &state ref working |> ignore
+    if live then
+        state.Editor <- { state.Editor with PartMotionEdit = Some { Ref = ref; Definition = working } }
+    else
+        match state.Editor.PartMotionEdit with
+        | Some edit when edit.Ref = ref -> state.Editor <- { state.Editor with PartMotionEdit = None }
+        | _ -> ()
+
 // Part-level window-fade authoring (spec 120): select/deselect a placed pane, show its
 // inside direction and offer flipping it.
 let private drawPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
@@ -602,6 +683,10 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         match state.Editor.Selection with
         | Some ref ->
             if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
+            match state.Editor.PartMotionEdit with
+            | Some edit when ref.Kind <> EntityKind.Part || edit.Ref <> ref ->
+                state.Editor <- { state.Editor with PartMotionEdit = None }
+            | _ -> ()
             let entity = Zone.tryEntityAt zone ref
             match entity with
             | None -> do ImGui.text("(no selection)")
@@ -629,7 +714,9 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 committedText "Name" state.Editor.NameBuffer EditorState.entityNameMaxChars state.Editor.NameEditRef state.Editor.NameEditing ref e.Name
             match commit with
             | Some (target, name) when Selection.partEditAllowedQuiet zone target ->
-                Selection.renameRef shared &state target name
+                match Selection.renameRef shared &state target name with
+                | Ok _ -> ()
+                | Error message -> do Diagnostics.reportf "%s" message
             | _ -> () // the read-only reason is shown below; do not spam diagnostics from the panel
             state.Editor <- { state.Editor with NameEditRef = owner; NameEditing = editing }
             do ImGui.endDisabled()
@@ -644,6 +731,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
             if ref.Kind = EntityKind.Part then
                 do drawPaneFade shared &state zone ref
+                do drawMotion shared &state zone ref
 
             // Waypoint-only: its link in a chain, authored as a property of the selected waypoint.
             if ref.Kind = EntityKind.Waypoint then
@@ -754,6 +842,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do drawLayer shared &state zone layerId
             | None ->
                 if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
+                if state.Editor.PartMotionEdit.IsSome then state.Editor <- { state.Editor with PartMotionEdit = None }
                 // No entity or layer selected: the Inspector falls back to the active zone's aggregate
                 // environment status and lighting/sky (spec 043, spec 114).
                 do drawEnvironment state.ActiveZone zone

@@ -236,6 +236,13 @@ let unresolvedPanes (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<P
         elif not glass then issues.Add(pane, "has no blended glass surface")
     issues.ToArray()
 
+/// Stored part-motion definition names that no longer resolve to a live part.
+let unresolvedMotions (parts: SlotMap<Prop>) (motions: Map<string, PartMotionDefinition>) : string array =
+    if motions.IsEmpty then [||] else
+    let names = ResizeArray<string>(int parts.Count)
+    parts.IteriAlive (fun _ _ part -> names.Add part.State.Base.Name)
+    PartMotion.unresolved motions names
+
 let private clamp01 (v: float32) : float32 = max 0.0f (min 1.0f v)
 
 /// Pure CPU reference for the shader's per-pane fade factor (spec 120 FR-002–FR-005).

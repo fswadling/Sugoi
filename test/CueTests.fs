@@ -2181,3 +2181,283 @@ let ``mixed Akane export keeps corrections through paused and interrupted cues w
     check 4.0 false 0f 0.75f 0f 1f
     select "StandUp"
     check 7.0 true 71f 0.75f 0f 0f
+
+// ── Part-authored motion runtime (spec 122) ──
+
+let private motionShared () : SharedState.SharedState =
+    headlessSharedWith (managerWith [] [] [ "room", motionRoomAsset () ])
+
+let private motionDefs () : Map<string, PartMotionDefinition> =
+    Map.ofList [
+        "left", Entity.Slide(Vector3(2.0f, 0.0f, 0.0f))
+        "right", Entity.Swing(Vector3.UnitY, 90.0f) ]
+
+let private partOf (zone: Zone.Zone) (ref: EntityRef) : Prop =
+    let layer = (Zone.tryLayerForPart zone ref).Value
+    layer.Parts.Get { Index = ref.Index; Generation = ref.Generation }
+
+let private effectivePose (zone: Zone.Zone) (ref: EntityRef) : Transform =
+    Entity.effectiveTransform (partOf zone ref)
+
+let private partBody (zone: Zone.Zone) (ref: EntityRef) : Physics.BodyId =
+    (partOf zone ref).Physics.Value.Body
+
+let private motionState () =
+    let shared = motionShared ()
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    ignore (installMotionLayer shared &state "room" "room" (motionDefs ()))
+    shared, state, zone
+
+[<Fact>]
+let ``OpenPart and ClosePart move the leaf, restore solid collision and never change the authored pose`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+    let authored = (Zone.tryEntityAt zone left).Value.Transform
+
+    state.Cue <- OpenPart(mainPlace, "room", "left", 1.0)
+    tick shared &state 0.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.True(Physics.isBodySensor state.Physics (partBody zone left))
+    Assert.True(PartMotion.sameTransform authored (Zone.tryEntityAt zone left).Value.Transform)
+
+    tick shared &state 0.5
+    Assert.True(Vector3.Distance(effectivePose zone left |> fun t -> t.Position, Vector3(1.0f, 0.0f, 0.0f)) < 1e-4f)
+    Assert.Equal(1, zone.ActiveMotionCount)
+
+    tick shared &state 1.0
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(Vector3.Distance((effectivePose zone left).Position, Vector3(2.0f, 0.0f, 0.0f)) < 1e-4f)
+    Assert.False(Physics.isBodySensor state.Physics (partBody zone left))
+    Assert.True(PartMotion.sameTransform authored (Zone.tryEntityAt zone left).Value.Transform)
+    Assert.True(state.Cue.IsFin)
+
+    // Closing returns exactly to the authored closed pose, solid throughout the stationary end.
+    state.Cue <- ClosePart(mainPlace, "room", "left", 0.5)
+    tick shared &state 1.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    tick shared &state 1.5
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform authored (effectivePose zone left))
+    Assert.False(Physics.isBodySensor state.Physics (partBody zone left))
+
+[<Fact>]
+let ``stationary targets and duration zero complete immediately and never become sensors`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+
+    state.Cue <- ClosePart(mainPlace, "room", "left", 1.0)
+    tick shared &state 0.0
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(state.Cue.IsFin)
+    Assert.False(Physics.isBodySensor state.Physics (partBody zone left))
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (effectivePose zone left))
+
+    state.Cue <- SetPartOpenness(mainPlace, "room", "left", 0.5, 0.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(Vector3.Distance((effectivePose zone left).Position, Vector3(1.0f, 0.0f, 0.0f)) < 1e-4f)
+    Assert.False(Physics.isBodySensor state.Physics (partBody zone left))
+
+    // Repeating the same target is immediately complete and stays solid.
+    state.Cue <- SetPartOpenness(mainPlace, "room", "left", 0.5, 1.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.False(Physics.isBodySensor state.Physics (partBody zone left))
+
+[<Fact>]
+let ``non-finite duration and openness are diagnostic no-ops and openness is confined`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+
+    Diagnostics.clear ()
+    state.Cue <- OpenPart(mainPlace, "room", "left", Double.NaN)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.Contains("duration must be finite", Diagnostics.lastMessage ())
+
+    Diagnostics.clear ()
+    state.Cue <- SetPartOpenness(mainPlace, "room", "left", Double.PositiveInfinity, 1.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.Contains("openness must be finite", Diagnostics.lastMessage ())
+
+    // Out-of-range openness is confined to 1.
+    state.Cue <- SetPartOpenness(mainPlace, "room", "left", 5.0, 0.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.True(Vector3.Distance((effectivePose zone left).Position, Vector3(2.0f, 0.0f, 0.0f)) < 1e-4f)
+
+[<Fact>]
+let ``a sequence waits for the motion and continues in the same tick it completes`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+    state.Cue <- seqOf [ OpenPart(mainPlace, "room", "left", 1.0); SetPartOpenness(mainPlace, "room", "left", 0.25, 0.0) ]
+
+    tick shared &state 0.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.False state.Cue.IsFin
+    tick shared &state 0.5
+    Assert.Equal(1, zone.ActiveMotionCount)
+    Assert.False state.Cue.IsFin
+    tick shared &state 1.0
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True state.Cue.IsFin
+    Assert.True(Vector3.Distance((effectivePose zone left).Position, Vector3(0.5f, 0.0f, 0.0f)) < 1e-4f)
+
+[<Fact>]
+let ``Parallel leaves move and reverse independently`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+    let right = motionRef zone "room" "right"
+    state.Cue <- Parallel(OpenPart(mainPlace, "room", "left", 1.0), OpenPart(mainPlace, "room", "right", 1.0))
+    tick shared &state 0.0
+    Assert.Equal(2, zone.ActiveMotionCount)
+    tick shared &state 0.5
+    let leftMid = effectivePose zone left
+    let rightMid = effectivePose zone right
+
+    // Replace with a closing Parallel: both start from their current effective poses.
+    state.Cue <- Parallel(ClosePart(mainPlace, "room", "left", 1.0), ClosePart(mainPlace, "room", "right", 1.0))
+    tick shared &state 0.5
+    Assert.Equal(2, zone.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform leftMid (effectivePose zone left))
+    Assert.True(PartMotion.sameTransform rightMid (effectivePose zone right))
+    tick shared &state 1.5
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (effectivePose zone left))
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone right).Value.Transform (effectivePose zone right))
+
+[<Fact>]
+let ``missing ambiguous non-resident and static targets are diagnostic no-ops`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let cases =
+        [ "missing zone", OpenPart("ghost", "room", "left", 1.0)
+          "missing layer", OpenPart(mainPlace, "ghost", "left", 1.0)
+          "missing part", OpenPart(mainPlace, "room", "ghost", 1.0) ]
+    for (label, cue) in cases do
+        Diagnostics.clear ()
+        state.Cue <- cue
+        tick shared &state 0.0
+        Assert.True(state.Cue.IsFin, label)
+        Assert.Equal(0, zone.ActiveMotionCount)
+        Assert.NotEqual("", Diagnostics.lastMessage ())
+
+    // Ambiguous live name: duplicate 'left'.
+    let layer = (Zone.tryLayerForPart zone (motionRef zone "room" "left")).Value
+    let binding = { AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
+    ignore (Zone.spawnPartBinding zone state.Physics shared.Assets layer.PartEpoch (entity "left") binding)
+    Diagnostics.clear ()
+    state.Cue <- OpenPart(mainPlace, "room", "left", 1.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.Contains("ambiguous", Diagnostics.lastMessage ())
+
+    // Non-resident layer is a no-op too.
+    let unloaded = Zone.createLayer zone "room" "parked"
+    let unloaded = { unloaded with Settings = { defaultLayerSettings with Streaming = Manual false } }
+    do Zone.installLayer zone state.Physics shared.Assets unloaded
+    state.Cue <- OpenPart(mainPlace, "parked", "wall", 1.0)
+    tick shared &state 0.0
+    Assert.True(state.Cue.IsFin)
+    Assert.Equal(0, zone.ActiveMotionCount)
+
+[<Fact>]
+let ``trigger enter and exit cues start and reverse part motion`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+    let actor = zone.Actors.Add(actor "hero")
+    zone.Player <- ValueSome actor
+    let trigger = Zone.spawnTrigger zone (entity "door")
+    let payload = Zone.captureTrigger zone trigger
+    do Zone.setTrigger zone trigger
+        { payload with
+            Cues = { Enter = OpenPart(mainPlace, "room", "left", 1.0)
+                     Exit = ClosePart(mainPlace, "room", "left", 1.0)
+                     Interact = Fin } }
+    let mutable closest = ValueNone
+    do Systems.updateTriggers zone &closest &state.Cue
+    tick shared &state 0.0
+    Assert.Equal(1, zone.ActiveMotionCount)
+    tick shared &state 0.5
+    let mid = effectivePose zone left
+    Assert.True(mid.Position.X > 0.0f && mid.Position.X < 2.0f)
+
+    // Move the player out: exit forks a close from the current effective pose in the same tick.
+    let actorRefValue = actorRef actor.Index actor.Generation
+    do Zone.setTransform zone state.Physics actorRefValue { transformIdentity with Position = Vector3(100.0f, 0.0f, 0.0f) }
+    do Systems.updateTriggers zone &closest &state.Cue
+    tick shared &state 0.5
+    Assert.True(PartMotion.sameTransform mid (effectivePose zone left))
+    tick shared &state 1.5
+    Assert.Equal(0, zone.ActiveMotionCount)
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (effectivePose zone left))
+
+[<Fact>]
+let ``interruption starts from the current pose and a recreated zone never matches an old token`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    let left = motionRef zone "room" "left"
+    state.Cue <- OpenPart(mainPlace, "room", "left", 2.0)
+    tick shared &state 0.0
+    tick shared &state 0.5
+    let mid = effectivePose zone left
+    let oldToken = state.NextPartMotionToken
+    // Cross-type: change the definition to a swing while the slide is in flight, then close.
+    let layer = (Zone.tryLayerForPart zone left).Value
+    Zone.setPartMotion zone layer.Id "left" (Some (Entity.Swing(Vector3.UnitY, 45.0f)))
+    state.Cue <- ClosePart(mainPlace, "room", "left", 1.0)
+    tick shared &state 0.5
+    Assert.True(PartMotion.sameTransform mid (effectivePose zone left))
+    tick shared &state 1.5
+    Assert.True(PartMotion.sameTransform (Zone.tryEntityAt zone left).Value.Transform (effectivePose zone left))
+
+    // A recreated zone cannot match an old waiting token.
+    let mutable waiting = PartMotionState("OpenPart", mainPlace, oldToken)
+    let oldZone = state.Zones.[mainPlace]
+    let replacement = Zone.create ()
+    state.Zones.[mainPlace] <- replacement
+    let layer2 = installMotionLayer shared &state "room" "room" (motionDefs ())
+    let left2 = motionRef replacement "room" "left"
+    let newCue = Parallel(waiting, OpenPart(mainPlace, "room", "left", 1.0))
+    state.Cue <- newCue
+    tick shared &state 2.0
+    // The old token is not in the new zone, so its wait finishes while the new motion is active.
+    Assert.Equal(1, replacement.ActiveMotionCount)
+    let tokens = [ for i in 0 .. replacement.ActiveMotionCount - 1 -> replacement.ActiveMotions.[i].Token ]
+    Assert.DoesNotContain(oldToken, tokens)
+    Assert.NotEqual(oldToken, replacement.ActiveMotions.[0].Token)
+    ignore oldZone
+
+[<Fact>]
+let ``an idle part-motion zone and an in-flight motion tick allocate nothing`` () =
+    let shared, state, zone = motionState ()
+    let mutable state = state
+    ignore zone
+
+    // Idle: a zone with a motion-bearing layer but no active motion does no per-frame work.
+    state.Cue <- Fin
+    for _ in 1 .. 50 do tick shared &state 0.5
+    assertAllocatesNothing 50 2000 (fun () -> tick shared &state 0.5)
+
+    // In flight: advancing the active motion interpolates, updates the body and marks dirty without allocating.
+    state.Cue <- OpenPart(mainPlace, "room", "left", 1000.0)
+    tick shared &state 0.0
+    Assert.Equal(1, (GameplayState.activeZone state).ActiveMotionCount)
+    for _ in 1 .. 50 do tick shared &state 0.5
+    let mutable now = 1.0
+    assertAllocatesNothing 50 1000 (fun () ->
+        now <- now + 0.001
+        tick shared &state now)

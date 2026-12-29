@@ -348,7 +348,8 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
           Placement = Entity.transformIdentity
           Settings = Entity.defaultLayerSettings
           Link = Entity.Linked
-          Parts = [||] }
+          Parts = [||]
+          PartMotions = Map.empty }
     let islandStaging : ZoneTemplate.ZoneStaging =
         { Layers = [| layer |]; Light = Texture.defaultLight; Skydome = otherSky; Props = [||] }
     let contents : ScenarioContents =

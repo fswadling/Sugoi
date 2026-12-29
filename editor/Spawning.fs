@@ -226,6 +226,19 @@ let spawnNextWaypointAt (state: byref<GameplayState.GameplayState>) (from: Entit
     | Some entity -> do spawnLinkedWaypoint &state from entity
     | None -> ()
 
+// A free part name in a layer: keep the requested name when free, otherwise generate
+// `name (copy)`, `name (copy 2)`, ... considering live parts and retained motion definitions.
+let private uniquePartName (layer: EnvironmentLayer) (requested: string) : string =
+    if Zone.partNameAvailable layer requested then requested else
+    let first = sprintf "%s (copy)" requested
+    if Zone.partNameAvailable layer first then first else
+    let mutable n = 2
+    let mutable candidate = sprintf "%s (copy %d)" requested n
+    while not (Zone.partNameAvailable layer candidate) do
+        n <- n + 1
+        candidate <- sprintf "%s (copy %d)" requested n
+    candidate
+
 // Copy an existing entity into a new slot, recording the create that reverses it. The
 // copy carries every authored property of the original — a waypoint's link included —
 // because the captured value is written into it; it carries no runtime state. What the
@@ -269,8 +282,23 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     | EntityKind.Part ->
         let original = Zone.capturePart zone source
         let binding = { AssetId = original.AssetId; SubmeshIndex = original.SubmeshIndex; SubmeshCount = original.SubmeshCount }
-        let ref = Zone.spawnPartBinding zone state.Physics shared.Assets source.Epoch entity binding
-        do commit &state (PartCreate (state.ActiveZone, ref, Zone.capturePart zone ref)) ref
+        let layer =
+            match Zone.tryLayerForPart zone source with
+            | ValueSome layer -> layer
+            | ValueNone -> invalidOp "duplicate: the part's layer is not live"
+        let copyName = uniquePartName layer entity.Name
+        let copyEntity = { entity with Name = copyName }
+        let definition = layer.PartMotions.TryFind original.Base.Name
+        let ref = Zone.spawnPartBinding zone state.Physics shared.Assets source.Epoch copyEntity binding
+        let create = PartCreate (state.ActiveZone, ref, Zone.capturePart zone ref)
+        match definition with
+        | None -> do commit &state create ref
+        | Some definition ->
+            // Creation is already applied, so apply the definition directly before recording the
+            // reversing batch: the initial copy must carry it, undo removes both, redo restores both.
+            do Zone.setPartMotion zone layer.Id copyName (Some definition)
+            let motion = PartMotionSet (state.ActiveZone, layer.Id, copyName, None, Some definition)
+            do commit &state (Batch [ create; motion ]) ref
     | EntityKind.Waypoint ->
         // The captured value carries the original's link, so the copy links to the same
         // successor (FR-013). `spawnWaypoint` starts a chain of its own, so the link is

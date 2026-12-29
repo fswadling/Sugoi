@@ -107,6 +107,54 @@ let residentAssetFromModel (id: string) (model: Gltf.Model) : EnvironmentAsset =
 let roomAsset () : EnvironmentAsset =
     residentAsset "room" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |]
 
+/// A two-part room (`left`, `right`) for motion tests that need independent leaves.
+let motionRoomAsset () : EnvironmentAsset =
+    residentAsset "room" [| triangleSubmesh (); triangleSubmesh () |]
+        [| environmentPart "left" 0 1; environmentPart "right" 1 1 |]
+
+/// Install a resident editable layer carrying the given motion definitions into the active zone.
+let installMotionLayer
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (assetId: string)
+    (layerName: string)
+    (definitions: Map<string, Entity.PartMotionDefinition>) : Entity.EnvironmentLayer =
+    let zone = GameplayState.activeZone state
+    let layer = Zone.createLayer zone assetId layerName
+    let layer = { layer with Link = Entity.Linked; PartMotions = definitions }
+    do Zone.installLayer zone state.Physics shared.Assets layer
+    do Zone.setLayerLink zone state.Physics layer.Id Entity.Editable
+    (Zone.tryLayer zone layer.Id).Value
+
+/// The live part ref in `layer` with exact name `name`.
+let private motionPartRef (zone: Zone.Zone) (layer: Entity.EnvironmentLayer) (name: string) : Entity.EntityRef =
+    let slots = layer.Parts.Slots
+    let mutable found = None
+    let mutable i = 0
+    while found.IsNone && i < slots.Length do
+        let slot = &slots.[i]
+        if slot.Alive && slot.Value.State.Base.Name = name then
+            found <- Some (Entity.partRef layer.PartEpoch (uint32 i) slot.Generation)
+        i <- i + 1
+    match found with
+    | Some ref -> ref
+    | None -> failwithf "no part named '%s' in layer '%s'" name layer.Name
+
+/// Find a live part by name in a zone's named layer.
+let motionRef (zone: Zone.Zone) (layerName: string) (name: string) : Entity.EntityRef =
+    let mutable layerOpt = None
+    let mutable i = 0
+    while layerOpt.IsNone && i < zone.LayerCount do
+        if zone.Layers.[i].Name = layerName then layerOpt <- Some zone.Layers.[i]
+        i <- i + 1
+    match layerOpt with
+    | Some layer -> motionPartRef zone layer name
+    | None -> failwithf "no layer named '%s'" layerName
+
+/// A part's live authored PhysicsAttachment (for sensor/body identity assertions).
+let partAttachment (zone: Zone.Zone) (ref: Entity.EntityRef) : Entity.PhysicsAttachment<Entity.MeshCollider> =
+    (Zone.tryLayerForPart zone ref).Value.Parts.Get { Index = ref.Index; Generation = ref.Generation } |> fun p -> p.Physics.Value
+
 /// The one-triangle crate, a whole-model prop.
 let crateAsset () : EnvironmentAsset =
     residentAsset "crate" [| triangleSubmesh () |] [||]
@@ -221,7 +269,8 @@ let prop (name: string) : Entity.Prop =
           SubmeshIndex = 0
           SubmeshCount = 0 }
       Physics = None
-      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+      Runtime = Entity.noPartRuntimePose }
 
 // An environment part value (a submesh range of the zone's loaded environment), with no body or renderer.
 let part (name: string) : Entity.Prop =
@@ -231,7 +280,8 @@ let part (name: string) : Entity.Prop =
           SubmeshIndex = 0
           SubmeshCount = 0 }
       Physics = None
-      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender> }
+      Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+      Runtime = Entity.noPartRuntimePose }
 
 // ── actor assets ──
 
@@ -610,6 +660,10 @@ let rec describe (cue: Cue) : string =
     | CrossFadeMusic (fromSong, toSong, d) -> sprintf "CrossFadeMusic(%s,%s,%g)" fromSong toSong d
     | CrossFadeMusicState (fromSong, toSong, _, _, d, _) -> sprintf "CrossFadeMusicState(%s,%s,%g)" fromSong toSong d
     | PlaySound sound -> sprintf "PlaySound(%s)" sound
+    | OpenPart (p, layer, part, d) -> sprintf "OpenPart(%s,%s,%s,%g)" p layer part d
+    | ClosePart (p, layer, part, d) -> sprintf "ClosePart(%s,%s,%s,%g)" p layer part d
+    | SetPartOpenness (p, layer, part, openness, d) -> sprintf "SetPartOpenness(%s,%s,%s,%g,%g)" p layer part openness d
+    | PartMotionState (op, p, token) -> sprintf "PartMotionState(%s,%s,%d)" op p token
 
 // Two contiguous clips, including a nonzero IQM first frame (106).
 let correctiveClips : Iqm.Anim array =

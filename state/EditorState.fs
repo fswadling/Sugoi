@@ -85,6 +85,14 @@ type LayerEdit =
       Euler : Vector3
       Settings : LayerSettings }
 
+/// The Inspector's in-progress motion-definition edit (spec 122): the selected part's motion as
+/// its numeric controls currently show it, retained across frames while a drag is live and
+/// committed once on release.
+[<Struct>]
+type PartMotionEdit =
+    { Ref : EntityRef
+      Definition : PartMotionDefinition option }
+
 /// One trigger event cue's transient inline-editor state (spec 121): the selected node, text
 /// editing fields and reused text buffers. Retained per event so co-visible cue trees cannot
 /// share a selection or buffer; cleared when the selected trigger changes.
@@ -198,6 +206,8 @@ type EditorState =
       // The Inspector's in-progress numeric layer edit (spec 118); transient UI scaffolding, cleared when
       // the layer is left or a control finishes.
       LayerEdit : LayerEdit option
+      // The Inspector's in-progress motion-definition edit (spec 122); transient UI scaffolding.
+      PartMotionEdit : PartMotionEdit option
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
       // so it is typed into a reused buffer, as the add-zone field is.
       AdventNameBuffer : byte[]
@@ -226,7 +236,9 @@ type EditorState =
       mutable TransformText : string * string * string
       // The cue tree's built-row cache, keyed by drawing surface (`"cue"`, `"triggerenter"`, etc.), so the Cue panel
       // and each trigger event inline editor never evict each other (spec 105).
-      CueRows : CueView.Cache }
+      CueRows : CueView.Cache
+      // The cue editor's live numeric drag values, keyed by widget id (spec 122).
+      CueNumbers : CueView.NumberCache }
 
 let create () : EditorState =
     { Selection = None
@@ -275,6 +287,7 @@ let create () : EditorState =
       LayerNameEditLayer = None
       LayerNameEditing = false
       LayerEdit = None
+      PartMotionEdit = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize
       TriggerCueRef = None
@@ -285,4 +298,5 @@ let create () : EditorState =
       MorphActiveOnly = false
       TransformCache = ValueNone
       TransformText = ("", "", "")
-      CueRows = CueView.createCache () }
+      CueRows = CueView.createCache ()
+      CueNumbers = CueView.createNumberCache () }

@@ -127,13 +127,19 @@ type LayerSettingsDto =
       Panes : PaneSelectionDto array option }
 
 [<SymbolicExpansion>]
+type PartMotionDto =
+    | Slide of Offset : Vec3Dto
+    | Swing of Axis : Vec3Dto * Degrees : float32
+
+[<SymbolicExpansion>]
 type LayerDto =
     { Name : string
       AssetId : string
       Placement : TransformDto
       Settings : LayerSettingsDto
       Link : LayerLink
-      Parts : PropDto array }
+      Parts : PropDto array
+      PartMotions : Map<string, PartMotionDto> option }
 
 [<SymbolicExpansion>]
 type StagingDto =
@@ -166,9 +172,9 @@ type Project = { Version : int; Scenarios : EntryDto array }
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 121 trigger event cues).
+/// The current format version (FR-010; spec 122 part-authored motion).
 [<Literal>]
-let projectVersion = 4
+let projectVersion = 5
 
 // ── the boundary conversions ──
 
@@ -291,21 +297,43 @@ let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
           Streaming = ofLayerStreamingDto s.Streaming
           Panes = panes }
 
+let private toPartMotionDto (m: PartMotionDefinition) : PartMotionDto =
+    match m with
+    | Entity.Slide offset -> PartMotionDto.Slide(toVec3 offset)
+    | Entity.Swing (axis, degrees) -> PartMotionDto.Swing(toVec3 axis, degrees)
+
+let private ofPartMotionDto (m: PartMotionDto) : PartMotionDefinition =
+    let definition =
+        match m with
+        | PartMotionDto.Slide offset -> Entity.Slide (ofVec3 offset)
+        | PartMotionDto.Swing (axis, degrees) -> Entity.Swing (ofVec3 axis, degrees)
+    match PartMotion.validate definition with
+    | Ok () -> definition
+    | Error reason -> invalidArg "Layer.PartMotions" (sprintf "%s" reason)
+
 let private toLayerDto (l: LayerTemplate) : LayerDto =
     { Name = l.Name
       AssetId = l.AssetId
       Placement = toTransformDto l.Placement
       Settings = toLayerSettingsDto l.Settings
       Link = l.Link
-      Parts = Array.map toPropDto l.Parts }
+      Parts = Array.map toPropDto l.Parts
+      PartMotions =
+        if l.PartMotions.IsEmpty then None
+        else Some (Map.map (fun _ m -> toPartMotionDto m) l.PartMotions) }
 
 let private ofLayerDto (l: LayerDto) : LayerTemplate =
+    let motions =
+        match l.PartMotions with
+        | None -> Map.empty
+        | Some map -> Map.map (fun _ m -> ofPartMotionDto m) map
     { Name = l.Name
       AssetId = l.AssetId
       Placement = ofTransformDto l.Placement
       Settings = ofLayerSettingsDto l.Settings
       Link = l.Link
-      Parts = Array.map ofPropDto l.Parts }
+      Parts = Array.map ofPropDto l.Parts
+      PartMotions = motions }
 
 let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
     let placement = ofEntityDto t.Base
@@ -314,7 +342,8 @@ let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
       Placement = placement.Transform
       Settings = defaultLayerSettings
       Link = Entity.Editable
-      Parts = Array.map ofPropDto t.Parts }
+      Parts = Array.map ofPropDto t.Parts
+      PartMotions = Map.empty }
 
 let private toStagingDto (s: ZoneStaging) : StagingDto =
     { Layers = Some (Array.map toLayerDto s.Layers)
@@ -426,7 +455,7 @@ let rec private stripEmptyPanes (symbol: Symbol) : Symbol =
             |> List.map stripEmptyPanes
             |> List.filter (fun item ->
                 match item with
-                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "Panes" -> false
+                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "Panes" || name = "PartMotions" -> false
                 | _ -> true)
         Symbol.Symbols(filtered, origin)
     | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPanes inner, origin)

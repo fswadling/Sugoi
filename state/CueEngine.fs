@@ -596,6 +596,50 @@ let private nextLoop (shared: SharedState.SharedState) (cue: Cue) (condition: Lo
     | Times count -> if count <= 0 then ValueNone else ValueSome(Loop(Times(count - 1), body))
     | Until advent -> if OSet.contains advent shared.Advents then ValueNone else ValueSome cue
 
+// ── Part-motion ops (spec 122) ──
+
+let private beginPartOp
+    (state: byref<GameplayState.GameplayState>)
+    (now: float)
+    (opLabel: string)
+    (place: string)
+    (layerName: string)
+    (partName: string)
+    (openness: float)
+    (duration: float) : Cue =
+    let targetText = sprintf "%s/%s/%s" place layerName partName
+    if not (System.Double.IsFinite duration) then
+        do noOp opLabel targetText "duration must be finite"
+        Fin
+    else
+    if not (System.Double.IsFinite openness) then
+        do noOp opLabel targetText "openness must be finite"
+        Fin
+    else
+    match state.Zones.TryGetValue place with
+    | false, _ ->
+        do noOp opLabel targetText (sprintf "place '%s' is not present" place)
+        Fin
+    | true, zone ->
+    match Zone.tryResolvePartMotion zone layerName partName with
+    | Error reason ->
+        do noOp opLabel targetText reason
+        Fin
+    | Ok target ->
+        let a = PartMotion.clamp01 openness
+        let targetPose = PartMotion.targetPose target.ClosedPose target.Definition a
+        if PartMotion.sameTransform target.EffectivePose targetPose then
+            ignore (Zone.cancelPartMotion zone state.Physics target.Ref)
+            Fin
+        elif duration <= 0.0 then
+            do Zone.settlePartMotion zone state.Physics target.Ref targetPose
+            Fin
+        else
+            let token = state.NextPartMotionToken + 1UL
+            state.NextPartMotionToken <- token
+            do Zone.beginPartMotion zone state.Physics target.Ref target.EffectivePose targetPose now duration token
+            PartMotionState(opLabel, place, token)
+
 /// Advance a cue one tick, performing each op's effect where the walk reaches it.
 ///
 /// The answer says whether there is a cue to hand back. `ValueSome` is the cue as it now stands — which may
@@ -764,6 +808,21 @@ let rec advance
         if stepRotate &state actor place handle initialRotation targetRotation duration endsAt now
         then ValueSome Fin
         else ValueNone
+
+    | OpenPart (place, layer, part, duration) ->
+        ValueSome (beginPartOp &state now "OpenPart" place layer part 1.0 duration)
+
+    | ClosePart (place, layer, part, duration) ->
+        ValueSome (beginPartOp &state now "ClosePart" place layer part 0.0 duration)
+
+    | SetPartOpenness (place, layer, part, openness, duration) ->
+        ValueSome (beginPartOp &state now "SetPartOpenness" place layer part openness duration)
+
+    | PartMotionState (_, place, token) ->
+        let mutable zone = Unchecked.defaultof<Zone.Zone>
+        if not (state.Zones.TryGetValue(place, &zone)) then ValueSome Fin
+        elif Zone.hasActiveMotion zone token then ValueNone
+        else ValueSome Fin
 
     | EnablePlayer (place, actor) ->
         // the runtime counterpart of the editor's "Set as Player": bind her as the named place's player
@@ -979,6 +1038,13 @@ let tick
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (now: float) : unit =
+    // Advance zone motions against play time before the cue runs, so a completion this tick is visible
+    // to a waiting cue and a sequence can continue in the same tick. Explicit enumerator keeps the
+    // idle path allocation-free.
+    let mutable zones = state.Zones.GetEnumerator()
+    while zones.MoveNext() do
+        let zone = zones.Current.Value
+        if zone.ActiveMotionCount > 0 then do Zone.advancePartMotions zone state.Physics now
     let current = state.Cue
     match advance shared &state now current with
     | ValueSome next -> state.Cue <- next

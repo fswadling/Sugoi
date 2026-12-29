@@ -61,7 +61,8 @@ let private layerTemplate () : LayerTemplate =
       Placement = transformIdentity
       Settings = defaultLayerSettings
       Link = Linked
-      Parts = [||] }
+      Parts = [||]
+      PartMotions = Map.empty }
 
 let private staging () : ZoneStaging =
     { Layers = [| layerTemplate () |]
@@ -516,9 +517,9 @@ let ``forking an absent zone materializes ordered linked and editable layers exa
     let s1 = { defaultLayerSettings with Visible = false }
     let s2 = { defaultLayerSettings with Collision = false }
     let linked : LayerTemplate =
-        { Name = "linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||] }
+        { Name = "linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let editable : LayerTemplate =
-        { Name = "edited"; AssetId = "room"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editablePart "edited wall" 3.0f |] }
+        { Name = "edited"; AssetId = "room"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editablePart "edited wall" 3.0f |]; PartMotions = Map.empty }
     let zoneStaging : ZoneStaging =
         { Layers = [| linked; editable |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
@@ -556,6 +557,123 @@ let ``forking an absent zone materializes ordered linked and editable layers exa
     Assert.True(Zone.isAlive moon (partRef editableLayer.PartEpoch 0u 0u))
 
 [<Fact>]
+let ``part motion definitions survive scenario capture fork restage and zone delete restore`` () =
+    let shared = layerShared ()
+    let definitions = Map.ofList [ "wall", Entity.Slide(Vector3(0.0f, 0.0f, 1.0f)) ]
+    let motionLayer : LayerTemplate =
+        { Name = "motion"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = definitions }
+    let motionStaging : ZoneStaging = { Layers = [| motionLayer |]; Light = light; Skydome = sky; Props = [||] }
+
+    // Restage into the present active zone: the definition applies to the resident wall and is captured.
+    let mutable state = newState ()
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = motionStaging } ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    let start = state.Zones.[GameplayState.startZone]
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, start.Layers.[0].PartMotions)
+    Assert.Equal(1u, start.Layers.[0].Parts.Count)
+    Assert.Equal(Some definitions.["wall"], start.Layers.[0].PartMotions.TryFind "wall")
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, (ScenarioZone.captureStaging start).Layers.[0].PartMotions)
+    do Undo.undoHistory shared &state
+    Assert.Equal(0, start.LayerCount)
+    do Undo.redoHistory shared &state
+    Assert.Equal(1, start.LayerCount)
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, start.Layers.[0].PartMotions)
+
+    // Fork into an absent zone, then delete and restore it: the layer's definitions ride the captured zone.
+    let mutable state2 = newState ()
+    do register shared &state2 (contents [ "Moon", { emptyZone with Staging = motionStaging } ] Cue.Fin)
+    do ScenarioPanel.fork shared &state2 "Intro"
+    let moon = state2.Zones.["Moon"]
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, moon.Layers.[0].PartMotions)
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, (ScenarioZone.captureStaging moon).Layers.[0].PartMotions)
+    let captured = Zone.captureZone moon
+    do Undo.apply shared &state2 (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    Assert.False(state2.Zones.ContainsKey "Moon")
+    do Undo.undo shared &state2 (ZoneDelete (GameplayState.startZone, "Moon", captured))
+    let restored = state2.Zones.["Moon"]
+    Assert.Equal<Map<string, PartMotionDefinition>>(definitions, restored.Layers.[0].PartMotions)
+
+[<Fact>]
+let ``part motion cues survive scenario capture fork restage and zone delete restore`` () =
+    let shared = layerShared ()
+    let openCue = OpenPart(GameplayState.startZone, "Midori School", "door01_1.001", 0.5)
+    let closeCue = ClosePart(GameplayState.startZone, "Midori School", "door01_1.001", 0.5)
+    let opennessCue = SetPartOpenness(GameplayState.startZone, "Midori School", "door01_1.001", 0.25, 1.25)
+    let trigger : TriggerState =
+        { Base = entity "door-area"
+          Radius = 1.5f
+          Height = 2.0f
+          Prompt = ""
+          Cues = { Enter = openCue; Exit = closeCue; Interact = opennessCue } }
+    let screenCue = Parallel(openCue, opennessCue)
+
+    // Capture from a live zone carries all three authored part-motion cues and the screen cue.
+    let live = Zone.create ()
+    let triggerRef = Zone.spawnTrigger live (entity "door-area")
+    do Zone.setTrigger live triggerRef trigger
+    let zones = Dictionary<string, Zone.Zone>()
+    zones.[GameplayState.startZone] <- live
+    let captured = ScenarioRegistry.capture zones screenCue
+    let capturedZone = Map.find GameplayState.startZone captured.Zones
+    let capturedCues = capturedZone.Triggers.[0].Cues
+    Assert.Equal(describe openCue, describe capturedCues.Enter)
+    Assert.Equal(describe closeCue, describe capturedCues.Exit)
+    Assert.Equal(describe opennessCue, describe capturedCues.Interact)
+    Assert.Equal(describe screenCue, describe captured.Cue)
+
+    // Fork into an absent zone preserves the trigger and screen cue, and undo/redo round-trips it.
+    let mutable state = newState ()
+    do register shared &state (contents [ "Moon", { emptyZone with Triggers = [| trigger |] } ] screenCue)
+    do ScenarioPanel.fork shared &state "Intro"
+    let moon = state.Zones.["Moon"]
+    let moonRef = Zone.tryTriggerByName moon "door-area" |> Option.get
+    let moonCues = (Zone.tryTriggerAt moon moonRef).Value.State.Cues
+    Assert.Equal(describe openCue, describe moonCues.Enter)
+    Assert.Equal(describe closeCue, describe moonCues.Exit)
+    Assert.Equal(describe opennessCue, describe moonCues.Interact)
+    Assert.Equal(describe screenCue, describe state.Cue)
+    do Undo.undoHistory shared &state
+    Assert.False(state.Zones.ContainsKey "Moon")
+    Assert.True(state.Cue.IsFin)
+    do Undo.redoHistory shared &state
+    Assert.True(state.Zones.ContainsKey "Moon")
+    Assert.Equal(describe screenCue, describe state.Cue)
+
+    // Restaging the present active zone appends the trigger cues; undo removes them and redo restores them.
+    let mutable state2 = newState ()
+    let start = state2.Zones.[GameplayState.startZone]
+    do register shared &state2 (contents [ GameplayState.startZone, { emptyZone with Triggers = [| trigger |] } ] screenCue)
+    do ScenarioPanel.fork shared &state2 "Intro"
+    let restagedRef = Zone.tryTriggerByName start "door-area" |> Option.get
+    let restagedCues = (Zone.tryTriggerAt start restagedRef).Value.State.Cues
+    Assert.Equal(describe openCue, describe restagedCues.Enter)
+    Assert.Equal(describe closeCue, describe restagedCues.Exit)
+    Assert.Equal(describe opennessCue, describe restagedCues.Interact)
+    do Undo.undoHistory shared &state2
+    Assert.True((Zone.tryTriggerByName start "door-area").IsNone)
+    do Undo.redoHistory shared &state2
+    Assert.True((Zone.tryTriggerByName start "door-area").IsSome)
+
+    // Zone delete/restore carries the authored trigger cues unchanged.
+    let mutable state3 = newState ()
+    do GameplayState.addZone shared &state3 "Hall"
+    let hall = state3.Zones.["Hall"]
+    let hallTriggerRef = Zone.spawnTrigger hall (entity "door-area")
+    do Zone.setTrigger hall hallTriggerRef trigger
+    let zoneContents = Zone.captureZone hall
+    do GameplayState.switchZone shared &state3 GameplayState.startZone
+    do Undo.apply shared &state3 (ZoneDelete (GameplayState.startZone, "Hall", zoneContents))
+    Assert.False(state3.Zones.ContainsKey "Hall")
+    do Undo.undo shared &state3 (ZoneDelete (GameplayState.startZone, "Hall", zoneContents))
+    let restored = state3.Zones.["Hall"]
+    let restoredRef = Zone.tryTriggerByName restored "door-area" |> Option.get
+    let restoredCues = (Zone.tryTriggerAt restored restoredRef).Value.State.Cues
+    Assert.Equal(describe openCue, describe restoredCues.Enter)
+    Assert.Equal(describe closeCue, describe restoredCues.Exit)
+    Assert.Equal(describe opennessCue, describe restoredCues.Interact)
+
+[<Fact>]
 let ``forking into a present zone replaces its layers once and undo restores the previous staging`` () =
     let shared = layerShared ()
     let mutable state = newState ()
@@ -565,7 +683,7 @@ let ``forking into a present zone replaces its layers once and undo restores the
 
     let p2 = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
     let linked : LayerTemplate =
-        { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+        { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let newStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
 
@@ -604,7 +722,7 @@ let ``invalid staging placement is refused before clearing the existing layers a
 
     let invalid : LayerTemplate =
         { Name = "broken"; AssetId = "room"; Placement = { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }
-          Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+          Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let badStaging : ZoneStaging = { Layers = [| invalid |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = badStaging } ] Cue.Fin
 
@@ -634,7 +752,7 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
     GameplayState.addLayer shared &state "Hall" linked
     let editableDraft = let l = Zone.createLayer hall "room" "edited-room" in { l with Placement = p2; Settings = s2 }
     GameplayState.addLayer shared &state "Hall" editableDraft
-    do Zone.setLayerLink hall editableDraft.Id Editable
+    do Zone.setLayerLink hall state.Physics editableDraft.Id Editable
     let editable = (Zone.tryLayer hall editableDraft.Id).Value
     let editedRef = partRef editable.PartEpoch 0u 0u
     let editedState = { (Zone.capturePart hall editedRef) with Base = { (Zone.capturePart hall editedRef).Base with Name = "kept edit"; Transform = { transformIdentity with Position = Vector3(7.0f, 0.0f, 0.0f) } } }
@@ -672,14 +790,15 @@ let ``forking a zone with an unloaded layer installs it unloaded and never reque
     let mutable state = newState ()
     let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
     let live : LayerTemplate =
-        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||] }
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let parked : LayerTemplate =
         { Name = "parked"
           AssetId = "dormant"
           Placement = { transformIdentity with Position = Vector3(3.0f, 0.0f, 0.0f) }
           Settings = off
           Link = Editable
-          Parts = [| editablePart "saved wall" 1.0f |] }
+          Parts = [| editablePart "saved wall" 1.0f |]
+          PartMotions = Map.empty }
     let zoneStaging : ZoneStaging = { Layers = [| live; parked |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
 
@@ -723,7 +842,7 @@ let ``restaging a present zone installs an unloaded layer without requesting it 
     GameplayState.switchZone shared &state GameplayState.startZone
     let off = { defaultLayerSettings with Streaming = Manual false }
     let parked : LayerTemplate =
-        { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||] }
+        { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
 
@@ -795,12 +914,12 @@ let ``forking restaging deleting and undoing a zone preserve mixed streaming mod
     let proximity = { LoadDistance = 3.0f; UnloadDistance = 6.0f; DwellSeconds = 1.5f }
     let layers =
         [| { Name = "manual-on"; AssetId = "room"; Placement = transformIdentity
-             Settings = { defaultLayerSettings with Streaming = Manual true }; Link = Linked; Parts = [||] }
+             Settings = { defaultLayerSettings with Streaming = Manual true }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
            { Name = "manual-off"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-             Settings = { defaultLayerSettings with Streaming = Manual false }; Link = Linked; Parts = [||] }
+             Settings = { defaultLayerSettings with Streaming = Manual false }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
            { Name = "proximity"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
              Settings = { defaultLayerSettings with Streaming = Proximity proximity; Visible = false; Collision = false }
-             Link = Editable; Parts = [| editablePart "saved" 1.0f |] } |]
+             Link = Editable; Parts = [| editablePart "saved" 1.0f |]; PartMotions = Map.empty } |]
     let zoneStaging : ZoneStaging = { Layers = layers; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
     ScenarioFork.materialise shared &state c |> requireSome |> ignore
@@ -854,7 +973,7 @@ let ``pane selections and inside directions survive fork restage undo delete res
         [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Inside = inside } |]
     let paneSettings = { defaultLayerSettings with Panes = panes }
     let linked : LayerTemplate =
-        { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||] }
+        { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = zoneStaging } ] Cue.Fin
     do register shared &state c
