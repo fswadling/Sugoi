@@ -138,12 +138,12 @@ let private findEntityByName (zone: Zone) (kind: EntityKind option) (name: strin
 
 let private partMotionJson (zone: Zone) (ref: EntityRef) (state: PropState) : JsonNode =
     match Zone.tryLayerForPart zone ref with
-    | ValueSome layer ->
-        match layer.PartMotions.TryFind state.Base.Name with
-        | None -> jnull
-        | Some (Entity.Slide offset) -> jobj [ "kind", jstr "Slide"; "offset", vec3Json offset ]
-        | Some (Entity.Swing (axis, degrees)) -> jobj [ "kind", jstr "Swing"; "axis", vec3Json axis; "degrees", jfloat degrees ]
     | ValueNone -> jnull
+    | ValueSome layer ->
+    match layer.PartMotions.TryFind state.Base.Name with
+    | None -> jnull
+    | Some (Entity.Slide offset) -> jobj [ "kind", jstr "Slide"; "offset", vec3Json offset ]
+    | Some (Entity.Swing (axis, degrees)) -> jobj [ "kind", jstr "Swing"; "axis", vec3Json axis; "degrees", jfloat degrees ]
 
 let private entityJson (zone: Zone) (ref: EntityRef) : Result<JsonNode, string> =
     match ref.Kind with
@@ -221,10 +221,10 @@ let private streamingJson (streaming: LayerStreaming) : JsonNode * JsonNode =
     match streaming with
     | Manual _ -> jstr "Manual", jnull
     | Proximity proximity ->
-        jstr "Proximity",
-        jobj [ "loadDistance", jfloat proximity.LoadDistance
-               "unloadDistance", jfloat proximity.UnloadDistance
-               "dwellSeconds", jfloat proximity.DwellSeconds ]
+    jstr "Proximity",
+    jobj [ "loadDistance", jfloat proximity.LoadDistance
+           "unloadDistance", jfloat proximity.UnloadDistance
+           "dwellSeconds", jfloat proximity.DwellSeconds ]
 
 let private layerJson (layer: EnvironmentLayer) : JsonNode =
     let streaming, proximity = streamingJson layer.Settings.Streaming
@@ -357,25 +357,25 @@ let private undo (shared: SharedState.SharedState) (state: byref<GameplayState.G
     match state.Editor.Undo.Applied with
     | [] -> okOutcome [ "changed", jbool false ]
     | cmd :: _ ->
-        let label =
-            let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
-            match Command.placeOf cmd with
-            | Some place -> sprintf "%s (%s)" case.Name place
-            | None -> case.Name
-        do Undo.undoHistory shared &state
-        okOutcome [ "changed", jbool true; "label", jstr label ]
+    let label =
+        let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
+        match Command.placeOf cmd with
+        | Some place -> sprintf "%s (%s)" case.Name place
+        | None -> case.Name
+    do Undo.undoHistory shared &state
+    okOutcome [ "changed", jbool true; "label", jstr label ]
 
 let private redo (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (_: JsonElement) : Outcome =
     match state.Editor.Undo.Redo with
     | [] -> okOutcome [ "changed", jbool false ]
     | cmd :: _ ->
-        let label =
-            let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
-            match Command.placeOf cmd with
-            | Some place -> sprintf "%s (%s)" case.Name place
-            | None -> case.Name
-        do Undo.redoHistory shared &state
-        okOutcome [ "changed", jbool true; "label", jstr label ]
+    let label =
+        let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
+        match Command.placeOf cmd with
+        | Some place -> sprintf "%s (%s)" case.Name place
+        | None -> case.Name
+    do Undo.redoHistory shared &state
+    okOutcome [ "changed", jbool true; "label", jstr label ]
 
 // ── zones ──
 
@@ -431,16 +431,16 @@ let private deleteZone (shared: SharedState.SharedState) (state: byref<GameplayS
 
 let private setZoneEnvironment (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "assetId" with
-    | Ok zoneName, Ok assetId ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            if not (shared.Assets.Environments.ContainsKey assetId) then fail (sprintf "unknown environment '%s'" assetId) else
-            let asset = shared.Assets.Environments.[assetId]
-            let layer = Zone.createLayer zone assetId asset.Name
-            do Undo.commit shared &state (Command.LayerAdd (state.ActiveZone, layer))
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "environment", jstr assetId; "layerId", jint (int layer.Id) ]
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok assetId ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    if not (shared.Assets.Environments.ContainsKey assetId) then fail (sprintf "unknown environment '%s'" assetId) else
+    let asset = shared.Assets.Environments.[assetId]
+    let layer = Zone.createLayer zone assetId asset.Name
+    do Undo.commit shared &state (Command.LayerAdd (state.ActiveZone, layer))
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "environment", jstr assetId; "layerId", jint (int layer.Id) ]
 
 let private setZoneLight (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -449,24 +449,24 @@ let private setZoneLight (shared: SharedState.SharedState) (state: byref<Gamepla
     match requireActiveZone state zoneName with
     | Error message -> fail message
     | Ok zone ->
-        let readVec field =
-            match rawProp field args with
-            | None -> Ok None
-            | Some v when v.ValueKind = JsonValueKind.Null -> Ok None
-            | Some v -> match tryVec3 field v with Ok vec -> Ok (Some vec) | Error message -> Error message
-        match tryFloat args "pitch", tryFloat args "yaw", readVec "color", tryFloat args "ambient" with
-        | Ok pitch, Ok yaw, Ok color, Ok ambient ->
-            let before = zone.Light
-            let next =
-                { before with
-                    Pitch = defaultArg pitch before.Pitch
-                    Yaw = defaultArg yaw before.Yaw
-                    Color = defaultArg color before.Color
-                    Ambient = defaultArg ambient before.Ambient }
-            do Selection.setLight shared &state (fun _ -> next)
-            okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "light", lightJson next ]
-        | Error message, _, _, _ | _, Error message, _, _
-        | _, _, Error message, _ | _, _, _, Error message -> fail message
+    let readVec field =
+        match rawProp field args with
+        | None -> Ok None
+        | Some v when v.ValueKind = JsonValueKind.Null -> Ok None
+        | Some v -> match tryVec3 field v with Ok vec -> Ok (Some vec) | Error message -> Error message
+    match tryFloat args "pitch", tryFloat args "yaw", readVec "color", tryFloat args "ambient" with
+    | Error message, _, _, _ | _, Error message, _, _
+    | _, _, Error message, _ | _, _, _, Error message -> fail message
+    | Ok pitch, Ok yaw, Ok color, Ok ambient ->
+    let before = zone.Light
+    let next =
+        { before with
+            Pitch = defaultArg pitch before.Pitch
+            Yaw = defaultArg yaw before.Yaw
+            Color = defaultArg color before.Color
+            Ambient = defaultArg ambient before.Ambient }
+    do Selection.setLight shared &state (fun _ -> next)
+    okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "light", lightJson next ]
 
 let private setZoneSkydome (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -475,67 +475,67 @@ let private setZoneSkydome (shared: SharedState.SharedState) (state: byref<Gamep
     match requireActiveZone state zoneName with
     | Error message -> fail message
     | Ok zone ->
-        let readVec field =
-            match rawProp field args with
-            | None -> Ok None
-            | Some v when v.ValueKind = JsonValueKind.Null -> Ok None
-            | Some v -> match tryVec3 field v with Ok vec -> Ok (Some vec) | Error message -> Error message
-        let readPanorama () =
-            match rawProp "panorama" args with
-            | None -> Ok None
-            | Some v when v.ValueKind = JsonValueKind.Null -> Ok (Some None)
-            | Some v when v.ValueKind = JsonValueKind.String -> Ok (Some (Some (v.GetString())))
-            | Some _ -> Error "'panorama' must be a string or null"
-        let parsed =
-            match tryBool args "enabled", tryString args "mode", readPanorama (), tryFloat args "rotation", tryFloat args "brightness", readVec "zenith", readVec "horizon" with
-            | Ok enabled, Ok modeName, Ok panorama, Ok rotation, Ok brightness, Ok zenith, Ok horizon ->
-                Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon)
-            | Error message, _, _, _, _, _, _ | _, Error message, _, _, _, _, _
-            | _, _, Error message, _, _, _, _ | _, _, _, Error message, _, _, _
-            | _, _, _, _, Error message, _, _ | _, _, _, _, _, Error message, _
-            | _, _, _, _, _, _, Error message -> Error message
-        match parsed with
-        | Error message -> fail message
-        | Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon) ->
-            let before = zone.Skydome
-            let modeResult =
-                match modeName with
-                | Some text -> tryParseSkyMode text
-                | None ->
-                    match enabled with
-                    | Some true -> Ok Skydome.Procedural
-                    | Some false -> Ok Skydome.Disabled
-                    | None -> Ok before.Mode
-            let rotationResult =
-                match rotation with
-                | None -> Ok before.Rotation
-                | Some value ->
-                    match Skydome.normalizeRotation value with
-                    | Some wrapped -> Ok wrapped
-                    | None -> Error "'rotation' must be a finite number of degrees"
-            let brightnessResult =
-                match brightness with
-                | None -> Ok before.Brightness
-                | Some value ->
-                    match Skydome.trySetBrightness value with
-                    | Some accepted -> Ok accepted
-                    | None -> Error "'brightness' must be a finite value between 0 and 2"
-            match modeResult, rotationResult, brightnessResult with
-            | Ok mode, Ok rotationValue, Ok brightnessValue ->
-                let raw =
-                    { before with
-                        Mode = mode
-                        Zenith = defaultArg zenith before.Zenith
-                        Horizon = defaultArg horizon before.Horizon
-                        Panorama = match panorama with Some reference -> reference | None -> before.Panorama
-                        Rotation = rotationValue
-                        Brightness = brightnessValue }
-                match Skydome.validateSettings raw with
-                | Error message -> fail message
-                | Ok next ->
-                    do Selection.setSkydome shared &state (fun _ -> next)
-                    okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "skydome", skydomeJson next ]
-            | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    let readVec field =
+        match rawProp field args with
+        | None -> Ok None
+        | Some v when v.ValueKind = JsonValueKind.Null -> Ok None
+        | Some v -> match tryVec3 field v with Ok vec -> Ok (Some vec) | Error message -> Error message
+    let readPanorama () =
+        match rawProp "panorama" args with
+        | None -> Ok None
+        | Some v when v.ValueKind = JsonValueKind.Null -> Ok (Some None)
+        | Some v when v.ValueKind = JsonValueKind.String -> Ok (Some (Some (v.GetString())))
+        | Some _ -> Error "'panorama' must be a string or null"
+    let parsed =
+        match tryBool args "enabled", tryString args "mode", readPanorama (), tryFloat args "rotation", tryFloat args "brightness", readVec "zenith", readVec "horizon" with
+        | Ok enabled, Ok modeName, Ok panorama, Ok rotation, Ok brightness, Ok zenith, Ok horizon ->
+            Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon)
+        | Error message, _, _, _, _, _, _ | _, Error message, _, _, _, _, _
+        | _, _, Error message, _, _, _, _ | _, _, _, Error message, _, _, _
+        | _, _, _, _, Error message, _, _ | _, _, _, _, _, Error message, _
+        | _, _, _, _, _, _, Error message -> Error message
+    match parsed with
+    | Error message -> fail message
+    | Ok (enabled, modeName, panorama, rotation, brightness, zenith, horizon) ->
+    let before = zone.Skydome
+    let modeResult =
+        match modeName with
+        | Some text -> tryParseSkyMode text
+        | None ->
+        match enabled with
+        | Some true -> Ok Skydome.Procedural
+        | Some false -> Ok Skydome.Disabled
+        | None -> Ok before.Mode
+    let rotationResult =
+        match rotation with
+        | None -> Ok before.Rotation
+        | Some value ->
+        match Skydome.normalizeRotation value with
+        | Some wrapped -> Ok wrapped
+        | None -> Error "'rotation' must be a finite number of degrees"
+    let brightnessResult =
+        match brightness with
+        | None -> Ok before.Brightness
+        | Some value ->
+        match Skydome.trySetBrightness value with
+        | Some accepted -> Ok accepted
+        | None -> Error "'brightness' must be a finite value between 0 and 2"
+    match modeResult, rotationResult, brightnessResult with
+    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok mode, Ok rotationValue, Ok brightnessValue ->
+    let raw =
+        { before with
+            Mode = mode
+            Zenith = defaultArg zenith before.Zenith
+            Horizon = defaultArg horizon before.Horizon
+            Panorama = match panorama with Some reference -> reference | None -> before.Panorama
+            Rotation = rotationValue
+            Brightness = brightnessValue }
+    match Skydome.validateSettings raw with
+    | Error message -> fail message
+    | Ok next ->
+    do Selection.setSkydome shared &state (fun _ -> next)
+    okOutcome [ "changed", jbool (next <> before); "persisted", jbool false; "skydome", skydomeJson next ]
 
 // ── layers ──
 
@@ -545,9 +545,9 @@ let private requireLayer (zoneName: string) (zone: Zone) (args: JsonElement) : R
     | Ok None -> Error "'layerId' is required"
     | Ok (Some id) when id <= 0 -> Error (sprintf "'layerId' %d must be a positive integer" id)
     | Ok (Some id) ->
-        match Zone.tryLayer zone (uint32 id) with
-        | ValueSome layer -> Ok layer
-        | ValueNone -> Error (sprintf "layer %d is not present in zone '%s'" id zoneName)
+    match Zone.tryLayer zone (uint32 id) with
+    | ValueSome layer -> Ok layer
+    | ValueNone -> Error (sprintf "layer %d is not present in zone '%s'" id zoneName)
 
 let private layerOutcome (zoneName: string) (zone: Zone) (layerId: uint32) (changed: bool) : Outcome =
     match Zone.tryLayer zone layerId with
@@ -564,46 +564,46 @@ let private tryLayerStreaming (current: LayerStreaming) (args: JsonElement) : Re
     | Error message, _, _, _, _ | _, Error message, _, _, _
     | _, _, Error message, _, _ | _, _, _, Error message, _ | _, _, _, _, Error message -> Error message
     | Ok modeName, Ok loaded, Ok loadDistance, Ok unloadDistance, Ok dwellSeconds ->
-        let proximityUpdate (proximity: LayerProximity) =
-            let next =
-                { proximity with
-                    LoadDistance = defaultArg loadDistance proximity.LoadDistance
-                    UnloadDistance = defaultArg unloadDistance proximity.UnloadDistance
-                    DwellSeconds = defaultArg dwellSeconds proximity.DwellSeconds }
-            match EnvironmentLayer.validateProximity next with
-            | Ok () -> Ok next
-            | Error reason -> Error reason
-        match modeName with
-        | None ->
-            match current with
-            | Manual currentLoaded ->
-                if loadDistance.IsSome || unloadDistance.IsSome || dwellSeconds.IsSome then
-                    Error "proximity fields require 'streaming.mode': 'Proximity'"
-                else Ok (Manual (defaultArg loaded currentLoaded))
-            | Proximity proximity ->
-                if loaded.IsSome then Error "'streaming.loaded' requires 'streaming.mode': 'Manual'" else
-                match proximityUpdate proximity with
-                | Ok next -> Ok (Proximity next)
-                | Error message -> Error message
-        | Some "Manual" ->
+    let proximityUpdate (proximity: LayerProximity) =
+        let next =
+            { proximity with
+                LoadDistance = defaultArg loadDistance proximity.LoadDistance
+                UnloadDistance = defaultArg unloadDistance proximity.UnloadDistance
+                DwellSeconds = defaultArg dwellSeconds proximity.DwellSeconds }
+        match EnvironmentLayer.validateProximity next with
+        | Ok () -> Ok next
+        | Error reason -> Error reason
+    match modeName with
+    | None ->
+        match current with
+        | Manual currentLoaded ->
             if loadDistance.IsSome || unloadDistance.IsSome || dwellSeconds.IsSome then
                 Error "proximity fields require 'streaming.mode': 'Proximity'"
-            else
-                let currentLoaded =
-                    match current with
-                    | Manual loaded -> loaded
-                    | Proximity _ -> true
-                Ok (Manual (defaultArg loaded currentLoaded))
-        | Some "Proximity" ->
+            else Ok (Manual (defaultArg loaded currentLoaded))
+        | Proximity proximity ->
             if loaded.IsSome then Error "'streaming.loaded' requires 'streaming.mode': 'Manual'" else
-            let currentProximity =
-                match current with
-                | Proximity proximity -> proximity
-                | Manual _ -> defaultLayerProximity
-            match proximityUpdate currentProximity with
+            match proximityUpdate proximity with
             | Ok next -> Ok (Proximity next)
             | Error message -> Error message
-        | Some other -> Error (sprintf "unknown streaming mode '%s' (expected 'Manual' or 'Proximity')" other)
+    | Some "Manual" ->
+        if loadDistance.IsSome || unloadDistance.IsSome || dwellSeconds.IsSome then
+            Error "proximity fields require 'streaming.mode': 'Proximity'"
+        else
+            let currentLoaded =
+                match current with
+                | Manual loaded -> loaded
+                | Proximity _ -> true
+            Ok (Manual (defaultArg loaded currentLoaded))
+    | Some "Proximity" ->
+        if loaded.IsSome then Error "'streaming.loaded' requires 'streaming.mode': 'Manual'" else
+        let currentProximity =
+            match current with
+            | Proximity proximity -> proximity
+            | Manual _ -> defaultLayerProximity
+        match proximityUpdate currentProximity with
+        | Ok next -> Ok (Proximity next)
+        | Error message -> Error message
+    | Some other -> Error (sprintf "unknown streaming mode '%s' (expected 'Manual' or 'Proximity')" other)
 
 let private setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -616,33 +616,33 @@ let private setLayerSettings (shared: SharedState.SharedState) (state: byref<Gam
     | Error message -> fail message
     | Ok layer ->
     match tryBool args "visible", tryBool args "collision", tryLayerStreaming layer.Settings.Streaming args with
-    | Ok visible, Ok collision, Ok streaming ->
-        let before = layer.Settings
-        let after =
-            { before with
-                Visible = defaultArg visible before.Visible
-                Collision = defaultArg collision before.Collision
-                Streaming = streaming }
-        if after = before then layerOutcome zoneName zone layer.Id false else
-        do Selection.setLayerSettings shared &state layer.Id after
-        layerOutcome zoneName zone layer.Id true
     | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok visible, Ok collision, Ok streaming ->
+    let before = layer.Settings
+    let after =
+        { before with
+            Visible = defaultArg visible before.Visible
+            Collision = defaultArg collision before.Collision
+            Streaming = streaming }
+    if after = before then layerOutcome zoneName zone layer.Id false else
+    do Selection.setLayerSettings shared &state layer.Id after
+    layerOutcome zoneName zone layer.Id true
 
 let private renameLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "name" with
-    | Ok zoneName, Ok raw ->
-        let name = raw.Trim()
-        if name = "" then fail "layer name must not be blank" else
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-        match requireLayer zoneName zone args with
-        | Error message -> fail message
-        | Ok layer ->
-            let changed = layer.Name <> name
-            if changed then do Selection.renameLayer shared &state layer.Id name
-            layerOutcome zoneName zone layer.Id changed
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok raw ->
+    let name = raw.Trim()
+    if name = "" then fail "layer name must not be blank" else
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match requireLayer zoneName zone args with
+    | Error message -> fail message
+    | Ok layer ->
+    let changed = layer.Name <> name
+    if changed then do Selection.renameLayer shared &state layer.Id name
+    layerOutcome zoneName zone layer.Id changed
 
 let private setLayerPlacement (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -654,16 +654,16 @@ let private setLayerPlacement (shared: SharedState.SharedState) (state: byref<Ga
     match requireLayer zoneName zone args with
     | Error message -> fail message
     | Ok layer ->
-        let before = layer.Placement
-        match tryTransformInput before args with
-        | Error message -> fail message
-        | Ok after ->
-            if after = before then layerOutcome zoneName zone layer.Id false else
-            match EnvironmentLayer.validatePlacement after with
-            | Error reason -> fail reason
-            | Ok () ->
-                do Selection.setLayerPlacement shared &state layer.Id after
-                layerOutcome zoneName zone layer.Id true
+    let before = layer.Placement
+    match tryTransformInput before args with
+    | Error message -> fail message
+    | Ok after ->
+    if after = before then layerOutcome zoneName zone layer.Id false else
+    match EnvironmentLayer.validatePlacement after with
+    | Error reason -> fail reason
+    | Ok () ->
+    do Selection.setLayerPlacement shared &state layer.Id after
+    layerOutcome zoneName zone layer.Id true
 
 let private makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -678,9 +678,9 @@ let private makeLayerEditable (shared: SharedState.SharedState) (state: byref<Ga
     match layer.Link with
     | Editable -> layerOutcome zoneName zone layer.Id false
     | Linked ->
-        if layer.State <> Active then fail (sprintf "layer '%s' must finish loading before it can be made editable" layer.Name) else
-        do Selection.makeLayerEditable shared &state layer.Id
-        layerOutcome zoneName zone layer.Id true
+    if layer.State <> Active then fail (sprintf "layer '%s' must finish loading before it can be made editable" layer.Name) else
+    do Selection.makeLayerEditable shared &state layer.Id
+    layerOutcome zoneName zone layer.Id true
 
 let private resetLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -696,8 +696,8 @@ let private resetLayer (shared: SharedState.SharedState) (state: byref<GameplayS
     elif not (Assets.isEnvironmentResident shared.Assets layer.AssetId) then
         fail (sprintf "reset layer '%s': source asset '%s' is not resident" layer.Name layer.AssetId)
     else
-        do Selection.resetLayer shared &state layer.Id
-        layerOutcome zoneName zone layer.Id true
+    do Selection.resetLayer shared &state layer.Id
+    layerOutcome zoneName zone layer.Id true
 
 let private removeLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -709,9 +709,9 @@ let private removeLayer (shared: SharedState.SharedState) (state: byref<Gameplay
     match requireLayer zoneName zone args with
     | Error message -> fail message
     | Ok layer ->
-        let name = layer.Name
-        do Selection.removeLayer shared &state layer.Id
-        okOutcome [ "changed", jbool true; "persisted", jbool false; "layerId", jint (int layer.Id); "name", jstr name ]
+    let name = layer.Name
+    do Selection.removeLayer shared &state layer.Id
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "layerId", jint (int layer.Id); "name", jstr name ]
 
 // ── entities ──
 
@@ -723,23 +723,23 @@ let private listEntities (state: GameplayState.GameplayState) (args: JsonElement
     | Error message -> fail message
     | Ok zone ->
     match tryString args "kind", tryString args "name" with
-    | Ok kindName, Ok name ->
-        let kind =
-            match kindName with
-            | None -> Ok None
-            | Some text -> match tryParseKind text with Ok k -> Ok (Some k) | Error message -> Error message
-        match kind with
-        | Error message -> fail message
-        | Ok kind ->
-            let entities =
-                collectEntities zone
-                |> List.filter (fun (ref, e) ->
-                    (match kind with Some k -> ref.Kind = k | None -> true)
-                    && (match name with Some n -> e.Name = n | None -> true))
-                |> List.choose (fun (ref, _) -> match entityJson zone ref with Ok n -> Some (withZone zoneName n) | Error _ -> None)
-                |> jarr
-            okOutcome [ "zone", jstr zoneName; "entities", entities ]
     | Error message, _ | _, Error message -> fail message
+    | Ok kindName, Ok name ->
+    let kind =
+        match kindName with
+        | None -> Ok None
+        | Some text -> match tryParseKind text with Ok k -> Ok (Some k) | Error message -> Error message
+    match kind with
+    | Error message -> fail message
+    | Ok kind ->
+    let entities =
+        collectEntities zone
+        |> List.filter (fun (ref, e) ->
+            (match kind with Some k -> ref.Kind = k | None -> true)
+            && (match name with Some n -> e.Name = n | None -> true))
+        |> List.choose (fun (ref, _) -> match entityJson zone ref with Ok n -> Some (withZone zoneName n) | Error _ -> None)
+        |> jarr
+    okOutcome [ "zone", jstr zoneName; "entities", entities ]
 
 let private getEntity (state: GameplayState.GameplayState) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -749,33 +749,33 @@ let private getEntity (state: GameplayState.GameplayState) (args: JsonElement) :
     | Error message -> fail message
     | Ok zone ->
     match tryString args "ref", tryString args "kind", tryString args "name" with
-    | Ok refText, Ok kindName, Ok name ->
-        match refText with
-        | Some text ->
-            match tryParseRef text with
-            | Error message -> fail message
-            | Ok ref ->
-                match entityJson zone ref with
-                | Ok node -> okOutcome [ "entity", withZone zoneName node ]
-                | Error message -> fail message
-        | None ->
-            match name with
-            | None -> fail "get_entity requires 'ref' or 'name'"
-            | Some entityName ->
-                let kind =
-                    match kindName with
-                    | None -> Ok None
-                    | Some text -> match tryParseKind text with Ok k -> Ok (Some k) | Error message -> Error message
-                match kind with
-                | Error message -> fail message
-                | Ok kind ->
-                    match findEntityByName zone kind entityName with
-                    | Error message -> fail message
-                    | Ok ref ->
-                        match entityJson zone ref with
-                        | Ok node -> okOutcome [ "entity", withZone zoneName node ]
-                        | Error message -> fail message
     | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok refText, Ok kindName, Ok name ->
+    match refText with
+    | Some text ->
+        match tryParseRef text with
+        | Error message -> fail message
+        | Ok ref ->
+        match entityJson zone ref with
+        | Error message -> fail message
+        | Ok node -> okOutcome [ "entity", withZone zoneName node ]
+    | None ->
+        match name with
+        | None -> fail "get_entity requires 'ref' or 'name'"
+        | Some entityName ->
+        let kind =
+            match kindName with
+            | None -> Ok None
+            | Some text -> match tryParseKind text with Ok k -> Ok (Some k) | Error message -> Error message
+        match kind with
+        | Error message -> fail message
+        | Ok kind ->
+        match findEntityByName zone kind entityName with
+        | Error message -> fail message
+        | Ok ref ->
+        match entityJson zone ref with
+        | Error message -> fail message
+        | Ok node -> okOutcome [ "entity", withZone zoneName node ]
 
 let private spawnOutcome (zoneName: string) (state: GameplayState.GameplayState) : Outcome =
     match state.Editor.Selection with
@@ -784,71 +784,71 @@ let private spawnOutcome (zoneName: string) (state: GameplayState.GameplayState)
 
 let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "assetId", tryString args "name" with
-    | Ok zoneName, Ok assetId, Ok name ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            match shared.Assets.Actors.TryGetValue assetId with
-            | false, _ -> fail (sprintf "unknown actor asset '%s'" assetId)
-            | true, asset ->
-                if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
-                match trySpawnTransform args with
-                | Error message -> fail message
-                | Ok transform ->
-                    let entityName = defaultArg name asset.Name
-                    let entity = { Spawning.baseEntity entityName with Transform = transform }
-                    do Spawning.spawnActor shared &state entity assetId
-                    spawnOutcome zoneName state
     | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok zoneName, Ok assetId, Ok name ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match shared.Assets.Actors.TryGetValue assetId with
+    | false, _ -> fail (sprintf "unknown actor asset '%s'" assetId)
+    | true, asset ->
+    if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
+    match trySpawnTransform args with
+    | Error message -> fail message
+    | Ok transform ->
+    let entityName = defaultArg name asset.Name
+    let entity = { Spawning.baseEntity entityName with Transform = transform }
+    do Spawning.spawnActor shared &state entity assetId
+    spawnOutcome zoneName state
 
 let private spawnProp (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "assetId", tryString args "name" with
-    | Ok zoneName, Ok assetId, Ok name ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            match shared.Assets.Props.TryGetValue assetId with
-            | false, _ -> fail (sprintf "unknown prop asset '%s'" assetId)
-            | true, asset ->
-                if zone.Props.Count >= zone.Props.Capacity then fail (sprintf "zone '%s' is at prop capacity" zoneName) else
-                match trySpawnTransform args with
-                | Error message -> fail message
-                | Ok transform ->
-                    let entityName = defaultArg name asset.Name
-                    let entity = { Spawning.baseEntity entityName with Transform = transform }
-                    do Spawning.spawnProp shared &state entity assetId
-                    spawnOutcome zoneName state
     | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok zoneName, Ok assetId, Ok name ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match shared.Assets.Props.TryGetValue assetId with
+    | false, _ -> fail (sprintf "unknown prop asset '%s'" assetId)
+    | true, asset ->
+    if zone.Props.Count >= zone.Props.Capacity then fail (sprintf "zone '%s' is at prop capacity" zoneName) else
+    match trySpawnTransform args with
+    | Error message -> fail message
+    | Ok transform ->
+    let entityName = defaultArg name asset.Name
+    let entity = { Spawning.baseEntity entityName with Transform = transform }
+    do Spawning.spawnProp shared &state entity assetId
+    spawnOutcome zoneName state
 
 let private spawnWaypoint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", tryString args "name" with
-    | Ok zoneName, Ok name ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            if zone.Waypoints.Count >= zone.Waypoints.Capacity then fail (sprintf "zone '%s' is at waypoint capacity" zoneName) else
-            match trySpawnTransform args with
-            | Error message -> fail message
-            | Ok transform ->
-                let entity = { Spawning.baseEntity (defaultArg name "Waypoint") with Transform = transform }
-                do Spawning.spawnWaypoint &state entity
-                spawnOutcome zoneName state
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok name ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    if zone.Waypoints.Count >= zone.Waypoints.Capacity then fail (sprintf "zone '%s' is at waypoint capacity" zoneName) else
+    match trySpawnTransform args with
+    | Error message -> fail message
+    | Ok transform ->
+    let entity = { Spawning.baseEntity (defaultArg name "Waypoint") with Transform = transform }
+    do Spawning.spawnWaypoint &state entity
+    spawnOutcome zoneName state
 
 let private spawnTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", tryString args "name" with
-    | Ok zoneName, Ok name ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            if zone.Triggers.Count >= zone.Triggers.Capacity then fail (sprintf "zone '%s' is at trigger capacity" zoneName) else
-            match trySpawnTransform args with
-            | Error message -> fail message
-            | Ok transform ->
-                let entity = { Spawning.baseEntity (defaultArg name "Trigger") with Transform = transform }
-                do Spawning.spawnTrigger &state entity
-                spawnOutcome zoneName state
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok name ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    if zone.Triggers.Count >= zone.Triggers.Capacity then fail (sprintf "zone '%s' is at trigger capacity" zoneName) else
+    match trySpawnTransform args with
+    | Error message -> fail message
+    | Ok transform ->
+    let entity = { Spawning.baseEntity (defaultArg name "Trigger") with Transform = transform }
+    do Spawning.spawnTrigger &state entity
+    spawnOutcome zoneName state
 
 let private deleteEntity (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -863,61 +863,61 @@ let private deleteEntity (shared: SharedState.SharedState) (state: byref<Gamepla
     match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        do Selection.deleteRef shared &state ref
-        okOutcome [ "changed", jbool true; "persisted", jbool false; "ref", jstr (refString ref) ]
+    do Selection.deleteRef shared &state ref
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "ref", jstr (refString ref) ]
 
 let private duplicateEntity (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", tryString args "name" with
-    | Ok zoneName, Ok newName ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-        match parseRef args with
-        | Error message -> fail message
-        | Ok ref ->
-        match tryEditableLiveRef zone ref with
-        | Error message -> fail message
-        | Ok ref ->
-            let entity = (Zone.tryEntityAt zone ref).Value
-            let fits =
-                match ref.Kind with
-                | EntityKind.Actor -> zone.Actors.Count < zone.Actors.Capacity
-                | EntityKind.Prop -> zone.Props.Count < zone.Props.Capacity
-                | EntityKind.Part ->
-                    match Zone.tryLayerForPart zone ref with
-                    | ValueSome layer -> layer.Parts.Count < layer.Parts.Capacity
-                    | ValueNone -> false
-                | EntityKind.Waypoint -> zone.Waypoints.Count < zone.Waypoints.Capacity
-                | EntityKind.Trigger -> zone.Triggers.Count < zone.Triggers.Capacity
-                | EntityKind.Environment -> false
-            if not fits then fail (sprintf "zone '%s' is at capacity for %s" zoneName (kindName ref.Kind)) else
-            let source =
-                match newName with
-                | Some name when not (String.IsNullOrWhiteSpace name) -> { entity with Name = name.Trim() }
-                | _ -> entity
-            do Spawning.duplicate shared &state ref source
-            spawnOutcome zoneName state
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok newName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match parseRef args with
+    | Error message -> fail message
+    | Ok ref ->
+    match tryEditableLiveRef zone ref with
+    | Error message -> fail message
+    | Ok ref ->
+    let entity = (Zone.tryEntityAt zone ref).Value
+    let fits =
+        match ref.Kind with
+        | EntityKind.Actor -> zone.Actors.Count < zone.Actors.Capacity
+        | EntityKind.Prop -> zone.Props.Count < zone.Props.Capacity
+        | EntityKind.Part ->
+            match Zone.tryLayerForPart zone ref with
+            | ValueSome layer -> layer.Parts.Count < layer.Parts.Capacity
+            | ValueNone -> false
+        | EntityKind.Waypoint -> zone.Waypoints.Count < zone.Waypoints.Capacity
+        | EntityKind.Trigger -> zone.Triggers.Count < zone.Triggers.Capacity
+        | EntityKind.Environment -> false
+    if not fits then fail (sprintf "zone '%s' is at capacity for %s" zoneName (kindName ref.Kind)) else
+    let source =
+        match newName with
+        | Some name when not (String.IsNullOrWhiteSpace name) -> { entity with Name = name.Trim() }
+        | _ -> entity
+    do Spawning.duplicate shared &state ref source
+    spawnOutcome zoneName state
 
 let private renameEntity (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "name" with
-    | Ok zoneName, Ok raw ->
-        let name = raw.Trim()
-        if name = "" then fail "entity name must not be blank" else
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-        match parseRef args with
-        | Error message -> fail message
-        | Ok ref ->
-        match tryEditableLiveRef zone ref with
-        | Error message -> fail message
-        | Ok ref ->
-            match Selection.renameRef shared &state ref name with
-            | Error message -> fail message
-            | Ok changed ->
-                okOutcome [ "changed", jbool changed; "persisted", jbool false; "ref", jstr (refString ref); "name", jstr name ]
     | Error message, _ | _, Error message -> fail message
+    | Ok zoneName, Ok raw ->
+    let name = raw.Trim()
+    if name = "" then fail "entity name must not be blank" else
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match parseRef args with
+    | Error message -> fail message
+    | Ok ref ->
+    match tryEditableLiveRef zone ref with
+    | Error message -> fail message
+    | Ok ref ->
+    match Selection.renameRef shared &state ref name with
+    | Error message -> fail message
+    | Ok changed ->
+    okOutcome [ "changed", jbool changed; "persisted", jbool false; "ref", jstr (refString ref); "name", jstr name ]
 
 let private setTransform (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -932,13 +932,13 @@ let private setTransform (shared: SharedState.SharedState) (state: byref<Gamepla
     match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        let before = (Zone.tryEntityAt zone ref).Value.Transform
-        match tryTransformInput before args with
-        | Error message -> fail message
-        | Ok after ->
-            if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "transform", transformJson after ] else
-            do Undo.commitDistinct shared &state (Command.Transform (state.ActiveZone, ref, before, after))
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "transform", transformJson after ]
+    let before = (Zone.tryEntityAt zone ref).Value.Transform
+    match tryTransformInput before args with
+    | Error message -> fail message
+    | Ok after ->
+    if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "transform", transformJson after ] else
+    do Undo.commitDistinct shared &state (Command.Transform (state.ActiveZone, ref, before, after))
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "transform", transformJson after ]
 
 let private setEntityFlags (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     let flagsNode (f: EntityFlags) : JsonNode =
@@ -955,18 +955,18 @@ let private setEntityFlags (shared: SharedState.SharedState) (state: byref<Gamep
     match tryEditableLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        let before = Zone.captureFlags zone ref
-        match tryBool args "enabled", tryBool args "visible", tryBool args "selectable", tryBool args "draggable" with
-        | Ok enabled, Ok visible, Ok selectable, Ok draggable ->
-            let after =
-                { Enabled = defaultArg enabled before.Enabled
-                  Visible = defaultArg visible before.Visible
-                  Selectable = defaultArg selectable before.Selectable
-                  Draggable = defaultArg draggable before.Draggable }
-            if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "flags", flagsNode after ] else
-            do Undo.commit shared &state (Command.EntityFlags (state.ActiveZone, ref, before, after))
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "flags", flagsNode after ]
-        | Error message, _, _, _ | _, Error message, _, _ | _, _, Error message, _ | _, _, _, Error message -> fail message
+    let before = Zone.captureFlags zone ref
+    match tryBool args "enabled", tryBool args "visible", tryBool args "selectable", tryBool args "draggable" with
+    | Error message, _, _, _ | _, Error message, _, _ | _, _, Error message, _ | _, _, _, Error message -> fail message
+    | Ok enabled, Ok visible, Ok selectable, Ok draggable ->
+    let after =
+        { Enabled = defaultArg enabled before.Enabled
+          Visible = defaultArg visible before.Visible
+          Selectable = defaultArg selectable before.Selectable
+          Draggable = defaultArg draggable before.Draggable }
+    if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "flags", flagsNode after ] else
+    do Undo.commit shared &state (Command.EntityFlags (state.ActiveZone, ref, before, after))
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "flags", flagsNode after ]
 
 let private setActorPhysics (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -982,13 +982,13 @@ let private setActorPhysics (shared: SharedState.SharedState) (state: byref<Game
     match tryLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        let before = (Zone.captureActor zone ref).Physics
-        match tryActorPhysics before args with
-        | Error message -> fail message
-        | Ok after ->
-            if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "physics", actorPhysicsJson after ] else
-            do Selection.updateActorPhysicsRef shared &state ref (fun _ -> after)
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "physics", actorPhysicsJson after ]
+    let before = (Zone.captureActor zone ref).Physics
+    match tryActorPhysics before args with
+    | Error message -> fail message
+    | Ok after ->
+    if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "physics", actorPhysicsJson after ] else
+    do Selection.updateActorPhysicsRef shared &state ref (fun _ -> after)
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "physics", actorPhysicsJson after ]
 
 let private setPartMotion (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     let requiredVec name =
@@ -1004,25 +1004,25 @@ let private setPartMotion (shared: SharedState.SharedState) (state: byref<Gamepl
         match getString args "kind" with
         | Error message -> Error message
         | Ok kind ->
-            match kind.Trim() with
-            | "None" -> Ok None
-            | "Slide" ->
-                match requiredVec "offset" with
-                | Ok offset ->
-                    let definition = Entity.Slide offset
-                    match PartMotion.validate definition with
-                    | Ok () -> Ok (Some definition)
-                    | Error reason -> Error reason
-                | Error message -> Error message
-            | "Swing" ->
-                match requiredVec "axis", requiredFloat "degrees" with
-                | Ok axis, Ok degrees ->
-                    let definition = Entity.Swing(axis, degrees)
-                    match PartMotion.validate definition with
-                    | Ok () -> Ok (Some definition)
-                    | Error reason -> Error reason
-                | Error message, _ | _, Error message -> Error message
-            | other -> Error (sprintf "unknown motion kind '%s'" other)
+        match kind.Trim() with
+        | "None" -> Ok None
+        | "Slide" ->
+            match requiredVec "offset" with
+            | Error message -> Error message
+            | Ok offset ->
+            let definition = Entity.Slide offset
+            match PartMotion.validate definition with
+            | Error reason -> Error reason
+            | Ok () -> Ok (Some definition)
+        | "Swing" ->
+            match requiredVec "axis", requiredFloat "degrees" with
+            | Error message, _ | _, Error message -> Error message
+            | Ok axis, Ok degrees ->
+            let definition = Entity.Swing(axis, degrees)
+            match PartMotion.validate definition with
+            | Error reason -> Error reason
+            | Ok () -> Ok (Some definition)
+        | other -> Error (sprintf "unknown motion kind '%s'" other)
     match getString args "zone" with
     | Error message -> fail message
     | Ok zoneName ->
@@ -1039,12 +1039,12 @@ let private setPartMotion (shared: SharedState.SharedState) (state: byref<Gamepl
     match parseDefinition () with
     | Error message -> fail message
     | Ok definition ->
-        match Selection.setPartMotion shared &state ref definition with
-        | Error message -> fail message
-        | Ok changed ->
-            match entityJson zone ref with
-            | Error message -> fail message
-            | Ok entity -> okOutcome [ "changed", jbool changed; "persisted", jbool false; "entity", entity ]
+    match Selection.setPartMotion shared &state ref definition with
+    | Error message -> fail message
+    | Ok changed ->
+    match entityJson zone ref with
+    | Error message -> fail message
+    | Ok entity -> okOutcome [ "changed", jbool changed; "persisted", jbool false; "entity", entity ]
 
 let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -1060,18 +1060,18 @@ let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayS
     match tryLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        let before = Zone.captureTrigger zone ref
-        match tryFloat args "radius", tryFloat args "height", tryString args "prompt" with
-        | Ok radius, Ok height, Ok prompt ->
-            let after =
-                { before with
-                    Radius = defaultArg radius before.Radius
-                    Height = defaultArg height before.Height
-                    Prompt = defaultArg prompt before.Prompt }
-            if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "trigger", triggerJson ref after ] else
-            do Selection.updateTriggerRef shared &state ref (fun _ -> after)
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "trigger", triggerJson ref after ]
-        | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    let before = Zone.captureTrigger zone ref
+    match tryFloat args "radius", tryFloat args "height", tryString args "prompt" with
+    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok radius, Ok height, Ok prompt ->
+    let after =
+        { before with
+            Radius = defaultArg radius before.Radius
+            Height = defaultArg height before.Height
+            Prompt = defaultArg prompt before.Prompt }
+    if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "trigger", triggerJson ref after ] else
+    do Selection.updateTriggerRef shared &state ref (fun _ -> after)
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "trigger", triggerJson ref after ]
 
 let private linkWaypoint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -1087,51 +1087,51 @@ let private linkWaypoint (shared: SharedState.SharedState) (state: byref<Gamepla
     match tryLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-        let nextResult =
-            match rawProp "next" args with
-            | None -> Error "'next' is required (a waypoint ref or null)"
-            | Some el when el.ValueKind = JsonValueKind.Null -> Ok None
-            | Some el when el.ValueKind = JsonValueKind.String ->
-                match tryParseRef (el.GetString()) with
-                | Ok target when target.Kind = EntityKind.Waypoint ->
-                    match tryLiveRef zone target with
-                    | Ok _ -> Ok (Some target)
-                    | Error message -> Error message
-                | Ok _ -> Error "the waypoint chain target must be a waypoint"
+    let nextResult =
+        match rawProp "next" args with
+        | None -> Error "'next' is required (a waypoint ref or null)"
+        | Some el when el.ValueKind = JsonValueKind.Null -> Ok None
+        | Some el when el.ValueKind = JsonValueKind.String ->
+            match tryParseRef (el.GetString()) with
+            | Ok target when target.Kind = EntityKind.Waypoint ->
+                match tryLiveRef zone target with
+                | Ok _ -> Ok (Some target)
                 | Error message -> Error message
-            | Some _ -> Error "'next' must be a waypoint ref or null"
-        match nextResult with
-        | Error message -> fail message
-        | Ok next ->
-            let before = Zone.waypointNext zone ref
-            do Selection.linkRef shared &state ref next
-            okOutcome [ "changed", jbool (before <> next); "persisted", jbool false; "next", match next with Some r -> jstr (refString r) | None -> jnull ]
+            | Ok _ -> Error "the waypoint chain target must be a waypoint"
+            | Error message -> Error message
+        | Some _ -> Error "'next' must be a waypoint ref or null"
+    match nextResult with
+    | Error message -> fail message
+    | Ok next ->
+    let before = Zone.waypointNext zone ref
+    do Selection.linkRef shared &state ref next
+    okOutcome [ "changed", jbool (before <> next); "persisted", jbool false; "next", match next with Some r -> jstr (refString r) | None -> jnull ]
 
 let private setPlayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", rawProp "ref" args with
-    | Ok zoneName, Some refEl ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-            if refEl.ValueKind = JsonValueKind.Null then
-                let before = zone.Player
-                if before = ValueNone then okOutcome [ "changed", jbool false; "persisted", jbool false; "player", jnull ] else
-                do Undo.commit shared &state (Command.SetPlayer (state.ActiveZone, before, ValueNone))
-                okOutcome [ "changed", jbool true; "persisted", jbool false; "player", jnull ]
-            elif refEl.ValueKind = JsonValueKind.String then
-                match tryParseRef (refEl.GetString()) with
-                | Error message -> fail message
-                | Ok ref when ref.Kind <> EntityKind.Actor -> fail "set_player requires an actor ref or null"
-                | Ok ref ->
-                    match tryLiveRef zone ref with
-                    | Error message -> fail message
-                    | Ok ref ->
-                        let before = zone.Player
-                        do Selection.setPlayer shared &state ref
-                        okOutcome [ "changed", jbool (zone.Player <> before); "persisted", jbool false; "player", jstr (refString ref) ]
-            else fail "'ref' must be an actor ref or null"
     | Error message, _ -> fail message
     | _, None -> fail "'ref' is required (an actor ref or null)"
+    | Ok zoneName, Some refEl ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    if refEl.ValueKind = JsonValueKind.Null then
+        let before = zone.Player
+        if before = ValueNone then okOutcome [ "changed", jbool false; "persisted", jbool false; "player", jnull ] else
+        do Undo.commit shared &state (Command.SetPlayer (state.ActiveZone, before, ValueNone))
+        okOutcome [ "changed", jbool true; "persisted", jbool false; "player", jnull ]
+    elif refEl.ValueKind = JsonValueKind.String then
+        match tryParseRef (refEl.GetString()) with
+        | Error message -> fail message
+        | Ok ref when ref.Kind <> EntityKind.Actor -> fail "set_player requires an actor ref or null"
+        | Ok ref ->
+        match tryLiveRef zone ref with
+        | Error message -> fail message
+        | Ok ref ->
+        let before = zone.Player
+        do Selection.setPlayer shared &state ref
+        okOutcome [ "changed", jbool (zone.Player <> before); "persisted", jbool false; "player", jstr (refString ref) ]
+    else fail "'ref' must be an actor ref or null"
 
 // ── cue and advents ──
 
@@ -1141,78 +1141,76 @@ let private tryTriggerEvent (args: JsonElement) : Result<TriggerEvent, string> =
     | Error message -> Error message
     | Ok None -> Error (sprintf "'event' is required (%s)" accepted)
     | Ok (Some value) ->
-        match value with
-        | "enter" -> Ok Enter
-        | "exit" -> Ok Exit
-        | "interact" -> Ok Interact
-        | other -> Error (sprintf "'event' must be one of %s (got '%s')" accepted other)
+    match value with
+    | "enter" -> Ok Enter
+    | "exit" -> Ok Exit
+    | "interact" -> Ok Interact
+    | other -> Error (sprintf "'event' must be one of %s (got '%s')" accepted other)
 
 let private getCue (state: GameplayState.GameplayState) (args: JsonElement) : Outcome =
     match tryString args "zone", tryString args "ref" with
     | Error message, _ | _, Error message -> fail message
     | Ok zoneName, Ok refText ->
-        match zoneName, refText with
-        | None, None ->
-            okOutcome [
-                "cue", jstr (Project.encodeCue state.Cue)
-                "executing", jbool (CueTree.executing state.Cue)
-            ]
-        | Some zoneName, Some refText ->
-            match requirePresentZone state zoneName with
-            | Error message -> fail message
-            | Ok zone ->
-                match tryParseRef refText with
-                | Error message -> fail message
-                | Ok ref when ref.Kind <> EntityKind.Trigger -> fail "get_cue with a ref requires a trigger"
-                | Ok ref ->
-                    match tryTriggerEvent args with
-                    | Error message -> fail message
-                    | Ok event ->
-                        if not (zone.Triggers.IsAlive(handleOf ref)) then fail (sprintf "trigger '%s' is not live in zone '%s'" (refString ref) zoneName) else
-                        let trigger = Zone.captureTrigger zone ref
-                        let cue = cueForEvent event trigger.Cues
-                        okOutcome [
-                            "cue", jstr (Project.encodeCue cue)
-                            "executing", jbool (CueTree.executing cue)
-                        ]
-        | _ -> fail "get_cue takes either no arguments (screen cue) or both 'zone' and 'ref' (trigger cue)"
+    match zoneName, refText with
+    | None, None ->
+        okOutcome [
+            "cue", jstr (Project.encodeCue state.Cue)
+            "executing", jbool (CueTree.executing state.Cue)
+        ]
+    | Some zoneName, Some refText ->
+        match requirePresentZone state zoneName with
+        | Error message -> fail message
+        | Ok zone ->
+        match tryParseRef refText with
+        | Error message -> fail message
+        | Ok ref when ref.Kind <> EntityKind.Trigger -> fail "get_cue with a ref requires a trigger"
+        | Ok ref ->
+        match tryTriggerEvent args with
+        | Error message -> fail message
+        | Ok event ->
+        if not (zone.Triggers.IsAlive(handleOf ref)) then fail (sprintf "trigger '%s' is not live in zone '%s'" (refString ref) zoneName) else
+        let trigger = Zone.captureTrigger zone ref
+        let cue = cueForEvent event trigger.Cues
+        okOutcome [
+            "cue", jstr (Project.encodeCue cue)
+            "executing", jbool (CueTree.executing cue)
+        ]
+    | _ -> fail "get_cue takes either no arguments (screen cue) or both 'zone' and 'ref' (trigger cue)"
 
 let private setCue (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "cue" with
     | Error message -> fail message
     | Ok cueText ->
-        match Project.tryDecodeCue cueText with
-        | Error message -> fail (sprintf "invalid cue: %s" message)
-        | Ok cue ->
-            if CueTree.executing cue then fail "a cue containing run-state operations cannot be authored" else
-            let before = state.Cue
-            do Undo.commit shared &state (Command.SetCue (before, cue))
-            okOutcome [ "changed", jbool true; "persisted", jbool false; "executing", jbool false ]
+    match Project.tryDecodeCue cueText with
+    | Error message -> fail (sprintf "invalid cue: %s" message)
+    | Ok cue ->
+    if CueTree.executing cue then fail "a cue containing run-state operations cannot be authored" else
+    let before = state.Cue
+    do Undo.commit shared &state (Command.SetCue (before, cue))
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "executing", jbool false ]
 
 let private setTriggerCue (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "cue", tryTriggerEvent args with
     | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
     | Ok zoneName, Ok cueText, Ok event ->
-        match requireActiveZone state zoneName with
-        | Error message -> fail message
-        | Ok zone ->
-        match parseRef args with
-        | Error message -> fail message
-        | Ok ref when ref.Kind <> EntityKind.Trigger -> fail "set_trigger_cue requires a trigger ref"
-        | Ok ref ->
-        match tryLiveRef zone ref with
-        | Error message -> fail message
-        | Ok ref ->
-            match Project.tryDecodeCue cueText with
-            | Error message -> fail (sprintf "invalid cue: %s" message)
-            | Ok cue ->
-                if CueTree.executing cue then fail "a cue containing run-state operations cannot be authored" else
-                let before = cueForEvent event (Zone.captureTrigger zone ref).Cues
-                if before = cue then
-                    okOutcome [ "changed", jbool false; "persisted", jbool false; "ref", jstr (refString ref) ]
-                else
-                    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event cue t.Cues })
-                    okOutcome [ "changed", jbool true; "persisted", jbool false; "ref", jstr (refString ref) ]
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match parseRef args with
+    | Error message -> fail message
+    | Ok ref when ref.Kind <> EntityKind.Trigger -> fail "set_trigger_cue requires a trigger ref"
+    | Ok ref ->
+    match tryLiveRef zone ref with
+    | Error message -> fail message
+    | Ok ref ->
+    match Project.tryDecodeCue cueText with
+    | Error message -> fail (sprintf "invalid cue: %s" message)
+    | Ok cue ->
+    if CueTree.executing cue then fail "a cue containing run-state operations cannot be authored" else
+    let before = cueForEvent event (Zone.captureTrigger zone ref).Cues
+    if before = cue then okOutcome [ "changed", jbool false; "persisted", jbool false; "ref", jstr (refString ref) ] else
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event cue t.Cues })
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "ref", jstr (refString ref) ]
 
 let private listAdvents (shared: SharedState.SharedState) (_: JsonElement) : Outcome =
     okOutcome [ "advents", jarr (OSet.toSeq shared.Advents |> List.ofSeq |> List.sort |> List.map jstr) ]
@@ -1221,20 +1219,20 @@ let private addAdvent (shared: SharedState.SharedState) (state: byref<GameplaySt
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = raw.Trim()
-        if name = "" then fail "advent name must not be blank" else
-        if OSet.contains name shared.Advents then fail (sprintf "advent '%s' is already present" name) else
-        do AdventPanel.commit shared &state (OSet.add name shared.Advents)
-        okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
+    let name = raw.Trim()
+    if name = "" then fail "advent name must not be blank" else
+    if OSet.contains name shared.Advents then fail (sprintf "advent '%s' is already present" name) else
+    do AdventPanel.commit shared &state (OSet.add name shared.Advents)
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
 
 let private removeAdvent (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = raw.Trim()
-        if not (OSet.contains name shared.Advents) then fail (sprintf "advent '%s' is not present" name) else
-        do AdventPanel.commit shared &state (OSet.remove name shared.Advents)
-        okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
+    let name = raw.Trim()
+    if not (OSet.contains name shared.Advents) then fail (sprintf "advent '%s' is not present" name) else
+    do AdventPanel.commit shared &state (OSet.remove name shared.Advents)
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
 
 // ── scenarios ──
 
@@ -1261,78 +1259,78 @@ let private getScenario (state: GameplayState.GameplayState) (args: JsonElement)
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        if name = "" then fail "scenario name must not be blank" else
-        if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist" name) else
-        match ScenarioRegistry.tryContents name state.Scenarios with
-        | Some contents ->
-            okOutcome [ "name", jstr name; "registered", jbool true; "contents", jstr (Project.encodeContents contents) ]
-        | None ->
-            okOutcome [ "name", jstr name; "registered", jbool false ]
+    let name = ScenarioRegistry.normalise raw
+    if name = "" then fail "scenario name must not be blank" else
+    if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist" name) else
+    match ScenarioRegistry.tryContents name state.Scenarios with
+    | Some contents ->
+        okOutcome [ "name", jstr name; "registered", jbool true; "contents", jstr (Project.encodeContents contents) ]
+    | None ->
+        okOutcome [ "name", jstr name; "registered", jbool false ]
 
 let private addScenario (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        if not (ScenarioRegistry.canAdd name state.Scenarios) then
-            fail (if name = "" then "scenario name must not be blank" else sprintf "scenario '%s' already exists" name)
-        else
-            do ScenarioPanel.commit shared &state (ScenarioRegistry.add name state.Scenarios)
-            okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
+    let name = ScenarioRegistry.normalise raw
+    if not (ScenarioRegistry.canAdd name state.Scenarios) then
+        fail (if name = "" then "scenario name must not be blank" else sprintf "scenario '%s' already exists" name)
+    else
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.add name state.Scenarios)
+    okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
 
 let private clearScenario (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        match ScenarioRegistry.tryContents name state.Scenarios with
-        | None ->
-            if ScenarioRegistry.exists name state.Scenarios then fail (sprintf "scenario '%s' is not registered" name)
-            else fail (sprintf "scenario '%s' does not exist" name)
-        | Some _ ->
-            do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name None state.Scenarios)
-            okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
+    let name = ScenarioRegistry.normalise raw
+    match ScenarioRegistry.tryContents name state.Scenarios with
+    | None ->
+        if ScenarioRegistry.exists name state.Scenarios then fail (sprintf "scenario '%s' is not registered" name)
+        else fail (sprintf "scenario '%s' does not exist" name)
+    | Some _ ->
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name None state.Scenarios)
+    okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
 
 let private deleteScenario (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist" name) else
-        do ScenarioPanel.commit shared &state (ScenarioRegistry.remove name state.Scenarios)
-        okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
+    let name = ScenarioRegistry.normalise raw
+    if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist" name) else
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.remove name state.Scenarios)
+    okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name ]
 
 let private registerScenario (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist; add it first" name) else
-        if not (ScenarioPanel.canFile state.Cue) then fail "the screen cue is still running; finish or replace it before registering" else
-        let contents = ScenarioRegistry.capture state.Zones state.Cue
-        do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
-        okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
+    let name = ScenarioRegistry.normalise raw
+    if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist; add it first" name) else
+    if not (ScenarioPanel.canFile state.Cue) then fail "the screen cue is still running; finish or replace it before registering" else
+    let contents = ScenarioRegistry.capture state.Zones state.Cue
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
+    okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
 
 let private forkScenario (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name" with
     | Error message -> fail message
     | Ok raw ->
-        let name = ScenarioRegistry.normalise raw
-        match ScenarioRegistry.tryContents name state.Scenarios with
-        | None ->
-            if ScenarioRegistry.exists name state.Scenarios then fail (sprintf "scenario '%s' is not registered" name)
-            else fail (sprintf "scenario '%s' does not exist" name)
-        | Some contents ->
-            if not (ScenarioFork.fitsScene state.Zones contents) then
-                fail (sprintf "scenario '%s' could not be forked (a target zone may lack room)" name)
-            else
-            let before = List.length state.Editor.Undo.Applied
-            do ScenarioPanel.fork shared &state name
-            if List.length state.Editor.Undo.Applied = before then
-                fail (sprintf "scenario '%s' could not be forked (a target zone may lack room)" name)
-            else
-                okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
+    let name = ScenarioRegistry.normalise raw
+    match ScenarioRegistry.tryContents name state.Scenarios with
+    | None ->
+        if ScenarioRegistry.exists name state.Scenarios then fail (sprintf "scenario '%s' is not registered" name)
+        else fail (sprintf "scenario '%s' does not exist" name)
+    | Some contents ->
+    if not (ScenarioFork.fitsScene state.Zones contents) then
+        fail (sprintf "scenario '%s' could not be forked (a target zone may lack room)" name)
+    else
+    let before = List.length state.Editor.Undo.Applied
+    do ScenarioPanel.fork shared &state name
+    if List.length state.Editor.Undo.Applied = before then
+        fail (sprintf "scenario '%s' could not be forked (a target zone may lack room)" name)
+    else
+    okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
 
 let private containsExecutingCue (contents: ScenarioRegistry.ScenarioContents) : bool =
     let triggerExecuting (t: TriggerState) : bool =
@@ -1342,16 +1340,16 @@ let private containsExecutingCue (contents: ScenarioRegistry.ScenarioContents) :
 
 let private setScenarioContents (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name", getString args "contents" with
-    | Ok raw, Ok contentsText ->
-        let name = ScenarioRegistry.normalise raw
-        if name = "" then fail "scenario name must not be blank" else
-        match Project.tryDecodeContents contentsText with
-        | Error message -> fail (sprintf "invalid scenario contents: %s" message)
-        | Ok contents when containsExecutingCue contents -> fail "scenario contents cannot contain a run-state cue"
-        | Ok contents ->
-            do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
-            okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
     | Error message, _ | _, Error message -> fail message
+    | Ok raw, Ok contentsText ->
+    let name = ScenarioRegistry.normalise raw
+    if name = "" then fail "scenario name must not be blank" else
+    match Project.tryDecodeContents contentsText with
+    | Error message -> fail (sprintf "invalid scenario contents: %s" message)
+    | Ok contents when containsExecutingCue contents -> fail "scenario contents cannot contain a run-state cue"
+    | Ok contents ->
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
+    okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
 
 // ── assets and diagnostics ──
 
@@ -1396,33 +1394,33 @@ let private listAssets (shared: SharedState.SharedState) (_: JsonElement) : Outc
 
 let private getAsset (shared: SharedState.SharedState) (args: JsonElement) : Outcome =
     match getString args "kind", getString args "id" with
-    | Ok kind, Ok id ->
-        let entry =
-            match kind with
-            | "actor" ->
-                match shared.Assets.Actors.TryGetValue id with
-                | true, a -> Ok (actorCatalogueEntry a)
-                | false, _ -> Error (sprintf "unknown actor asset '%s'" id)
-            | "environment" ->
-                match shared.Assets.Environments.TryGetValue id with
-                | true, a -> Ok (namedAsset a.Id a.Name)
-                | false, _ -> Error (sprintf "unknown environment asset '%s'" id)
-            | "prop" ->
-                match shared.Assets.Props.TryGetValue id with
-                | true, a -> Ok (namedAsset a.Id a.Name)
-                | false, _ -> Error (sprintf "unknown prop asset '%s'" id)
-            | "music" ->
-                if List.contains id (Assets.musicNames shared.Assets) then Ok (namedAsset id shared.Assets.AudioAssets.[id].Name)
-                else Error (sprintf "unknown music asset '%s'" id)
-            | "sound" ->
-                match Assets.soundAssets shared.Assets |> List.tryFind (fun a -> a.Id = id) with
-                | Some a -> Ok (namedAsset a.Id a.Name)
-                | None -> Error (sprintf "unknown sound asset '%s'" id)
-            | _ -> Error (sprintf "unknown asset kind '%s'" kind)
-        match entry with
-        | Ok node -> okOutcome [ "asset", node ]
-        | Error message -> fail message
     | Error message, _ | _, Error message -> fail message
+    | Ok kind, Ok id ->
+    let entry =
+        match kind with
+        | "actor" ->
+            match shared.Assets.Actors.TryGetValue id with
+            | true, a -> Ok (actorCatalogueEntry a)
+            | false, _ -> Error (sprintf "unknown actor asset '%s'" id)
+        | "environment" ->
+            match shared.Assets.Environments.TryGetValue id with
+            | true, a -> Ok (namedAsset a.Id a.Name)
+            | false, _ -> Error (sprintf "unknown environment asset '%s'" id)
+        | "prop" ->
+            match shared.Assets.Props.TryGetValue id with
+            | true, a -> Ok (namedAsset a.Id a.Name)
+            | false, _ -> Error (sprintf "unknown prop asset '%s'" id)
+        | "music" ->
+            if List.contains id (Assets.musicNames shared.Assets) then Ok (namedAsset id shared.Assets.AudioAssets.[id].Name)
+            else Error (sprintf "unknown music asset '%s'" id)
+        | "sound" ->
+            match Assets.soundAssets shared.Assets |> List.tryFind (fun a -> a.Id = id) with
+            | Some a -> Ok (namedAsset a.Id a.Name)
+            | None -> Error (sprintf "unknown sound asset '%s'" id)
+        | _ -> Error (sprintf "unknown asset kind '%s'" kind)
+    match entry with
+    | Error message -> fail message
+    | Ok node -> okOutcome [ "asset", node ]
 
 let cueReference : string =
     """Cue reference — Sugoi s-syntax (Prime symbolic expressions)

@@ -1,3 +1,13 @@
+<!--
+Sync Impact Report
+Version change: 1.2.0 → 1.3.0
+Modified principles:
+- Core Principles: added VI. Flat, Guard-First Style (defers detailed conventions to AGENTS.md)
+Added sections: none (new principle only)
+Removed sections: none
+Follow-up TODOs: none
+-->
+
 # Sugoi Constitution
 
 ## Core Principles
@@ -30,11 +40,17 @@ The game loop runs every frame. Prefer structs, value options, and reused
 buffers in hot paths to avoid per-frame allocations and GC pauses. Do not
 contort code to avoid allocation in cold paths — clarity first, then measure.
 
+### VI. Flat, Guard-First Style
+Code MUST follow the flat, guard-first style defined in `AGENTS.md`. The
+detailed conventions live there and are normative for all F# code: early-return
+guards, failure arms before success continuations, flat happy paths, and
+formatting-only changes that do not alter behaviour.
+
 ## Narrative Subsystem Principles
 
 These govern the narrative engine — `specs/025-narrative-core` and whatever
 succeeds it. They add to the Core Principles above for that subsystem only; the
-game as a whole remains governed by the five above. Where a Core Principle
+game as a whole remains governed by the six above. Where a Core Principle
 already covers the ground, these say what it means here: Minimalism I carries
 its cast-size constraint (at most 20 characters, and no mechanism that only pays
 off at a larger scale), and Fail Loudly II means a bound, once reached, is a
@@ -120,6 +136,7 @@ change that cannot be observed and asserted in a scenario run is not finished.
   `/speckit-tasks` for the task list, `/speckit-implement` to build, and
   `/speckit-converge` to verify completeness.
 - Build with `dotnet build`, run with `dotnet run`, test with `dotnet test`.
+- Code style is defined in `AGENTS.md` and governed by Core Principle VI.
 
 ## Governance
 
@@ -127,6 +144,8 @@ change that cannot be observed and asserted in a scenario run is not finished.
 - Amendments require a documented rationale and a migration plan where the
   change affects existing specs or code.
 - Complexity must be justified against the Minimalism principle.
+- Code changes must comply with Core Principle VI; a formatting-only change MUST
+  NOT alter behaviour.
 
 ## Amendments
 
@@ -159,4 +178,14 @@ existed only there, so plan, tasks and converge were each validating it against
   subsystem, so the five Core Principles and the 24 specs already satisfying them
   are unchanged.
 
-**Version**: 1.2.0 | **Ratified**: 2026-08-27 | **Last Amended**: 2026-09-16
+### 2026-12-29 — Flat, guard-first code style
+
+- **Rationale**: `AGENTS.md` already described flat indentation and
+  early-return guards, but failure-arm ordering, the F# offside-rule caveat,
+  and single-blank-line spacing were implicit. `AGENTS.md` is updated as the
+  single source of detailed conventions, and Core Principle VI records that the
+  style is mandatory so compliance is reviewable.
+- **Migration plan**: No semantic migration. Existing code is reformatted to the
+  flat style as it is touched; reformatting must not change behaviour.
+
+**Version**: 1.3.0 | **Ratified**: 2026-08-27 | **Last Amended**: 2026-12-29

@@ -28,27 +28,27 @@ structural or large changes:
 - Prefer a flat indentation style that reads top-to-bottom, left-to-right. Use
   early-return guard clauses so the happy path stays at a single indentation
   level. A guard that escapes is written with `then` handling the failure and
-  the continuation at the same indentation as the `if`, using a bare `else`
-  followed by a blank line:
+  the continuation at the same indentation as the `if`, using a bare `else`:
 
   ```fsharp
   if not (Sdl.Init()) then
       eprintfn "init failed"
       1
   else
-
   let window = Sdl.CreateWindow(...)
   if window = IntPtr.Zero then
       eprintfn "create failed"
       1
   else
-
   // happy path, flat
   ...
   ```
 
 - `match` is used the same way for early returns: let the escape cases `raise`
-  or return, bind the successful value, and continue flat:
+  or return, bind the successful value, and continue flat. In `Result`/`Option`
+  guard chains, order the failing arms (`Error`/`None`) before the success arm
+  so the success continuation can stay aligned with the arm, and keep the
+  patterns disjoint:
 
   ```fsharp
   let value =
@@ -58,6 +58,24 @@ structural or large changes:
 
   // continue flat using value
   ```
+
+  ```fsharp
+  match getString args "zone" with
+  | Error message -> fail message
+  | Ok zoneName ->
+  match requireActiveZone state zoneName with
+  | Error message -> fail message
+  | Ok zone ->
+  // happy path, flat
+  ...
+  ```
+
+  Where F#'s offside rule requires a non-final arm's body to be indented (a
+  branch with sibling arms), indent only that branch and flatten the guard
+  chain inside it.
+
+- Keep a single blank line between top-level declarations.
+- Formatting-only changes must not alter behaviour.
 
 - Bind before matching. Prefer binding a call's result to a variable, then
   `match`ing the variable, over matching an inline call:
