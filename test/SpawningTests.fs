@@ -866,7 +866,11 @@ let ``duplicating a trigger copies its payload but not its runtime state`` () =
     let zone = Zone.create ()
     let source = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone source
-    do Zone.setTrigger zone source { payload with Radius = 4.0f; Prompt = "Open"; Interactable = true }
+    do Zone.setTrigger zone source
+        { payload with
+            Radius = 4.0f
+            Prompt = "Open"
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
     // The flag is the trigger system's and nothing authors it through a command, so it is
     // set here straight on the slot: the copy must not pick it up.
     let slot = &zone.Triggers.Get(handleOf source)
@@ -881,7 +885,10 @@ let ``duplicating a trigger copies its payload but not its runtime state`` () =
     Assert.NotEqual<EntityRef>(source, copy)
     Assert.Equal(4.0f, copied.State.Radius)
     Assert.Equal("Open", copied.State.Prompt)
-    Assert.True(copied.State.Interactable)
+    Assert.True(isTriggerInteractable copied.State.Cues)
+    Assert.Equal("Wait 1", describe copied.State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe copied.State.Cues.Exit)
+    Assert.Equal("Wait 2", describe copied.State.Cues.Interact)
     // The runtime flag is the next update's to recompute, so it is not copied.
     Assert.False(copied.Triggered)
 
@@ -895,7 +902,12 @@ let ``deleting a trigger and undoing restores its authored shape`` () =
     let zone = Zone.create ()
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
-    do Zone.setTrigger zone ref { payload with Radius = 5.0f; Height = 9.0f; Prompt = "Here"; Interactable = true }
+    do Zone.setTrigger zone ref
+        { payload with
+            Radius = 5.0f
+            Height = 9.0f
+            Prompt = "Here"
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
     let mutable state = gameplayState zone
 
     Selection.deleteRef shared &state ref
@@ -913,7 +925,10 @@ let ``deleting a trigger and undoing restores its authored shape`` () =
     Assert.Equal(5.0f, restored.State.Radius)
     Assert.Equal(9.0f, restored.State.Height)
     Assert.Equal("Here", restored.State.Prompt)
-    Assert.True(restored.State.Interactable)
+    Assert.True(isTriggerInteractable restored.State.Cues)
+    Assert.Equal("Wait 1", describe restored.State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe restored.State.Cues.Exit)
+    Assert.Equal("Wait 2", describe restored.State.Cues.Interact)
 
 [<Fact>]
 let ``duplicating a kind with no entity fails loudly`` () =

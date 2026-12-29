@@ -46,7 +46,10 @@ type Zone =
       BodyToEntity : Dictionary<Physics.BodyId, EntityRef>
       // The zone's player designation: which of its actors is the avatar. Only the
       // active zone's designation is live. `ValueNone` means it drives no character.
-      mutable Player : Handle voption }
+      mutable Player : Handle voption
+      // The player designation last observed by the trigger system: runtime-only state
+      // used to clear trigger occupancy silently when the designation changes (spec 121).
+      mutable TriggerPlayer : Handle voption }
 
 // The capacities a fresh zone is built with. Exported so a capacity pre-check (the scenario fork) reads
 // the same numbers without allocating a throwaway zone (F-44).
@@ -77,7 +80,8 @@ let create () : Zone =
       Triggers = SlotMap<Trigger>(TriggersCapacity)
       Batch = EnvironmentBatch.create ()
       BodyToEntity = Dictionary<Physics.BodyId, EntityRef>()
-      Player = ValueNone }
+      Player = ValueNone
+      TriggerPlayer = ValueNone }
 
 // ── sky residency (spec 112) ──
 
@@ -449,16 +453,15 @@ let captureProps (zone: Zone) : (EntityRef * PropState) array =
     props.ToArray()
 
 // The authored value a trigger is created with: a one-metre radius two metres tall, not
-// interactable, with no prompt and no cue. It is only ever a new trigger's starting point —
-// what a command records is the value the live trigger holds, so a delete or a copy carries the
-// trigger's own shape rather than these defaults.
+// interactable (empty interact cue), with no prompt and empty event cues. It is only ever a new
+// trigger's starting point — what a command records is the value the live trigger holds, so a
+// delete or a copy carries the trigger's own shape rather than these defaults.
 let private defaultTrigger (entity: Entity) : TriggerState =
     { Base = entity
       Radius = 1.0f
       Height = 2.0f
-      Interactable = false
       Prompt = ""
-      Cue = Cue.Fin }
+      Cues = noTriggerCues }
 
 // The authored asset binding a prop state carries. One constructor, so the fields cannot drift
 // between a spawn, a restore and an environment part (F-58).
@@ -1452,6 +1455,7 @@ let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Phy
     zone.Light <- contents.Light
     zone.Skydome <- contents.Skydome
     zone.Player <- contents.Player
+    zone.TriggerPlayer <- ValueNone
     do ensurePlayerDynamic zone physics assets
     do EnvironmentBatch.markDirty zone.Batch
 

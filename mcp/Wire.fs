@@ -293,9 +293,11 @@ let triggerJson (ref: EntityRef) (t: TriggerState) : JsonNode =
           @ baseJson t.Base
           @ [ "radius", jfloat t.Radius
               "height", jfloat t.Height
-              "interactable", jbool t.Interactable
               "prompt", jstr t.Prompt
-              "cue", jstr (Project.encodeCue t.Cue) ])
+              "cues",
+              jobj [ "enter", jstr (Project.encodeCue t.Cues.Enter)
+                     "exit", jstr (Project.encodeCue t.Cues.Exit)
+                     "interact", jstr (Project.encodeCue t.Cues.Interact) ] ])
 
 /// Parse the common `transform` argument over the identity transform (for spawns).
 let trySpawnTransform (args: JsonElement) : Result<Transform, string> =

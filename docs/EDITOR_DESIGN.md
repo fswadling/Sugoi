@@ -366,19 +366,23 @@ would have left an undo with no visible effect; the reference's properties panel
 **"Player Locomotion"** checkbox back the same way. The action is still only *setting*: the reference's
 checkbox can also clear the designation, and this one does not (spec 045 FR-008).
 
-## Trigger cue, inline (D-026)
+## Trigger cues, inline (D-026)
 
-A trigger **owns an authored cue**, edited **inline in the Inspector** and drawn through the same control as the Cue
-panel (`editor/CueTree.fs`). The field lives on the trigger's authored state, so an edit is one `TriggerSet` step on
-the one history and needs no command of its own (D-011); it carries no resource, so it rides the trigger's own
-create/delete/duplicate too. The inline editor keeps **its own** node selection and text field, distinct from the Cue
-panel's, and re-points them when the selected trigger changes, so a path or line typed for one trigger is never
-applied to another.
+A trigger **owns three authored event cues** — enter, exit and interact — edited **inline in the Inspector** and
+drawn through the same control as the Cue panel (`editor/CueTree.fs`). The three cue editors are stacked and visible
+at once (`On enter`, `On exit`, `On interact`), each with its own node selection and text-edit state, distinct from
+the Cue panel's, reset when the selected trigger changes, so a selection or line typed for one trigger or event is
+never applied to another (`specs/121-trigger-event-cues`). The fields live on the trigger's authored state, so each
+accepted edit is one `TriggerSet` step on the one history and needs no command of its own (D-011); they carry no
+resource, so they ride the trigger's own create/delete/duplicate too.
 
-When the trigger fires, the cue is **forked** into the screen's running cue — it runs beside it rather than replacing
-it (`docs/ARCHITECTURE.md`, `specs/046`). The authored value is never consumed, so the same trigger fires again on
-re-entry. A non-interactable, enabled trigger fires on the rising edge of "player inside"; an interactable one fires
-on the interact key while it is the tracked trigger, not on entry (`specs/058-trigger-cue`).
+When an event fires, its cue is **forked** into the screen's running cue — it runs beside it rather than replacing
+it (`docs/ARCHITECTURE.md`, `specs/046`). The authored value is never consumed, so the same event fires again later.
+Enter fires on the rising edge of "player inside" for any enabled trigger; exit fires only on a real departure (the
+player moves outside while the trigger is still enabled and a live player exists); interact fires on the interact
+key for the nearest trigger whose interact cue is non-`Fin`, not on entry (`specs/058-trigger-cue`). There is no
+separate interactable flag or checkbox: a trigger is interactable exactly when its interact cue is non-`Fin`.
+Occupancy is runtime-only and clears silently on disable, player-designation change, play stop and zone switch.
 
 ## Waypoint authoring (D-027)
 
@@ -411,7 +415,7 @@ designated player (`specs/100-trigger-anchors`). The anchor supplies the cylinde
 Every anchor uses the existing default radius and height, identity rotation, and unit scale. New triggers get an
 anchor-informed automatic name (`Origin 1`, `Camera 1`, `Player 1`) using the lowest free number for that prefix,
 as waypoints do. Triggers have no chain or extend gesture, so the Inspector keeps only the existing volume, prompt,
-and cue controls. Creation reuses `TriggerCreate`, so each is one step on the one history.
+Enabled and three event cue controls. Creation reuses `TriggerCreate`, so each is one step on the one history.
 
 ## Asset spawn anchors (D-029)
 

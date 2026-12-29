@@ -29,7 +29,7 @@ let private newState () : GameplayState.GameplayState =
     headlessState ()
 
 let private triggerState (name: string) : TriggerState =
-    { Base = entity name; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin }
+    { Base = entity name; Radius = 1.0f; Height = 2.0f; Prompt = ""; Cues = noTriggerCues }
 
 /// A scenario zone with an actor, a chained waypoint pair and a trigger.
 let private fullZone () : ScenarioZone =
@@ -895,3 +895,26 @@ let ``pane selections and inside directions survive fork restage undo delete res
     | Ok reloaded ->
         let layers = (Map.find GameplayState.startZone reloaded.Zones).Staging.Layers
         Assert.Equal<SelectedPane array>(panes, layers.[0].Settings.Panes)
+
+[<Fact>]
+let ``a forked trigger carries all three event cues and starts unoccupied`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    let cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 3.0 }
+    let zone =
+        { fullZone () with
+            Triggers = [| { triggerState "area" with Cues = cues } |] }
+    do register shared &state (contents [ GameplayState.startZone, zone ] Cue.Fin)
+
+    do ScenarioPanel.fork shared &state "Intro"
+
+    let start = GameplayState.activeZone state
+    let ref =
+        match Zone.tryTriggerByName start "area" with
+        | Some r -> r
+        | None -> failwith "expected the forked trigger"
+    let live = (Zone.tryTriggerAt start ref).Value
+    Assert.Equal("Wait 1", describe live.State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe live.State.Cues.Exit)
+    Assert.Equal("Wait 3", describe live.State.Cues.Interact)
+    Assert.False live.Triggered

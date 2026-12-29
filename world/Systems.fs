@@ -70,31 +70,47 @@ let private contains (trigger: Trigger) (p: Vector3) : bool =
     && p.Y >= basePosition.Y
     && p.Y <= basePosition.Y + trigger.State.Height
 
-// Detect the player in the active zone's triggers: write each trigger's `Triggered` flag in place,
-// write the nearest enabled interactable trigger the player is inside into `closest`, and fork the
-// authored cue of any enabled non-interactable trigger the player has just entered into `cue` (spec
-// 058). A disabled trigger is never inside, an interactable trigger fires on interaction rather than on
-// entry, and with no live designated player every trigger is cleared, `closest` is set to ValueNone and
-// nothing fires. Reads the player's entity position (already synced from its body this frame), so it
-// needs no physics world and no device. The answer is a `voption` out-parameter: this runs every play
-// frame, and `Some` on a struct would box. Reads and writes each payload through the slot's own byref,
-// as `syncActors` does, and updates by reference as `cameraFollow` does rather than returning state for
-// the caller to assign.
+// Fork an authored event cue into `cue`: skip `Fin`, otherwise run it beside the running one.
+// Device-free and allocation-free, so the trigger update stays assertable headlessly.
+let private forkCue (authored: Cue) (cue: byref<Cue>) : unit =
+    match authored with
+    | Fin -> ()
+    | _ -> cue <- forkInto authored cue
 
-// Fork a trigger's authored cue into `cue` — the one rule both fire sites share (an entry here, the
-// interact key in the play chain): resolve the ref, do nothing for a trigger that is gone or whose cue is
-// `Fin`, and otherwise run the cue beside the running one. Device-free, so the fire is assertable headlessly.
-let forkTriggerCue (zone: Zone.Zone) (ref: EntityRef voption) (cue: byref<Cue>) : unit =
+// Fork the tracked trigger's interact cue into `cue` — the interact-key fire site. Resolve the
+// ref, do nothing for a trigger that is gone or whose interact cue is `Fin`, and otherwise run
+// the cue beside the running one. Device-free, so the fire is assertable headlessly.
+let forkTriggerInteractCue (zone: Zone.Zone) (ref: EntityRef voption) (cue: byref<Cue>) : unit =
     match ref with
     | ValueSome r ->
         match Zone.tryTriggerAt zone r with
-        | ValueSome trigger ->
-            match trigger.State.Cue with
-            | Fin -> ()
-            | authored -> cue <- forkInto authored cue
+        | ValueSome trigger -> forkCue trigger.State.Cues.Interact &cue
         | ValueNone -> ()
     | ValueNone -> ()
 
+// Clear every live trigger's occupancy and synchronise the observed player designation without
+// firing any cue (spec 121). Called when play starts/stops and when the active zone changes, so a
+// stopped session or an inactive zone never carries stale occupancy into the next play update.
+let resetTriggers (zone: Zone.Zone) : unit =
+    let slots = zone.Triggers.Slots
+    for i in 0 .. slots.Length - 1 do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let trigger = &slot.Value
+            trigger.Triggered <- false
+    zone.TriggerPlayer <- zone.Player
+
+// Detect the player in the active zone's triggers: write each trigger's occupancy (`Triggered`)
+// in place, write the nearest enabled interactable trigger the player is inside into `closest`,
+// fork the enter cue on a rising edge and the exit cue only on a real departure into `cue` (spec
+// 121). A disabled trigger is never inside and fires nothing. With no live designated player every
+// trigger is cleared silently; a changed designation starts from unoccupied, so it fires no exit
+// for the previous player and treats a new player already inside as a fresh entry. Reads the
+// player's entity position (already synced from its body this frame), so it needs no physics world
+// and no device. The answer is a `voption` out-parameter: this runs every play frame, and `Some` on
+// a struct would box. Reads and writes each payload through the slot's own byref, as `syncActors`
+// does, and updates by reference as `cameraFollow` does rather than returning state for the caller
+// to assign.
 let updateTriggers (zone: Zone.Zone) (closest: byref<EntityRef voption>) (cue: byref<Cue>) : unit =
     let playerPosition =
         match zone.Player with
@@ -102,6 +118,26 @@ let updateTriggers (zone: Zone.Zone) (closest: byref<EntityRef voption>) (cue: b
             let actor = &zone.Actors.Get handle
             ValueSome actor.State.Base.Transform.Position
         | _ -> ValueNone
+
+    let livePlayer =
+        match playerPosition with
+        | ValueSome _ -> true
+        | ValueNone -> false
+
+    // A changed designation clears occupancy silently for the update: the old player's triggers
+    // never fire exit, and a new live player inside counts as a fresh entry. Compared field by
+    // field so the per-frame scan stays allocation-free (generic voption equality boxes a struct).
+    let designationChanged =
+        match zone.TriggerPlayer with
+        | ValueSome previous ->
+            match zone.Player with
+            | ValueSome current -> previous.Index <> current.Index || previous.Generation <> current.Generation
+            | ValueNone -> true
+        | ValueNone ->
+            match zone.Player with
+            | ValueNone -> false
+            | ValueSome _ -> true
+    zone.TriggerPlayer <- zone.Player
 
     closest <- ValueNone
     let mutable closestDistance = Single.MaxValue
@@ -113,24 +149,30 @@ let updateTriggers (zone: Zone.Zone) (closest: byref<EntityRef voption>) (cue: b
         let index = uint32 i
         let generation = slot.Generation
         let trigger = &slot.Value
+        let wasOccupied = not designationChanged && trigger.Triggered
         match playerPosition with
         | ValueSome p when trigger.State.Base.Enabled && contains trigger p ->
-            let wasTriggered = trigger.Triggered
             trigger.Triggered <- true
 
-            // A non-interactable trigger fires on the rising edge only: one entry, one fire, and
-            // remaining inside is not an entry.
-            if not wasTriggered && not trigger.State.Interactable then
-                do forkTriggerCue zone (ValueSome (triggerRef index generation)) &cue
+            // Enter fires on the rising edge only: one entry, one fire, and remaining inside is
+            // not an entry. Enter and exit are independent of whether an interact cue is present.
+            if not wasOccupied then
+                forkCue trigger.State.Cues.Enter &cue
 
             // The nearest interactable one wins; distance is measured to the volume's centre.
-            if trigger.State.Interactable then
+            if isTriggerInteractable trigger.State.Cues then
                 let centre = trigger.State.Base.Transform.Position + Vector3(0.0f, trigger.State.Height * 0.5f, 0.0f)
                 let distance = (p - centre).LengthSquared()
                 if distance < closestDistance then
                     closestDistance <- distance
                     closest <- ValueSome (triggerRef index generation)
-        | _ -> trigger.Triggered <- false
+        | _ ->
+            trigger.Triggered <- false
+
+            // Exit is a real departure only: a live player, an enabled trigger, and occupancy from
+            // the previous update. Disable, no player, designation change and resets clear silently.
+            if wasOccupied && trigger.State.Base.Enabled && livePlayer then
+                forkCue trigger.State.Cues.Exit &cue
 
 // Tank controls: A/D turn the facing and write the body's rotation; W/S write the
 // body's horizontal velocity along the facing, preserving its vertical velocity so

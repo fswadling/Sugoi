@@ -452,26 +452,41 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
     do ImGui.endWindow()
 
-// ── the Inspector's inline trigger-cue editor ──
+// ── the Inspector's inline trigger-event cue editors ──
+
+let private triggerEvents : TriggerEvent array = [| Enter; Exit; Interact |]
+
+let private triggerEventIndex (event: TriggerEvent) : int =
+    match event with
+    | Enter -> 0
+    | Exit -> 1
+    | Interact -> 2
+
+let private triggerEventLabel (event: TriggerEvent) : string =
+    match event with
+    | Enter -> "On enter"
+    | Exit -> "On exit"
+    | Interact -> "On interact"
+
+let private triggerEventIdPrefix (event: TriggerEvent) : string =
+    match event with
+    | Enter -> "triggerenter"
+    | Exit -> "triggerexit"
+    | Interact -> "triggerinteract"
+
+let private resetTriggerCueEdit (edit: EditorState.TriggerCueEdit) : EditorState.TriggerCueEdit =
+    { edit with Selection = None; TextPath = None; Editing = false; TextPath2 = None; TextEditing2 = false }
 
 /// The inline editor's transient fields, re-pointed at `ref` — and reset — when the selected trigger changes, so
-/// a node selection or text typed for one trigger is never applied to another. Pure (no drawing), so the reset
-/// rule is assertable headlessly.
+/// a node selection or text typed for one trigger is never applied to another. All three event-cue states are
+/// independent while the same trigger remains selected. Pure (no drawing), so the reset rule is assertable headlessly.
 let resetTriggerEditor (state: byref<GameplayState.GameplayState>) (ref: EntityRef) : unit =
     if state.Editor.TriggerCueRef <> Some ref then
-        state.Editor <-
-            { state.Editor with
-                TriggerCueRef = Some ref
-                TriggerCueSelection = None
-                TriggerCueTextPath = None
-                TriggerCueEditing = false
-                TriggerCueTextPath2 = None
-                TriggerCueTextEditing2 = false }
+        let edits = state.Editor.TriggerCueEdits |> Array.map resetTriggerCueEdit
+        state.Editor <- { state.Editor with TriggerCueRef = Some ref; TriggerCueEdits = edits }
 
-/// Draw the selected trigger's authored cue inline, and commit each accepted edit as one `TriggerSet` step
-/// recorded against that trigger (spec 058). The trigger's transient editor state is its own: when
-/// `TriggerCueRef` names a different trigger the fields reset, so a node selection or text typed for one trigger
-/// is never applied to another. An authored cue is never executing, so the control offers every edit.
+/// Draw all three event cue editors for the selected trigger. Each event has its own transient state and
+/// id prefix, and each accepted edit commits one `TriggerSet` step changing only that event's cue.
 let drawTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) : unit =
     match Zone.tryTriggerAt (GameplayState.activeZone state) ref with
     | ValueNone -> ()
@@ -479,22 +494,28 @@ let drawTrigger (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 
     do resetTriggerEditor &state ref
 
-    let result =
-        drawCue shared &state "triggercue" trigger.State.Cue state.Editor.TriggerCueSelection None
-            state.Editor.TriggerCueTextBuffer state.Editor.TriggerCueTextPath state.Editor.TriggerCueEditing
-            state.Editor.TriggerCueTextBuffer2 state.Editor.TriggerCueTextPath2 state.Editor.TriggerCueTextEditing2
+    for event in triggerEvents do
+        let index = triggerEventIndex event
+        let edit = state.Editor.TriggerCueEdits.[index]
+        let cue = cueForEvent event trigger.State.Cues
+        do ImGui.textUnformatted (triggerEventLabel event)
+        let result =
+            drawCue shared &state (triggerEventIdPrefix event) cue edit.Selection None
+                edit.TextBuffer edit.TextPath edit.Editing edit.TextBuffer2 edit.TextPath2 edit.TextEditing2
 
-    state.Editor <-
-        { state.Editor with
-            TriggerCueSelection = result.Selection
-            TriggerCueTextPath = result.TextPath
-            TriggerCueEditing = result.TextEditing
-            TriggerCueTextPath2 = result.TextPath2
-            TriggerCueTextEditing2 = result.TextEditing2 }
+        state.Editor.TriggerCueEdits.[index] <-
+            { edit with
+                Selection = result.Selection
+                TextPath = result.TextPath
+                Editing = result.TextEditing
+                TextPath2 = result.TextPath2
+                TextEditing2 = result.TextEditing2 }
 
-    match result.EditorNext with
-    | Some next -> do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = next })
-    | None -> ()
-    match result.TextNext with
-    | Some next -> do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = next })
-    | None -> ()
+        match result.EditorNext with
+        | Some next ->
+            do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event next t.Cues })
+        | None -> ()
+        match result.TextNext with
+        | Some next ->
+            do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event next t.Cues })
+        | None -> ()

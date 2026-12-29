@@ -63,7 +63,11 @@ let private authoredZone () : ScenarioZone =
           Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 } |] }
       Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
-      Triggers = [| { Base = entity "area"; Radius = 1.5f; Height = 2.0f; Interactable = true; Prompt = "Look"; Cue = Exposit("hi", Kind.Dialogue) } |] }
+      Triggers = [| { Base = entity "area"
+                      Radius = 1.5f
+                      Height = 2.0f
+                      Prompt = "Look"
+                      Cues = { Enter = Exposit("hi", Kind.Dialogue); Exit = Print "bye"; Interact = Wait 1.0 } } |] }
 
 /// A library with a registered scenario (two zones, a cue) and a named-but-unregistered one.
 let private library () : Registry =
@@ -72,17 +76,21 @@ let private library () : Registry =
           Cue = Sequence(Wait 1.0, FDeque.ofList [ Exposit("hello", Kind.Dialogue) ]) }
     setContents "Intro" (Some contents) (add "Draft" (create ()))
 
-/// A zone whose one trigger carries `cue`, so a cue alone can be put through the file.
+/// A zone whose one trigger's enter cue is `cue`, so a cue alone can be put through the file.
 let private zoneWithCue (cue: Cue) : ScenarioZone =
     { authoredZone () with
-        Triggers = [| { Base = entity "area"; Radius = 1.0f; Height = 1.0f; Interactable = true; Prompt = ""; Cue = cue } |] }
+        Triggers = [| { Base = entity "area"
+                        Radius = 1.0f
+                        Height = 1.0f
+                        Prompt = ""
+                        Cues = { noTriggerCues with Enter = cue } } |] }
 
-/// Encode and decode `cue` as a registered scenario's trigger cue.
+/// Encode and decode `cue` as a registered scenario's trigger enter cue.
 let private cueRoundTrip (cue: Cue) : Cue =
     let contents = { Zones = Map.ofList [ "start", zoneWithCue cue ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
     let reloaded = Project.decode (Project.encode registry)
-    (Map.find "start" (Option.get (tryContents "Intro" reloaded)).Zones).Triggers.[0].Cue
+    (Map.find "start" (Option.get (tryContents "Intro" reloaded)).Zones).Triggers.[0].Cues.Enter
 
 let private tempPath (stem: string) : string =
     Path.Combine(Path.GetTempPath(), sprintf "sugoi-%s-%s.manifest" stem (Guid.NewGuid().ToString "N"))
@@ -106,7 +114,9 @@ let ``a library round-trips through encode and decode, equal scenario for scenar
     Assert.Equal(Some 1, main.Waypoints.[0].Next)
     Assert.Equal(None, main.Waypoints.[1].Next)
     Assert.Equal(1, Array.length main.Triggers)
-    Assert.Equal(Exposit("hi", Kind.Dialogue), main.Triggers.[0].Cue)
+    Assert.Equal(Exposit("hi", Kind.Dialogue), main.Triggers.[0].Cues.Enter)
+    Assert.Equal(Print "bye", main.Triggers.[0].Cues.Exit)
+    Assert.Equal(Wait 1.0, main.Triggers.[0].Cues.Interact)
 
 [<Fact>]
 let ``the physics setting round-trips through the project file`` () =
@@ -610,7 +620,7 @@ let ``a v1 single environment decodes to one editable layer preserving parts pla
     Assert.Equal("crate", zone.Staging.Props.[0].Base.Name)
 
 [<Fact>]
-let ``re-encoding a decoded v1 project writes v3 and preserves the same layer arrangement`` () =
+let ``re-encoding a decoded v1 project writes v4 and preserves the same layer arrangement`` () =
     let part : Project.PropDto =
         { Base = legacyEntityDto "legacy part" 1.0f; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
     let template : Project.TemplateDto =
@@ -625,7 +635,7 @@ let ``re-encoding a decoded v1 project writes v3 and preserves the same layer ar
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
     let registry = Project.decode text
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 3]", upgraded)
+    Assert.Contains("[Version 4]", upgraded)
     let reloaded = Project.decode upgraded
     let zone = Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones
     Assert.Equal(1, zone.Staging.Layers.Length)
@@ -636,7 +646,7 @@ let ``re-encoding a decoded v1 project writes v3 and preserves the same layer ar
     Assert.Equal(legacyLight.Pitch, reloaded |> tryContents "Legacy" |> Option.get |> fun c -> (Map.find "start" c.Zones).Staging.Light.Pitch)
 
 [<Fact>]
-let ``a version 3 project with no layers decodes to zero layers even when a legacy environment is present`` () =
+let ``a version 4 project with no layers decodes to zero layers even when a legacy environment is present`` () =
     let template : Project.TemplateDto =
         { AssetId = "hall"
           Base = legacyEntityDto "Hall Base" 2.0f
@@ -656,11 +666,11 @@ let ``a version 3 project with no layers decodes to zero layers even when a lega
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 3
-          Scenarios = [| { Name = "V3"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
+        { Version = 4
+          Scenarios = [| { Name = "V4"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
     let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
     let registry = Project.decode text
-    let decoded = Map.find "start" (Option.get (tryContents "V3" registry)).Zones
+    let decoded = Map.find "start" (Option.get (tryContents "V4" registry)).Zones
     Assert.Empty(decoded.Staging.Layers)
 
 [<Fact>]
@@ -668,6 +678,15 @@ let ``a version 2 project is rejected with no legacy loaded migration`` () =
     let raised =
         try
             Project.decode "[[Version 2] [Scenarios []]]" |> ignore
+            false
+        with _ -> true
+    Assert.True(raised)
+
+[<Fact>]
+let ``a version 3 project is rejected because trigger cues changed shape`` () =
+    let raised =
+        try
+            Project.decode "[[Version 3] [Scenarios []]]" |> ignore
             false
         with _ -> true
     Assert.True(raised)
@@ -729,7 +748,7 @@ let ``selected panes with inside directions round-trip through scenario contents
         Assert.Equal<SelectedPane array>(panes, layers.[1].Settings.Panes)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 3]", upgraded)
+    Assert.Contains("[Version 4]", upgraded)
     let reloadedRegistry = Project.decode upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -754,11 +773,11 @@ let ``decoding a scenario with invalid pane selection data fails loudly`` () =
     | Error message -> Assert.Contains("duplicated", message)
 
 [<Fact>]
-let ``project version stays 3 with optional pane selections`` () =
-    Assert.Equal(3, Project.projectVersion)
+let ``project version is 4 with optional pane selections`` () =
+    Assert.Equal(4, Project.projectVersion)
     let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
     let text = Project.encode registry
-    Assert.Contains("[Version 3]", text)
+    Assert.Contains("[Version 4]", text)
     Assert.DoesNotContain("Panes", text)
     let reloaded = Project.decode text
     Assert.Equal(Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }, tryContents "Intro" reloaded)
@@ -842,3 +861,29 @@ let ``a v1 legacy template migration defaults streaming to Manual loaded`` () =
     Assert.Equal(1, zone.Staging.Layers.Length)
     Assert.Equal(Manual true, zone.Staging.Layers.[0].Settings.Streaming)
     Assert.Equal(defaultLayerSettings, zone.Staging.Layers.[0].Settings)
+
+// ── Trigger event cues persistence (spec 121 US2) ──
+
+[<Fact>]
+let ``trigger event cues round-trip through scenario contents including all-empty`` () =
+    let zoneWith (eventCues: TriggerCues) : ScenarioZone =
+        { authoredZone () with
+            Triggers =
+                [| { Base = TestSupport.entity "area"
+                     Radius = 1.0f
+                     Height = 2.0f
+                     Prompt = ""
+                     Cues = eventCues } |] }
+    let distinct = { Enter = Wait 1.0; Exit = Print "exit"; Interact = Exposit("look", Kind.Dialogue) }
+    for cues in [ distinct; noTriggerCues ] do
+        let contents = { Zones = Map.ofList [ "start", zoneWith cues ]; Cue = Fin }
+        let text = Project.encodeContents contents
+        Assert.DoesNotContain("Triggered", text)
+        Assert.Contains("Cues", text)
+        match Project.tryDecodeContents text with
+        | Error message -> Assert.Fail message
+        | Ok reloaded ->
+            let restored = (Map.find "start" reloaded.Zones).Triggers.[0].Cues
+            Assert.Equal(describe cues.Enter, describe restored.Enter)
+            Assert.Equal(describe cues.Exit, describe restored.Exit)
+            Assert.Equal(describe cues.Interact, describe restored.Interact)

@@ -85,6 +85,28 @@ type LayerEdit =
       Euler : Vector3
       Settings : LayerSettings }
 
+/// One trigger event cue's transient inline-editor state (spec 121): the selected node, text
+/// editing fields and reused text buffers. Retained per event so co-visible cue trees cannot
+/// share a selection or buffer; cleared when the selected trigger changes.
+[<Struct>]
+type TriggerCueEdit =
+    { Selection : int list option
+      TextBuffer : byte[]
+      TextPath : int list option
+      Editing : bool
+      TextBuffer2 : byte[]
+      TextPath2 : int list option
+      TextEditing2 : bool }
+
+let createTriggerCueEdit () : TriggerCueEdit =
+    { Selection = None
+      TextBuffer = Array.zeroCreate cueTextBufferSize
+      TextPath = None
+      Editing = false
+      TextBuffer2 = Array.zeroCreate cueTextBufferSize
+      TextPath2 = None
+      TextEditing2 = false }
+
 [<Struct>]
 type EditorState =
     { Selection : EntityRef option
@@ -182,19 +204,14 @@ type EditorState =
       // The Scenario panel's name field (spec 083): a scenario is named rather than chosen from a closed vocabulary,
       // so it is typed into a reused buffer, as the advent field is.
       ScenarioNameBuffer : byte[]
-      // The Inspector's inline trigger-cue editor (spec 058): which node of the selected trigger's cue is
-      // selected, the trigger those fields belong to, and the reused buffer for the selected node's text. Kept
-      // apart from the Cue panel's fields above so the two editors cannot share a selection or a buffer; the
-      // fields reset when `TriggerCueRef` changes, so a path or text typed for one trigger is never applied to
-      // another (the `NameEditRef` rule). The commit is a `TriggerSet` step on `Undo` above.
-      TriggerCueSelection : int list option
+      // The Inspector's inline trigger-event cue editors (specs 058, 121): the trigger the per-event
+      // fields belong to and three `TriggerCueEdit` entries indexed by `TriggerEvent` order
+      // (Enter, Exit, Interact). Kept apart from the Cue panel's fields above so editors cannot share a
+      // selection or buffer; all three reset when `TriggerCueRef` changes, so a path or text typed for
+      // one trigger is never applied to another (the `NameEditRef` rule). Each commit is one `TriggerSet`
+      // step on `Undo` above.
       TriggerCueRef : EntityRef option
-      TriggerCueTextBuffer : byte[]
-      TriggerCueTextPath : int list option
-      TriggerCueEditing : bool
-      TriggerCueTextBuffer2 : byte[]
-      TriggerCueTextPath2 : int list option
-      TriggerCueTextEditing2 : bool
+      TriggerCueEdits : TriggerCueEdit array
       // The Songs panel's picker (spec 087): the music asset chosen in the dropdown but not yet added to the
       // mix. Transient UI scaffolding for the widget; the mix it edits is a `SetMix` step on `Undo` above.
       SongPick : string
@@ -207,8 +224,8 @@ type EditorState =
       // being moved reuses the three strings instead of rebuilding them every frame.
       mutable TransformCache : Transform voption
       mutable TransformText : string * string * string
-      // The cue tree's built-row cache, keyed by drawing surface (`"cue"`, `"triggercue"`), so the Cue panel
-      // and a trigger's inline editor never evict each other (spec 105).
+      // The cue tree's built-row cache, keyed by drawing surface (`"cue"`, `"triggerenter"`, etc.), so the Cue panel
+      // and each trigger event inline editor never evict each other (spec 105).
       CueRows : CueView.Cache }
 
 let create () : EditorState =
@@ -260,14 +277,8 @@ let create () : EditorState =
       LayerEdit = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize
-      TriggerCueSelection = None
       TriggerCueRef = None
-      TriggerCueTextBuffer = Array.zeroCreate cueTextBufferSize
-      TriggerCueTextPath = None
-      TriggerCueEditing = false
-      TriggerCueTextBuffer2 = Array.zeroCreate cueTextBufferSize
-      TriggerCueTextPath2 = None
-      TriggerCueTextEditing2 = false
+      TriggerCueEdits = [| createTriggerCueEdit (); createTriggerCueEdit (); createTriggerCueEdit () |]
       SongPick = ""
       MorphFilterBuffer = Array.zeroCreate entityNameBufferSize
       MorphOwnership = AllControls

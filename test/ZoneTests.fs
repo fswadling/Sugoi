@@ -441,7 +441,7 @@ let ``a spawned trigger resolves with the default shape and no binding`` () =
     let trigger = (Zone.tryTriggerAt zone ref).Value
     Assert.Equal(1.0f, trigger.State.Radius)
     Assert.Equal(2.0f, trigger.State.Height)
-    Assert.False(trigger.State.Interactable)
+    Assert.False(isTriggerInteractable trigger.State.Cues)
     Assert.False(trigger.Triggered)
 
 [<Fact>]
@@ -466,14 +466,14 @@ let ``setTrigger, setName and setTransform all work on a trigger`` () =
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
 
-    do Zone.setTrigger zone ref { payload with Radius = 3.5f; Prompt = "Open"; Interactable = true }
+    do Zone.setTrigger zone ref { payload with Radius = 3.5f; Prompt = "Open"; Cues = { payload.Cues with Interact = Cue.Wait 1.0 } }
     do Zone.setName zone ref "hallway"
     do Zone.setTransform zone world ref { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
 
     let updated = (Zone.tryTriggerAt zone ref).Value
     Assert.Equal(3.5f, updated.State.Radius)
     Assert.Equal("Open", updated.State.Prompt)
-    Assert.True(updated.State.Interactable)
+    Assert.True(isTriggerInteractable updated.State.Cues)
     Assert.Equal("hallway", updated.State.Base.Name)
     Assert.Equal(Vector3(1.0f, 2.0f, 3.0f), updated.State.Base.Transform.Position)
     Assert.True(Zone.isAlive zone ref)
@@ -486,9 +486,8 @@ let ``setTrigger refuses a ref of another kind`` () =
         { Base = entity "area"
           Radius = 1.0f
           Height = 1.0f
-          Interactable = false
           Prompt = ""
-          Cue = Cue.Fin }
+          Cues = noTriggerCues }
 
     let mutable message = ""
     try
@@ -1235,7 +1234,7 @@ let ``a captured trigger carries its shape and never its runtime flag`` () =
     let zone = Zone.create ()
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
-    do Zone.setTrigger zone ref { payload with Radius = 4.0f; Prompt = "Open"; Interactable = true }
+    do Zone.setTrigger zone ref { payload with Radius = 4.0f; Prompt = "Open"; Cues = { payload.Cues with Interact = Cue.Wait 1.0 } }
     // The flag is the trigger system's; nothing authors it through a command, so it is set
     // here straight on the slot.
     let slot = &zone.Triggers.Get(handleOf ref)
@@ -1245,7 +1244,7 @@ let ``a captured trigger carries its shape and never its runtime flag`` () =
 
     Assert.Equal(4.0f, captured.Radius)
     Assert.Equal("Open", captured.Prompt)
-    Assert.True(captured.Interactable)
+    Assert.True(isTriggerInteractable captured.Cues)
     // Recording reads the authored value, so the runtime flag is left exactly where it was.
     Assert.True(slot.Triggered)
 
@@ -1318,10 +1317,19 @@ let ``delete and undo restore a trigger exactly, without its runtime flag`` () =
     let world = Physics.create ()
     let assets = propAssets ()
     let ref = Zone.spawnTrigger zone (entity "area")
-    do Zone.setTrigger zone ref { (Zone.captureTrigger zone ref) with Radius = 2.5f; Height = 3.0f; Interactable = true; Prompt = "Open" }
+    let payload = Zone.captureTrigger zone ref
+    do Zone.setTrigger zone ref
+        { payload with
+            Radius = 2.5f
+            Height = 3.0f
+            Prompt = "Open"
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
     let live = (zone.Triggers.Get(handleOf ref)).State
     let recorded = Zone.captureTrigger zone ref
     Assert.Equal(live, recorded)
+    Assert.Equal("Wait 1", describe live.Cues.Enter)
+    Assert.Equal("Print(exit)", describe live.Cues.Exit)
+    Assert.Equal("Wait 2", describe live.Cues.Interact)
 
     let cmd = TriggerDelete (GameplayState.startZone, ref, recorded)
 
@@ -1331,6 +1339,9 @@ let ``delete and undo restore a trigger exactly, without its runtime flag`` () =
     do Command.undo zone world assets cmd
     Assert.True(Zone.isAlive zone ref)
     Assert.Equal(live, (zone.Triggers.Get(handleOf ref)).State)
+    Assert.Equal("Wait 1", describe (zone.Triggers.Get(handleOf ref)).State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe (zone.Triggers.Get(handleOf ref)).State.Cues.Exit)
+    Assert.Equal("Wait 2", describe (zone.Triggers.Get(handleOf ref)).State.Cues.Interact)
     // The runtime flag is the trigger system's to recompute, never a restore's to put back.
     Assert.False((zone.Triggers.Get(handleOf ref)).Triggered)
 

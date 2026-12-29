@@ -100,6 +100,13 @@ failures remain programming errors.
   runtime and are rejected as authored input; reads still succeed and report `executing: true`.
 - **Environment parts** are addressable as `part` refs (list/read/rename/transform/flags/duplicate/
   delete). They are scene-only and are never captured into scenarios.
+- **Trigger event cues** are read and written per event. A trigger object carries
+  `cues: { enter, exit, interact }`, each an authored-cue s-syntax string (`Fin` is empty). There is
+  no `interactable` field: a trigger is interactable exactly when its `interact` cue is non-`Fin`.
+  Trigger cue reads and writes require an `event` selector whose exact value is `"enter"`, `"exit"`
+  or `"interact"`; a missing or unknown value is a structured error naming the accepted values.
+  The project format is version `4`; trigger cue compatibility with older project files is not
+  provided.
 
 ## Tool surface (V1)
 
@@ -161,7 +168,7 @@ share `name`, `transform` and the flags `enabled`, `visible`, `selectable`, `dra
 | `set_transform` | `{ zone, ref, position?, rotation?, scale? }` | one transform step |
 | `set_entity_flags` | `{ zone, ref, enabled?, visible?, selectable?, draggable? }` | partial flag edit |
 | `set_actor_physics` | `{ zone, ref, mobility?, mass?, friction?, restitution?, gravityFactor? }` | actor only, validated ranges |
-| `set_trigger` | `{ zone, ref, radius?, height?, interactable?, prompt? }` | trigger only |
+| `set_trigger` | `{ zone, ref, radius?, height?, prompt? }` | trigger only; shape/prompt edit, cues preserved |
 | `link_waypoint` | `{ zone, ref, next: ref \| null }` | waypoint only; `null` ends the chain |
 | `set_player` | `{ zone, ref \| null }` | actor ref designates the player; `null` clears |
 
@@ -169,9 +176,9 @@ share `name`, `transform` and the flags `enabled`, `visible`, `selectable`, `dra
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `get_cue` | `{}` or `{ zone, ref }` | `{ cue: "<s-syntax>", executing }`; reads succeed while running |
+| `get_cue` | `{}` or `{ zone, ref, event }` | `{ cue: "<s-syntax>", executing }`; trigger reads require `event` = `enter` \| `exit` \| `interact`; reads succeed while running |
 | `set_cue` | `{ cue }` | authored cue only; replaces the screen cue (resetting a mid-run cue) |
-| `set_trigger_cue` | `{ zone, ref, cue }` | authored cue only for a trigger |
+| `set_trigger_cue` | `{ zone, ref, event, cue }` | authored cue only for one trigger event; `event` = `enter` \| `exit` \| `interact`; one undo step, identical cue is a no-op |
 | `list_advents` | none | sorted flag names |
 | `add_advent` | `{ name }` | trimmed; blank/duplicate errors |
 | `remove_advent` | `{ name }` | absent errors |

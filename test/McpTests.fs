@@ -184,9 +184,11 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
         { Base = { entity "Area" with Transform = { transformIdentity with Position = Vector3(0.0f, 1.0f, 0.0f) } }
           Radius = 2.5f
           Height = 3.0f
-          Interactable = true
           Prompt = "Inspect"
-          Cue = Cue.Exposit("trigger", Dialogue.Kind.Dialogue) }
+          Cues =
+            { Enter = Cue.Exposit("trigger", Dialogue.Kind.Dialogue)
+              Exit = Cue.Print "exit"
+              Interact = Cue.Wait 1.0 } }
     let startZone : ScenarioZone.ScenarioZone =
         { Staging = staging
           Actors = [| actorState |]
@@ -801,13 +803,16 @@ let ``entities can be renamed, transformed, flagged, duplicated and deleted with
     Assert.Equal("Box", str propEnt "name")
 
     // Trigger shape is copied.
-    do ignore (callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":3.5,"height":2.5,"interactable":true,"prompt":"Use"}""" trigRef))
+    do ignore (callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":3.5,"height":2.5,"prompt":"Use"}""" trigRef))
     let trigCopy = callOk shared &state "duplicate_entity" (sprintf """{"zone":"start","ref":"%s","name":"Area Copy"}""" trigRef)
     let trigEnt = (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" (str trigCopy "ref"))).GetProperty "entity"
     Assert.Equal(3.5f, trigEnt.GetProperty("radius").GetSingle())
     Assert.Equal(2.5f, trigEnt.GetProperty("height").GetSingle())
-    Assert.True(boolOf trigEnt "interactable")
     Assert.Equal("Use", str trigEnt "prompt")
+    let copiedCues = trigEnt.GetProperty "cues"
+    Assert.Equal(Project.encodeCue Cue.Fin, str copiedCues "enter")
+    Assert.Equal(Project.encodeCue Cue.Fin, str copiedCues "exit")
+    Assert.Equal(Project.encodeCue Cue.Fin, str copiedCues "interact")
 
     // Delete the selected copy: one step, selection cleared, stale ref refused.
     let selectedRef = str trigCopy "ref"
@@ -845,18 +850,22 @@ let ``actor physics, trigger shape, waypoint links and the player are one step e
     Assert.Contains("requires an actor", callErr shared &state "set_actor_physics" (sprintf """{"zone":"start","ref":"%s","mass":5}""" propRef))
     Assert.Equal(depth + 1, undoDepth state)
 
-    // Trigger shape and prompt.
+    // Trigger shape and prompt; cues are preserved and there is no interactable field.
     let depth = undoDepth state
-    let trigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"interactable":true,"prompt":"Use"}""" trigRef)
+    let trigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"prompt":"Use"}""" trigRef)
     Assert.True(boolOf trigger "changed")
     Assert.False(boolOf trigger "persisted")
     let triggerNode = trigger.GetProperty "trigger"
     Assert.Equal(2.0f, triggerNode.GetProperty("radius").GetSingle())
     Assert.Equal(3.0f, triggerNode.GetProperty("height").GetSingle())
-    Assert.True(boolOf triggerNode "interactable")
     Assert.Equal("Use", str triggerNode "prompt")
+    Assert.False(triggerNode.TryGetProperty("interactable") |> fst)
+    let triggerCues = triggerNode.GetProperty "cues"
+    Assert.Equal(Project.encodeCue Cue.Fin, str triggerCues "enter")
+    Assert.Equal(Project.encodeCue Cue.Fin, str triggerCues "exit")
+    Assert.Equal(Project.encodeCue Cue.Fin, str triggerCues "interact")
     Assert.Equal(depth + 1, undoDepth state)
-    let sameTrigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"interactable":true,"prompt":"Use"}""" trigRef)
+    let sameTrigger = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.0,"height":3.0,"prompt":"Use"}""" trigRef)
     Assert.False(boolOf sameTrigger "changed")
     Assert.Equal(depth + 1, undoDepth state)
     Assert.Contains("requires a trigger", callErr shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":1}""" actorRef))
@@ -1364,36 +1373,36 @@ let ``trigger cues read and write as s-syntax with the same guards`` () =
     let depth = undoDepth state
     let set =
         callOk shared &state "set_trigger_cue"
-            (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
+            (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
     Assert.True(boolOf set "changed")
     Assert.False(boolOf set "persisted")
     Assert.Equal(depth + 1, undoDepth state)
-    let read = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s"}""" trigRef)
+    let read = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter"}""" trigRef)
     Assert.Equal(trigCue, str read "cue")
     Assert.False(boolOf read "executing")
 
     // An identical cue is a reported no-op: one step per accepted edit, zero for an unchanged value.
-    let same = callOk shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
+    let same = callOk shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize trigCue))
     Assert.False(boolOf same "changed")
     Assert.Equal(depth + 1, undoDepth state)
 
     let depth = undoDepth state
-    Assert.Contains("invalid cue", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":"nope"}""" trigRef))
+    Assert.Contains("invalid cue", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":"nope"}""" trigRef))
     let runText = Project.encodeCue (Cue.WaitState(1.0, 2.0))
     Assert.Contains(
         "run-state",
         callErr shared &state "set_trigger_cue"
-            (sprintf """{"zone":"start","ref":"%s","cue":%s}""" trigRef (JsonSerializer.Serialize runText)))
+            (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":%s}""" trigRef (JsonSerializer.Serialize runText)))
     Assert.Equal(depth, undoDepth state)
-    Assert.Contains("requires a trigger", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"actor:0:0:0","cue":"Fin"}""")
-    Assert.Contains("not live", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"trigger:5:0:0","cue":"Fin"}""")
-    Assert.Contains("requires a trigger", callErr shared &state "get_cue" """{"zone":"start","ref":"actor:0:0:0"}""")
+    Assert.Contains("requires a trigger", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"actor:0:0:0","event":"enter","cue":"Fin"}""")
+    Assert.Contains("not live", callErr shared &state "set_trigger_cue" """{"zone":"start","ref":"trigger:5:0:0","event":"enter","cue":"Fin"}""")
+    Assert.Contains("requires a trigger", callErr shared &state "get_cue" """{"zone":"start","ref":"actor:0:0:0","event":"enter"}""")
 
     // A trigger cue read on a non-active zone works; its write is refused.
     do ignore (callOk shared &state "add_zone" """{"name":"B"}""")
-    let readOther = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s"}""" trigRef)
+    let readOther = callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter"}""" trigRef)
     Assert.Equal(trigCue, str readOther "cue")
-    Assert.Contains("not the active zone", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","cue":"Fin"}""" trigRef))
+    Assert.Contains("not the active zone", callErr shared &state "set_trigger_cue" (sprintf """{"zone":"start","ref":"%s","event":"enter","cue":"Fin"}""" trigRef))
 
 [<Fact>]
 let ``adventure flags add, list and remove by exact name with one step each`` () =
@@ -2081,3 +2090,108 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
         Assert.Equal(beforeLibrary, Project.encode state.Scenarios)
         Project.persistFrame state.Project 0.0 state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
+
+// ══════ spec 121: trigger event cues ══════
+
+[<Fact>]
+let ``trigger JSON emits a cues object with all three events and no interactable flag`` () =
+    let trigger =
+        { Base = entity "area"
+          Radius = 1.0f
+          Height = 2.0f
+          Prompt = "Look"
+          Cues =
+            { Enter = Cue.Wait 1.0
+              Exit = Cue.Print "exit"
+              Interact = Cue.Exposit("look", Dialogue.Kind.Dialogue) } }
+    let el = parseJson ((triggerJson (triggerRef 0u 0u) trigger).ToJsonString())
+    Assert.False(el.TryGetProperty("interactable") |> fst)
+    Assert.False(el.TryGetProperty("cue") |> fst)
+    let cues = el.GetProperty "cues"
+    Assert.Equal(Project.encodeCue (Cue.Wait 1.0), str cues "enter")
+    Assert.Equal(Project.encodeCue (Cue.Print "exit"), str cues "exit")
+    Assert.Equal(Project.encodeCue (Cue.Exposit("look", Dialogue.Kind.Dialogue)), str cues "interact")
+
+[<Fact>]
+let ``trigger cue events are addressed individually with a required selector`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let trigRef = str (callOk shared &state "spawn_trigger" """{"zone":"start","name":"Zone"}""") "ref"
+    let enter = Project.encodeCue (Cue.Wait 1.0)
+    let exit = Project.encodeCue (Cue.Print "exit")
+    let interact = Project.encodeCue (Cue.Print "look")
+    let depth = undoDepth state
+
+    // Missing or invalid selectors fail loudly naming the accepted values.
+    for args in
+        [ sprintf """{"zone":"start","ref":"%s"}""" trigRef
+          sprintf """{"zone":"start","ref":"%s","event":"jump"}""" trigRef ] do
+        let message = callErr shared &state "get_cue" args
+        Assert.Contains("enter, exit, or interact", message)
+    for args in
+        [ sprintf """{"zone":"start","ref":"%s","cue":"Fin"}""" trigRef
+          sprintf """{"zone":"start","ref":"%s","event":"jump","cue":"Fin"}""" trigRef ] do
+        let message = callErr shared &state "set_trigger_cue" args
+        Assert.Contains("enter, exit, or interact", message)
+    Assert.Equal(depth, undoDepth state)
+
+    let setEvent (event: string) (text: string) =
+        callOk shared &state "set_trigger_cue"
+            (sprintf """{"zone":"start","ref":"%s","event":"%s","cue":%s}""" trigRef event (JsonSerializer.Serialize text))
+    let readEvent (event: string) =
+        str (callOk shared &state "get_cue" (sprintf """{"zone":"start","ref":"%s","event":"%s"}""" trigRef event)) "cue"
+
+    Assert.True(boolOf (setEvent "enter" enter) "changed")
+    Assert.Equal(depth + 1, undoDepth state)
+    Assert.True(boolOf (setEvent "exit" exit) "changed")
+    Assert.Equal(depth + 2, undoDepth state)
+    Assert.True(boolOf (setEvent "interact" interact) "changed")
+    Assert.Equal(depth + 3, undoDepth state)
+    Assert.Equal(enter, readEvent "enter")
+    Assert.Equal(exit, readEvent "exit")
+    Assert.Equal(interact, readEvent "interact")
+
+    // Each edit is its own step: undoing restores only the interact event.
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal(enter, readEvent "enter")
+    Assert.Equal(exit, readEvent "exit")
+    Assert.Equal(Project.encodeCue Cue.Fin, readEvent "interact")
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal(interact, readEvent "interact")
+
+    // set_trigger preserves all cues and no longer reports an interactable flag.
+    let shape = callOk shared &state "set_trigger" (sprintf """{"zone":"start","ref":"%s","radius":2.5,"prompt":"Look"}""" trigRef)
+    Assert.True(boolOf shape "changed")
+    let node = shape.GetProperty "trigger"
+    Assert.False(node.TryGetProperty("interactable") |> fst)
+    let cues = node.GetProperty "cues"
+    Assert.Equal(enter, str cues "enter")
+    Assert.Equal(exit, str cues "exit")
+    Assert.Equal(interact, str cues "interact")
+
+[<Fact>]
+let ``scenario contents reject a run-state cue in any trigger event`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let contents = richScenarioContents ()
+    let start = Map.find "start" contents.Zones
+    let trigger = start.Triggers.[0]
+    for event in [ Entity.Enter; Entity.Exit; Entity.Interact ] do
+        let bad = { trigger with Cues = withEventCue event (Cue.WaitState(1.0, 2.0)) trigger.Cues }
+        let badZone = { start with Triggers = [| bad |] }
+        let badContents = { contents with Zones = Map.ofList [ "start", badZone ] }
+        Assert.Contains(
+            "run-state cue",
+            callErr shared &state "set_scenario_contents"
+                (setContentsArgs "Rich" (Project.encodeContents badContents)))
+    Assert.True((ScenarioRegistry.tryContents "Rich" state.Scenarios).IsNone)
+
+[<Fact>]
+let ``trigger automation schemas require the event selector and omit interactable`` () =
+    let propsOf name =
+        let def = Mcp.Tools.tools |> List.find (fun t -> t.Name = name)
+        (parseJson def.InputSchema).GetProperty "properties"
+    Assert.True((propsOf "get_cue").TryGetProperty("event") |> fst)
+    Assert.True((propsOf "set_trigger_cue").TryGetProperty("event") |> fst)
+    Assert.False((propsOf "set_trigger").TryGetProperty("interactable") |> fst)
+    Assert.Contains("'event' = \"enter\" | \"exit\" | \"interact\"", Mcp.Tools.cueReference)

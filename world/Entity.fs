@@ -337,25 +337,67 @@ type Waypoint =
     { Base : Entity
       Next : EntityRef option }
 
+// The three cues a trigger can fork for its events (spec 121). `Fin` is the canonical
+// empty/no-op cue for any event. Interactability is derived: a trigger is interactable
+// exactly when `Interact` is not `Fin`; there is no separate flag.
+[<Struct>]
+type TriggerCues =
+    { Enter : Cue.Cue
+      Exit : Cue.Cue
+      Interact : Cue.Cue }
+
+let noTriggerCues : TriggerCues =
+    { Enter = Cue.Fin
+      Exit = Cue.Fin
+      Interact = Cue.Fin }
+
+/// Which event cue of a trigger an author or automation operation addresses.
+type TriggerEvent =
+    | Enter
+    | Exit
+    | Interact
+
+/// Select one event cue from a trigger's cues.
+let cueForEvent (event: TriggerEvent) (cues: TriggerCues) : Cue.Cue =
+    match event with
+    | Enter -> cues.Enter
+    | Exit -> cues.Exit
+    | Interact -> cues.Interact
+
+/// Replace one event cue, preserving the others.
+let withEventCue (event: TriggerEvent) (cue: Cue.Cue) (cues: TriggerCues) : TriggerCues =
+    match event with
+    | Enter -> { cues with Enter = cue }
+    | Exit -> { cues with Exit = cue }
+    | Interact -> { cues with Interact = cue }
+
+/// A trigger is interactable exactly when its interact cue is authored (non-`Fin`).
+let isTriggerInteractable (cues: TriggerCues) : bool =
+    match cues.Interact with
+    | Cue.Fin -> false
+    | _ -> true
+
 // A cylindrical volume that detects the player. The base transform's position is the
 // centre of the cylinder's base, `Height` extends up from it, and `Radius` is its
 // cross-section; the rotation exists so the volume can be aimed like any entity, but
 // containment is radially symmetric and the scale is not the volume's size. Composes
 // the shared base entity like actors, props and waypoints, and carries no renderer,
-// collider, or asset binding. `Base.Enabled` is the trigger's disabled flag. `Cue` is
-// the cue forked into the screen's running cue when the trigger fires (spec 058):
-// authored state like the rest of the record, `Fin` when the trigger does nothing.
+// collider, or asset binding. `Base.Enabled` is the trigger's disabled flag. `Cues`
+// holds the authored enter, exit and interact cues forked into the screen's running
+// cue on their events (spec 121); `Fin` means that event does nothing. Interactability
+// is derived from a non-`Fin` interact cue.
 [<Struct>]
 type TriggerState =
     { Base : Entity
       Radius : float32
       Height : float32
-      Interactable : bool
       Prompt : string
-      Cue : Cue.Cue }
+      Cues : TriggerCues }
 
-// A trigger is its authored shape plus its runtime flag, which is neither authored nor
-// derived: it is recomputed in place by the trigger system and never recorded.
+// A trigger is its authored shape plus its runtime occupancy flag, which is neither
+// authored nor derived: it records whether an enabled trigger contained the live
+// designated player on the previous play update, is recomputed in place by the trigger
+// system, and is never recorded.
 [<Struct>]
 type Trigger =
     { State : TriggerState

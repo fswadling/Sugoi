@@ -769,21 +769,21 @@ let ``a trigger cue edit is one TriggerSet step and undo restores the before-cue
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
     let ref = Zone.spawnTrigger zone (baseEntity "area")
-    Assert.Equal(Cue.Fin, (Zone.tryTriggerAt zone ref).Value.State.Cue)
+    Assert.Equal(Cue.Fin, (Zone.tryTriggerAt zone ref).Value.State.Cues.Enter)
 
     let edited = seqOf [ Wait 1.0; Exposit("a", Dialogue.Kind.Dialogue) ]
-    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = edited })
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue Entity.Enter edited t.Cues })
 
     Assert.Equal(1, List.length state.Editor.Undo.Applied)
     match state.Editor.Undo.Applied with
     | [ TriggerSet (_, r, before, after) ] ->
         Assert.Equal<EntityRef>(ref, r)
-        Assert.Equal(Cue.Fin, before.Cue)
-        Assert.Equal("Seq[Wait 1, Exposit(a)]", describe after.Cue)
+        Assert.Equal(Cue.Fin, before.Cues.Enter)
+        Assert.Equal("Seq[Wait 1, Exposit(a)]", describe after.Cues.Enter)
     | other -> Assert.Fail(sprintf "expected one TriggerSet step, got %A" other)
 
     do Undo.undoHistory shared &state
-    Assert.Equal(Cue.Fin, (Zone.tryTriggerAt zone ref).Value.State.Cue)
+    Assert.Equal(Cue.Fin, (Zone.tryTriggerAt zone ref).Value.State.Cues.Enter)
 
 [<Fact>]
 let ``a trigger loop count edit is one TriggerSet step`` () =
@@ -794,18 +794,18 @@ let ``a trigger loop count edit is one TriggerSet step`` () =
     let first = Loop(Times 3, Wait 1.0)
     let second = Loop(Times 5, Wait 1.0)
 
-    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = first })
-    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = second })
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue Entity.Enter first t.Cues })
+    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue Entity.Enter second t.Cues })
 
     match state.Editor.Undo.Applied with
     | TriggerSet (_, r, before, after) :: _ ->
         Assert.Equal<EntityRef>(ref, r)
-        Assert.Equal(describe first, describe before.Cue)
-        Assert.Equal(describe second, describe after.Cue)
+        Assert.Equal(describe first, describe before.Cues.Enter)
+        Assert.Equal(describe second, describe after.Cues.Enter)
     | other -> Assert.Fail(sprintf "expected a TriggerSet step, got %A" other)
 
     do Undo.undoHistory shared &state
-    Assert.Equal(describe first, describe (Zone.tryTriggerAt zone ref).Value.State.Cue)
+    Assert.Equal(describe first, describe (Zone.tryTriggerAt zone ref).Value.State.Cues.Enter)
 
 [<Fact>]
 let ``the inline trigger editor resets when the selected trigger changes`` () =
@@ -816,39 +816,112 @@ let ``the inline trigger editor resets when the selected trigger changes`` () =
     let first = Zone.spawnTrigger zone (baseEntity "first")
     let second = Zone.spawnTrigger zone (baseEntity "second")
 
-    state.Editor <-
-        { state.Editor with
-            TriggerCueRef = Some first
-            TriggerCueSelection = Some [ 0 ]
-            TriggerCueTextPath = Some [ 0 ]
-            TriggerCueEditing = true }
+    state.Editor.TriggerCueEdits.[0] <-
+        { state.Editor.TriggerCueEdits.[0] with Selection = Some [ 0 ]; TextPath = Some [ 0 ]; Editing = true }
+    state.Editor.TriggerCueEdits.[1] <-
+        { state.Editor.TriggerCueEdits.[1] with Selection = Some [ 1 ]; TextPath = Some [ 1 ]; Editing = true }
+    state.Editor <- { state.Editor with TriggerCueRef = Some first }
 
-    // The same trigger: nothing resets.
+    // The same trigger: nothing resets, and each event keeps its own state.
     do CueEditor.resetTriggerEditor &state first
-    Assert.Equal<int list option>(Some [ 0 ], state.Editor.TriggerCueSelection)
+    Assert.Equal<int list option>(Some [ 0 ], state.Editor.TriggerCueEdits.[0].Selection)
+    Assert.Equal<int list option>(Some [ 1 ], state.Editor.TriggerCueEdits.[1].Selection)
+    Assert.True state.Editor.TriggerCueEdits.[0].Editing
+    Assert.True state.Editor.TriggerCueEdits.[1].Editing
 
-    // A different trigger: the fields reset and re-point.
+    // A different trigger: all three event fields reset and re-point.
     do CueEditor.resetTriggerEditor &state second
     Assert.Equal<EntityRef option>(Some second, state.Editor.TriggerCueRef)
-    Assert.Equal<int list option>(None, state.Editor.TriggerCueSelection)
-    Assert.Equal<int list option>(None, state.Editor.TriggerCueTextPath)
-    Assert.False state.Editor.TriggerCueEditing
-    Assert.Equal<int list option>(None, state.Editor.TriggerCueTextPath2)
-    Assert.False state.Editor.TriggerCueTextEditing2
+    for edit in state.Editor.TriggerCueEdits do
+        Assert.Equal<int list option>(None, edit.Selection)
+        Assert.Equal<int list option>(None, edit.TextPath)
+        Assert.False edit.Editing
+        Assert.Equal<int list option>(None, edit.TextPath2)
+        Assert.False edit.TextEditing2
+        Assert.Equal(EditorState.cueTextBufferSize, edit.TextBuffer.Length)
 
 [<Fact>]
-let ``the trigger inline editor keeps its own selection and text buffer`` () =
-    // FR-007: the two editors cannot share a selection or a buffer.
+let ``the trigger inline editor keeps a selection and text buffer per event and apart from the Cue panel`` () =
+    // FR-007, FR-008: the panel and all three event editors cannot share a selection or a buffer.
     let mutable state = newState ()
-    // Distinct storage: writing one buffer leaves the other untouched.
+    // Distinct storage: writing one buffer leaves the others untouched.
     state.Editor.CueTextBuffer.[0] <- 1uy
-    state.Editor.TriggerCueTextBuffer.[0] <- 2uy
+    state.Editor.TriggerCueEdits.[0].TextBuffer.[0] <- 2uy
+    state.Editor.TriggerCueEdits.[1].TextBuffer.[0] <- 3uy
     Assert.Equal(1uy, state.Editor.CueTextBuffer.[0])
-    Assert.Equal(2uy, state.Editor.TriggerCueTextBuffer.[0])
+    Assert.Equal(2uy, state.Editor.TriggerCueEdits.[0].TextBuffer.[0])
+    Assert.Equal(3uy, state.Editor.TriggerCueEdits.[1].TextBuffer.[0])
 
-    state.Editor <- { state.Editor with CueSelection = Some [ 0 ]; TriggerCueSelection = Some [ 1 ] }
+    state.Editor <- { state.Editor with CueSelection = Some [ 0 ] }
+    state.Editor.TriggerCueEdits.[0] <- { state.Editor.TriggerCueEdits.[0] with Selection = Some [ 1 ] }
+    state.Editor.TriggerCueEdits.[1] <- { state.Editor.TriggerCueEdits.[1] with Selection = Some [ 2 ] }
     Assert.Equal<int list option>(Some [ 0 ], state.Editor.CueSelection)
-    Assert.Equal<int list option>(Some [ 1 ], state.Editor.TriggerCueSelection)
+    Assert.Equal<int list option>(Some [ 1 ], state.Editor.TriggerCueEdits.[0].Selection)
+    Assert.Equal<int list option>(Some [ 2 ], state.Editor.TriggerCueEdits.[1].Selection)
+
+[<Fact>]
+let ``editing each trigger event cue is one TriggerSet step and leaves the other cues unchanged`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let ref = Zone.spawnTrigger zone (baseEntity "area")
+    let payload = Zone.captureTrigger zone ref
+    do Zone.setTrigger
+        zone
+        ref
+        { payload with Cues = { Enter = Wait 1.0; Exit = Print "exit"; Interact = Print "look" } }
+
+    let editEvent (event: TriggerEvent) (cue: Cue) : unit =
+        do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event cue t.Cues })
+
+    // Enter edit: only Enter changes, as one step.
+    editEvent Entity.Enter (Wait 2.0)
+    Assert.Equal(1, List.length state.Editor.Undo.Applied)
+    match state.Editor.Undo.Applied with
+    | [ TriggerSet (_, r, before, after) ] ->
+        Assert.Equal<EntityRef>(ref, r)
+        Assert.Equal("Wait 1", describe before.Cues.Enter)
+        Assert.Equal("Wait 2", describe after.Cues.Enter)
+        Assert.Equal("Print(exit)", describe after.Cues.Exit)
+        Assert.Equal("Print(look)", describe after.Cues.Interact)
+    | other -> Assert.Fail(sprintf "expected one TriggerSet step, got %A" other)
+
+    // Exit edit: only Exit changes, as one step.
+    editEvent Entity.Exit (Print "bye")
+    Assert.Equal(2, List.length state.Editor.Undo.Applied)
+    match state.Editor.Undo.Applied with
+    | TriggerSet (_, _, _, after) :: _ ->
+        Assert.Equal("Wait 2", describe after.Cues.Enter)
+        Assert.Equal("Print(bye)", describe after.Cues.Exit)
+        Assert.Equal("Print(look)", describe after.Cues.Interact)
+    | other -> Assert.Fail(sprintf "expected a TriggerSet step, got %A" other)
+
+    // Interact edit: only Interact changes, as one step; undo/redo walks that one event.
+    editEvent Entity.Interact (Wait 3.0)
+    Assert.Equal(3, List.length state.Editor.Undo.Applied)
+    match state.Editor.Undo.Applied with
+    | TriggerSet (_, _, _, after) :: _ ->
+        Assert.Equal("Wait 2", describe after.Cues.Enter)
+        Assert.Equal("Print(bye)", describe after.Cues.Exit)
+        Assert.Equal("Wait 3", describe after.Cues.Interact)
+    | other -> Assert.Fail(sprintf "expected a TriggerSet step, got %A" other)
+
+    do Undo.undoHistory shared &state
+    let undone = (Zone.tryTriggerAt zone ref).Value.State.Cues
+    Assert.Equal("Wait 2", describe undone.Enter)
+    Assert.Equal("Print(bye)", describe undone.Exit)
+    Assert.Equal("Print(look)", describe undone.Interact)
+
+    do Undo.redoHistory shared &state
+    let redone = (Zone.tryTriggerAt zone ref).Value.State.Cues
+    Assert.Equal("Wait 3", describe redone.Interact)
+
+    // Clearing to Fin affects only the selected event.
+    editEvent Entity.Enter Fin
+    let cleared = (Zone.tryTriggerAt zone ref).Value.State.Cues
+    Assert.Equal("Fin", describe cleared.Enter)
+    Assert.Equal("Print(bye)", describe cleared.Exit)
+    Assert.Equal("Wait 3", describe cleared.Interact)
 
 [<Fact>]
 let ``the blend, motion and player ops render, and their writes replace their fields`` () =

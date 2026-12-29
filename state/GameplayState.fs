@@ -244,6 +244,11 @@ let private swapZone (shared: SharedState.SharedState) (state: byref<GameplaySta
     do Zone.reconcileLayers next incoming state.Physics shared.Assets
     do Zone.activatePhysics incoming state.Physics
     do Zone.ensurePlayerDynamic incoming state.Physics shared.Assets
+    // Both zones start unoccupied (spec 121): the outgoing zone fires no exit cue, and returning to
+    // the incoming zone with the player inside counts as a fresh entry.
+    do Systems.resetTriggers outgoingZone
+    do Systems.resetTriggers incoming
+    state.InteractableTrigger <- ValueNone
     do refreshPinned shared &state
     enterZone &state
 

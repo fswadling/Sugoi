@@ -107,7 +107,7 @@ let ``a captured zone is ref-free: waypoint chains become indices`` () =
     let second = Zone.spawnWaypoint zone (entity "b")
     do Zone.setWaypointNext zone first (Some second)
     do ignore (zone.Actors.Add(actor "pupil"))
-    do ignore (zone.Triggers.Add({ State = { Base = entity "area"; Radius = 1.0f; Height = 2.0f; Interactable = false; Prompt = ""; Cue = Cue.Fin }; Triggered = false }))
+    do ignore (zone.Triggers.Add({ State = { Base = entity "area"; Radius = 1.0f; Height = 2.0f; Prompt = ""; Cues = noTriggerCues }; Triggered = false }))
 
     let captured = ScenarioZone.capture zone
 
@@ -422,3 +422,23 @@ let ``the zone-level runner refuses a scenario step, which is state-level`` () =
     let step = SetScenario (create (), create ())
     Assert.True(raises (fun () -> Command.apply zone state.Physics shared.Assets step))
     Assert.True(raises (fun () -> Command.undo zone state.Physics shared.Assets step))
+
+[<Fact>]
+let ``trigger capture preserves all three event cues and never occupancy`` () =
+    let zone = Zone.create ()
+    let ref = Zone.spawnTrigger zone (entity "area")
+    let payload = Zone.captureTrigger zone ref
+    let cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 3.0 }
+    do Zone.setTrigger zone ref { payload with Cues = cues }
+    // Occupancy is runtime-only; set it straight on the slot for the capture to ignore.
+    let slot = &zone.Triggers.Get(handleOf ref)
+    slot.Triggered <- true
+
+    let captured = ScenarioZone.capture zone
+    Assert.Equal(1, Array.length captured.Triggers)
+    let c = captured.Triggers.[0].Cues
+    Assert.Equal("Wait 1", describe c.Enter)
+    Assert.Equal("Print(exit)", describe c.Exit)
+    Assert.Equal("Wait 3", describe c.Interact)
+    // Capture does not carry occupancy and leaves the live flag where it was.
+    Assert.True((Zone.tryTriggerAt zone ref).Value.Triggered)

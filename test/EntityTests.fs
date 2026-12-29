@@ -52,15 +52,30 @@ let ``Waypoint and Trigger compose the shared Entity base`` () =
             { Base = baseEntity "area"
               Radius = 1.5f
               Height = 2.0f
-              Interactable = false
               Prompt = ""
-              Cue = Cue.Fin }
+              Cues = noTriggerCues }
           Triggered = false }
     Assert.Equal("start", waypoint.Base.Name)
     Assert.True(waypoint.Base.Selectable)
     Assert.Equal("area", trigger.State.Base.Name)
     Assert.True(trigger.State.Base.Draggable)
     Assert.Equal(1.5f, trigger.State.Radius)
+
+[<Fact>]
+let ``isTriggerInteractable is true exactly when the interact cue is not Fin`` () =
+    Assert.False(isTriggerInteractable noTriggerCues)
+    Assert.False(isTriggerInteractable { noTriggerCues with Enter = Cue.Wait 1.0; Exit = Cue.Print "exit" })
+    Assert.True(isTriggerInteractable { noTriggerCues with Interact = Cue.Wait 1.0 })
+    Assert.True(isTriggerInteractable { noTriggerCues with Enter = Cue.Print "enter"; Interact = Cue.Print "look" })
+
+[<Fact>]
+let ``withEventCue replaces only the addressed event cue`` () =
+    let cues = { Enter = Cue.Wait 1.0; Exit = Cue.Wait 2.0; Interact = Cue.Wait 3.0 }
+    let updated = withEventCue Entity.Exit (Cue.Print "bye") cues
+    Assert.Equal(Cue.Wait 1.0, updated.Enter)
+    Assert.Equal(Cue.Print "bye", updated.Exit)
+    Assert.Equal(Cue.Wait 3.0, updated.Interact)
+    Assert.Equal(Cue.Wait 2.0, cueForEvent Entity.Exit cues)
 
 [<Fact>]
 let ``eulerDegrees of identity is zero`` () =

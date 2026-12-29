@@ -992,19 +992,17 @@ let private setTrigger (shared: SharedState.SharedState) (state: byref<GameplayS
     | Error message -> fail message
     | Ok ref ->
         let before = Zone.captureTrigger zone ref
-        match tryFloat args "radius", tryFloat args "height", tryBool args "interactable", tryString args "prompt" with
-        | Ok radius, Ok height, Ok interactable, Ok prompt ->
+        match tryFloat args "radius", tryFloat args "height", tryString args "prompt" with
+        | Ok radius, Ok height, Ok prompt ->
             let after =
                 { before with
                     Radius = defaultArg radius before.Radius
                     Height = defaultArg height before.Height
-                    Interactable = defaultArg interactable before.Interactable
                     Prompt = defaultArg prompt before.Prompt }
             if after = before then okOutcome [ "changed", jbool false; "persisted", jbool false; "trigger", triggerJson ref after ] else
             do Selection.updateTriggerRef shared &state ref (fun _ -> after)
             okOutcome [ "changed", jbool true; "persisted", jbool false; "trigger", triggerJson ref after ]
-        | Error message, _, _, _ | _, Error message, _, _ | _, _, Error message, _
-        | _, _, _, Error message -> fail message
+        | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
 
 let private linkWaypoint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone" with
@@ -1068,6 +1066,18 @@ let private setPlayer (shared: SharedState.SharedState) (state: byref<GameplaySt
 
 // ── cue and advents ──
 
+let private tryTriggerEvent (args: JsonElement) : Result<TriggerEvent, string> =
+    let accepted = "enter, exit, or interact"
+    match tryString args "event" with
+    | Error message -> Error message
+    | Ok None -> Error (sprintf "'event' is required (%s)" accepted)
+    | Ok (Some value) ->
+        match value with
+        | "enter" -> Ok Enter
+        | "exit" -> Ok Exit
+        | "interact" -> Ok Interact
+        | other -> Error (sprintf "'event' must be one of %s (got '%s')" accepted other)
+
 let private getCue (state: GameplayState.GameplayState) (args: JsonElement) : Outcome =
     match tryString args "zone", tryString args "ref" with
     | Error message, _ | _, Error message -> fail message
@@ -1086,12 +1096,16 @@ let private getCue (state: GameplayState.GameplayState) (args: JsonElement) : Ou
                 | Error message -> fail message
                 | Ok ref when ref.Kind <> EntityKind.Trigger -> fail "get_cue with a ref requires a trigger"
                 | Ok ref ->
-                    if not (zone.Triggers.IsAlive(handleOf ref)) then fail (sprintf "trigger '%s' is not live in zone '%s'" (refString ref) zoneName) else
-                    let trigger = Zone.captureTrigger zone ref
-                    okOutcome [
-                        "cue", jstr (Project.encodeCue trigger.Cue)
-                        "executing", jbool (CueTree.executing trigger.Cue)
-                    ]
+                    match tryTriggerEvent args with
+                    | Error message -> fail message
+                    | Ok event ->
+                        if not (zone.Triggers.IsAlive(handleOf ref)) then fail (sprintf "trigger '%s' is not live in zone '%s'" (refString ref) zoneName) else
+                        let trigger = Zone.captureTrigger zone ref
+                        let cue = cueForEvent event trigger.Cues
+                        okOutcome [
+                            "cue", jstr (Project.encodeCue cue)
+                            "executing", jbool (CueTree.executing cue)
+                        ]
         | _ -> fail "get_cue takes either no arguments (screen cue) or both 'zone' and 'ref' (trigger cue)"
 
 let private setCue (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
@@ -1107,8 +1121,9 @@ let private setCue (shared: SharedState.SharedState) (state: byref<GameplayState
             okOutcome [ "changed", jbool true; "persisted", jbool false; "executing", jbool false ]
 
 let private setTriggerCue (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
-    match getString args "zone", getString args "cue" with
-    | Ok zoneName, Ok cueText ->
+    match getString args "zone", getString args "cue", tryTriggerEvent args with
+    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok zoneName, Ok cueText, Ok event ->
         match requireActiveZone state zoneName with
         | Error message -> fail message
         | Ok zone ->
@@ -1123,13 +1138,12 @@ let private setTriggerCue (shared: SharedState.SharedState) (state: byref<Gamepl
             | Error message -> fail (sprintf "invalid cue: %s" message)
             | Ok cue ->
                 if CueTree.executing cue then fail "a cue containing run-state operations cannot be authored" else
-                let before = (Zone.captureTrigger zone ref).Cue
+                let before = cueForEvent event (Zone.captureTrigger zone ref).Cues
                 if before = cue then
                     okOutcome [ "changed", jbool false; "persisted", jbool false; "ref", jstr (refString ref) ]
                 else
-                    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cue = cue })
+                    do Selection.updateTriggerRef shared &state ref (fun t -> { t with Cues = withEventCue event cue t.Cues })
                     okOutcome [ "changed", jbool true; "persisted", jbool false; "ref", jstr (refString ref) ]
-    | Error message, _ | _, Error message -> fail message
 
 let private listAdvents (shared: SharedState.SharedState) (_: JsonElement) : Outcome =
     okOutcome [ "advents", jarr (OSet.toSeq shared.Advents |> List.ofSeq |> List.sort |> List.map jstr) ]
@@ -1252,8 +1266,10 @@ let private forkScenario (shared: SharedState.SharedState) (state: byref<Gamepla
                 okOutcome [ "changed", jbool true; "persisted", jbool false; "name", jstr name ]
 
 let private containsExecutingCue (contents: ScenarioRegistry.ScenarioContents) : bool =
+    let triggerExecuting (t: TriggerState) : bool =
+        CueTree.executing t.Cues.Enter || CueTree.executing t.Cues.Exit || CueTree.executing t.Cues.Interact
     CueTree.executing contents.Cue
-    || contents.Zones |> Map.exists (fun _ zone -> zone.Triggers |> Array.exists (fun t -> CueTree.executing t.Cue))
+    || contents.Zones |> Map.exists (fun _ zone -> zone.Triggers |> Array.exists triggerExecuting)
 
 let private setScenarioContents (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "name", getString args "contents" with
@@ -1386,7 +1402,9 @@ Run-state forms (produced while a cue runs, never authored; rejected by set_cue/
   MusicLevelState, MusicMasterState, CrossFadeMusicState
 
 Cue values use the same symbolic encoding as project.manifest. Valid authored cues contain no run-state
-operations; read them with get_cue and pass the text to set_cue/set_trigger_cue."""
+operations; read them with get_cue and pass the text to set_cue/set_trigger_cue.
+
+Trigger cues: get_cue/set_trigger_cue with a trigger ref require 'event' = "enter" | "exit" | "interact"."""
 
 let private getCueReference (_: JsonElement) : Outcome =
     okOutcome [ "text", jstr cueReference ]
@@ -1465,12 +1483,12 @@ let tools : ToolDef list =
       tool "set_transform" "Edit an entity's position, rotation and/or scale" [ "zone", sString; "ref", sString; "position", sObject; "rotation", sObject; "scale", sObject ] [ "zone"; "ref" ]
       tool "set_entity_flags" "Edit an entity's enabled/visible/selectable/draggable flags" [ "zone", sString; "ref", sString; "enabled", sBool; "visible", sBool; "selectable", sBool; "draggable", sBool ] [ "zone"; "ref" ]
       tool "set_actor_physics" "Edit an actor's authored physics" [ "zone", sString; "ref", sString; "mobility", sString; "mass", sNumber; "friction", sNumber; "restitution", sNumber; "gravityFactor", sNumber ] [ "zone"; "ref" ]
-      tool "set_trigger" "Edit a trigger's shape and prompt" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "interactable", sBool; "prompt", sString ] [ "zone"; "ref" ]
+      tool "set_trigger" "Edit a trigger's shape and prompt" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "prompt", sString ] [ "zone"; "ref" ]
       tool "link_waypoint" "Set or clear a waypoint chain link" [ "zone", sString; "ref", sString; "next", sNullableString ] [ "zone"; "ref" ]
       tool "set_player" "Set or clear the active zone's player actor" [ "zone", sString; "ref", sNullableString ] [ "zone" ]
-      tool "get_cue" "Read the screen cue or a trigger's authored cue" [ "zone", sString; "ref", sString ] []
+      tool "get_cue" "Read the screen cue or one event cue of a trigger" [ "zone", sString; "ref", sString; "event", sString ] []
       tool "set_cue" "Replace the screen cue with an authored s-syntax cue" [ "cue", sString ] [ "cue" ]
-      tool "set_trigger_cue" "Set a trigger's authored cue" [ "zone", sString; "ref", sString; "cue", sString ] [ "zone"; "ref"; "cue" ]
+      tool "set_trigger_cue" "Set one event cue of a trigger" [ "zone", sString; "ref", sString; "event", sString; "cue", sString ] [ "zone"; "ref"; "event"; "cue" ]
       tool "list_advents" "List adventure flags" [] []
       tool "add_advent" "Add an adventure flag" [ "name", sString ] [ "name" ]
       tool "remove_advent" "Remove an adventure flag" [ "name", sString ] [ "name" ]

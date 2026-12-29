@@ -70,7 +70,18 @@ type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physi
 type PropDto = { Base : EntityDto; AssetId : string option; SubmeshIndex : int; SubmeshCount : int }
 
 [<SymbolicExpansion>]
-type TriggerDto = { Base : EntityDto; Radius : float32; Height : float32; Interactable : bool; Prompt : string; Cue : Cue.Cue }
+type TriggerCuesDto =
+    { Enter : Cue.Cue
+      Exit : Cue.Cue
+      Interact : Cue.Cue }
+
+[<SymbolicExpansion>]
+type TriggerDto =
+    { Base : EntityDto
+      Radius : float32
+      Height : float32
+      Prompt : string
+      Cues : TriggerCuesDto }
 
 [<SymbolicExpansion>]
 type WaypointDto = { Base : EntityDto; Next : int option }
@@ -155,9 +166,9 @@ type Project = { Version : int; Scenarios : EntryDto array }
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 118 streaming modes).
+/// The current format version (FR-010; spec 121 trigger event cues).
 [<Literal>]
-let projectVersion = 3
+let projectVersion = 4
 
 // ── the boundary conversions ──
 
@@ -354,11 +365,17 @@ let private toWaypointDto (w: ScenarioWaypoint) : WaypointDto =
 let private ofWaypointDto (w: WaypointDto) : ScenarioWaypoint =
     { Base = ofEntityDto w.Base; Next = w.Next }
 
+let private toTriggerCuesDto (c: TriggerCues) : TriggerCuesDto =
+    { Enter = c.Enter; Exit = c.Exit; Interact = c.Interact }
+
+let private ofTriggerCuesDto (c: TriggerCuesDto) : TriggerCues =
+    { Enter = c.Enter; Exit = c.Exit; Interact = c.Interact }
+
 let private toTriggerDto (t: TriggerState) : TriggerDto =
-    { Base = toEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue }
+    { Base = toEntityDto t.Base; Radius = t.Radius; Height = t.Height; Prompt = t.Prompt; Cues = toTriggerCuesDto t.Cues }
 
 let private ofTriggerDto (t: TriggerDto) : TriggerState =
-    { Base = ofEntityDto t.Base; Radius = t.Radius; Height = t.Height; Interactable = t.Interactable; Prompt = t.Prompt; Cue = t.Cue }
+    { Base = ofEntityDto t.Base; Radius = t.Radius; Height = t.Height; Prompt = t.Prompt; Cues = ofTriggerCuesDto t.Cues }
 
 let private toZoneDto (z: ScenarioZone) : ZoneDto =
     { Staging = toStagingDto z.Staging

@@ -257,7 +257,12 @@ let ``deleting a trigger and undoing restores its shape but not its runtime flag
     let zone = Zone.create ()
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
-    do Zone.setTrigger zone ref { payload with Radius = 3.0f; Height = 4.0f; Interactable = true; Prompt = "Open" }
+    do Zone.setTrigger zone ref
+        { payload with
+            Radius = 3.0f
+            Height = 4.0f
+            Prompt = "Open"
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
     // The flag is the trigger system's; nothing authors it through a command.
     let slot = &zone.Triggers.Get(handleOf ref)
     slot.Triggered <- true
@@ -271,7 +276,10 @@ let ``deleting a trigger and undoing restores its shape but not its runtime flag
     Assert.Equal(3.0f, restored.State.Radius)
     Assert.Equal(4.0f, restored.State.Height)
     Assert.Equal("Open", restored.State.Prompt)
-    Assert.True(restored.State.Interactable)
+    Assert.True(isTriggerInteractable restored.State.Cues)
+    Assert.Equal("Wait 1", describe restored.State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe restored.State.Cues.Exit)
+    Assert.Equal("Wait 2", describe restored.State.Cues.Interact)
     // Runtime state is the trigger system's to recompute.
     Assert.False(restored.Triggered)
 

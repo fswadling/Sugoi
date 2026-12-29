@@ -667,10 +667,6 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 if ImGui.isItemDeactivatedAfterEdit() then
                     Selection.updateTriggerRef shared &state ref (fun t -> { t with Height = height })
 
-                let mutable interactable = trigger.State.Interactable
-                if ImGui.checkbox("Interactable", &interactable) then
-                    Selection.updateTriggerRef shared &state ref (fun t -> { t with Interactable = interactable })
-
                 // The prompt commits like the entity name and has the same seed rule: it is
                 // re-seeded, and re-pointed at the selected trigger, only while it is not live.
                 let owner, commit, editing =
@@ -686,9 +682,8 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 if ImGui.checkbox("Enabled", &enabled) then
                     Selection.updateTriggerRef shared &state ref (fun t -> { t with Base = { t.Base with Enabled = enabled } })
 
-                // The trigger's authored cue (spec 058), edited inline through the shared control. Every
-                // accepted edit is one `TriggerSet` step via `Selection.updateTriggerRef`.
-                do ImGui.text("Cue")
+                // The trigger's three event cues (spec 121), edited inline through the shared control.
+                // Every accepted edit is one `TriggerSet` step via `Selection.updateTriggerRef`.
                 do CueEditor.drawTrigger shared &state ref
 
             // Actor-only: bind this actor as the played character. It is a zone's own edit like the zone's

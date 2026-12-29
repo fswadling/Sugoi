@@ -22,6 +22,14 @@ let activate (_shared: SharedState.SharedState) (state: byref<GameplayState.Game
     let size = ImGui.displaySize()
     do updateAspectRatio (size.x, size.y) &state
 
+// Clear trigger occupancy and interaction tracking when the edit/play mode changes (spec 121):
+// stopping play fires no exit cue, and starting/resuming play with the player inside counts as a
+// fresh entry. Kept separate from `update` so the transition rule is assertable headlessly.
+let applyModeTransition (wasEditing: bool) (state: byref<GameplayState.GameplayState>) : unit =
+    if wasEditing <> state.Editing then
+        do Systems.resetTriggers (GameplayState.activeZone state)
+        state.InteractableTrigger <- ValueNone
+
 // The per-frame actor step: blend each actor's pose, and while playing advance its clocks and its sway.
 // The alive scan reads the map's slot span, then each payload is written through, so nothing is rebuilt.
 //
@@ -48,7 +56,9 @@ let private simulateActors (dt: float32) (playing: bool) (zone: Zone.Zone) : uni
 let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<GameplayState.GameplayState>) : ScreenTransition =
     do updateAspectRatio (frame.WindowW, frame.WindowH) &state
     let zone = GameplayState.activeZone state
+    let wasEditing = state.Editing
     let transition = Editor.update shared frame &state
+    do applyModeTransition wasEditing &state
 
     // Async environment loading (spec 053/114/118): on the render thread, evaluate the active zone's
     // per-frame proximity streaming, refresh its distinct layer-source pin set (never dropped, never
@@ -70,10 +80,10 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
         do Physics.step state.Physics frame.Dt
         do Systems.syncActors state.Physics zone
         do Systems.updateTriggers zone &state.InteractableTrigger &state.Cue
-        // Interaction (spec 058): the tracked interactable trigger's authored cue runs on the press edge of the
-        // interact key — not on entry, and not once per frame while held.
+        // Interaction (spec 058, spec 121): the tracked interactable trigger's authored interact cue runs on
+        // the press edge of the interact key — not on entry, and not once per frame while held.
         if Input.isPressed Input.Key.E frame.Input then
-            do Systems.forkTriggerCue zone state.InteractableTrigger &state.Cue
+            do Systems.forkTriggerInteractCue zone state.InteractableTrigger &state.Cue
         do Systems.cameraFollow zone &state.Follow &state.Camera
         do Systems.animate zone frame.Input
         // The cue advances last (research D5), on play time: an op's effect is what the next frame's

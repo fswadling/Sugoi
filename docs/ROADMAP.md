@@ -343,9 +343,10 @@ Cue-driven zone ops (`AddZone`/`RemoveZone`/`PreloadZone`) are `specs/062-zone-c
   sounds with Play/Stop and a Stop all — a runtime audition surface that authors nothing. A sound palette,
   per-sound volume, looping, start/loop points, ducking and spatialisation remain the deferred audio
   families.
-- Trigger→cue wiring inline in the Inspector: a trigger owns an authored cue, drawn and edited inline, and
-  forked into the screen's running cue when the trigger fires on entry (or on the interact key, when
-  interactable). *(complete — `specs/058-trigger-cue`)*
+- Trigger→cue wiring inline in the Inspector: a trigger owns three authored event cues (enter, exit,
+  interact), drawn and edited inline, and forked into the screen's running cue on their event. A trigger is
+  interactable exactly when its interact cue is non-empty. *(complete — `specs/058-trigger-cue`,
+  `specs/121-trigger-event-cues`)*
 
 **Done when**: you can place waypoints/triggers, wire triggers to cues, set
 adventure flags, and manage the cast. *(Complete: `specs/026-waypoints`–`specs/029-triggers`, the cast and

@@ -506,12 +506,19 @@ let ``deleting a zone and undoing restores its entities, environment and light``
     let propRef' = Zone.spawnProp classroom state.Physics shared.Assets (entity "crate") "crate"
     let waypointRef' = Zone.spawnWaypoint classroom (entity "path")
     let triggerRef' = Zone.spawnTrigger classroom (entity "area")
+    let triggerPayload = Zone.captureTrigger classroom triggerRef'
+    do Zone.setTrigger classroom triggerRef'
+        { triggerPayload with
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
     let light = { classroom.Light with Pitch = 33.0f }
     classroom.Light <- light
     Assert.True(Zone.isAlive classroom partRef')
 
     // Switch away first: the active place cannot be made absent (FR-011).
     GameplayState.switchZone shared &state mainPlace
+    // Simulate runtime occupancy on the now-inactive zone; delete/undo must not carry it.
+    let triggerSlot = &classroom.Triggers.Get(handleOf triggerRef')
+    triggerSlot.Triggered <- true
 
     // Delete it: one step, carrying everything needed to put it back.
     do Undo.commit shared &state (ZoneDelete (mainPlace, classroomPlace, Zone.captureZone state.Zones.[classroomPlace]))
@@ -529,6 +536,11 @@ let ``deleting a zone and undoing restores its entities, environment and light``
     Assert.True(Zone.isAlive restored propRef')
     Assert.True(Zone.isAlive restored waypointRef')
     Assert.True(Zone.isAlive restored triggerRef')
+    let restoredTrigger = (Zone.tryTriggerAt restored triggerRef').Value
+    Assert.Equal("Wait 1", describe restoredTrigger.State.Cues.Enter)
+    Assert.Equal("Print(exit)", describe restoredTrigger.State.Cues.Exit)
+    Assert.Equal("Wait 2", describe restoredTrigger.State.Cues.Interact)
+    Assert.False restoredTrigger.Triggered
     Assert.Equal(light, restored.Light)
 
     // Redo deletes it again.
@@ -2489,3 +2501,149 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
     Assert.False zone.Batch.OpaqueUploadDirty
     Assert.False zone.Batch.TransparentUploadDirty
     Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Fade)
+
+// ── Trigger occupancy across zone switch and restore (spec 121 US1) ──
+
+[<Fact>]
+let ``switching zones clears trigger occupancy silently and re-entry is a fresh entry`` () =
+    let shared = sharedState (managerWith [] [ "crate", crateAsset () ] [])
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let mainActor = main.Actors.Add(actor "hero")
+    let mainTrigger = Zone.spawnTrigger main (entity "area")
+    let mainPayload = Zone.captureTrigger main mainTrigger
+    do Zone.setTrigger main mainTrigger
+        { mainPayload with
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
+    main.Player <- ValueSome mainActor
+    let mutable closest = ValueNone
+    let mutable cue = Cue.Fin
+    do Systems.updateTriggers main &closest &cue
+    Assert.Equal("Wait 1", describe cue)
+    Assert.True((Zone.tryTriggerAt main mainTrigger).Value.Triggered)
+    state.InteractableTrigger <- closest
+    Assert.Equal(ValueSome mainTrigger, state.InteractableTrigger)
+    state.Cue <- Cue.Wait 5.0
+    let cueBefore = describe state.Cue
+
+    // The outgoing room's occupancy and tracking clear silently, with no exit cue.
+    GameplayState.addZone shared &state classroomPlace
+    Assert.False((Zone.tryTriggerAt main mainTrigger).Value.Triggered)
+    Assert.Equal(main.Player, main.TriggerPlayer)
+    Assert.Equal(ValueNone, state.InteractableTrigger)
+    Assert.Equal(cueBefore, describe state.Cue)
+
+    // Occupy a trigger in the new room too, then switch away and back.
+    let classroom = state.Zones.[classroomPlace]
+    let classroomActor = classroom.Actors.Add(actor "pupil")
+    let classroomTrigger = Zone.spawnTrigger classroom (entity "area")
+    let classroomPayload = Zone.captureTrigger classroom classroomTrigger
+    do Zone.setTrigger classroom classroomTrigger
+        { classroomPayload with
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
+    classroom.Player <- ValueSome classroomActor
+    let mutable classClosest = ValueNone
+    let mutable classCue = Cue.Fin
+    do Systems.updateTriggers classroom &classClosest &classCue
+    Assert.Equal("Wait 1", describe classCue)
+    Assert.True((Zone.tryTriggerAt classroom classroomTrigger).Value.Triggered)
+    state.InteractableTrigger <- classClosest
+
+    GameplayState.switchZone shared &state mainPlace
+    Assert.False((Zone.tryTriggerAt classroom classroomTrigger).Value.Triggered)
+    Assert.Equal(classroom.Player, classroom.TriggerPlayer)
+    Assert.Equal(ValueNone, state.InteractableTrigger)
+
+    // Returning to the classroom with the player inside is a fresh entry.
+    GameplayState.switchZone shared &state classroomPlace
+    Assert.False((Zone.tryTriggerAt classroom classroomTrigger).Value.Triggered)
+    let mutable returnClosest = ValueNone
+    let mutable returnCue = Cue.Fin
+    do Systems.updateTriggers classroom &returnClosest &returnCue
+    Assert.Equal("Wait 1", describe returnCue)
+    Assert.True((Zone.tryTriggerAt classroom classroomTrigger).Value.Triggered)
+
+[<Fact>]
+let ``replaceZones restores triggers unoccupied and the first play update is a fresh entry`` () =
+    let shared = sharedState (managerWith [ "aiko", actorAsset "aiko" ] [] [])
+    let mutable state = newState ()
+    let main = GameplayState.activeZone state
+    let heroState : ActorState = { (actor "hero").State with AssetId = "aiko" }
+    let hero = main.Actors.Add { State = heroState; Physics = None; Renderer = Assets.createActorRender shared.Assets "aiko" }
+    let trigger = Zone.spawnTrigger main (entity "area")
+    let payload = Zone.captureTrigger main trigger
+    do Zone.setTrigger main trigger
+        { payload with
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
+    main.Player <- ValueSome hero
+    let mutable closest = ValueNone
+    let mutable cue = Cue.Fin
+    do Systems.updateTriggers main &closest &cue
+    Assert.Equal("Wait 1", describe cue)
+    Assert.True((Zone.tryTriggerAt main trigger).Value.Triggered)
+    state.InteractableTrigger <- closest
+    let contents = Zone.captureZone main
+
+    GameplayState.replaceZones shared &state [ (mainPlace, contents) ] mainPlace
+    let restored = state.Zones.[mainPlace]
+    let restoredTrigger =
+        match Zone.tryTriggerByName restored "area" with
+        | Some ref -> ref
+        | None -> failwith "expected the restored trigger"
+    Assert.False((Zone.tryTriggerAt restored restoredTrigger).Value.Triggered)
+    Assert.Equal(ValueNone, state.InteractableTrigger)
+
+    let mutable freshClosest = ValueNone
+    let mutable freshCue = Cue.Fin
+    do Systems.updateTriggers restored &freshClosest &freshCue
+    Assert.Equal("Wait 1", describe freshCue)
+    Assert.True((Zone.tryTriggerAt restored restoredTrigger).Value.Triggered)
+
+[<Fact>]
+let ``a play/edit mode transition resets trigger occupancy silently and resuming is a fresh entry`` () =
+    let shared = sharedState (managerWith [] [ "crate", crateAsset () ] [])
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let hero = zone.Actors.Add(actor "hero")
+    let trigger = Zone.spawnTrigger zone (entity "area")
+    let payload = Zone.captureTrigger zone trigger
+    do Zone.setTrigger zone trigger
+        { payload with
+            Cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 2.0 } }
+    zone.Player <- ValueSome hero
+    state.Editing <- false
+    let mutable closest = ValueNone
+    let mutable cue = Cue.Fin
+    do Systems.updateTriggers zone &closest &cue
+    Assert.Equal("Wait 1", describe cue)
+    Assert.True((Zone.tryTriggerAt zone trigger).Value.Triggered)
+    state.InteractableTrigger <- closest
+    Assert.Equal(ValueSome trigger, state.InteractableTrigger)
+    state.Cue <- Cue.Wait 5.0
+    let running = describe state.Cue
+
+    // Stopping play (Editing false -> true): occupancy and tracking clear silently, no exit cue.
+    state.Editing <- true
+    do GameplayScreen.applyModeTransition false &state
+    Assert.False((Zone.tryTriggerAt zone trigger).Value.Triggered)
+    Assert.Equal(ValueNone, state.InteractableTrigger)
+    Assert.Equal(zone.Player, zone.TriggerPlayer)
+    Assert.Equal(running, describe state.Cue)
+
+    // Resuming play (Editing true -> false) resets again, and the first play update is a fresh entry.
+    state.Editing <- false
+    do GameplayScreen.applyModeTransition true &state
+    Assert.False((Zone.tryTriggerAt zone trigger).Value.Triggered)
+    Assert.Equal(ValueNone, state.InteractableTrigger)
+    let mutable resumedClosest = ValueNone
+    do Systems.updateTriggers zone &resumedClosest &state.Cue
+    Assert.Equal("Par(Wait 5, Wait 1)", describe state.Cue)
+    Assert.Equal(ValueSome trigger, resumedClosest)
+    Assert.True((Zone.tryTriggerAt zone trigger).Value.Triggered)
+
+    // A frame that does not change mode leaves occupancy and tracking alone.
+    state.InteractableTrigger <- resumedClosest
+    state.Editing <- false
+    do GameplayScreen.applyModeTransition false &state
+    Assert.True((Zone.tryTriggerAt zone trigger).Value.Triggered)
+    Assert.Equal(ValueSome trigger, state.InteractableTrigger)

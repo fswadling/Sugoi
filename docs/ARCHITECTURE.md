@@ -76,7 +76,9 @@ heap-allocated per entity.
     params. Environment parts reuse the same shape.
   - `Waypoint`, `Trigger` — compose the base like the rest, carrying no renderer,
     collider, or asset binding. A waypoint adds the ref of the waypoint its chain
-    continues at; a trigger adds its volume, prompt, and flags.
+    continues at; a trigger adds its volume, prompt, and three authored event cues
+    (`Cues`: enter, exit, interact; `Fin` is empty). There is no separate interactable
+    flag: a trigger is interactable exactly when its interact cue is not `Fin`.
 - A part is addressed by `EntityKind.Part` into its owning layer's parts map,
   scoped by the ref's `epoch` against the layer's `PartEpoch`, so layer churn never
   touches the zone's placed props/actors and a stale part ref cannot alias another
@@ -146,7 +148,7 @@ and facing and lets Jolt resolve it), so they act only while her zone is the act
 move stops where the collision leaves it; and the player toggles bind or clear her as the zone's player
 (the runtime form of the editor's "Set as Player"). The trigger toggles and `Print`
 (`specs/067-print-trigger-cue-ops`) arm or disarm a named trigger in a named place — the runtime form of the
-Inspector's checkbox, a no-op on an absent place or an already-set flag — and write a developer-facing line to
+Inspector's Enabled checkbox, a no-op on an absent place or an already-set flag — and write a developer-facing line to
 the console. A **scenario owns its zones** (`specs/079-scenario-owned-zones`): it carries each zone's **staging**
 (environment, light and placed props) as well as its narrative entities, so `ForkScenario` (`specs/078-fork-scenario`)
 **ensures** each zone by name — creating and staging an absent one, or restaging a present one — **appends** its
@@ -247,11 +249,20 @@ parsed from s-syntax manifests, keyed by `id`.
   retired (`docs/CUE_MODEL_DECISION.md`, `specs/046`).
 - A cue arrives at a running one by **fork** — it runs beside it. There is no join
   and no splice.
-- A **trigger owns an authored cue** (a field on `TriggerState`, drawn inline in the
-  Inspector), and fires it by forking it into the screen's running cue: on the rising
-  edge of "player inside" for a non-interactable trigger, and on the interact key for
-  the tracked interactable one (`specs/058-trigger-cue`). The authored value is never
-  consumed, so the same trigger fires again on re-entry.
+- A **trigger owns three authored event cues** (`TriggerState.Cues`: enter, exit, interact;
+  `Fin` is the canonical empty cue). Each is drawn inline in the Inspector (`On enter`, `On exit`,
+  `On interact`), and fires by forking into the screen's running cue (`specs/058-trigger-cue`,
+  `specs/121-trigger-event-cues`): enter on the rising edge of "player inside", exit only on a
+  real departure (enabled trigger, live player, player now outside), and interact on the
+  interact-key press for the nearest trigger whose interact cue is non-`Fin`. A trigger is
+  interactable exactly when its interact cue is non-empty; there is no separate interactable flag.
+  Enter and exit fire for any enabled trigger regardless of its interact cue. The authored cue is
+  never consumed, so the same trigger fires again on re-entry.
+- Trigger occupancy (`Trigger.Triggered`) is runtime-only and never authored or persisted.
+  Disabling a trigger, losing or changing the player designation, stopping play, or switching the
+  active zone clears occupancy silently without firing an exit cue; re-enabling or resuming with
+  the live player inside counts as a fresh entry (`Systems.resetTriggers` and the zone's observed
+  `TriggerPlayer` handle implement these boundaries).
 - The cue lives on the **gameplay screen**, not in `Shared_State` — a cue spans
   zones, so it cannot be a zone's, and it is not cross-screen state either.
 ```mermaid
@@ -289,7 +300,7 @@ graph TD
   returns a `byref` into the payload for handle-addressed access.
 - **`using entity: Entity`** → no struct inheritance in F#; model as a nested
   `Entity` field inside each specialized record. The kinds that carry something
-  derived (a body, a renderer) or runtime (a trigger's detection flag) also nest
+  derived (a body, a renderer) or runtime (a trigger's occupancy and observed-player handles) also nest
   their **authored state** as a record of its own — `ActorState`, `PropState`,
   `TriggerState` — so an undo payload is that record's type and cannot hold a
   resource, and producing a live entity from it is the one place per kind that
