@@ -119,11 +119,12 @@ let private stepFade (state: byref<GameplayState.GameplayState>) (initial: float
 /// op is a no-op without a waypoint to place the actor at (spec 064 FR-006).
 let private waypointPose (zone: Zone.Zone) (name: string) : (Vector3 * Quaternion) option =
     match Zone.tryWaypointByName zone name with
-    | Some ref ->
-        match Zone.tryEntityAt zone ref with
-        | Some e -> Some (e.Transform.Position, e.Transform.Rotation)
-        | None -> None
     | None -> None
+    | Some ref ->
+    match Zone.tryEntityAt zone ref with
+    | Some e -> Some (e.Transform.Position, e.Transform.Rotation)
+    | None -> None
+
 
 /// A placement transform from a waypoint's pose: position and facing, scale untouched.
 let private poseTransform (position: Vector3) (rotation: Quaternion) : Transform =
@@ -626,19 +627,19 @@ let private beginPartOp
         do noOp opLabel targetText reason
         Fin
     | Ok target ->
-        let a = PartMotion.clamp01 openness
-        let targetPose = PartMotion.targetPose target.ClosedPose target.Definition a
-        if PartMotion.sameTransform target.EffectivePose targetPose then
-            ignore (Zone.cancelPartMotion zone state.Physics target.Ref)
-            Fin
-        elif duration <= 0.0 then
-            do Zone.settlePartMotion zone state.Physics target.Ref targetPose
-            Fin
-        else
-            let token = state.NextPartMotionToken + 1UL
-            state.NextPartMotionToken <- token
-            do Zone.beginPartMotion zone state.Physics target.Ref target.EffectivePose targetPose now duration token
-            PartMotionState(opLabel, place, token)
+    let a = PartMotion.clamp01 openness
+    let targetPose = PartMotion.targetPose target.ClosedPose target.Definition a
+    if PartMotion.sameTransform target.EffectivePose targetPose then
+        ignore (Zone.cancelPartMotion zone state.Physics target.Ref)
+        Fin
+    elif duration <= 0.0 then
+        do Zone.settlePartMotion zone state.Physics target.Ref targetPose
+        Fin
+    else
+        let token = state.NextPartMotionToken + 1UL
+        state.NextPartMotionToken <- token
+        do Zone.beginPartMotion zone state.Physics target.Ref target.EffectivePose targetPose now duration token
+        PartMotionState(opLabel, place, token)
 
 /// Advance a cue one tick, performing each op's effect where the walk reaches it.
 ///
