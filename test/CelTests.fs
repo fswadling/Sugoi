@@ -98,3 +98,25 @@ let ``a vertical sun retains the face front-light fallback`` () =
     let face = Vector3.UnitZ
     Assert.Equal(1.0f, faceBand Vector3.UnitZ face Vector3.UnitY)
     Assert.Equal(0.0f, faceBand -Vector3.UnitZ face Vector3.UnitY)
+
+// ── static cel is invariant under actor settings (spec 125) ──
+
+[<Fact>]
+let ``static cel technique and static required programs ignore actor face and outline choices`` () =
+    let composition = Surface.actorDefault
+    Assert.Equal(Surface.StaticCel, Surface.technique Surface.Static composition)
+    Assert.Equal(Surface.ActorCel, Surface.technique Surface.Skinned composition)
+    Assert.Equal<Set<Surface.Technique>>(Set.ofList [ Surface.StaticCel ], ShaderLibrary.techniquesForComposition composition)
+    for faceLighting in [ true; false ] do
+        for outlines in [ true; false ] do
+            let settings : Surface.ActorSettings = { FaceLighting = faceLighting; Outlines = outlines }
+            let library =
+                ShaderLibrary.empty
+                |> ShaderLibrary.tryCreate "Cel" composition
+                |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "Cel" settings library)
+                |> function Ok library -> library | Error reason -> failwith reason
+            let programs = ShaderLibrary.requiredPrograms library
+            Assert.True(programs.Contains Surface.StaticCel)
+            Assert.True(programs.Contains Surface.ActorCel)
+            Assert.Equal(outlines, programs.Contains Surface.ActorOutline)
+            Assert.Equal(Surface.StaticCel, Surface.technique Surface.Static composition)

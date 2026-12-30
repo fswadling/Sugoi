@@ -20,7 +20,8 @@ let private zoneWithPlayer (position: Vector3) : Zone.Zone =
             { Base = { entity "hero" with Transform = { transformIdentity with Position = position } }
               AssetId = "character"
               ShowCollider = false
-              Physics = dynamicPhysics }
+              Physics = dynamicPhysics
+              Shader = None }
           Physics = None
           Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
     zone.Player <- ValueSome (zone.Actors.Add hero)
@@ -83,7 +84,8 @@ let private addActor (zone: Zone.Zone) (name: string) (position: Vector3) =
             { Base = { entity name with Transform = { transformIdentity with Position = position } }
               AssetId = "character"
               ShowCollider = false
-              Physics = dynamicPhysics }
+              Physics = dynamicPhysics
+              Shader = None }
           Physics = None
           Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
     zone.Actors.Add actor

@@ -151,6 +151,9 @@
          `screen/GameplayScreen.fs`, which ticks it. -->
     <Compile Include="state/CueEngine.fs" />
     <Compile Include="editor/Spawning.fs" />
+    <!-- Cached shader usage/notice helpers (spec 125): listed before Selection and SurfaceEditor so
+         per-frame composition controls reuse the cache without rebuilding project uses. -->
+    <Compile Include="editor/ShaderUsage.fs" />
     <Compile Include="editor/Selection.fs" />
     <!-- The cue control and the editor that draws it (spec 047). Listed here, after `Selection` (the inline
          trigger editor commits through `Selection.updateTriggerRef`) and before `Inspector` (which draws a

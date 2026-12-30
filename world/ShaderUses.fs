@@ -12,6 +12,7 @@ open ScenarioRegistry
 type UseOrigin =
     | Live
     | Scenario
+    | Project
 
 type ShaderUse =
     { Definition : string
@@ -71,6 +72,23 @@ let private usesInLayer (origin: UseOrigin) (scenario: string option) (zoneName:
 let private usesInProp (origin: UseOrigin) (scenario: string option) (zoneName: string option) (owner: string) (state: PropState) : ShaderUse list =
     usesInAssignments origin scenario zoneName (sprintf "prop '%s'" owner) state.Surfaces
 
+let private actorUse (origin: UseOrigin) (scenario: string option) (zoneName: string option) (placementIndex: int) (state: ActorState) : ShaderUse list =
+    match state.Shader with
+    | None -> []
+    | Some name ->
+        let owner = sprintf "actor '%s' (placement %d)" state.Base.Name placementIndex
+        match assignmentUse name origin scenario zoneName owner ValueNone "Actor" with
+        | Some item -> [ item ]
+        | None -> []
+
+let private defaultUse (defaultActorShader: string option) : ShaderUse list =
+    match defaultActorShader with
+    | None -> []
+    | Some name ->
+        match assignmentUse name Project None None "default actor shader" ValueNone "Default" with
+        | Some item -> [ item ]
+        | None -> []
+
 /// Reference uses in one live zone (including unresolved targets and unloaded layers).
 let usesInZone (zoneName: string option) (zone: Zone.Zone) : ShaderUse list =
     let collected = ResizeArray<ShaderUse>()
@@ -80,6 +98,12 @@ let usesInZone (zoneName: string option) (zone: Zone.Zone) : ShaderUse list =
     for _, state in Zone.captureProps zone do
         for item in usesInProp Live None zoneName state.Base.Name state do
             collected.Add item
+    let actorSlots = zone.Actors.Slots
+    for i in 0 .. actorSlots.Length - 1 do
+        let slot = &actorSlots.[i]
+        if slot.Alive then
+            for item in actorUse Live None zoneName i slot.Value.State do
+                collected.Add item
     List.ofSeq collected
 
 let private usesInZoneStaging (scenario: string option) (zoneName: string) (staging: ZoneStaging) : ShaderUse list =
@@ -97,11 +121,15 @@ let private usesInContents (scenario: string) (contents: ScenarioContents) : Sha
     for KeyValue (zoneName, zone) in contents.Zones do
         for item in usesInZoneStaging (Some scenario) zoneName zone.Staging do
             collected.Add item
+        for i in 0 .. zone.Actors.Length - 1 do
+            for item in actorUse Scenario (Some scenario) (Some zoneName) i zone.Actors.[i] do
+                collected.Add item
     List.ofSeq collected
 
 /// All references across live zones and every registered scenario.
-let allUses (regions: (string * Zone.Zone) seq) (registry: Registry) : ShaderUse list =
+let allUses (regions: (string * Zone.Zone) seq) (registry: Registry) (defaultActorShader: string option) : ShaderUse list =
     let collected = ResizeArray<ShaderUse>()
+    for item in defaultUse defaultActorShader do collected.Add item
     for zoneName, zone in regions do
         for item in usesInZone (Some zoneName) zone do collected.Add item
     for name in ScenarioRegistry.names registry do
@@ -111,10 +139,10 @@ let allUses (regions: (string * Zone.Zone) seq) (registry: Registry) : ShaderUse
         | None -> ()
     List.ofSeq collected
 
-/// Uses of one definition, across live zones and registered scenarios.
-let usesOfDefinition (definition: string) (regions: (string * Zone.Zone) seq) (registry: Registry) : ShaderUse list =
+/// Uses of one definition, across live zones, registered scenarios and the project default.
+let usesOfDefinition (definition: string) (regions: (string * Zone.Zone) seq) (registry: Registry) (defaultActorShader: string option) : ShaderUse list =
     let trimmed = definition.Trim()
-    allUses regions registry
+    allUses regions registry defaultActorShader
     |> List.filter (fun item -> String.Equals(item.Definition, trimmed, StringComparison.Ordinal))
 
 // ── validation ──
@@ -175,6 +203,19 @@ let validateLive (library: ShaderLibrary.ShaderLibrary) (regions: (string * Zone
         for _, prop in Zone.captureProps zone do
             let propContext = sprintf "zone '%s' prop '%s'" zoneName prop.Base.Name
             check (validateLiveAssignments library propContext None requireSelections prop.Surfaces)
+        let actorSlots = zone.Actors.Slots
+        for i in 0 .. actorSlots.Length - 1 do
+            let slot = &actorSlots.[i]
+            if slot.Alive then
+                let actor = slot.Value.State
+                let actorContext = sprintf "zone '%s' actor '%s' (placement %d)" zoneName actor.Base.Name i
+                match actor.Shader with
+                | None when requireSelections -> check (Error (sprintf "%s: no shader definition selected" actorContext))
+                | None -> ()
+                | Some name ->
+                    match ShaderLibrary.resolveActor library (Some name) with
+                    | Ok _ -> ()
+                    | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
     match failure with
     | Some reason -> Error reason
     | None -> Ok ()
@@ -206,6 +247,15 @@ let validateRegistry (library: ShaderLibrary.ShaderLibrary) (registry: Registry)
                 for prop in zone.Staging.Props do
                     let propContext = sprintf "scenario '%s' zone '%s' prop '%s'" scenario zoneName prop.Base.Name
                     check (validateLiveAssignments library propContext None true prop.Surfaces)
+                for i in 0 .. zone.Actors.Length - 1 do
+                    let actor = zone.Actors.[i]
+                    let actorContext = sprintf "scenario '%s' zone '%s' actor '%s' (placement %d)" scenario zoneName actor.Base.Name i
+                    match actor.Shader with
+                    | None -> check (Error (sprintf "%s: no shader definition selected" actorContext))
+                    | Some name ->
+                        match ShaderLibrary.resolveActor library (Some name) with
+                        | Ok _ -> ()
+                        | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
     match failure with
     | Some reason -> Error reason
     | None -> Ok ()
@@ -503,15 +553,59 @@ let validateRegistryEligibility (library: ShaderLibrary.ShaderLibrary) (registry
     | Some reason -> Error reason
     | None -> Ok ()
 
+/// Validate actor and project-default references against a candidate library. Unassigned live actors are
+/// allowed; saved actors and an explicit default must resolve to a compatible definition.
+let validateActorUses (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (regions: (string * Zone.Zone) seq) (registry: Registry) : Result<unit, string> =
+    let mutable failure = None
+    let check (result: Result<unit, string>) = if failure.IsNone then match result with Error reason -> failure <- Some reason | Ok () -> ()
+    check (ShaderLibrary.validateDefaultActorShader library defaultActorShader)
+    for zoneName, zone in regions do
+        if failure.IsNone then
+            let actorSlots = zone.Actors.Slots
+            for i in 0 .. actorSlots.Length - 1 do
+                let slot = &actorSlots.[i]
+                if failure.IsNone && slot.Alive then
+                    let actor = slot.Value.State
+                    match actor.Shader with
+                    | None -> ()
+                    | Some name ->
+                        match ShaderLibrary.resolveActor library (Some name) with
+                        | Ok _ -> ()
+                        | Error reason -> check (Error (sprintf "zone '%s' actor '%s' (placement %d): %s" zoneName actor.Base.Name i reason))
+    for scenario in ScenarioRegistry.names registry do
+        if failure.IsNone then
+            match ScenarioRegistry.tryContents scenario registry with
+            | None -> ()
+            | Some contents ->
+                for KeyValue (zoneName, zone) in contents.Zones do
+                    if failure.IsNone then
+                        for i in 0 .. zone.Actors.Length - 1 do
+                            let actor = zone.Actors.[i]
+                            let context = sprintf "scenario '%s' zone '%s' actor '%s' (placement %d)" scenario zoneName actor.Base.Name i
+                            match actor.Shader with
+                            | None -> check (Error (sprintf "%s: no shader definition selected" context))
+                            | Some name ->
+                                match ShaderLibrary.resolveActor library (Some name) with
+                                | Ok _ -> ()
+                                | Error reason -> check (Error (sprintf "%s: %s" context reason))
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
 /// Validate a shared library change (edit or external reload) with one policy: only affected uses are
-/// checked for references, overrides and parameter compatibility, and known-target fade eligibility is
-/// evaluated for live and registered resident targets; unavailable geometry defers until layout load.
-let validateLibraryChange (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager) : Result<unit, string> =
+/// checked for references, overrides and parameter compatibility, known-target fade eligibility is
+/// evaluated for live and registered resident targets, and actor/default references are checked whole.
+/// Settings-only changes do not invalidate static eligibility and skip static resolution.
+let validateLibraryChange (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager) (defaultActorShader: string option) : Result<unit, string> =
     let changed = ShaderLibrary.changedDefinitions previousLibrary nextLibrary
     if changed.IsEmpty then Ok () else
-    match validateLiveChange previousLibrary nextLibrary changed regions with
+    let changedCompositions = ShaderLibrary.changedCompositions previousLibrary nextLibrary
+    match validateActorUses nextLibrary defaultActorShader regions registry with
     | Error reason -> Error reason
-    | Ok () -> validateRegistryChange previousLibrary nextLibrary changed registry assets
+    | Ok () ->
+    match validateLiveChange previousLibrary nextLibrary changedCompositions regions with
+    | Error reason -> Error reason
+    | Ok () -> validateRegistryChange previousLibrary nextLibrary changedCompositions registry assets
 
 // ── reference rewriting ──
 
@@ -531,9 +625,22 @@ let private rewriteStaging (oldName: string) (newName: string) (staging: ZoneSta
         Layers = staging.Layers |> Array.map (rewriteLayerTemplate oldName newName)
         Props = staging.Props |> Array.map (rewritePropState oldName newName) }
 
+let private rewriteActorState (oldName: string) (newName: string) (state: ActorState) : ActorState =
+    let shader = ShaderLibrary.rewriteShaderName oldName newName state.Shader
+    if shader = state.Shader then state else { state with Shader = shader }
+
 let private rewriteContents (oldName: string) (newName: string) (contents: ScenarioContents) : ScenarioContents =
     { contents with
-        Zones = contents.Zones |> Map.map (fun _ zone -> { zone with Staging = rewriteStaging oldName newName zone.Staging }) }
+        Zones =
+            contents.Zones
+            |> Map.map (fun _ zone ->
+                { zone with
+                    Staging = rewriteStaging oldName newName zone.Staging
+                    Actors = zone.Actors |> Array.map (rewriteActorState oldName newName) }) }
+
+/// Rewrite the project default actor shader reference for a rename.
+let rewriteDefaultActorShader (oldName: string) (newName: string) (current: string option) : string option =
+    ShaderLibrary.rewriteShaderName oldName newName current
 
 /// Rewrite every reference in a registry, preserving order and contents.
 let rewriteRegistry (oldName: string) (newName: string) (registry: Registry) : Registry =
@@ -543,7 +650,7 @@ let rewriteRegistry (oldName: string) (newName: string) (registry: Registry) : R
         | Some contents -> ScenarioRegistry.setContents name (Some (rewriteContents oldName newName contents)) current
         | None -> current) registry
 
-/// Rewrite every reference in a live zone's layers and props. Renderers are refreshed by the caller.
+/// Rewrite every reference in a live zone's layers, props and actors. Renderers are refreshed by the caller.
 let rewriteZone (oldName: string) (newName: string) (zone: Zone.Zone) : unit =
     for i in 0 .. zone.LayerCount - 1 do
         let layer = zone.Layers.[i]
@@ -556,3 +663,10 @@ let rewriteZone (oldName: string) (newName: string) (zone: Zone.Zone) : unit =
             let p = &zone.Props.Get { Index = uint32 i; Generation = slot.Generation }
             let state = rewritePropState oldName newName p.State
             if state <> p.State then p <- { p with State = state }
+    let actorSlots = zone.Actors.Slots
+    for i in 0 .. actorSlots.Length - 1 do
+        let slot = &actorSlots.[i]
+        if slot.Alive then
+            let a = &zone.Actors.Get { Index = uint32 i; Generation = slot.Generation }
+            let state = rewriteActorState oldName newName a.State
+            if state <> a.State then a <- { a with State = state }

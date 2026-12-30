@@ -40,6 +40,8 @@ type GameplayState =
       // The project shader library (spec 124): definitions shared by every scenario and zone.
       // Authoritative here; every live zone carries the same reference for slice resolution.
       mutable Shaders : ShaderLibrary.ShaderLibrary
+      // The project's default actor shader name (spec 125); None means no default is designated.
+      mutable DefaultActorShader : string option
       // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
       // this struct share one watch state rather than forking it.
       Project : Project.Store
@@ -96,6 +98,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Zones = zones
       Scenarios = ScenarioRegistry.create ()
       Shaders = ShaderLibrary.empty
+      DefaultActorShader = None
       Project = Project.createStore ()
       Physics = Physics.create ()
       ActiveZone = startZone
@@ -281,13 +284,16 @@ let selectZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (
 
 // Make an absent declared place present and active. A place already present is a bug — the editor offers
 // only the absent ones (spec 061 FR-003).
-let addZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) : unit =
+let addZoneWith (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (instance: uint64) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "addZone: '%s' is already present" (name)) else
     let outgoing = state.ActiveZone
-    let zone = Zone.create ()
+    let zone = Zone.createWith instance
     zone.Library <- state.Shaders
     state.Zones.[name] <- zone
     swapZone shared &state outgoing name
+
+let addZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) : unit =
+    addZoneWith shared &state name (Zone.newInstance ())
 
 let private referencedSources (state: GameplayState) : HashSet<string> =
     let referenced = HashSet<string>()
@@ -373,14 +379,18 @@ let setShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<Gamepl
     for KeyValue (_, zone) in state.Zones do
         let previous = zone.Library
         zone.Library <- library
-        if not (obj.ReferenceEquals(previous, library)) then do Zone.refreshSurfacesChanged zone previous library
+        if not (obj.ReferenceEquals(previous, library)) then
+            do Zone.refreshSurfacesChanged zone previous library
+            do Zone.refreshActorsChanged zone previous library
 
 /// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
 let previewShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<GameplayState>) : unit =
     for KeyValue (_, zone) in state.Zones do
         let previous = zone.Library
         zone.Library <- library
-        if not (obj.ReferenceEquals(previous, library)) then do Zone.refreshSurfacesChanged zone previous library
+        if not (obj.ReferenceEquals(previous, library)) then
+            do Zone.refreshSurfacesChanged zone previous library
+            do Zone.refreshActorsChanged zone previous library
 
 /// Restore live resolution to the committed project library after a preview.
 let restoreShaderLibrary (state: byref<GameplayState>) : unit =
@@ -408,23 +418,29 @@ let cancelShaderPreviews (state: byref<GameplayState>) : unit =
 /// Validate an incoming external project snapshot with the same policy as a shared library edit:
 /// affected references/overrides plus known-target fade eligibility for live and registered resident
 /// targets, deferring unavailable geometry.
-let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
     let regions = seq { for KeyValue (name, zone) in state.Zones do yield name, zone }
+    match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
+    | Error reason -> Error reason
+    | Ok () ->
     match ShaderUses.validateRegistry library registry with
     | Error reason -> Error reason
     | Ok () ->
     match ShaderUses.validateRegistryEligibility library registry assets with
     | Error reason -> Error reason
-    | Ok () -> ShaderUses.validateLibraryChange state.Shaders library regions registry assets
+    | Ok () -> ShaderUses.validateLibraryChange state.Shaders library regions registry assets defaultActorShader
 
-/// Accept a validated external reload: replace the library/scenarios, refresh live uses and clear history/drafts.
-let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+/// Accept a validated external reload: replace library/default/scenarios, refresh affected live uses
+/// and clear history/drafts. Static surfaces refresh only for composition changes or an active static
+/// preview/draft that must be cancelled.
+let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+    let hadStaticPreview = hasShaderPreviews state
     do ImGui.cancelActiveInteraction()
     do setShaderLibrary library &state
-    // An accepted reload discards any uncommitted local preview; re-resolve every live slice so a
-    // preview value cannot survive a reload whose library definitions are unchanged.
-    for KeyValue (_, zone) in state.Zones do
-        do Zone.refreshSurfaces zone
+    state.DefaultActorShader <- defaultActorShader
+    if hadStaticPreview then
+        for KeyValue (_, zone) in state.Zones do
+            do Zone.refreshSurfaces zone
     state.Scenarios <- registry
     state.Editor <-
         { state.Editor with
@@ -530,17 +546,23 @@ let private applyStaging (scenario: string option) (shared: SharedState.SharedSt
 // Make an absent zone present, staged from `staging`, and leave the active zone, the camera and the selection
 // untouched (spec 062, 079): a cue *prepares* a zone here, and `switchZone` is what enters it. A zone already
 // present is a bug — the cue, or a fork, guards it — so this raises.
-let presentZoneIn (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+let presentZoneInWith (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) (instance: uint64) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "presentZone: '%s' is already present" name) else
     if not (validateStaging name staging) then () else
-    let zone = Zone.create ()
+    let zone = Zone.createWith instance
     zone.Library <- state.Shaders
     zone.Active <- false
     state.Zones.[name] <- zone
     do applyStaging scenario shared &state name staging
 
+let presentZoneIn (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+    presentZoneInWith scenario shared &state name staging (Zone.newInstance ())
+
 let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     presentZoneIn None shared &state name staging
+
+let presentZoneWith (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) (instance: uint64) : unit =
+    presentZoneInWith None shared &state name staging instance
 
 // Make a present place absent and release everything it owns, including its environment from the GPU
 // unless another present place still uses that environment (spec 061 FR-010). The active place cannot be
@@ -586,7 +608,7 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
 
     // ── bring the new world up ──
     for (name, contents) in zones do
-        let zone = Zone.create ()
+        let zone = Zone.createWith contents.Instance
         zone.Library <- state.Shaders
         zone.Active <- false
         state.Zones.[name] <- zone

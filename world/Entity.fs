@@ -237,7 +237,8 @@ type ActorState =
     { Base : Entity
       AssetId : string
       ShowCollider : bool
-      Physics : ActorPhysics }
+      Physics : ActorPhysics
+      Shader : string option }
 
 // An actor is its authored state plus the resources derived from it. They are different
 // types, so nothing recorded can hold a body or a renderer, and which half a site is

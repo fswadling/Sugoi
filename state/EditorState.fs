@@ -124,13 +124,16 @@ type LayerShaderEdit =
 /// authored input (library, scenarios, undo stack or zone count) changes.
 type ShaderUsageCache =
     { Library : ShaderLibrary.ShaderLibrary
+      DefaultActorShader : string option
       Scenarios : ScenarioRegistry.Registry
       Undo : UndoStack
       ZoneCount : int
       Uses : ShaderUses.ShaderUse list
       FormattedDefinition : string option
       FormattedLines : string list
-      FormattedHeader : string }
+      FormattedHeader : string
+      ConversionDefinition : string option
+      ConversionWarningLines : string list }
 
 /// Cached unresolved authored part-surface entries for the selected layer, keyed on the layer's
 /// identity/state/revision, its parts count and the current history depth.

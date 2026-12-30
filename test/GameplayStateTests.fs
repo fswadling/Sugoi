@@ -466,7 +466,7 @@ let ``adding a zone and undoing it leaves the zones and the active zone as they 
     let mutable state = newState ()
     let before = state.Zones.Count
 
-    do Undo.commit shared &state (ZoneAdd (mainPlace, atriumPlace))
+    do Undo.commit shared &state (ZoneAdd (mainPlace, atriumPlace, Zone.newInstance ()))
     Assert.True(state.Zones.ContainsKey atriumPlace)
     Assert.Equal(atriumPlace, state.ActiveZone)
 
@@ -644,7 +644,7 @@ let ``undoing through the whole history returns the project to where it started`
     let lightAtStart = main.Light
 
     // A session that touches every kind of step: add a zone, move between zones, edit one, delete the added one.
-    do Undo.commit shared &state (ZoneAdd (mainPlace, atriumPlace))
+    do Undo.commit shared &state (ZoneAdd (mainPlace, atriumPlace, Zone.newInstance ()))
     do Undo.commit shared &state (ZoneMove (atriumPlace, mainPlace))
     do Undo.commit shared &state (SetLight (state.ActiveZone, lightAtStart, { lightAtStart with Pitch = 10.0f }))
     do Undo.commit shared &state (ZoneDelete (mainPlace, atriumPlace, Zone.captureZone state.Zones.[atriumPlace]))
@@ -858,6 +858,66 @@ let ``undoing a clear restores every zone and the cue, and redo clears again`` (
     Assert.Equal(1, state.Zones.Count)
     Assert.Equal(GameplayState.startZone, state.ActiveZone)
     Assert.True(state.Cue.IsFin)
+
+// ── Destructive zone history guards (spec 125) ──
+
+[<Fact>]
+let ``undoing a zone add refuses to remove gameplay-created actors`` () =
+    let shared = sharedState (propAssets ())
+    let mutable state = newState ()
+    do Undo.commit shared &state (ZoneAdd (mainPlace, atriumPlace, Zone.newInstance ()))
+    state.Zones.[atriumPlace].Actors.Add(actor "intruder") |> ignore
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("still contains actors", reason)
+        Assert.Contains("intruder", reason)
+    | other -> Assert.Fail(sprintf "expected gameplay-actor undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey atriumPlace)
+    Assert.Equal(1u, state.Zones.[atriumPlace].Actors.Count)
+
+[<Fact>]
+let ``redoing a zone delete refuses to remove gameplay-created actors`` () =
+    let shared = sharedState (propAssets ())
+    let mutable state = newState ()
+    GameplayState.addZone shared &state atriumPlace
+    GameplayState.switchZone shared &state mainPlace
+    do Undo.commit shared &state (ZoneDelete (mainPlace, atriumPlace, Zone.captureZone state.Zones.[atriumPlace]))
+    do Undo.undoHistory shared &state
+    Assert.True(state.Zones.ContainsKey atriumPlace)
+    state.Zones.[atriumPlace].Actors.Add(actor "intruder") |> ignore
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("still contains actors", reason)
+        Assert.Contains("intruder", reason)
+    | other -> Assert.Fail(sprintf "expected gameplay-actor redo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey atriumPlace)
+    Assert.Equal(1u, state.Zones.[atriumPlace].Actors.Count)
+
+[<Fact>]
+let ``undoing a clear refuses to remove gameplay-created actors`` () =
+    let shared = sharedState (propAssets ())
+    let mutable state = newState ()
+    do Undo.clearZones shared &state
+    state.Zones.[GameplayState.startZone].Actors.Add(actor "intruder") |> ignore
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("still contains actors", reason)
+        Assert.Contains("intruder", reason)
+    | other -> Assert.Fail(sprintf "expected gameplay-actor clear undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey GameplayState.startZone)
+    Assert.Equal(1u, state.Zones.[GameplayState.startZone].Actors.Count)
 
 // ── State-owned caches (spec 105) ──
 

@@ -66,7 +66,7 @@ let ``a flag survives a zone switch`` () =
     let mutable state = newState ()
     do AdventPanel.commit shared &state (OSet.add "TheOpeningIsOver" shared.Advents)
 
-    do Undo.commit shared &state (Command.ZoneAdd (GameplayState.startZone, "Island"))
+    do Undo.commit shared &state (Command.ZoneAdd (GameplayState.startZone, "Island", Zone.newInstance ()))
     Assert.Equal("Island", state.ActiveZone)
     Assert.Equal<string list>([ "TheOpeningIsOver" ], names shared.Advents)
 
@@ -106,7 +106,7 @@ let ``a flag edit before a zone move is reached only after the move is undone`` 
     let shared = sharedState ()
     let mutable state = newState ()
     do AdventPanel.commit shared &state (OSet.add "TheOpeningIsOver" shared.Advents)
-    do Undo.commit shared &state (Command.ZoneAdd (GameplayState.startZone, "Island"))
+    do Undo.commit shared &state (Command.ZoneAdd (GameplayState.startZone, "Island", Zone.newInstance ()))
 
     // The move reverses first, carrying the view back to main — and leaving the flag set, because a
     // move's undo touches no flag.

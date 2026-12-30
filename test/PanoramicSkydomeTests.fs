@@ -288,8 +288,9 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
 [<Fact>]
 let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
     let legacy : Project.Project =
-        { Version = 7
+        { Version = 8
           Shaders = [||]
+          DefaultActorShader = None
           Scenarios =
             [| { Name = "Legacy"
                  Contents = Some { Zones = Map.ofList [ "on", modeLessZone true; "off", modeLessZone false ]; Cue = Fin } } |] }
@@ -325,7 +326,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
     let contents : ScenarioContents =
         { Zones = Map.ofList [ "start", start; "island", scenarioZoneWith islandStaging ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
-    let reloaded = (Project.decode (Project.encode TestSupport.testShaderLibrary registry)).Scenarios
+    let reloaded = (Project.decode (Project.encode TestSupport.testShaderLibrary None registry)).Scenarios
     let zones = (Option.get (tryContents "Intro" reloaded)).Zones
     let reloadedStart = (Map.find "start" zones).Staging.Skydome
     let reloadedIsland = (Map.find "island" zones).Staging

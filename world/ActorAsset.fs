@@ -243,7 +243,9 @@ type ActorAsset =
       /// The actor's sway chains (spec 091), resolved against its skeleton once and shared by every
       /// instance. A chain that could not resolve was reported and dropped at load, so this holds only
       /// usable chains — `[||]` when the manifest declares none, which is the common case.
-      SwayChains : Sway.SwayChainDef array }
+      SwayChains : Sway.SwayChainDef array
+      /// Fixed diagnostic material, shared by unresolved actor draws (spec 125).
+      DiagnosticMaterial : Texture.Material }
 
 /// The directory an actor's textures resolve from: the manifest's declared root-relative directory
 /// when present, otherwise the model's own directory.

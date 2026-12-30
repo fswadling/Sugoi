@@ -20,6 +20,18 @@ type Composition =
     { Lighting : Lighting
       Surface : Expression }
 
+/// Optional actor presentation choices carried only by compatible imported-cel definitions.
+[<Struct>]
+type ActorSettings =
+    { FaceLighting : bool
+      Outlines : bool }
+
+let defaultActorSettings : ActorSettings =
+    { FaceLighting = true; Outlines = true }
+
+let isActorEligible (composition: Composition) : bool =
+    composition.Lighting = Cel && composition.Surface = Imported
+
 /// Local parameter overrides for a shader assignment. `None` means inherit; `Some v` is a local
 /// explicit override even when it equals the inherited value. Only inside direction exists here.
 [<Struct>]

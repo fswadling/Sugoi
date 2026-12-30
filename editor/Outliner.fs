@@ -85,7 +85,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             let canAdd = newName <> "" && not (state.Zones.ContainsKey newName)
             do ImGui.beginDisabled(not canAdd)
             if ImGui.smallButton("Add##addzone_btn") && canAdd then
-                Undo.commit shared &state (ZoneAdd (state.ActiveZone, newName))
+                Undo.commit shared &state (ZoneAdd (state.ActiveZone, newName, Zone.newInstance ()))
             do ImGui.endDisabled()
             do ImGui.text("")
 

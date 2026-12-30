@@ -353,29 +353,31 @@ let private getDiagnostics (_: JsonElement) : Outcome =
         |> jarr
     okOutcome [ "reports", reports; "total", jint (Diagnostics.errorCount ()) ]
 
+let private commandLabel (cmd: Command.Command) : string =
+    let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
+    match Command.placeOf cmd with
+    | Some place -> sprintf "%s (%s)" case.Name place
+    | None -> case.Name
+
 let private undo (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (_: JsonElement) : Outcome =
     match state.Editor.Undo.Applied with
     | [] -> okOutcome [ "changed", jbool false ]
     | cmd :: _ ->
-    let label =
-        let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
-        match Command.placeOf cmd with
-        | Some place -> sprintf "%s (%s)" case.Name place
-        | None -> case.Name
-    do Undo.undoHistory shared &state
-    okOutcome [ "changed", jbool true; "label", jstr label ]
+    let label = commandLabel cmd
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> okOutcome [ "changed", jbool true; "label", jstr label ]
+    | Undo.HistoryEmpty -> okOutcome [ "changed", jbool false ]
+    | Undo.HistoryRefused reason -> fail (sprintf "undo refused: %s" reason)
 
 let private redo (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (_: JsonElement) : Outcome =
     match state.Editor.Undo.Redo with
     | [] -> okOutcome [ "changed", jbool false ]
     | cmd :: _ ->
-    let label =
-        let case, _ = Microsoft.FSharp.Reflection.FSharpValue.GetUnionFields(box cmd, typeof<Command.Command>)
-        match Command.placeOf cmd with
-        | Some place -> sprintf "%s (%s)" case.Name place
-        | None -> case.Name
-    do Undo.redoHistory shared &state
-    okOutcome [ "changed", jbool true; "label", jstr label ]
+    let label = commandLabel cmd
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryChange -> okOutcome [ "changed", jbool true; "label", jstr label ]
+    | Undo.HistoryEmpty -> okOutcome [ "changed", jbool false ]
+    | Undo.HistoryRefused reason -> fail (sprintf "redo refused: %s" reason)
 
 // ── zones ──
 
@@ -404,7 +406,7 @@ let private addZone (shared: SharedState.SharedState) (state: byref<GameplayStat
     | Ok name ->
     if String.IsNullOrWhiteSpace name then fail "zone name must not be blank" else
     if state.Zones.ContainsKey name then fail (sprintf "zone '%s' is already present" name) else
-    do Undo.commit shared &state (Command.ZoneAdd (state.ActiveZone, name))
+    do Undo.commit shared &state (Command.ZoneAdd (state.ActiveZone, name, Zone.newInstance ()))
     okOutcome [ "changed", jbool true; "persisted", jbool false; "zone", jstr name; "active", jbool true ]
 
 let private switchZone (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
@@ -782,16 +784,37 @@ let private spawnOutcome (zoneName: string) (state: GameplayState.GameplayState)
     | Some ref -> okOutcome [ "zone", jstr zoneName; "ref", jstr (refString ref); "persisted", jbool false ]
     | None -> fail "spawn did not produce a selected entity"
 
+/// Optional string argument that distinguishes omission from an explicitly supplied JSON null/value.
+let private tryOptionalString (el: JsonElement) (name: string) : Result<string option, string> =
+    match rawProp name el with
+    | None -> Ok None
+    | Some value when value.ValueKind = JsonValueKind.String -> Ok (Some (value.GetString()))
+    | Some _ -> Error (sprintf "'%s' must be a string" name)
+
 let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
-    match getString args "zone", getString args "assetId", tryString args "name" with
-    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
-    | Ok zoneName, Ok assetId, Ok name ->
+    match getString args "zone", getString args "assetId", tryString args "name", tryOptionalString args "shader" with
+    | Error message, _, _, _ | _, Error message, _, _ | _, _, Error message, _ | _, _, _, Error message -> fail message
+    | Ok zoneName, Ok assetId, Ok name, Ok explicitShader ->
     match requireActiveZone state zoneName with
     | Error message -> fail message
     | Ok zone ->
     match shared.Assets.Actors.TryGetValue assetId with
     | false, _ -> fail (sprintf "unknown actor asset '%s'" assetId)
     | true, asset ->
+    match explicitShader with
+    | Some raw ->
+        match ShaderLibrary.resolveActor state.Shaders (Some raw) with
+        | Error reason -> fail (sprintf "invalid actor shader '%s': %s" raw reason)
+        | Ok _ ->
+        if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
+        match trySpawnTransform args with
+        | Error message -> fail message
+        | Ok transform ->
+        let entityName = defaultArg name asset.Name
+        let entity = { Spawning.baseEntity entityName with Transform = transform }
+        do Spawning.spawnActorWith shared &state entity assetId (Some (raw.Trim()))
+        spawnOutcome zoneName state
+    | None ->
     if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
     match trySpawnTransform args with
     | Error message -> fail message
@@ -800,6 +823,34 @@ let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayS
     let entity = { Spawning.baseEntity entityName with Transform = transform }
     do Spawning.spawnActor shared &state entity assetId
     spawnOutcome zoneName state
+
+let private listActorShaders (state: GameplayState.GameplayState) (_: JsonElement) : Outcome =
+    let names =
+        ShaderLibrary.definitions state.Shaders
+        |> List.filter ShaderLibrary.isActorCompatible
+        |> List.map (fun definition -> definition.Name)
+    okOutcome [ "shaders", jarr (names |> List.map jstr); "default", (match state.DefaultActorShader with Some name -> jstr name | None -> jnull) ]
+
+let private setActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
+    match getString args "zone", getString args "ref", getString args "shader" with
+    | Error message, _, _ | _, Error message, _ | _, _, Error message -> fail message
+    | Ok zoneName, Ok refText, Ok shaderName ->
+    match requireActiveZone state zoneName with
+    | Error message -> fail message
+    | Ok zone ->
+    match Wire.tryParseRef refText with
+    | Error message -> fail message
+    | Ok ref when ref.Kind <> EntityKind.Actor -> fail "set_actor_shader requires an actor ref"
+    | Ok ref ->
+    match tryLiveRef zone ref with
+    | Error message -> fail message
+    | Ok ref ->
+    match Selection.setActorShader shared &state ref (Some (shaderName.Trim())) with
+    | Error reason -> fail reason
+    | Ok changed ->
+    match entityJson zone ref with
+    | Error message -> fail message
+    | Ok entity -> okOutcome [ "changed", jbool changed; "persisted", jbool false; "entity", entity ]
 
 let private spawnProp (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "assetId", tryString args "name" with
@@ -1499,7 +1550,7 @@ let resources : ResourceDef list =
 let private readResourceImpl (shared: SharedState.SharedState) (state: GameplayState.GameplayState) (uri: string) : Outcome =
     match uri with
     | "sugoi://state" -> okOutcome [ "state", stateJson shared state ]
-    | "sugoi://project" -> { Json = Project.encode state.Shaders state.Scenarios; IsError = false }
+    | "sugoi://project" -> { Json = Project.encode state.Shaders state.DefaultActorShader state.Scenarios; IsError = false }
     | "sugoi://assets" -> okOutcome [ "assets", assetsJson shared.Assets ]
     | "sugoi://diagnostics" -> getDiagnostics (JsonDocument.Parse("{}").RootElement)
     | "sugoi://cue-reference" -> { Json = cueReference; IsError = false }
@@ -1551,7 +1602,7 @@ let tools : ToolDef list =
       tool "remove_layer" "Remove a layer from the active zone" [ "zone", sString; "layerId", sInt ] [ "zone"; "layerId" ]
       tool "list_entities" "List entities in a present zone" [ "zone", sString; "kind", sString; "name", sString ] [ "zone" ]
       tool "get_entity" "Read one entity by ref or name lookup" [ "zone", sString; "ref", sString; "kind", sString; "name", sString ] [ "zone" ]
-      tool "spawn_actor" "Spawn a kinematic actor in the active zone" [ "zone", sString; "assetId", sString; "name", sString; "transform", sObject ] [ "zone"; "assetId" ]
+      tool "spawn_actor" "Spawn a kinematic actor in the active zone" [ "zone", sString; "assetId", sString; "name", sString; "transform", sObject; "shader", sString ] [ "zone"; "assetId" ]
       tool "spawn_prop" "Spawn a prop in the active zone" [ "zone", sString; "assetId", sString; "name", sString; "transform", sObject ] [ "zone"; "assetId" ]
       tool "spawn_waypoint" "Spawn a waypoint in the active zone" [ "zone", sString; "name", sString; "transform", sObject ] [ "zone" ]
       tool "spawn_trigger" "Spawn a default trigger in the active zone" [ "zone", sString; "name", sString; "transform", sObject ] [ "zone" ]
@@ -1561,6 +1612,8 @@ let tools : ToolDef list =
       tool "set_transform" "Edit an entity's position, rotation and/or scale" [ "zone", sString; "ref", sString; "position", sObject; "rotation", sObject; "scale", sObject ] [ "zone"; "ref" ]
       tool "set_entity_flags" "Edit an entity's enabled/visible/selectable/draggable flags" [ "zone", sString; "ref", sString; "enabled", sBool; "visible", sBool; "selectable", sBool; "draggable", sBool ] [ "zone"; "ref" ]
       tool "set_actor_physics" "Edit an actor's authored physics" [ "zone", sString; "ref", sString; "mobility", sString; "mass", sNumber; "friction", sNumber; "restitution", sNumber; "gravityFactor", sNumber ] [ "zone"; "ref" ]
+      tool "set_actor_shader" "Assign a compatible project shader to an actor" [ "zone", sString; "ref", sString; "shader", sString ] [ "zone"; "ref"; "shader" ]
+      tool "list_actor_shaders" "List actor-compatible shader definitions and the current default" [] []
       tool "set_part_motion" "Author or clear an environment part's motion definition" [ "zone", sString; "ref", sString; "kind", sString; "offset", sObject; "axis", sObject; "degrees", sNumber ] [ "zone"; "ref"; "kind" ]
       tool "set_trigger" "Edit a trigger's shape and prompt" [ "zone", sString; "ref", sString; "radius", sNumber; "height", sNumber; "prompt", sString ] [ "zone"; "ref" ]
       tool "link_waypoint" "Set or clear a waypoint chain link" [ "zone", sString; "ref", sString; "next", sNullableString ] [ "zone"; "ref" ]
@@ -1624,6 +1677,8 @@ let invoke (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
         | "set_transform" -> setTransform shared &state args
         | "set_entity_flags" -> setEntityFlags shared &state args
         | "set_actor_physics" -> setActorPhysics shared &state args
+        | "set_actor_shader" -> setActorShader shared &state args
+        | "list_actor_shaders" -> listActorShaders state args
         | "set_part_motion" -> setPartMotion shared &state args
         | "set_trigger" -> setTrigger shared &state args
         | "link_waypoint" -> linkWaypoint shared &state args

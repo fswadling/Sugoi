@@ -309,7 +309,7 @@ let private addActor
     else
 
     let entity = baseEntity actor transform
-    let actorState = { Base = entity; AssetId = asset; ShowCollider = false; Physics = kinematicPhysics }
+    let actorState = { Base = entity; AssetId = asset; ShowCollider = false; Physics = kinematicPhysics; Shader = state.DefaultActorShader }
     let ref = Zone.spawnActor zone state.Physics shared.Assets actorState
     do detachIfInactive state.Physics place state.ActiveZone zone ref
 

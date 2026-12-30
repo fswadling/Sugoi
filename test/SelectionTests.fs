@@ -1649,7 +1649,7 @@ let ``a parameter-only override on an opaque slot validates consistently across 
     match ScenarioPanel.tryRegisterContents state with
     | Error reason -> Assert.Fail reason
     | Ok contents -> state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some contents) (ScenarioRegistry.create ())
-    match GameplayState.validateExternalReload state.Shaders state.Scenarios assets state with
+    match GameplayState.validateExternalReload state.Shaders None state.Scenarios assets state with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
 
@@ -1833,3 +1833,236 @@ let ``two layers sharing a glass asset keep independent opposite fade directions
     Selection.flipPartInside shared &state firstId "pane" 0 1
     assertVec3 0.0001f -Vector3.UnitZ (insideOf firstId)
     assertVec3 0.0001f Vector3.UnitX (insideOf secondId)
+
+// ── Actor and default shader references (spec 125) ──
+
+let private addActor (zone: Zone.Zone) (name: string) (shader: string option) : EntityRef =
+    let handle =
+        zone.Actors.Add
+            { State = actorStateWithShader name shader
+              Physics = None
+              Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    actorRef handle.Index handle.Generation
+
+let private actorState () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone =
+    let shared = headlessShared ()
+    let zone = TestSupport.newZone ()
+    let mutable state = stateWithZone zone
+    shared, state, zone
+
+[<Fact>]
+let ``actor uses identify live placements and the project default`` () =
+    let _, state, zone = actorState ()
+    let first = addActor zone "Hero" (Some "StandardCel")
+    let second = addActor zone "Hero" (Some "StandardCel")
+    let defaultActor = Some "StandardCel"
+    let uses = ShaderUses.usesOfDefinition "StandardCel" [ "start", zone ] (ScenarioRegistry.create ()) defaultActor
+    Assert.Equal(3, uses.Length)
+    let actors = uses |> List.filter (fun item -> item.Origin = ShaderUses.Live)
+    Assert.Equal(2, actors.Length)
+    Assert.Contains(actors, fun item -> item.Owner = "actor 'Hero' (placement 0)")
+    Assert.Contains(actors, fun item -> item.Owner = "actor 'Hero' (placement 1)")
+    Assert.All(actors, fun item -> Assert.Equal(Some "start", item.Zone))
+    let projects = uses |> List.filter (fun item -> item.Origin = ShaderUses.Project)
+    Assert.Equal(1, projects.Length)
+    Assert.Equal("default actor shader", projects.[0].Owner)
+    Assert.Equal("Default", projects.[0].TargetStatus)
+    Assert.True(Zone.isAlive zone first && Zone.isAlive zone second)
+    // Saved actors keep their scenario, zone and placement identity too.
+    let savedZone : ScenarioZone.ScenarioZone =
+        { Staging = ZoneTemplate.empty
+          Actors = actorStatesWithRepeatedName "Hero" [ Some "StandardCel"; Some "StandardCel" ]
+          Waypoints = [||]
+          Triggers = [||] }
+    let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", savedZone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Saved" (Some contents) (ScenarioRegistry.create ())
+    let savedUses = ShaderUses.usesOfDefinition "StandardCel" [] registry None
+    Assert.Equal(2, savedUses.Length)
+    Assert.All(savedUses, fun item ->
+        Assert.Equal(ShaderUses.Scenario, item.Origin)
+        Assert.Equal(Some "Saved", item.Scenario)
+        Assert.Equal(Some "start", item.Zone))
+    Assert.Contains(savedUses, fun item -> item.Owner = "actor 'Hero' (placement 0)")
+    Assert.Contains(savedUses, fun item -> item.Owner = "actor 'Hero' (placement 1)")
+
+[<Fact>]
+let ``default usage formatting and the usage cache track default changes`` () =
+    let _, initial, zone = actorState ()
+    let mutable state = initial
+    do ignore (addActor zone "Hero" (Some "StandardCel"))
+    let set = Selection.setDefaultActorShader (headlessShared ()) &state (Some "StandardCel")
+    Assert.True(set)
+    let lines = ShaderPanel.usageLinesCached &state "StandardCel"
+    Assert.Contains(lines, fun line -> line.Contains "live zone 'start' actor 'Hero' (placement 0)")
+    Assert.Contains(lines, fun line -> line.Contains "project default actor shader (Default)")
+    state.DefaultActorShader <- None
+    let after = ShaderPanel.usageLinesCached &state "StandardCel"
+    Assert.DoesNotContain(after, fun line -> line.Contains "default actor shader")
+    Assert.Contains(after, fun line -> line.Contains "actor 'Hero' (placement 0)")
+
+[<Fact>]
+let ``rename rewrites live saved actor references and the default atomically`` () =
+    let shared, initial, zone = actorState ()
+    let mutable state = initial
+    let liveRef = addActor zone "Hero" (Some "StandardCel")
+    let savedZone : ScenarioZone.ScenarioZone =
+        { Staging = ZoneTemplate.empty
+          Actors = actorStatesWithRepeatedName "Hero" [ Some "StandardCel" ]
+          Waypoints = [||]
+          Triggers = [||] }
+    let savedContents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", savedZone ]; Cue = Cue.Fin }
+    state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some savedContents) (ScenarioRegistry.create ())
+    state.DefaultActorShader <- Some "StandardCel"
+    let depth = state.Editor.Undo.Applied.Length
+    Assert.True(Selection.renameShaderDefinition shared &state "StandardCel" "CelRenamed")
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Some "CelRenamed", (Zone.captureActor zone liveRef).Shader)
+    Assert.Equal(Some "CelRenamed", state.DefaultActorShader)
+    let savedActor = (Map.find "start" (ScenarioRegistry.tryContents "Saved" state.Scenarios |> Option.get).Zones).Actors.[0]
+    Assert.Equal(Some "CelRenamed", savedActor.Shader)
+    Assert.Equal(Some Surface.actorDefault, Some (zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Composition)
+    Assert.False((zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Diagnostic)
+    do Undo.undoHistory shared &state
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone liveRef).Shader)
+    Assert.Equal(Some "StandardCel", state.DefaultActorShader)
+    let restoredActor = (Map.find "start" (ScenarioRegistry.tryContents "Saved" state.Scenarios |> Option.get).Zones).Actors.[0]
+    Assert.Equal(Some "StandardCel", restoredActor.Shader)
+    Assert.False((zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Diagnostic)
+    // The renamed default still protects the definition from deletion through the renamed name.
+    do Undo.redoHistory shared &state
+    Assert.False(Selection.deleteShaderDefinition shared &state "CelRenamed")
+    Assert.Contains("default actor shader", Diagnostics.lastMessage ())
+
+[<Fact>]
+let ``deletion and conversion refuse actor and default uses with their contexts`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone = actorState ()
+    let mutable state = initial
+    do ignore (addActor zone "Hero" (Some "StandardCel"))
+    do ignore (addActor zone "Hero" (Some "StandardCel"))
+    state.DefaultActorShader <- Some "StandardCel"
+    Assert.False(Selection.deleteShaderDefinition shared &state "StandardCel")
+    let deleteMessage = Diagnostics.lastMessage ()
+    Assert.Contains("cannot delete", deleteMessage)
+    Assert.Contains("actor 'Hero' (placement 0)", deleteMessage)
+    Assert.Contains("actor 'Hero' (placement 1)", deleteMessage)
+    Assert.Contains("project default actor shader", deleteMessage)
+    let before = state.Shaders
+    Assert.False(Selection.editShaderDefinition shared &state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported })
+    Assert.True(obj.ReferenceEquals(before, state.Shaders))
+    Assert.Contains("not compatible with actors", Diagnostics.lastMessage ())
+    // The conversion notice names the setting removal when unused and the referencing uses when not.
+    let notice = Selection.compositionConversionNotice state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported }
+    match notice with
+    | Some text -> Assert.Contains("Cannot switch 'StandardCel'", text); Assert.Contains("actor 'Hero' (placement 0)", text)
+    | None -> Assert.Fail "expected a conversion notice"
+    Assert.True(Option.isNone (Selection.compositionConversionNotice state "StandardCel" Surface.actorDefault))
+
+[<Fact>]
+let ``conversion warning identifies removed actor settings when there are no actor uses`` () =
+    let _, state, _ = actorState ()
+    match Selection.compositionConversionNotice state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported } with
+    | Some text ->
+        Assert.Contains("removes actor settings", text)
+        Assert.Contains("face lighting and outlines", text)
+    | None -> Assert.Fail "expected a conversion warning"
+    Assert.True(Option.isNone (Selection.compositionConversionNotice state "Standard" Surface.actorDefault))
+    Assert.True(Option.isNone (Selection.compositionConversionNotice state "SchoolGlass" { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }))
+
+[<Fact>]
+let ``history refuses undoing a definition removed while a gameplay actor still references it`` () =
+    let shared, initial, zone = actorState ()
+    let mutable state = initial
+    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.actorDefault)
+    let depth = state.Editor.Undo.Applied.Length
+    // A cue-created actor enters live state without an editor history step.
+    let gameplayRef = addActor zone "CueHero" (Some "Extra")
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("Extra", reason)
+        Assert.Contains("CueHero", reason)
+    | other -> Assert.Fail(sprintf "expected refusal, got %A" other)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal(0, state.Editor.Undo.Redo.Length)
+    Assert.True((ShaderLibrary.tryFind "Extra" state.Shaders).IsSome)
+    Assert.True(Zone.isAlive zone gameplayRef)
+    Assert.Equal(Some "Extra", (Zone.captureActor zone gameplayRef).Shader)
+    // Redo of a removal is refused on the same live reference too.
+    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.actorDefault)
+    Assert.True(Selection.deleteShaderDefinition shared &state "Gone")
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail(sprintf "expected the delete undo to succeed, got %A" other)
+    let lateRef = addActor zone "LateHero" (Some "Gone")
+    let appliedBefore = List.length state.Editor.Undo.Applied
+    let redoBefore = List.length state.Editor.Undo.Redo
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryRefused reason -> Assert.Contains("Gone", reason)
+    | other -> Assert.Fail(sprintf "expected redo refusal, got %A" other)
+    Assert.Equal(appliedBefore, List.length state.Editor.Undo.Applied)
+    Assert.Equal(redoBefore, List.length state.Editor.Undo.Redo)
+    Assert.True((ShaderLibrary.tryFind "Gone" state.Shaders).IsSome)
+    Assert.True(Zone.isAlive zone lateRef)
+
+[<Fact>]
+let ``history reports success empty and refusal outcomes without mutating on refusal`` () =
+    let shared, initial, zone = actorState ()
+    let mutable state = initial
+    Assert.Equal(Undo.HistoryEmpty, Undo.tryUndoHistory shared &state)
+    Assert.Equal(Undo.HistoryEmpty, Undo.tryRedoHistory shared &state)
+    Assert.True(Selection.createShaderDefinition shared &state "CharacterCel" Surface.actorDefault)
+    Assert.True(Selection.setDefaultActorShader shared &state (Some "CharacterCel"))
+    let gameplayRef = addActor zone "CueHero" (Some "CharacterCel")
+    Assert.Equal(Undo.HistoryChange, Undo.tryUndoHistory shared &state)
+    Assert.Equal(None, state.DefaultActorShader)
+    Assert.Equal(Some "CharacterCel", (Zone.captureActor zone gameplayRef).Shader)
+    let appliedBefore = state.Editor.Undo.Applied
+    let redoBefore = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason -> Assert.Contains("CharacterCel", reason)
+    | other -> Assert.Fail(sprintf "expected refusal, got %A" other)
+    Assert.Equal<Command.Command list>(appliedBefore, state.Editor.Undo.Applied)
+    Assert.Equal<Command.Command list>(redoBefore, state.Editor.Undo.Redo)
+    Assert.Equal(None, state.DefaultActorShader)
+    Assert.True((ShaderLibrary.tryFind "CharacterCel" state.Shaders).IsSome)
+
+[<Fact>]
+let ``history refuses shader assignment undo and redo when the actor is gone`` () =
+    let shared, initial, zone = actorState ()
+    let mutable state = initial
+    let ref = addActor zone "Hero" None
+    match Selection.setActorShader shared &state ref (Some "StandardCel") with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
+    let appliedBefore = state.Editor.Undo.Applied
+    let redoBefore = state.Editor.Undo.Redo
+    // A cue or other gameplay path removes the actor outside editor history.
+    do zone.Actors.Remove(handleOf ref, None)
+    Assert.False(Zone.isAlive zone ref)
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("no longer live", reason)
+        Assert.Contains("start", reason)
+    | other -> Assert.Fail(sprintf "expected missing-actor undo refusal, got %A" other)
+    Assert.Equal<Command.Command list>(appliedBefore, state.Editor.Undo.Applied)
+    Assert.Equal<Command.Command list>(redoBefore, state.Editor.Undo.Redo)
+    Assert.False(Zone.isAlive zone ref)
+    // Redo has the same guard after a live undo moved the assignment step to the redo stack.
+    let secondShared, secondInitial, secondZone = actorState ()
+    let mutable second = secondInitial
+    let secondRef = addActor secondZone "Hero" None
+    match Selection.setActorShader secondShared &second secondRef (Some "StandardCel") with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
+    match Undo.tryUndoHistory secondShared &second with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail(sprintf "expected live undo, got %A" other)
+    let appliedSecond = second.Editor.Undo.Applied
+    let redoSecond = second.Editor.Undo.Redo
+    do secondZone.Actors.Remove(handleOf secondRef, None)
+    match Undo.tryRedoHistory secondShared &second with
+    | Undo.HistoryRefused reason -> Assert.Contains("no longer live", reason)
+    | other -> Assert.Fail(sprintf "expected missing-actor redo refusal, got %A" other)
+    Assert.Equal<Command.Command list>(appliedSecond, second.Editor.Undo.Applied)
+    Assert.Equal<Command.Command list>(redoSecond, second.Editor.Undo.Redo)
+    Assert.False(Zone.isAlive secondZone secondRef)

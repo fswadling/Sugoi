@@ -162,10 +162,11 @@ Sugoi/
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
 │   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
 │   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124)
-│   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, validation and atomic reference rewriting (spec 124)
+│   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, actor/default validation, atomic reference rewriting and library-change policy (specs 124/125)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
-│   │                           #     active-motion array, effective-pose body sync, owns its batch; the authored contents a delete carries, `ZoneContents` (specs 048/114/122)
+│   │                           #     active-motion array, effective-pose body sync, owns its batch; zone incarnation id;
+│   │                           #     the authored contents a delete carries, `ZoneContents` (specs 048/114/122/125)
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
@@ -173,18 +174,18 @@ Sugoi/
 │   ├── ActorBounds.fs          #   conservative per-joint bind boxes and posed visibility bounds (spec 113)
 │   ├── Culling.fs              #   pure retain/cull/uncertain decisions for boxes and actors (spec 113)
 │   ├── Sway.fs                 #   bone-chain sway: a Verlet rope anchored to the animated pose (spec 091)
-│   ├── ActorAsset.fs           #   actor asset record
+│   ├── ActorAsset.fs           #   actor asset record, including the fixed diagnostic material (spec 125)
 │   ├── EnvironmentAsset.fs     #   static-model asset record
 │   ├── AssetLoad.fs            #   the decoded payload, the bounded recency queue, the worker pool (spec 053)
 │   ├── Assets.fs               #   asset manager + manifests
-│   ├── ActorRender.fs          #   skinned actor rendering
+│   ├── ActorRender.fs          #   skinned actor rendering + resolved actor appearance (face lighting, outlines, diagnostic presentation/lighting) (specs 040/041/125)
 │   ├── EnvironmentRender.fs    #   static environment + prop rendering
 │   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, technique-keyed runs, multi-layer placement/culling with per-layer snapshots (specs 113/114/123)
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   └── Project.fs              #   the project file: the shader library and scenario library as s-syntax (`project.manifest`, version 7 with layers, layer shader selections, part-motion definitions and reference-based surface assignments; older versions rejected; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124); its reference `Store` owns the watch state (spec 105)
+│   └── Project.fs              #   the project file: the shader library, default actor shader and scenario library as s-syntax (`project.manifest`, version 8 with actor settings/default/actor shader references, layers, part motions and reference-based surface assignments; older versions rejected; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
@@ -193,7 +194,7 @@ Sugoi/
 │   ├── FrameStats.fs           #   last-completed-frame culling statistics, timing and readout helpers (spec 113)
 │   ├── EditorState.fs          #   selection + transient UI state, including the Inspector/cue-row caches
 │   ├── GameplayState.fs        #   the gameplay world: zones + scenario library + project store + physics, and the screen's view
-│   ├── Undo.fs                 #   the one undo history: apply/undo/commit + the steppers (spec 048)
+│   ├── Undo.fs                 #   the one undo history: apply/undo/commit + the steppers (spec 048), explicit success/empty/refusal outcomes and candidate-state pre-validation (spec 125)
 │   ├── ScenarioFork.fs         #   the scenario materialiser both entry points call (spec 078)
 │   └── CueEngine.fs            #   the cue engine: advance / tick (spec 046)
 ├── screen/                     # screens (composed last; consume editor)
@@ -204,13 +205,14 @@ Sugoi/
 ├── editor/                     # editor (consumes everything below)
 │   ├── Editor.fs               #   orchestration: docking, shortcuts
 │   ├── Spawning.fs             #   single entity-creation surface (undo-paired)
-│   ├── Selection.fs            #   selection edits (delete / duplicate), surface/shader assignment commits, switch pruning and library definition CRUD (specs 123/124)
+│   ├── ShaderUsage.fs          #   cached shader usage discovery, formatted usage lines and cached conversion warning lines (specs 124/125)
+│   ├── Selection.fs            #   selection edits (delete / duplicate), surface/shader and actor/default assignment commits, conversion warnings, switch pruning and library definition CRUD (specs 123/124/125)
 │   ├── Raycast.fs              #   screen-ray picking math
 │   ├── Viewport.fs             #   3D viewport + gizmos
 │   ├── Outliner.fs
 │   ├── SurfaceEditor.fs        #   recursive composition editor and shared controls used by Inspector and Shaders panel (specs 123/124)
-│   ├── Inspector.fs            #   single editing surface for the selection, including layer/part/prop/slot shader selection, inheritance and overrides (specs 123/124)
-│   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, usage display and shared previews (spec 124)
+│   ├── Inspector.fs            #   single editing surface for the selection, including layer/part/prop/slot shader selection, actor shader assignment/effective shared settings, inheritance and overrides (specs 123/124/125)
+│   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, actor settings + default actor shader selector, live/saved/project usage display and shared previews (specs 124/125)
 │   ├── AssetBrowser.fs
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)

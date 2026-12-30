@@ -58,9 +58,16 @@ heap-allocated per entity.
     `Dynamic` is a Jolt dynamic capsule; `Kinematic` is a kinematic capsule whose
     cue movement is shape-cast against geometry; `NoPhysics` has no body. New
     placements default to `Kinematic`, and a record without the field (an older
-    project) is `Dynamic`. Actors use the fixed skinned composition (`Imported` + `Cel`)
-    with the explicit outline technique, selected through the same surface technique
-    vocabulary while keeping their separate submission path.
+    project) is `Dynamic`. An actor also carries an optional `Shader : string option`
+    reference to one actor-compatible project definition (`specs/125-integrate-actor-shaders`),
+    resolved into its renderer's `Appearance` on spawn, occupy, reassignment and shared-edit
+    refresh. The project's `DefaultActorShader` supplies an explicit reference for newly
+    created actors when set and is never retroactive; an unassigned actor renders the
+    fixed diagnostic material with scene-independent lighting and blocks registration.
+    Actor-compatible definitions are imported `Cel` without a window fade; their optional
+    `ActorSettings` group independently selects face lighting and outlines (both enabled by
+    default). Actors keep the separate skinned submission path, with `ActorCel` always and
+    `ActorOutline` only when outlines are enabled and the actor is not diagnostic.
   - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
     of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
     uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `Shader`, `PartSurfaces`), `Link` (`Linked` or `Editable`),
@@ -117,18 +124,28 @@ heap-allocated per entity.
     pose; definitions are validated (`0 < |degrees| < 180`), survive rename/duplicate/reset/link changes,
     and are persisted with the project (`specs/122-part-motion`).
     A zone holds an ordered compact array of layers; inactive zones are not requested, streamed or pinned.
-  - **Project shader library** (`core/ShaderLibrary.fs`, `specs/124-add-shader-library`) — the project-owned
-    ordered map of reusable `ShaderDefinition` values (`Name`, `Composition`), shared by every scenario and
+  - **Project shader library** (`core/ShaderLibrary.fs`, `specs/124-add-shader-library`, `specs/125-integrate-actor-shaders`) — the project-owned
+    ordered map of reusable `ShaderDefinition` values (`Name`, `Composition`, optional `ActorSettings`), shared by every scenario and
     zone. Definitions are trimmed case-sensitive unique names with one of the four supported static
     compositions; they never reference one another. Names are validated by round-tripping through Prime's
     manifest S-syntax codec, so untrimmed names, control characters, embedded double quotes and atoms that
     parse as numbers or comments (for example `#1` or `;Glass`) are refused on create, duplicate, rename and
-    decode. Names containing `##` are also refused because ImGui labels reserve it as the display/id separator. Layer/prop/part/slot assignments store references plus
+    decode. Names containing `##` are also refused because ImGui labels reserve it as the display/id separator.
+    Imported cel definitions carry an optional `ActorSettings` group (`FaceLighting`, `Outlines`); any
+    settings supplied on PBR or window-fade definitions are rejected whole, and converting eligible cel to
+    an incompatible composition removes them after an inline warning (one undo restores both).
+    `DefaultActorShader` names an optional compatible default and counts as a use. Live and saved actors
+    participate in usage discovery with placement identity, rename rewriting, deletion protection and
+    validation; the default and every actor reference are rewritten atomically on rename and validated
+    before mutation, including history undo/redo against current live/gameplay-created actors. Zone history steps
+    record the zone incarnation and the exact actor set they may remove, so undo/redo refuses after gameplay
+    recreates a zone or leaves unrelated actors in a zone the step would destroy. Layer/prop/part/slot assignments store references plus
     nearest-scope parameter overrides, so a shared edit updates every inheriting use while local overrides
     and explicit selections stay independent. Definition edits validate against live and registered uses
     before mutation; rename rewrites every live and registered reference atomically; delete is refused while
-    any use remains. `requiredPrograms` is the pure deterministic program discovery projection (no runtime
-    shader compilation is added).
+    any use remains. `requiredPrograms` is the pure deterministic program discovery projection (eligible cel
+    contributes static cel and `ActorCel`, plus `ActorOutline` when outlines are enabled; no runtime shader
+    compilation is added).
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
     params, and reference-based surface assignments (`Surfaces : Surface.Assignments`) for standalone props;
     a standalone prop requires its own explicit selection.
@@ -296,17 +313,23 @@ redo of a change; the file is read once at startup and, **while editing**, polle
 (`specs/096-external-reload`) — an edit made outside the game, by the author or an agent, is picked up within a
 fraction of a second, the game's own writes are recognised and never reloaded, and a damaged or deleted file leaves
 the running library alone (play itself does no file I/O). A missing file is not an error; a damaged one at startup is
-reported and leaves an empty library. The format is version 7 (`specs/124-add-shader-library`): top-level `Shaders`
-carries the project shader definitions, `LayerDto.Settings.Shader` is the required layer selection,
+reported and leaves an empty library. The format is version 8 (`specs/125-integrate-actor-shaders`): top-level `Shaders`
+carries the project shader definitions (including optional compatible `ActorSettings`), `DefaultActorShader`
+names the optional project default, `LayerDto.Settings.Shader` is the required layer selection,
 `LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry reference-based assignments with optional
-parameter overrides, and `LayerDto.PartMotions` remains. Decode validates names, compositions, references,
-parameters and mandatory layer/prop selections; versions 1–6 are rejected (there is no legacy reader); the
-shipped `project.manifest` is format 7 and carries the Midori School definitions and approach/leave
-triggers. Scenario registration validates the live scene's mandatory selections and references through both
-the editor and MCP before filing it, leaving the registered scenario and manifest unchanged on refusal.
+parameter overrides, `ActorDto.Shader` carries an actor's optional definition reference, and
+`LayerDto.PartMotions` remains. Decode validates names, compositions, actor settings, the default, actor
+references, parameters and mandatory layer/prop selections; versions 1–7 are rejected (there is no legacy
+reader); the shipped `project.manifest` is format 8 and carries the Midori School definitions plus the
+bundled compatible default (`ActorStandard`) without changing its layout. Scenario registration validates
+the live scene's mandatory selections and actor references through both the editor and MCP before filing it,
+leaving the registered scenario and manifest unchanged on refusal. The project snapshot is
+`(Shaders, DefaultActorShader, Scenarios)`; startup transfers all three together.
 External reload is atomic: read → decode → validate project → validate live and registered uses → accept
 or reject; only an accepted reload advances the persistence tracker, so a rejected external edit is never
-overwritten on disk, and acceptance replaces the library/scenarios and clears undo history and editor drafts.
+overwritten on disk, and acceptance replaces the library/default/scenarios and clears undo history and editor drafts;
+settings-only/default/actor-reference reloads skip static surface resolution unless a static preview or
+draft requires cancellation.
 Shared library edits and external reloads use one validation policy: only uses whose effective definition
 changed are checked for references, overrides and known-target fade eligibility (live and registered
 scenarios whose asset is resident), so independent children are excluded from unrelated parent changes,
@@ -315,8 +338,9 @@ reload also validates every incoming resident scenario assignment. A pending wri
 blocked while an external change is rejected or unreadable and resumes only on a later deliberate edit.
 An assignment accepted while its geometry was unavailable is validated again when the layer attaches,
 reporting an incompatible selection while preserving it as authored; undo may therefore restore such a
-historical state without throwing. Accepted external reloads refresh all live slices, discarding any
-uncommitted preview before clearing editor drafts.
+historical state without throwing. Accepted external reloads refresh affected live slices, discarding any
+uncommitted preview before clearing editor drafts; settings-only reloads do not re-resolve static surfaces
+without an active preview.
 Runtime/player save state is
 out of scope, and only the scenario library is persisted — the cast and zone registry were retired (`specs/074`,
 `specs/079`).

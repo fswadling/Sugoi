@@ -96,7 +96,7 @@ let release (m: Mesh) : unit =
 // Parameter order: viewProjection, model, normalMatrix, light, faceDir. The caller computes
 // `normalMatrix` once (Gpu.normalMatrix of the model) and passes it to both `draw` and
 // `drawOutline`, so one inversion serves the surface and the outline pass.
-let draw (m: Mesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (model: Matrix4x4) (normalMatrix: Matrix4x4) (light: Light) (faceDir: Vector3) : unit =
+let draw (m: Mesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (model: Matrix4x4) (normalMatrix: Matrix4x4) (light: Light) (faceDir: Vector3) (faceLighting: bool) (materialOverride: Material voption) : unit =
     do writeMatrix m.PerDrawUniformBytes 0 viewProjection
     do writeMatrix m.PerDrawUniformBytes 64 model
     do writeMatrix m.PerDrawUniformBytes 128 normalMatrix
@@ -115,13 +115,20 @@ let draw (m: Mesh) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeli
     let mutable indexBinding = m.IndexBinding
     do SDL.BindGPUIndexBuffer(renderPass, &indexBinding, SDL.GPUIndexElementSize.IndexElementSize32Bit)
 
+    let hasOverride =
+        match materialOverride with
+        | ValueSome _ -> true
+        | ValueNone -> false
     for sub in m.Submeshes do
-        let material = sub.Material
+        let material =
+            match materialOverride with
+            | ValueSome value -> value
+            | ValueNone -> sub.Material
         do writeVector4 m.CelUniformBytes 0 material.BaseColor
         do writeVector4 m.CelUniformBytes 16 (Vector4(light.Direction, 0.0f))
         do writeVector4 m.CelUniformBytes 32 (Vector4(light.Color, 0.0f))
         do writeVector4 m.CelUniformBytes 48 (Vector4(light.Ambient, 0.0f))
-        let isFace = if sub.IsFace then 1.0f else 0.0f
+        let isFace = if faceLighting && not hasOverride && sub.IsFace then 1.0f else 0.0f
         do writeVector4 m.CelUniformBytes 64 (Vector4(faceDir, isFace))
 
         do SDL.PushGPUFragmentUniformData(cmd, 0u, m.CelUniformBytes, 80u)

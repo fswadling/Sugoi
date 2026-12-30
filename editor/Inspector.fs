@@ -1308,6 +1308,33 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
             if ref.Kind = EntityKind.Actor then
                 let actor = Zone.captureActor zone ref
 
+                // ── Actor shader assignment and effective shared settings (spec 125) ──
+                do ImGui.separator()
+                do ImGui.textUnformatted "Actor shader (this actor)"
+                let shaderLabel = actor.Shader |> Option.defaultValue "(unassigned)"
+                match ShaderLibrary.resolveActor zone.Library actor.Shader with
+                | Error reason ->
+                    do ImGui.textUnformatted (sprintf "  Selected: %s" shaderLabel)
+                    do ImGui.textUnformatted (sprintf "  Missing: %s" reason)
+                | Ok definition ->
+                    let settings = ShaderLibrary.actorSettingsOf definition
+                    do ImGui.textUnformatted (sprintf "  Selected: %s" definition.Name)
+                    do ImGui.textUnformatted (sprintf "  Face lighting: %s (shared definition)" (if settings.FaceLighting then "on" else "off"))
+                    do ImGui.textUnformatted (sprintf "  Outlines: %s (shared definition)" (if settings.Outlines then "on" else "off"))
+                    if ImGui.smallButton("Open in Shaders##actor") then
+                        state.Editor <- openDefinition state.Editor definition.Name
+                if ImGui.beginCombo("Assign actor shader##actor_shader", shaderLabel, 0) then
+                    for definition in ShaderLibrary.definitions zone.Library do
+                        if ShaderLibrary.isActorCompatible definition then
+                            do ImGui.pushId (sprintf "actor_shader_%s" definition.Name)
+                            if ImGui.selectable definition.Name (actor.Shader = Some definition.Name) then
+                                match Selection.setActorShader shared &state ref (Some definition.Name) with
+                                | Ok _ -> ()
+                                | Error reason -> do Diagnostics.reportf "actor shader: %s" reason
+                                do ImGui.closeCurrentPopup()
+                            do ImGui.popId()
+                    do ImGui.endCombo()
+
                 let mutable show = actor.ShowCollider
                 if ImGui.checkbox("Show Collider", &show) then
                     do Zone.setShowCollider zone ref show

@@ -84,12 +84,12 @@ let materialiseWith
         // ── ensure the zone: create-and-stage when absent, restage when present and different ──
         if not (state.Zones.ContainsKey name) then
             do GameplayState.presentZoneIn scenario shared &state name scenarioZone.Staging
-            commands.Add(ZonePresent (name, scenarioZone.Staging))
+            commands.Add(ZonePresent (name, scenarioZone.Staging, state.Zones.[name].Instance))
         else
             let previous = ScenarioZone.captureStaging state.Zones.[name]
             if previous <> scenarioZone.Staging then
                 do GameplayState.stageZoneIn scenario shared &state name scenarioZone.Staging
-                commands.Add(ZoneStage (name, previous, scenarioZone.Staging))
+                commands.Add(ZoneStage (name, previous, scenarioZone.Staging, state.Zones.[name].Instance))
 
         let zone = state.Zones.[name]
 
@@ -98,7 +98,7 @@ let materialiseWith
         for actor in scenarioZone.Actors do
             let ref = Zone.spawnActor zone state.Physics shared.Assets actor
             if name <> active then do Zone.detachActorBody state.Physics zone ref
-            commands.Add(ActorCreate(name, ref, Zone.captureActor zone ref))
+            commands.Add(ActorCreate(name, ref, Zone.captureActor zone ref, zone.Instance))
 
         // waypoints: spawn all first, then re-link from the scenario's own indices, so each recorded
         // `WaypointCreate` payload carries the resolved `Next : EntityRef option` — no separate `Link` step.

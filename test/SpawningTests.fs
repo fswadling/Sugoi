@@ -35,6 +35,17 @@ let private bareShared () : SharedState.SharedState =
 let private gameplayState (zone: Zone.Zone) : GameplayState.GameplayState =
     stateWithZone zone
 
+let private addAltCel (state: byref<GameplayState.GameplayState>) : unit =
+    let settings : Surface.ActorSettings = { FaceLighting = true; Outlines = false }
+    let library =
+        ShaderLibrary.tryCreate "AltCel" Surface.actorDefault state.Shaders
+        |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "AltCel" settings library)
+        |> function Ok library -> library | Error reason -> failwith reason
+    GameplayState.setShaderLibrary library &state
+
+let private appearanceOf (zone: Zone.Zone) (ref: EntityRef) : ActorRender.ActorAppearance =
+    (zone.Actors.Get(handleOf ref)).Renderer.Appearance
+
 // ── Create ──
 
 [<Fact>]
@@ -82,6 +93,229 @@ let ``a create is refused when the kind's map is at capacity`` () =
 
     Assert.Equal(before, zone.Triggers.Count)                 // nothing was created
     Assert.Equal(0, List.length state.Editor.Undo.Applied)    // and nothing was recorded
+
+// ── Actor shader assignment (spec 125) ──
+
+[<Fact>]
+let ``new actors receive the project default and explicit choices override it`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    addAltCel &state
+    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    let depth = state.Editor.Undo.Applied.Length
+    Spawning.spawnActor shared &state (entity "A") "aiko"
+    let first = state.Editor.Selection.Value
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    let firstAppearance = appearanceOf zone first
+    Assert.Equal(Surface.actorDefault, firstAppearance.Composition)
+    Assert.True(firstAppearance.FaceLighting && firstAppearance.Outlines && not firstAppearance.Diagnostic)
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique (zone.Actors.Get(handleOf first)).Renderer)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.False(Zone.isAlive zone first)
+    do Undo.redoHistory shared &state
+    Assert.True(Zone.isAlive zone first)
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.False((appearanceOf zone first).Diagnostic)
+    Spawning.spawnActorWith shared &state (entity "B") "aiko" (Some "AltCel")
+    let second = state.Editor.Selection.Value
+    Assert.Equal(Some "AltCel", (Zone.captureActor zone second).Shader)
+    Assert.True((appearanceOf zone second).FaceLighting)
+    Assert.False((appearanceOf zone second).Outlines)
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    // Changing the default later is non-retroactive; new actors follow it, and duplication copies the source.
+    Assert.True(Selection.setDefaultActorShader shared &state (Some "AltCel"))
+    Spawning.spawnActor shared &state (entity "C") "aiko"
+    let third = state.Editor.Selection.Value
+    Assert.Equal(Some "AltCel", (Zone.captureActor zone third).Shader)
+    Spawning.duplicate shared &state first (entity "Copy")
+    let copy = state.Editor.Selection.Value
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone copy).Shader)
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.False((appearanceOf zone copy).Diagnostic)
+    // No default leaves a new actor unassigned with the fixed diagnostic appearance and lighting.
+    Assert.True(Selection.setDefaultActorShader shared &state None)
+    Spawning.spawnActor shared &state (entity "Unassigned") "aiko"
+    let diagnostic = state.Editor.Selection.Value
+    Assert.Equal(None, (Zone.captureActor zone diagnostic).Shader)
+    let appearance = appearanceOf zone diagnostic
+    Assert.True appearance.Diagnostic
+    Assert.False appearance.FaceLighting
+    Assert.False appearance.Outlines
+    Assert.False(ActorRender.outlineEnabled appearance)
+    Assert.False(ActorRender.faceLightingEnabled appearance)
+    let light : Texture.Light = { Direction = Vector3.UnitY; Color = Vector3.Zero; Ambient = Vector3.Zero }
+    let fixedLight = ActorRender.drawLightFor appearance light
+    Assert.Equal(Vector3.One, fixedLight.Ambient)
+    Assert.Equal(Vector3.Zero, fixedLight.Color)
+    Assert.Equal(Vector4(1.0f, 0.0f, 1.0f, 1.0f), Surface.diagnosticBaseColor)
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique (zone.Actors.Get(handleOf diagnostic)).Renderer)
+
+[<Fact>]
+let ``unassigned actors show the diagnostic and block registration until assigned`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    Spawning.spawnActor shared &state (entity "Hero") "aiko"
+    let ref = state.Editor.Selection.Value
+    Assert.True((appearanceOf zone ref).Diagnostic)
+    match ScenarioPanel.tryRegisterContents state with
+    | Ok _ -> Assert.Fail "expected unassigned actor registration to be refused"
+    | Error reason ->
+        Assert.Contains("zone 'start' actor 'Hero' (placement 0)", reason)
+        Assert.Contains("no shader definition selected", reason)
+    match Selection.setActorShader shared &state ref (Some "StandardCel") with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
+    Assert.False((appearanceOf zone ref).Diagnostic)
+    match ScenarioPanel.tryRegisterContents state with
+    | Error reason -> Assert.Fail reason
+    | Ok contents ->
+        let captured = (Map.find "start" contents.Zones).Actors.[0]
+        Assert.Equal(Some "StandardCel", captured.Shader)
+    // An incompatible reference is rejected too.
+    match Selection.setActorShader shared &state ref (Some "Standard") with
+    | Error reason -> Assert.Contains("not compatible with actors", reason)
+    | Ok _ -> Assert.Fail "expected incompatible actor assignment to fail"
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone ref).Shader)
+
+[<Fact>]
+let ``restore and zone switches preserve actor shader references`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    Spawning.spawnActor shared &state (entity "Hero") "aiko"
+    let ref = state.Editor.Selection.Value
+    let contents = Zone.captureZone zone
+    let restored = Zone.create ()
+    restored.Library <- state.Shaders
+    restored.Active <- true
+    Zone.occupyZone restored state.Physics shared.Assets contents
+    let restoredActor = (Zone.tryActorByName restored "Hero").Value
+    Assert.Equal(Some "StandardCel", (Zone.captureActor restored restoredActor).Shader)
+    Assert.False((appearanceOf restored restoredActor).Diagnostic)
+    do GameplayState.addZone shared &state "Hall"
+    do GameplayState.switchZone shared &state "Hall"
+    do GameplayState.switchZone shared &state GameplayState.startZone
+    Assert.Equal(Some "StandardCel", (Zone.captureActor zone ref).Shader)
+    Assert.False((appearanceOf zone ref).Diagnostic)
+
+[<Fact>]
+let ``actor creation history refuses missing actors and occupied slots`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    Spawning.spawnActor shared &state (entity "Original") "aiko"
+    let original = state.Editor.Selection.Value
+    do Undo.undoHistory shared &state
+    Assert.False(Zone.isAlive zone original)
+    // Gameplay reuses the freed slot with a newer generation before redo.
+    let handle =
+        zone.Actors.Add
+            { State = actorStateWithShader "Replacement" (Some "StandardCel")
+              Physics = None
+              Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    let replacement = actorRef handle.Index handle.Generation
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("occupied", reason)
+        Assert.Contains("start", reason)
+    | other -> Assert.Fail(sprintf "expected occupied-slot redo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(Zone.isAlive zone replacement)
+    Assert.False(Zone.isAlive zone original)
+    // Undoing a creation after gameplay removed the actor is refused, never a silent change.
+    let secondShared = sharedState (headlessAssets ())
+    let secondZone = TestSupport.newZone ()
+    let mutable second = gameplayState secondZone
+    Spawning.spawnActor secondShared &second (entity "Hero") "aiko"
+    let ref = second.Editor.Selection.Value
+    do Zone.removeActor secondZone second.Physics ref
+    Assert.False(Zone.isAlive secondZone ref)
+    let applied2 = second.Editor.Undo.Applied
+    let redo2 = second.Editor.Undo.Redo
+    match Undo.tryUndoHistory secondShared &second with
+    | Undo.HistoryRefused reason -> Assert.Contains("no longer live", reason)
+    | other -> Assert.Fail(sprintf "expected missing-actor undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied2, second.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo2, second.Editor.Undo.Redo)
+    Assert.Equal(0u, secondZone.Actors.Count)
+
+[<Fact>]
+let ``actor deletion history validates the live target and free slot in both directions`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    Spawning.spawnActor shared &state (entity "Hero") "aiko"
+    let ref = state.Editor.Selection.Value
+    do Selection.deleteRef shared &state ref
+    Assert.False(Zone.isAlive zone ref)
+    // Undo of the delete cannot restore into a slot gameplay has reused.
+    let handle =
+        zone.Actors.Add
+            { State = actorStateWithShader "Replacement" None
+              Physics = None
+              Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    let replacement = actorRef handle.Index handle.Generation
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason -> Assert.Contains("occupied", reason)
+    | other -> Assert.Fail(sprintf "expected occupied-slot delete-undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(Zone.isAlive zone replacement)
+    Assert.False(Zone.isAlive zone ref)
+    // Redo of a delete after gameplay removed the restored actor is refused too.
+    let secondShared = sharedState (headlessAssets ())
+    let secondZone = TestSupport.newZone ()
+    let mutable second = gameplayState secondZone
+    Spawning.spawnActor secondShared &second (entity "Hero") "aiko"
+    let ref2 = second.Editor.Selection.Value
+    do Selection.deleteRef secondShared &second ref2
+    match Undo.tryUndoHistory secondShared &second with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail(sprintf "expected delete undo to restore, got %A" other)
+    Assert.True(Zone.isAlive secondZone ref2)
+    do secondZone.Actors.Remove(handleOf ref2, None)
+    Assert.False(Zone.isAlive secondZone ref2)
+    let applied2 = second.Editor.Undo.Applied
+    let redo2 = second.Editor.Undo.Redo
+    match Undo.tryRedoHistory secondShared &second with
+    | Undo.HistoryRefused reason -> Assert.Contains("no longer live", reason)
+    | other -> Assert.Fail(sprintf "expected missing-actor delete-redo refusal, got %A" other)
+    Assert.Equal<Command list>(applied2, second.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo2, second.Editor.Undo.Redo)
+    Assert.False(Zone.isAlive secondZone ref2)
+
+[<Fact>]
+let ``resolved actor appearance drives draw selection without re-resolving the library`` () =
+    let assets = headlessAssets ()
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    Spawning.spawnActor shared &state (entity "Hero") "aiko"
+    let ref = state.Editor.Selection.Value
+    let before = (zone.Actors.Get(handleOf ref)).Renderer
+    Assert.False before.Appearance.Diagnostic
+    // The library is not consulted on the draw path: the resolved appearance stays authoritative.
+    zone.Library <- ShaderLibrary.empty
+    let after = (zone.Actors.Get(handleOf ref)).Renderer
+    Assert.False after.Appearance.Diagnostic
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique after)
+    Assert.True(ActorRender.outlineEnabled after.Appearance)
+    Assert.True(ActorRender.faceLightingEnabled after.Appearance)
 
 // ── Duplicate ──
 
@@ -743,7 +977,7 @@ let ``an actor spawned at the player uses her feet and rotation with unit scale`
     Assert.Equal(Vector3.One, spawned.Base.Transform.Scale)
     Assert.Equal("aiko", spawned.AssetId)
     match state.Editor.Undo.Applied with
-    | [ ActorCreate (_, r, _) ] -> Assert.Equal<EntityRef>(ref, r)
+    | [ ActorCreate (_, r, _, _) ] -> Assert.Equal<EntityRef>(ref, r)
     | other -> Assert.Fail(sprintf "expected exactly one ActorCreate command, got %A" other)
 
     // The spawn is a one-shot placement: moving the player does not move the actor.

@@ -241,12 +241,33 @@ let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = 
 let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }
 
 let testShaderLibrary : ShaderLibrary.ShaderLibrary =
-    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr }
-       { Name = "StandardCel"; Composition = importedCel }
-       { Name = "SchoolGlass"; Composition = fadePbr }
-       { Name = "SchoolGlassCel"; Composition = fadeCel } ] : ShaderLibrary.ShaderDefinition list)
+    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr; ActorSettings = None }
+       { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
+       { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
+       { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ] : ShaderLibrary.ShaderDefinition list)
     |> ShaderLibrary.ofList
     |> function Ok library -> library | Error reason -> failwith reason
+
+/// A compatible cel definition with explicit face/outline choices (spec 125 fixtures).
+let compatibleDefinition (name: string) (settings: Surface.ActorSettings) : ShaderLibrary.ShaderDefinition =
+    { ShaderLibrary.Name = name
+      Composition = importedCel
+      ActorSettings = Some settings }
+
+let incompatiblePbrDefinition (name: string) : ShaderLibrary.ShaderDefinition =
+    { ShaderLibrary.Name = name
+      Composition = importedPbr
+      ActorSettings = None }
+
+let incompatibleFadeDefinition (name: string) : ShaderLibrary.ShaderDefinition =
+    { ShaderLibrary.Name = name
+      Composition = fadeCel
+      ActorSettings = None }
+
+let snapshotWith (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (scenarios: ScenarioRegistry.Registry) : Project.Snapshot =
+    { Shaders = library
+      DefaultActorShader = defaultActorShader
+      Scenarios = scenarios }
 
 let testLayerSettings : Entity.LayerSettings =
     { Entity.defaultLayerSettings with Shader = Surface.shaderOnly "Standard" }
@@ -290,9 +311,26 @@ let actor (name: string) : Entity.Actor =
         { Base = entity name
           AssetId = ""
           ShowCollider = false
-          Physics = Entity.dynamicPhysics }
+          Physics = Entity.dynamicPhysics
+          Shader = None }
       Physics = None
       Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+
+let actorStateWithShader (name: string) (shader: string option) : Entity.ActorState =
+    { Base = entity name
+      AssetId = ""
+      ShowCollider = false
+      Physics = Entity.dynamicPhysics
+      Shader = shader }
+
+/// A placed actor carrying an explicit reference or an unassigned state.
+let actorWithShader (name: string) (shader: string option) : Entity.Actor =
+    let value = actor name
+    { value with State = { value.State with Shader = shader } }
+
+/// Repeated actor names in one zone stay distinguishable by placement index.
+let actorStatesWithRepeatedName (name: string) (shaders: string option list) : Entity.ActorState array =
+    [| for shader in shaders -> actorStateWithShader name shader |]
 
 // A placed prop (a whole model) with no body or renderer.
 let prop (name: string) : Entity.Prop =
@@ -346,7 +384,8 @@ let actorAsset (id: string) : ActorAsset.ActorAsset =
       Model = Actor.createModel (emptyModel ())
       Morphs = None
       Portraits = None
-      SwayChains = [||] }
+      SwayChains = [||]
+      DiagnosticMaterial = Unchecked.defaultof<Texture.Material> }
 
 // ── embedded morph IQM fixtures (spec 109) ──
 

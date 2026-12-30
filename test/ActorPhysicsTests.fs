@@ -26,7 +26,8 @@ let private spawnAt (shared: SharedState.SharedState) (state: byref<GameplayStat
         { Base = { entity "aiko" with Transform = { transformIdentity with Position = position } }
           AssetId = "aiko"
           ShowCollider = false
-          Physics = physics }
+          Physics = physics
+          Shader = None }
 
 let private bodyOf (zone: Zone.Zone) (ref: EntityRef) : BodyId =
     (zone.Actors.Get(handleOf ref)).Physics.Value.Body
@@ -242,9 +243,10 @@ let ``a restored zone promotes a kinematic designated player`` () =
     let zone = TestSupport.newZone ()
     let ref = actorRef 0u 0u
     let handle : SlotMap.Handle = { Index = 0u; Generation = 0u }
-    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
+    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Shader = None }
     let contents : Zone.ZoneContents =
-        { Actors = [ ref, actorState ]
+        { Instance = Zone.newInstance ()
+          Actors = [ ref, actorState ]
           Props = []
           Waypoints = []
           Triggers = []
@@ -281,7 +283,7 @@ let ``a physics edit on an inactive zone leaves the new body detached`` () =
     do GameplayState.addZone shared &state "Hall"
     let hall = state.Zones.["Hall"]
     let ref = Zone.spawnActor hall state.Physics shared.Assets
-                  { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
+                  { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Shader = None }
     do GameplayState.switchZone shared &state GameplayState.startZone
 
     do Undo.apply shared &state (ActorPhysicsSet ("Hall", ref, kinematicPhysics, dynamicPhysics))
@@ -300,7 +302,7 @@ let ``duplicate copies the physics setting`` () =
     Spawning.duplicate shared &state ref entity
     let newRef =
         match state.Editor.Undo.Applied with
-        | ActorCreate (_, r, _) :: _ -> r
+        | ActorCreate (_, r, _, _) :: _ -> r
         | _ -> failwith "expected an ActorCreate step"
 
     Assert.Equal(123.0f, (zone.Actors.Get(handleOf newRef)).State.Physics.Mass)

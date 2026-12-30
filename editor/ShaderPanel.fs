@@ -4,71 +4,16 @@ module ShaderPanel
 // definitions, edit shared defaults through SurfaceEditor, and show uses across live and saved scenes.
 // The live scene is the sole preview; no program list is shown.
 
-let private zoneRegions (state: GameplayState.GameplayState) : (string * Zone.Zone) list =
-    [ for KeyValue (name, zone) in state.Zones -> name, zone ]
-
-/// All shader uses across live zones and registered scenarios, cached until a relevant authored
-/// input changes (library, scenarios, undo stack or zone count).
 let allUsesCached (state: byref<GameplayState.GameplayState>) : ShaderUses.ShaderUse list =
-    match state.Editor.ShaderUsageCache with
-    | Some current when
-        obj.ReferenceEquals(current.Library, state.Shaders)
-        && obj.ReferenceEquals(current.Scenarios, state.Scenarios)
-        && obj.ReferenceEquals(current.Undo, state.Editor.Undo)
-        && current.ZoneCount = state.Zones.Count -> current.Uses
-    | _ ->
-        let uses = ShaderUses.allUses (zoneRegions state) state.Scenarios
-        state.Editor <-
-            { state.Editor with
-                ShaderUsageCache =
-                    Some { Library = state.Shaders
-                           Scenarios = state.Scenarios
-                           Undo = state.Editor.Undo
-                           ZoneCount = state.Zones.Count
-                           Uses = uses
-                           FormattedDefinition = None
-                           FormattedLines = []
-                           FormattedHeader = "" } }
-        uses
+    ShaderUsage.allUsesCached &state
 
-let private formatUsage (u: ShaderUses.ShaderUse) : string =
-    let where =
-        match u.Origin, u.Scenario, u.Zone with
-        | ShaderUses.Live, _, Some zone -> sprintf "live zone '%s'" zone
-        | ShaderUses.Live, _, None -> "live"
-        | ShaderUses.Scenario, Some scenario, Some zone -> sprintf "scenario '%s' zone '%s'" scenario zone
-        | ShaderUses.Scenario, Some scenario, None -> sprintf "scenario '%s'" scenario
-        | ShaderUses.Scenario, None, _ -> "scenario"
-    sprintf "  %s %s (%s)" where u.Owner u.TargetStatus
-
-/// Formatted header and usage display strings for one definition, cached alongside the usage
-/// discovery until the definition selection or a relevant authored input changes.
 let usageDisplayCached (state: byref<GameplayState.GameplayState>) (name: string) : struct (string * string list) =
-    let uses = allUsesCached &state
-    let trimmed = name.Trim()
-    match state.Editor.ShaderUsageCache with
-    | Some current when current.FormattedDefinition = Some trimmed -> struct (current.FormattedHeader, current.FormattedLines)
-    | Some current ->
-        let lines =
-            uses
-            |> List.filter (fun item -> System.String.Equals(item.Definition, trimmed, System.StringComparison.Ordinal))
-            |> List.map formatUsage
-        let header = sprintf "Used by %d reference(s)" lines.Length
-        state.Editor <-
-            { state.Editor with
-                ShaderUsageCache =
-                    Some { current with
-                            FormattedDefinition = Some trimmed
-                            FormattedLines = lines
-                            FormattedHeader = header } }
-        struct (header, lines)
-    | None -> struct ("Used by 0 reference(s)", [])
+    ShaderUsage.usageDisplayCached &state name
 
 let usageLinesCached (state: byref<GameplayState.GameplayState>) (name: string) : string list =
-    let struct (_, lines) = usageDisplayCached &state name
-    lines
+    ShaderUsage.usageLinesCached &state name
 
-let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (onActorSetting: string -> unit) : unit =
     let visible = ImGui.beginWindow("Shaders", System.IntPtr.Zero, 0)
     if visible then
         let names = ShaderLibrary.names state.Shaders
@@ -93,6 +38,19 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                     state.Editor <- { state.Editor with SelectedShader = Some name }
                 do ImGui.popId()
         do ImGui.separator()
+        let defaultLabel = state.DefaultActorShader |> Option.defaultValue "(none)"
+        if ImGui.beginCombo("Default actor shader##shader_default", defaultLabel, 0) then
+            if ImGui.selectable "(none)" state.DefaultActorShader.IsNone then
+                do ignore (Selection.setDefaultActorShader shared &state None)
+                do ImGui.closeCurrentPopup()
+            for definition in ShaderLibrary.definitions state.Shaders do
+                if ShaderLibrary.isActorCompatible definition then
+                    do ImGui.pushId (sprintf "default_%s" definition.Name)
+                    if ImGui.selectable definition.Name (state.DefaultActorShader = Some definition.Name) then
+                        do ignore (Selection.setDefaultActorShader shared &state (Some definition.Name))
+                        do ImGui.closeCurrentPopup()
+                    do ImGui.popId()
+            do ImGui.endCombo()
         let buffer = state.Editor.ShaderNameBuffer
         do ImGui.inputText("New shader name", buffer, unativeint buffer.Length, 0, System.IntPtr.Zero, System.IntPtr.Zero) |> ignore
         let createName = (ImGui.bufferText buffer).Trim()
@@ -107,6 +65,18 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         | Some definition ->
             do ImGui.textUnformatted (sprintf "Editing: %s" definition.Name)
             do SurfaceEditor.drawComposition shared &state definition.Name definition.Composition
+            if ShaderLibrary.isActorCompatible definition then
+                let settings = ShaderLibrary.actorSettingsOf definition
+                let mutable faceLighting = settings.FaceLighting
+                if ImGui.checkbox("Face lighting##shader_actor", &faceLighting) && faceLighting <> settings.FaceLighting then
+                    do ignore (Selection.setActorSettings shared &state definition.Name { settings with FaceLighting = faceLighting })
+                do onActorSetting "FaceLighting"
+                let mutable outlines = settings.Outlines
+                if ImGui.checkbox("Outlines##shader_actor", &outlines) && outlines <> settings.Outlines then
+                    do ignore (Selection.setActorSettings shared &state definition.Name { settings with Outlines = outlines })
+                do onActorSetting "Outlines"
+            else
+                do ImGui.textUnformatted "Actor settings require an imported cel definition."
             let renameBuffer = state.Editor.ShaderRenameBuffer
             do ImGui.inputText("Name##shader", renameBuffer, unativeint renameBuffer.Length, 0, System.IntPtr.Zero, System.IntPtr.Zero) |> ignore
             let targetName = (ImGui.bufferText renameBuffer).Trim()
@@ -132,3 +102,20 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                         do ImGui.textUnformatted line
             do ImGui.endChild()
     do ImGui.endWindow()
+
+let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    drawWindow shared &state ignore
+
+/// Draw the Shaders panel and capture the face/outline checkbox rectangles; native interaction
+/// tests use them to click the controls.
+let drawCapturingActorSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : ((ImGui.ImVec2 * ImGui.ImVec2) * (ImGui.ImVec2 * ImGui.ImVec2)) option =
+    let mutable face = None
+    let mutable outlines = None
+    do drawWindow shared &state (fun name ->
+        let rect = ImGui.getItemRectMin(), ImGui.getItemRectMax()
+        match name with
+        | "FaceLighting" -> face <- Some rect
+        | _ -> outlines <- Some rect)
+    match face, outlines with
+    | Some faceRect, Some outlineRect -> Some (faceRect, outlineRect)
+    | _ -> None

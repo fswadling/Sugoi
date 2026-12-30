@@ -34,7 +34,7 @@ let private triggerState (name: string) : TriggerState =
 /// A scenario zone with an actor, a chained waypoint pair and a trigger.
 let private fullZone () : ScenarioZone =
     { Staging = ZoneTemplate.empty
-      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
+      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some "StandardCel" } |]
       Waypoints =
         [| { Base = entity "wp-a"; Next = Some 1 }
            { Base = entity "wp-b"; Next = None } |]
@@ -234,6 +234,121 @@ let ``undoing a fork removes the places it created and leaves active place and s
     Assert.Equal(cue, state.Cue)
 
 [<Fact>]
+let ``redoing a fork that creates a zone with an actor succeeds`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    do register shared &state (contents [ "Island", fullZone () ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    Assert.True(state.Zones.ContainsKey "Island")
+    let island = state.Zones.["Island"]
+    let actorBefore = Zone.tryActorByName island "pupil"
+    Assert.True actorBefore.IsSome
+    Assert.Equal(1u, island.Actors.Count)
+    do Undo.undoHistory shared &state
+    Assert.False(state.Zones.ContainsKey "Island")
+    // Redo validates ZonePresent before the dependent ActorCreate/WaypointCreate/TriggerCreate.
+    do Undo.redoHistory shared &state
+    Assert.True(state.Zones.ContainsKey "Island")
+    let restored = state.Zones.["Island"]
+    Assert.Equal(1u, restored.Actors.Count)
+    Assert.Equal(2u, restored.Waypoints.Count)
+    Assert.Equal(1u, restored.Triggers.Count)
+    match Zone.tryActorByName restored "pupil" with
+    | Some ref ->
+        let actor = &restored.Actors.Get(handleOf ref)
+        Assert.Equal(Some "StandardCel", actor.State.Shader)
+    | None -> Assert.Fail "expected the forked actor after redo"
+
+[<Fact>]
+let ``redoing an editor fork refuses when gameplay already recreated the target zone`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    do register shared &state (contents [ "Island", fullZone () ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    do Undo.undoHistory shared &state
+    Assert.False(state.Zones.ContainsKey "Island")
+    let scenario = (tryContents "Intro" state.Scenarios).Value
+    match ScenarioFork.materialiseWith None shared &state scenario with
+    | None -> Assert.Fail "expected the gameplay fork to materialise"
+    | Some _ -> ()
+    Assert.True(state.Zones.ContainsKey "Island")
+    let zone = state.Zones.["Island"]
+    let actorCount = zone.Actors.Count
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("already present", reason)
+        Assert.Contains("Island", reason)
+    | other -> Assert.Fail(sprintf "expected already-present zone redo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey "Island")
+    Assert.Equal(actorCount, zone.Actors.Count)
+
+[<Fact>]
+let ``undoing an editor fork refuses to delete gameplay-created actors in the created zone`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    do register shared &state (contents [ "Island", fullZone () ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    Assert.Equal(1u, state.Zones.["Island"].Actors.Count)
+    let scenario = (tryContents "Intro" state.Scenarios).Value
+    match ScenarioFork.materialiseWith None shared &state scenario with
+    | None -> Assert.Fail "expected the gameplay fork to materialise"
+    | Some _ -> ()
+    let zone = state.Zones.["Island"]
+    Assert.Equal(2u, zone.Actors.Count)
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason ->
+        Assert.Contains("still contains actors", reason)
+        Assert.Contains("pupil", reason)
+    | other -> Assert.Fail(sprintf "expected gameplay-actor undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey "Island")
+    Assert.Equal(2u, zone.Actors.Count)
+
+[<Fact>]
+let ``undoing an editor fork refuses when gameplay replaced the zone with another incarnation`` () =
+    let shared = sharedState ()
+    let mutable state = newState ()
+    do register shared &state (contents [ "Island", fullZone () ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    Assert.True(state.Zones.ContainsKey "Island")
+
+    // Gameplay removes the forked zone and later forks a different scenario recreating it.
+    do GameplayState.deleteZone shared &state "Island"
+    let replacement : ScenarioContents =
+        { Zones =
+            Map.ofList [
+                "Island",
+                { emptyZone with
+                    Actors =
+                        [| { Base = entity "stranger"
+                             AssetId = "aiko"
+                             ShowCollider = false
+                             Physics = dynamicPhysics
+                             Shader = None } |] } ]
+          Cue = Cue.Fin }
+    match ScenarioFork.materialiseWith None shared &state replacement with
+    | None -> Assert.Fail "expected the gameplay fork to materialise"
+    | Some _ -> ()
+    let actorRef = Zone.tryActorByName state.Zones.["Island"] "stranger"
+    let applied = state.Editor.Undo.Applied
+    let redo = state.Editor.Undo.Redo
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryRefused reason -> Assert.Contains("Island", reason)
+    | other -> Assert.Fail(sprintf "expected replaced-zone undo refusal, got %A" other)
+    Assert.Equal<Command list>(applied, state.Editor.Undo.Applied)
+    Assert.Equal<Command list>(redo, state.Editor.Undo.Redo)
+    Assert.True(state.Zones.ContainsKey "Island")
+    Assert.Equal(1u, state.Zones.["Island"].Actors.Count)
+    Assert.Equal(actorRef, Zone.tryActorByName state.Zones.["Island"] "stranger")
+
+[<Fact>]
 let ``forking an unregistered scenario does nothing`` () =
     let shared = sharedState ()
     let mutable state = newState ()
@@ -252,13 +367,13 @@ let ``ZonePresent makes a zone present from its staging, and undo removes it`` (
     let shared = sharedState ()
     let mutable state = newState ()
 
-    do Undo.apply shared &state (ZonePresent ("Island", staging ()))
+    do Undo.apply shared &state (ZonePresent ("Island", staging (), Zone.newInstance ()))
     Assert.True(state.Zones.ContainsKey "Island")
     Assert.Equal(1, state.Zones.["Island"].LayerCount) // its staging's layer streamed in
     Assert.Equal(light, state.Zones.["Island"].Light) // and its light
     Assert.NotEqual<string>("Island", state.ActiveZone) // presence, not entry
 
-    do Undo.undo shared &state (ZonePresent ("Island", staging ()))
+    do Undo.undo shared &state (ZonePresent ("Island", staging (), Zone.newInstance ()))
     Assert.False(state.Zones.ContainsKey "Island")
 
 [<Fact>]
@@ -266,8 +381,8 @@ let ``the zone-level runner refuses a presence step, which is state-level`` () =
     let shared = sharedState ()
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
-    Assert.Throws<InvalidOperationException>(fun () -> Command.apply zone state.Physics shared.Assets (ZonePresent ("Island", ZoneTemplate.empty))) |> ignore
-    Assert.Throws<InvalidOperationException>(fun () -> Command.undo zone state.Physics shared.Assets (ZonePresent ("Island", ZoneTemplate.empty))) |> ignore
+    Assert.Throws<InvalidOperationException>(fun () -> Command.apply zone state.Physics shared.Assets (ZonePresent ("Island", ZoneTemplate.empty, Zone.newInstance ()))) |> ignore
+    Assert.Throws<InvalidOperationException>(fun () -> Command.undo zone state.Physics shared.Assets (ZonePresent ("Island", ZoneTemplate.empty, Zone.newInstance ()))) |> ignore
 
 [<Fact>]
 let ``pruneCueSteps drops a fork's cue step but keeps its entity commands`` () =
@@ -312,7 +427,7 @@ let ``a fork restages a present zone and leaves its player alone`` () =
     let mutable state = newState ()
     let start = GameplayState.activeZone state
     start.Light <- { start.Light with Pitch = 77.0f }
-    let player = ValueSome (start.Actors.Add({ State = { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }))
+    let player = ValueSome (start.Actors.Add({ State = { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = None }; Physics = None; Renderer = Unchecked.defaultof<ActorRender.ActorRender> }))
     start.Player <- player
 
     do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = staging () } ] Cue.Fin)
@@ -442,11 +557,11 @@ let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone'
     let shared = sharedState ()
     let mutable state = newState ()
     do GameplayState.addZone shared &state "Hall" // present and active
-    do ignore (Zone.spawnActor state.Zones.["Hall"] state.Physics shared.Assets { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics })
+    do ignore (Zone.spawnActor state.Zones.["Hall"] state.Physics shared.Assets { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None })
     do GameplayState.switchZone shared &state GameplayState.startZone // Hall is now inactive
 
     let previous = ScenarioZone.captureStaging state.Zones.["Hall"]
-    do Undo.apply shared &state (ZoneStage ("Hall", previous, staging ()))
+    do Undo.apply shared &state (ZoneStage ("Hall", previous, staging (), Zone.newInstance ()))
 
     let hall = state.Zones.["Hall"]
     Assert.Equal(light, hall.Light)
@@ -458,7 +573,7 @@ let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone'
         | None -> Assert.Fail "expected a body"
     | None -> Assert.Fail "expected the actor"
 
-    do Undo.undo shared &state (ZoneStage ("Hall", previous, staging ()))
+    do Undo.undo shared &state (ZoneStage ("Hall", previous, staging (), Zone.newInstance ()))
     Assert.Equal(Texture.defaultLight, hall.Light)
 
 [<Fact>]
@@ -466,8 +581,8 @@ let ``the zone-level runner refuses a restage step, which is state-level`` () =
     let shared = sharedState ()
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
-    Assert.Throws<InvalidOperationException>(fun () -> Command.apply zone state.Physics shared.Assets (ZoneStage ("Hall", ZoneTemplate.empty, ZoneTemplate.empty))) |> ignore
-    Assert.Throws<InvalidOperationException>(fun () -> Command.undo zone state.Physics shared.Assets (ZoneStage ("Hall", ZoneTemplate.empty, ZoneTemplate.empty))) |> ignore
+    Assert.Throws<InvalidOperationException>(fun () -> Command.apply zone state.Physics shared.Assets (ZoneStage ("Hall", ZoneTemplate.empty, ZoneTemplate.empty, Zone.newInstance ()))) |> ignore
+    Assert.Throws<InvalidOperationException>(fun () -> Command.undo zone state.Physics shared.Assets (ZoneStage ("Hall", ZoneTemplate.empty, ZoneTemplate.empty, Zone.newInstance ()))) |> ignore
 
 [<Fact>]
 let ``a fork refuses a target whose props the scenario's staging would not fit`` () =

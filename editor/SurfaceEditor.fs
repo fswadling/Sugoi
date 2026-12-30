@@ -35,6 +35,13 @@ let drawComposition
     (composition: Surface.Composition) : unit =
     let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
     do ImGui.pushId name
+    // Cached per definition so drawing compatible composition controls allocates nothing per frame.
+    let notices = ShaderUsage.conversionWarningLinesCached &state name
+    if not notices.IsEmpty then
+        do ImGui.pushTextWrapPos(0.0f)
+        for notice in notices do
+            do ImGui.textUnformatted notice
+        do ImGui.popTextWrapPos()
     let lighting = composition.Lighting
     if ImGui.button("PBR##lighting", ImGui.ImVec2(0.0f, 0.0f)) && lighting <> Surface.Pbr then
         do applyComposition shared &state name { composition with Lighting = Surface.Pbr }

@@ -34,9 +34,10 @@ type Command =
     | Rename of ZoneId : string * Ref : EntityRef * Before : string * After : string
     // The four authored base flags of an entity (spec 108): enabled, visible, selectable, draggable.
     | EntityFlags of ZoneId : string * Ref : EntityRef * Before : EntityFlags * After : EntityFlags
-    // One create and one delete per kind, carrying the kind's own authored value.
-    | ActorCreate of ZoneId : string * Ref : EntityRef * Actor : ActorState
-    | ActorDelete of ZoneId : string * Ref : EntityRef * Actor : ActorState
+    // One create and one delete per kind, carrying the kind's own authored value. Actor steps also keep
+    // the zone incarnation they were recorded against, so undo/redo cannot touch a recreated zone's actor.
+    | ActorCreate of ZoneId : string * Ref : EntityRef * Actor : ActorState * Instance : uint64
+    | ActorDelete of ZoneId : string * Ref : EntityRef * Actor : ActorState * Instance : uint64
     | PropCreate of ZoneId : string * Ref : EntityRef * Prop : PropState
     | PropDelete of ZoneId : string * Ref : EntityRef * Prop : PropState
     | PartCreate of ZoneId : string * Ref : EntityRef * Part : PropState
@@ -51,6 +52,8 @@ type Command =
     | Link of ZoneId : string * Ref : EntityRef * Before : EntityRef option * After : EntityRef option
     | TriggerSet of ZoneId : string * Ref : EntityRef * Before : TriggerState * After : TriggerState
     | ActorPhysicsSet of ZoneId : string * Ref : EntityRef * Before : ActorPhysics * After : ActorPhysics
+    // Actor shader references (spec 125): one placement's optional named definition, before/after.
+    | ActorShaderSet of ZoneId : string * Ref : EntityRef * Before : string option * After : string option * Instance : uint64
     // Standalone prop surface assignments (spec 123): a stable entity ref and immutable before/after.
     | PropSurfacesSet of ZoneId : string * Ref : EntityRef * Before : Surface.Assignments * After : Surface.Assignments
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
@@ -88,7 +91,7 @@ type Command =
     // A place was made present, and made active (spec 048, 061). `Previous` is the place active before the
     // add, which its undo restores: an add and the active change it causes are **one** step, so one click is
     // one undo.
-    | ZoneAdd of Previous : string * Name : string
+    | ZoneAdd of Previous : string * Name : string * Instance : uint64
     // A place was made absent (spec 048, 061), carrying everything needed to put its zone back. The removed
     // place is never the active one (spec 061 FR-011), so `Previous` is the active place and is unchanged by
     // the delete; its undo rebuilds the zone in place without switching (spec 077 FR-014).
@@ -97,17 +100,17 @@ type Command =
     // redo needs no store. `ZoneAdd` makes a place present *and active*, but a fork must not switch the layout. It
     // carries no `Previous` — it never changes the active place. Apply makes the place present and stages it from
     // `Staging`; undo removes the place.
-    | ZonePresent of Name : string * Staging : ZoneStaging
+    | ZonePresent of Name : string * Staging : ZoneStaging * Instance : uint64
     // A present zone's staging was replaced (spec 079): a fork into a zone the scene already holds. State-level
     // like `ZonePresent`, because only the state-level runner knows the active place and can detach an inactive
     // zone's built bodies. Apply stages to `Next`; undo stages back to `Previous`.
-    | ZoneStage of Name : string * Previous : ZoneStaging * Next : ZoneStaging
+    | ZoneStage of Name : string * Previous : ZoneStaging * Next : ZoneStaging * Instance : uint64
     // Every zone was retired and the world returned to its start (spec 084). The payload is the whole previous
     // world — each present zone's name and authored contents, and which was active — so undo rebuilds it in place.
     // State-level like `ZoneDelete`: only the state knows the physics world, the GPU device and the active place,
     // and a `Batch` cannot express it (a delete may not name the active zone, and the step must also install the
     // fresh start). The running cue is reset by a sibling `SetCue` in the same batch, so this case stays zones-only.
-    | ZonesClear of Previous : (string * ZoneContents) list * PreviousActive : string
+    | ZonesClear of Previous : (string * ZoneContents) list * PreviousActive : string * Fresh : uint64
     // The screen's cue was edited (spec 049). It is not a zone's — a cue spans zones (spec 046 FR-013) — so, like
     // a zone step, it is carried out against the gameplay state and not by the zone-level runner. The payload is
     // the two cue values: a cue is immutable, so a snapshot is a reference, and that is exactly what the cue's
@@ -127,7 +130,8 @@ type Command =
     // The project shader library was edited (spec 124): a create, edit, duplicate, delete or undo/redo
     // persists immediately; a rename also rewrites every live and registered reference atomically.
     | SetShaderLibrary of Previous : ShaderLibrary.ShaderLibrary * Next : ShaderLibrary.ShaderLibrary
-    | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry
+    | SetDefaultActorShader of Previous : string option * Next : string option
+    | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry * PreviousDefault : string option * NextDefault : string option
     // The music mix was edited (spec 087): a weight, loop, master or row-set change, as a before/after pair
     // of the whole mix — the mix is immutable, so the pair is a reference snapshot. Like `SetCue`, `Advent`
     // and `SetScenario`, it is not a zone's (the mix is project-wide), so it is a state-level step carried by
@@ -145,8 +149,8 @@ let placeOf (cmd: Command) : string option =
     | Transform (place, _, _, _)
     | Rename (place, _, _, _)
     | EntityFlags (place, _, _, _)
-    | ActorCreate (place, _, _)
-    | ActorDelete (place, _, _)
+    | ActorCreate (place, _, _, _)
+    | ActorDelete (place, _, _, _)
     | PropCreate (place, _, _)
     | PropDelete (place, _, _)
     | PartCreate (place, _, _)
@@ -158,6 +162,7 @@ let placeOf (cmd: Command) : string option =
     | Link (place, _, _, _)
     | TriggerSet (place, _, _, _)
     | ActorPhysicsSet (place, _, _, _)
+    | ActorShaderSet (place, _, _, _, _)
     | PropSurfacesSet (place, _, _, _)
     | LinkSpawn (place, _, _, _, _)
     | LayerTransform (place, _, _, _)
@@ -183,6 +188,7 @@ let placeOf (cmd: Command) : string option =
     | Advent _
     | SetScenario _
     | SetShaderLibrary _
+    | SetDefaultActorShader _
     | ShaderRename _
     | SetMix _ ->
         None
@@ -203,9 +209,9 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setName zone r after
     | EntityFlags (_, r, _, after) ->
         setFlags zone r after
-    | ActorCreate (_, r, actor) ->
+    | ActorCreate (_, r, actor, _) ->
         occupyActor zone physics assets r actor
-    | ActorDelete (_, r, _) ->
+    | ActorDelete (_, r, _, _) ->
         removeActor zone physics r
     | PropCreate (place, r, prop) ->
         occupyPropWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets r prop
@@ -229,6 +235,8 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setTrigger zone r after
     | ActorPhysicsSet (_, r, _, after) ->
         setActorPhysics zone physics assets r after
+    | ActorShaderSet (_, r, _, after, _) ->
+        setActorShader zone r after
     | PropSurfacesSet (place, r, _, after) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r after
     | LinkSpawn (_, from, _, r, waypoint) ->
@@ -268,9 +276,9 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setName zone r before
     | EntityFlags (_, r, before, _) ->
         setFlags zone r before
-    | ActorCreate (_, r, _) ->
+    | ActorCreate (_, r, _, _) ->
         removeActor zone physics r
-    | ActorDelete (_, r, actor) ->
+    | ActorDelete (_, r, actor, _) ->
         occupyActor zone physics assets r actor
     | PropCreate (_, r, _) ->
         removeProp zone physics r
@@ -304,6 +312,8 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setTrigger zone r before
     | ActorPhysicsSet (_, r, before, _) ->
         setActorPhysics zone physics assets r before
+    | ActorShaderSet (_, r, before, _, _) ->
+        setActorShader zone r before
     | PropSurfacesSet (place, r, before, _) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r before
     | LinkSpawn (_, from, before, r, _) ->

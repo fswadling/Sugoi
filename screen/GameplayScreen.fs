@@ -114,17 +114,18 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     // Persist the scenario library if it changed (spec 095 FR-005): one reference comparison, so a write happens
     // only on an author action — an add, clear, register or delete, or the undo/redo of one. A failed write is
     // retried at a bounded interval rather than once per frame (spec 098 FR-003).
-    do Project.persistFrame state.Project (float frame.Dt) state.Shaders state.Scenarios
+    do Project.persistFrame state.Project (float frame.Dt) state.Shaders state.DefaultActorShader state.Scenarios
 
     // Pick up an external edit to the project file (spec 096): only while editing, and only when live reload is
     // on, and at most once per interval — so actual play performs no file I/O.
     if Project.pollEnabled state.Editing state.Editor.LiveReload then
         let current = state
         let reloaded =
-            Project.pollExternalWith state.Project (float frame.Dt) (fun library registry ->
-                GameplayState.validateExternalReload library registry shared.Assets current)
+            Project.pollExternalWith state.Project (float frame.Dt) (fun library defaultActorShader registry ->
+                GameplayState.validateExternalReload library defaultActorShader registry shared.Assets current)
+
         match reloaded with
-        | Some snapshot -> GameplayState.acceptExternalReload snapshot.Shaders snapshot.Scenarios &state
+        | Some snapshot -> GameplayState.acceptExternalReload snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios &state
         // `open Screen` brings `ScreenTransition.None` into scope, so the option's empty case is matched
         // with a wildcard rather than the ambiguous `None`.
         | _ -> ()
@@ -232,7 +233,7 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
                 actorCulled <- actorCulled + 1
                 renderer.Culled <- true
             if not renderer.Culled then
-                let struct (draws, tris) = FrameStats.actorSubmission renderer.Asset.Mesh.Submeshes
+                let struct (draws, tris) = FrameStats.actorSubmission (ActorRender.outlineEnabled renderer.Appearance) renderer.Asset.Mesh.Submeshes
                 actorDrawCalls <- actorDrawCalls + draws
                 actorTriangles <- actorTriangles + tris
             actor.Renderer <- renderer

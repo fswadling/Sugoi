@@ -44,7 +44,7 @@ A single editor workspace with a menu bar and dockable panels (ImGui docking):
 | **Asset Browser** | bottom | actors/props spawn at the chosen anchor; clicking an environment adds an environment layer to the active zone |
 | **Dialogue** | bottom | the dialogue state put on screen by hand — shown, kind, speaker, expression, text (spec 038) |
 | **Songs** | bottom | the global music bed — add music assets, a row each with transport, a scrub, a weight and a loop toggle over one master (spec 087) |
-| **Shaders** | right | the project shader library — list/create/edit/duplicate/rename/delete definitions, shared default parameters and usage display (spec 124); a tab beside the Inspector, with its usage list in a bounded scroll region |
+| **Shaders** | right | the project shader library — list/create/edit/duplicate/rename/delete definitions, actor face-lighting/outline settings, default actor shader selector, shared default parameters and live/saved/project usage display (specs 124/125); a tab beside the Inspector, with its usage list in a bounded scroll region |
 
 The sub-editors are dockable windows/tabs opened from a **Window** menu, not
 separate screens. Scenario and Zone Registry dock as tabs in
@@ -487,7 +487,7 @@ and the default selection keeps all usable manual controls. Trial imports use se
 output directories and manifest paths; playback and preview show the combined automatic
 and manual weights through the same renderer path.
 
-## Composable surfaces and the shader library (specs 123/124)
+## Composable surfaces and the shader library (specs 123/124/125)
 
 The Inspector edits one surface target at a time: a standalone prop (`PropState.Surfaces`)
 or an environment layer part (`LayerSettings.PartSurfaces`, keyed by exact part name and
@@ -510,8 +510,18 @@ The **Shaders** panel manages the project library: create/edit/duplicate/rename/
 registered use. Each definition row gets its own ImGui ID scope (`pushId`/`popId`) so authored names
 cannot collide with other widget labels such as the creation field. Usage discovery and its final display strings (header and indented lines) are cached on
 `EditorState.ShaderUsageCache` until the selected definition or a relevant authored input (library,
-scenarios, undo stack, zone count) changes, and shared previews re-resolve only placements whose
-effective definition changed. Shader library commands return an explicit success result, so a failed
+default actor shader, scenarios, undo stack, zone count) changes, and shared previews re-resolve only placements whose
+effective definition changed. Actor and project-default uses are discovered alongside scenery uses with
+live/saved origin, scenario, zone and actor placement identity, so repeated actor names stay distinct.
+The Shaders panel offers a compatible project-default selector (including none) and independent Face
+lighting / Outlines controls only on compatible imported-cel definitions; the Actor Inspector shows the
+selected definition or unassigned diagnostic state, the effective shared settings, compatible
+alternatives and an Open in Shaders action that distinguishes local placement assignment from shared
+editing. New actors receive an explicit reference to the current default when set (never retroactively),
+duplicating a placement copies its reference, and cue-created actors follow the same default rule.
+Converting an eligible cel definition to PBR or window fade warns inline before removing actor settings;
+referenced definitions are refused whole with a short summary plus one separate cached usage line per
+affected actor/default context, so narrow panels can still read the warning and its uses. Shader library commands return an explicit success result, so a failed
 create/rename/duplicate never changes the panel's selected definition or clears its input. Definition
 names are validated by round-tripping through the manifest S-syntax codec before committing, so a name
 that would make the saved project unreadable (such as `#1` or `;Glass`) is refused, and `##` is refused
@@ -520,9 +530,17 @@ use remains; edits that would invalidate an explicit override or known target ar
 as a whole with no partial change, while unrelated existing authoring errors (for example an
 unassigned prop) do not block editing a different definition. Shared definition edits and undo/redo
 persist through the project file, while local placement edits stay live until scenario registration.
-Registration validates mandatory layer/prop selections and references (unknown names), allowing valid
-references to temporarily unavailable geometry; `set_scenario_contents` validates the proposed
-registry against the library before committing.
+Registration validates mandatory layer/prop selections, actor shader references (unassigned, unknown or
+incompatible actors are refused with zone/actor placement context) and unknown names, allowing valid
+references to temporarily unavailable geometry; `set_scenario_contents` validates the proposed registry
+against the library before committing. Local actor assignments enter the manifest only on registration;
+library/default/settings edits persist immediately. Undo/redo validates candidate library/default/actor
+state against current live (including gameplay-created) actors, the default and saved uses before applying;
+`tryUndoHistory`/`tryRedoHistory` return explicit success, empty-history and refusal outcomes (with thin
+unit-returning wrappers for existing callers), and a refused step leaves the scene and both stacks intact.
+Destructive zone steps (`ZoneAdd`, `ZonePresent`, `ZoneDelete`, `ZonesClear`) record the zone incarnation and
+actor set they are entitled to remove; undo/redo refuses if gameplay replaced the zone or spawned actors the
+step did not create.
 
 The expression editor is a recursive, expandable tree (extracted to `editor/SurfaceEditor.fs`
 for both the Inspector and Shaders panel): a composition is `Pbr` or `Cel` lighting plus an
@@ -561,8 +579,10 @@ keys (same name and submesh range) refuse surface edits with a diagnostic and in
 selection rather than binding to either part.
 
 Every committed edit is one undo step: `LayerSettingsSet` for a layer or layer part (copied
-`PartSurfaces` array, including linked layers), `PropSurfacesSet` for a standalone prop, and
-`SetShaderLibrary`/`ShaderRename` for library edits. Undo/redo restores the whole assignments
+`PartSurfaces` array, including linked layers), `PropSurfacesSet` for a standalone prop,
+`ActorShaderSet` for one actor's local reference, `SetDefaultActorShader` for the project default,
+`SetShaderLibrary` for settings/composition edits and `ShaderRename` for rename (which also carries the
+previous/next default alongside the rewritten library/scenarios). Undo/redo restores the whole assignments
 value, and duplicate copies the assignment under the new part key. Explicit part deletion removes
 its owned entry and captures it with `PartDelete`, so undo restores both; a source asset that
 temporarily loses a part keeps the entry unresolved. Unresolved entries — missing or ambiguous — stay
@@ -574,7 +594,7 @@ until the remaining target resolves uniquely; a duplicate copies only the source
 assignments. An accepted external reload clears undo history and active edit drafts; a rejected one
 leaves the running project, persistence tracking and external file untouched.
 
-An inline format-7 example (layer selection, whole part assignment and slot override):
+An inline format-8 example (layer selection, whole part assignment and slot override; actor settings/default/actor references are described in `docs/ARCHITECTURE.md`):
 
 ```text
 [LayerSettings

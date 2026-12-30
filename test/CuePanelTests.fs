@@ -66,7 +66,7 @@ let private placedActor (name: string) : Actor =
           Selectable = true
           Draggable = true }
 
-    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics }
+    { State = { Base = baseEntity; AssetId = ""; ShowCollider = false; Physics = dynamicPhysics; Shader = None }
       Physics = None
       Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
 
@@ -703,7 +703,7 @@ let ``a cue edit made before a zone move is still reachable after it`` () =
 
     do CueEditor.commit &state (withAt [ 0 ] (Exposit("b", Dialogue.Kind.Dialogue)) state.Cue) // cue edit A, in main
     let afterA = describe state.Cue
-    do Undo.commit shared &state (ZoneAdd (GameplayState.startZone, "Island")) // a real move: the art room → the island
+    do Undo.commit shared &state (ZoneAdd (GameplayState.startZone, "Island", Zone.newInstance ())) // a real move: the art room → the island
     Assert.Equal("Island", state.ActiveZone)
     do CueEditor.commit &state (withAt [ 0 ] (Exposit("c", Dialogue.Kind.Dialogue)) state.Cue) // cue edit B, in classroom
     let afterB = describe state.Cue

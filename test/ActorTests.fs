@@ -1017,7 +1017,7 @@ let private assetOf (id: string) (m: Iqm.Model) : ActorAsset.ActorAsset =
       Mesh = Unchecked.defaultof<Mesh.Mesh>
       Model = Actor.createModel m
       Morphs = None
-      Portraits = None; SwayChains = [||] }
+      Portraits = None; SwayChains = [||]; DiagnosticMaterial = Unchecked.defaultof<Texture.Material> }
 
 let private renderOf (asset: ActorAsset.ActorAsset) (slots: SlotMap<AnimationSlot>) : ActorRender.ActorRender =
     { Unchecked.defaultof<ActorRender.ActorRender> with Asset = asset; AnimationSlots = slots }
@@ -1321,3 +1321,133 @@ let ``culled actors skip upload and draw while simulation continues and re-entry
     ActorRender.simulate &live dt true Matrix4x4.Identity Quaternion.Identity
     Assert.Equal(live.AnimationSlots.Slots.[0].Value.Frame, culled.AnimationSlots.Slots.[0].Value.Frame)
     Assert.Equal(live.AutomaticWeights.[0], culled.AutomaticWeights.[0])
+
+// ── actor appearance resolution (spec 125) ──
+
+let private actorLibrary (settings: Surface.ActorSettings) : ShaderLibrary.ShaderLibrary =
+    ShaderLibrary.empty
+    |> ShaderLibrary.tryCreate "Cel" Surface.actorDefault
+    |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "Cel" settings library)
+    |> function Ok library -> library | Error reason -> failwith reason
+
+[<Fact>]
+let ``all face and outline combinations select the actor appearance without resetting runtime state`` () =
+    let asset = mixedAsset ()
+    let mutable r = ActorRender.create 0n asset
+    ActorRender.setMorphWeight &r "Smile" 0.7f
+    ActorRender.simulate &r (1.0f / 24.0f) true (Matrix4x4.CreateTranslation(1.0f, 2.0f, 3.0f)) Quaternion.Identity
+    let frame = r.AnimationSlots.Slots.[0].Value.Frame
+    let local = Array.copy r.Pose.Local
+    let world = Array.copy r.Pose.World
+    let posedModel = r.PosedModel
+    let normalMatrix = r.NormalMatrix
+    let smile = ActorRender.tryMorphWeight &r "Smile"
+    r.LocomotionClip <- "Idle"
+    Assert.Equal(Some 0.7f, smile)
+    for faceLighting in [ true; false ] do
+        for outlines in [ true; false ] do
+            let settings : Surface.ActorSettings = { FaceLighting = faceLighting; Outlines = outlines }
+            ActorRender.applyShader (actorLibrary settings) (Some "Cel") &r
+            let appearance = r.Appearance
+            Assert.False appearance.Diagnostic
+            Assert.Equal(Surface.actorDefault, appearance.Composition)
+            Assert.Equal(faceLighting, appearance.FaceLighting)
+            Assert.Equal(outlines, appearance.Outlines)
+            Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique r)
+            Assert.Equal(faceLighting, ActorRender.faceLightingEnabled appearance)
+            Assert.Equal(outlines, ActorRender.outlineEnabled appearance)
+            Assert.Equal(frame, r.AnimationSlots.Slots.[0].Value.Frame)
+            Assert.Equal<Matrix4x4 array>(local, r.Pose.Local)
+            Assert.Equal<Matrix4x4 array>(world, r.Pose.World)
+            Assert.Equal(posedModel, r.PosedModel)
+            Assert.Equal(normalMatrix, r.NormalMatrix)
+            Assert.Equal(smile, ActorRender.tryMorphWeight &r "Smile")
+            Assert.Equal("Idle", r.LocomotionClip)
+            Assert.True(obj.ReferenceEquals(asset, r.Asset))
+    // The unassigned diagnostic presentation never draws outlines or face lighting and keeps runtime state.
+    ActorRender.applyShader (actorLibrary Surface.defaultActorSettings) None &r
+    Assert.True r.Appearance.Diagnostic
+    Assert.False r.Appearance.FaceLighting
+    Assert.False r.Appearance.Outlines
+    Assert.False(ActorRender.outlineEnabled r.Appearance)
+    Assert.False(ActorRender.faceLightingEnabled r.Appearance)
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique r)
+    Assert.Equal(frame, r.AnimationSlots.Slots.[0].Value.Frame)
+    Assert.Equal<Matrix4x4 array>(local, r.Pose.Local)
+    Assert.Equal(smile, ActorRender.tryMorphWeight &r "Smile")
+    // An actor model without a face region still carries the shared settings independently.
+    let faceLess = actorAsset "aiko"
+    let mutable noFace = ActorRender.create 0n faceLess
+    let settings : Surface.ActorSettings = { FaceLighting = false; Outlines = true }
+    ActorRender.applyShader (actorLibrary settings) (Some "Cel") &noFace
+    Assert.False noFace.Appearance.Diagnostic
+    Assert.False noFace.Appearance.FaceLighting
+    Assert.True noFace.Appearance.Outlines
+    Assert.True(ActorRender.outlineEnabled noFace.Appearance)
+    Assert.False(ActorRender.faceLightingEnabled noFace.Appearance)
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique noFace)
+
+[<Fact>]
+let ``appearance-only refresh updates sharing actors in place without rebuilding runtime state`` () =
+    let addDefinition name library =
+        ShaderLibrary.tryCreate name Surface.actorDefault library
+        |> function Ok library -> library | Error reason -> failwith reason
+    let previous = actorLibrary Surface.defaultActorSettings |> addDefinition "Other"
+    let off : Surface.ActorSettings = { FaceLighting = false; Outlines = false }
+    let next =
+        ShaderLibrary.trySetActorSettings "Cel" off previous
+        |> function Ok library -> library | Error reason -> failwith reason
+    let zone = Zone.create ()
+    zone.Library <- previous
+    let asset = mixedAsset ()
+    let addActor (name: string) (shader: string) =
+        let mutable renderer = ActorRender.create 0n asset
+        ActorRender.setMorphWeight &renderer "Smile" 0.5f
+        ActorRender.simulate &renderer (1.0f / 24.0f) true (Matrix4x4.CreateTranslation(2.0f, 0.0f, 0.0f)) Quaternion.Identity
+        let handle = zone.Actors.Add { State = actorStateWithShader name (Some shader); Physics = None; Renderer = renderer }
+        Entity.actorRef handle.Index handle.Generation
+    let affected = addActor "Affected" "Cel"
+    let inherited = addActor "Inherited" "Other"
+    let mutable before = (zone.Actors.Get(Entity.handleOf affected)).Renderer
+    let otherBefore = (zone.Actors.Get(Entity.handleOf inherited)).Renderer
+    let frame = before.AnimationSlots.Slots.[0].Value.Frame
+    let local = Array.copy before.Pose.Local
+    let smile = ActorRender.tryMorphWeight &before "Smile"
+    zone.Library <- next
+    Zone.refreshActorsChanged zone previous next
+    let mutable after = (zone.Actors.Get(Entity.handleOf affected)).Renderer
+    let otherAfter = (zone.Actors.Get(Entity.handleOf inherited)).Renderer
+    Assert.False after.Appearance.FaceLighting
+    Assert.False after.Appearance.Outlines
+    Assert.False after.Appearance.Diagnostic
+    Assert.False(ActorRender.outlineEnabled after.Appearance)
+    Assert.True(obj.ReferenceEquals(before.Asset, after.Asset))
+    Assert.Equal<Gpu.Buffer>(before.BoneBuffer, after.BoneBuffer)
+    Assert.Equal<Gpu.Buffer array>(before.BoneStorageBuffers, after.BoneStorageBuffers)
+    Assert.Equal<Gpu.Buffer array>(before.MorphStorageBuffers, after.MorphStorageBuffers)
+    Assert.Equal(frame, after.AnimationSlots.Slots.[0].Value.Frame)
+    Assert.Equal<Matrix4x4 array>(local, after.Pose.Local)
+    Assert.Equal(before.PosedModel, after.PosedModel)
+    Assert.Equal(before.NormalMatrix, after.NormalMatrix)
+    Assert.Equal(smile, ActorRender.tryMorphWeight &after "Smile")
+    Assert.Equal(before.LocomotionClip, after.LocomotionClip)
+    Assert.Equal(otherBefore.Appearance, otherAfter.Appearance)
+    Assert.True(obj.ReferenceEquals(otherBefore.Asset, otherAfter.Asset))
+    Assert.Equal(otherBefore.AnimationSlots.Slots.[0].Value.Frame, otherAfter.AnimationSlots.Slots.[0].Value.Frame)
+
+[<Fact>]
+let ``diagnostic material override choice allocates nothing per draw`` () =
+    let asset = actorAsset "aiko"
+    let mutable r = ActorRender.create 0n asset
+    ActorRender.applyShader ShaderLibrary.empty None &r
+    Assert.True r.Appearance.Diagnostic
+    match ActorRender.materialOverrideFor r.Appearance asset with
+    | ValueSome _ -> ()
+    | ValueNone -> Assert.Fail "expected the fixed diagnostic material override"
+    TestSupport.assertAllocatesNothing 100 1000 (fun () ->
+        match ActorRender.materialOverrideFor r.Appearance asset with
+        | ValueSome _ -> ()
+        | ValueNone -> failwith "expected the fixed diagnostic material override")
+    match ActorRender.materialOverrideFor { r.Appearance with Diagnostic = false } asset with
+    | ValueNone -> ()
+    | ValueSome _ -> Assert.Fail "expected no material override for an assigned actor"

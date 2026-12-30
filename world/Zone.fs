@@ -34,7 +34,10 @@ type PartMotionTarget =
       EffectivePose : Transform }
 
 type Zone =
-    { Actors : SlotMap<Actor>
+    { // Distinguishes this incarnation of a zone from a later one reusing the same name;
+      // history validation uses it to reject stale references after a zone is recreated.
+      Instance : uint64
+      Actors : SlotMap<Actor>
       // Current project shader library cache for slice resolution; GameplayState owns the
       // authoritative value and refreshes every zone when it changes (spec 124).
       mutable Library : ShaderLibrary.ShaderLibrary
@@ -87,8 +90,15 @@ let TriggersCapacity = 32u
 [<Literal>]
 let PropsCapacity = 32u
 
-let create () : Zone =
-    { Actors = SlotMap<Actor>(ActorsCapacity)
+// Monotonic zone-incarnation allocator. Zero is reserved for "allocate fresh".
+let mutable private instanceCounter = 0L
+
+let newInstance () : uint64 =
+    uint64 (System.Threading.Interlocked.Increment &instanceCounter)
+
+let private makeZone (instance: uint64) : Zone =
+    { Instance = instance
+      Actors = SlotMap<Actor>(ActorsCapacity)
       Library = ShaderLibrary.empty
       Layers = Array.empty
       LayerCount = 0
@@ -107,6 +117,13 @@ let create () : Zone =
       TriggerPlayer = ValueNone
       ActiveMotions = Array.empty
       ActiveMotionCount = 0 }
+
+let create () : Zone =
+    makeZone (newInstance ())
+
+/// Build a zone with a recorded incarnation id, or a fresh one when the id is absent (zero).
+let createWith (instance: uint64) : Zone =
+    makeZone (if instance = 0UL then newInstance () else instance)
 
 // ── sky residency (spec 112) ──
 
@@ -998,9 +1015,14 @@ let occupyTrigger (zone: Zone) (ref: EntityRef) (state: TriggerState) : unit =
 // it. `ensureSlotFree` therefore turns a slot stolen by an untracked add into a loud
 // failure, and does so before any GPU or physics resource is built.
 
+let private actorRendererWithShader (library: ShaderLibrary.ShaderLibrary) (shader: string option) (renderer: ActorRender.ActorRender) : ActorRender.ActorRender =
+    let mutable value = renderer
+    do ActorRender.applyShader library shader &value
+    value
+
 let occupyActor (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: ActorState) : unit =
     do ensureSlotFree zone.Actors ref
-    let renderer = Assets.createActorRender assets state.AssetId
+    let renderer = Assets.createActorRender assets state.AssetId |> actorRendererWithShader zone.Library state.Shader
     let attachment = attachActorPhysics world assets state
     do zone.Actors.Occupy(handleOf ref, { State = state
                                           Physics = attachment
@@ -1142,12 +1164,21 @@ let removeTrigger (zone: Zone) (ref: EntityRef) : unit =
 
 // Spawn a new actor from its authored state and return the new ref (renderer + physics attached).
 let spawnActor (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (state: ActorState) : EntityRef =
-    let renderer = Assets.createActorRender assets state.AssetId
+    let renderer = Assets.createActorRender assets state.AssetId |> actorRendererWithShader zone.Library state.Shader
     let attachment = attachActorPhysics world assets state
     let handle = zone.Actors.Add({ State = state; Physics = attachment; Renderer = renderer })
     let ref = actorRef handle.Index handle.Generation
     do mapBody zone attachment ref
     ref
+
+/// Change an actor's authored shader reference and refresh its derived appearance in place.
+let setActorShader (zone: Zone) (ref: EntityRef) (shader: string option) : unit =
+    if zone.Actors.IsAlive(handleOf ref) then
+        let actor = &zone.Actors.Get(handleOf ref)
+        if actor.State.Shader <> shader then
+            let state = { actor.State with Shader = shader }
+            let renderer = actorRendererWithShader zone.Library shader actor.Renderer
+            actor <- { actor with State = state; Renderer = renderer }
 
 /// Change an actor's authored physics, rebuilding its body while keeping its renderer and
 /// transform. A `NoPhysics` setting removes the body; a body mode builds a fresh one.
@@ -1890,6 +1921,32 @@ let refreshSurfacesChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) 
                 dirty <- true
     if dirty then do EnvironmentBatch.markDirty zone.Batch
 
+/// Re-resolve every live actor's appearance against the zone's current library, preserving runtime state.
+let refreshActors (zone: Zone) : unit =
+    let slots = zone.Actors.Slots
+    for i in 0 .. slots.Length - 1 do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let actor = &zone.Actors.Get { Index = uint32 i; Generation = slot.Generation }
+            let renderer = actorRendererWithShader zone.Library actor.State.Shader actor.Renderer
+            if renderer.Appearance <> actor.Renderer.Appearance then
+                actor <- { actor with Renderer = renderer }
+
+/// Re-resolve only actors whose referenced definition changed between two library values.
+let refreshActorsChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) (next: ShaderLibrary.ShaderLibrary) : unit =
+    let changed = ShaderLibrary.changedDefinitions previous next
+    if changed.IsEmpty then () else
+    let slots = zone.Actors.Slots
+    for i in 0 .. slots.Length - 1 do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let actor = &zone.Actors.Get { Index = uint32 i; Generation = slot.Generation }
+            match actor.State.Shader with
+            | Some name when changed.Contains (ShaderLibrary.trimName name) ->
+                let renderer = actorRendererWithShader zone.Library actor.State.Shader actor.Renderer
+                actor <- { actor with Renderer = renderer }
+            | _ -> ()
+
 /// One layer's streaming decision. Fresh evaluation closes the load margin immediately (no stale wanted
 /// bit or accumulated dwell); normal evaluation applies the hysteresis/dwell step.
 let private streamingDecision (fresh: bool) (assets: Assets.AssetManager) (streaming: bool) (playerPosition: Vector3) (dt: float32) (layer: EnvironmentLayer) : struct (bool * float32) =
@@ -2018,7 +2075,9 @@ let spawnPartBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
 /// renderer or a batch holds. Each entity is its ref paired with the same authored value a `*Create` carries, so a
 /// restore rebuilds it through the one path that builds live entities at all (`occupy*` below).
 type ZoneContents =
-    { Actors : (EntityRef * ActorState) list
+    { // The incarnation this snapshot was taken from; restoring reuses it, zero allocates fresh.
+      Instance : uint64
+      Actors : (EntityRef * ActorState) list
       Props : (EntityRef * PropState) list
       Waypoints : (EntityRef * Waypoint) list
       Triggers : (EntityRef * TriggerState) list
@@ -2038,7 +2097,8 @@ let captureZone (zone: Zone) : ZoneContents =
     zone.Waypoints.IteriAlive (fun index generation waypoint -> waypoints.Add(waypointRef index generation, waypoint))
     let triggers = ResizeArray<EntityRef * TriggerState>(int zone.Triggers.Count)
     zone.Triggers.IteriAlive (fun index generation trigger -> triggers.Add(triggerRef index generation, trigger.State))
-    { Actors = List.ofSeq actors
+    { Instance = zone.Instance
+      Actors = List.ofSeq actors
       Props = List.ofSeq props
       Waypoints = List.ofSeq waypoints
       Triggers = List.ofSeq triggers
@@ -2086,7 +2146,8 @@ let occupyZoneNamed (zoneName: string) (zone: Zone) (physics: Physics.World) (as
 
 /// The contents of a fresh, empty zone — what a reset installs as the new `start` place (spec 084).
 let emptyContents : ZoneContents =
-    { Actors = []; Props = []; Waypoints = []; Triggers = []
+    { Instance = 0UL
+      Actors = []; Props = []; Waypoints = []; Triggers = []
       Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Player = ValueNone }
 
 // ── Zone-level physics lifecycle ──

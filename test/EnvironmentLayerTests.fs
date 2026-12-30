@@ -376,10 +376,10 @@ let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = 
 let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, insideNegZ) }
 
 let private testLibrary : ShaderLibrary.ShaderLibrary =
-    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr }
-       { Name = "StandardCel"; Composition = importedCel }
-       { Name = "SchoolGlass"; Composition = fadePbr }
-       { Name = "SchoolGlassCel"; Composition = fadeCel } ] : ShaderLibrary.ShaderDefinition list)
+    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr; ActorSettings = None }
+       { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
+       { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
+       { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ] : ShaderLibrary.ShaderDefinition list)
     |> ShaderLibrary.ofList
     |> function Ok library -> library | Error reason -> failwith reason
 

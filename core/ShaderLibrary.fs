@@ -10,7 +10,8 @@ open Surface
 
 type ShaderDefinition =
     { Name : string
-      Composition : Surface.Composition }
+      Composition : Surface.Composition
+      ActorSettings : ActorSettings option }
 
 /// Ordered by exact trimmed case-sensitive name.
 type ShaderLibrary = Map<string, ShaderDefinition>
@@ -54,8 +55,24 @@ let validateDefinition (definition: ShaderDefinition) : Result<unit, string> =
     | Error reason -> Error reason
     | Ok () ->
         match Surface.validateComposition definition.Composition with
-        | Ok () -> Ok ()
         | Error reason -> Error (sprintf "shader definition '%s': %s" (trimName definition.Name) reason)
+        | Ok () ->
+        match Surface.isActorEligible definition.Composition, definition.ActorSettings with
+        | true, Some _ -> Ok ()
+        | true, None -> Error (sprintf "shader definition '%s': actor-compatible definitions require actor settings" (trimName definition.Name))
+        | false, None -> Ok ()
+        | false, Some _ -> Error (sprintf "shader definition '%s': actor settings are only valid on imported cel definitions" (trimName definition.Name))
+
+let actorSettingsFor (composition: Surface.Composition) : ActorSettings option =
+    if Surface.isActorEligible composition then Some Surface.defaultActorSettings else None
+
+let isActorCompatible (definition: ShaderDefinition) : bool =
+    Surface.isActorEligible definition.Composition && definition.ActorSettings.IsSome
+
+let actorSettingsOf (definition: ShaderDefinition) : ActorSettings =
+    match definition.ActorSettings with
+    | Some settings -> settings
+    | None -> invalidOp (sprintf "shader definition '%s' has no actor settings" definition.Name)
 
 let ofList (definitions: ShaderDefinition list) : Result<ShaderLibrary, string> =
     let mutable failure = None
@@ -102,19 +119,34 @@ let tryCreate (name: string) (composition: Surface.Composition) (library: Shader
     let trimmed = trimName name
     match validateName trimmed with
     | Error reason -> Error reason
-    | Ok () -> tryAddDefinition { Name = trimmed; Composition = composition } library
+    | Ok () -> tryAddDefinition { Name = trimmed; Composition = composition; ActorSettings = actorSettingsFor composition } library
 
 let tryEdit (name: string) (composition: Surface.Composition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     let trimmed = trimName name
     match Map.tryFind trimmed library with
     | None -> Error (sprintf "unknown shader definition '%s'" trimmed)
     | Some existing ->
-        let updated = { existing with Composition = composition }
+        let settings =
+            if Surface.isActorEligible composition then
+                if Surface.isActorEligible existing.Composition then existing.ActorSettings else actorSettingsFor composition
+            else None
+        let updated = { existing with Composition = composition; ActorSettings = settings }
         match validateDefinition updated with
         | Error reason -> Error reason
         | Ok () ->
-            if composition = existing.Composition then Ok library
+            if updated = existing then Ok library
             else Ok (Map.add trimmed updated library)
+
+/// Change the actor face-lighting/outline choices on a compatible definition.
+let trySetActorSettings (name: string) (settings: ActorSettings) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
+    let trimmed = trimName name
+    match Map.tryFind trimmed library with
+    | None -> Error (sprintf "unknown shader definition '%s'" trimmed)
+    | Some existing when not (Surface.isActorEligible existing.Composition) ->
+        Error (sprintf "shader definition '%s' is not compatible with actors; actor settings require imported cel" trimmed)
+    | Some existing ->
+        let updated = { existing with ActorSettings = Some settings }
+        if updated = existing then Ok library else Ok (Map.add trimmed updated library)
 
 let tryDuplicate (name: string) (newName: string) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     let sourceName = trimName name
@@ -149,10 +181,14 @@ let tryRemove (name: string) (library: ShaderLibrary) : Result<ShaderLibrary, st
 
 // ── reference rewriting ──
 
+let rewriteShaderName (oldName: string) (newName: string) (name: string option) : string option =
+    match name with
+    | Some current when String.Equals(trimName current, trimName oldName, StringComparison.Ordinal) -> Some newName
+    | _ -> name
+
 let rewriteAssignment (oldName: string) (newName: string) (assignment: Surface.ShaderAssignment) : Surface.ShaderAssignment =
-    match assignment.Shader with
-    | Some name when String.Equals(trimName name, trimName oldName, StringComparison.Ordinal) ->
-        { assignment with Shader = Some newName }
+    match rewriteShaderName oldName newName assignment.Shader with
+    | Some next when next <> Option.defaultValue "" assignment.Shader -> { assignment with Shader = Some next }
     | _ -> assignment
 
 let rewriteAssignments (oldName: string) (newName: string) (assignments: Surface.Assignments) : Surface.Assignments =
@@ -173,19 +209,41 @@ let techniquesForComposition (composition: Surface.Composition) : Set<Surface.Te
     | Surface.WindowFade _, Surface.Pbr -> Set.ofList [ Surface.StaticWindowPbr; Surface.StaticPbr ]
     | Surface.WindowFade _, Surface.Cel -> Set.ofList [ Surface.StaticWindowCel; Surface.StaticCel ]
 
-/// Pure deterministic program-set projection: every distinct static technique the library can resolve to.
+let requiredTechniquesForDefinition (definition: ShaderDefinition) : Set<Surface.Technique> =
+    let staticTechniques = techniquesForComposition definition.Composition
+    if Surface.isActorEligible definition.Composition then
+        let settings = actorSettingsOf definition
+        let actorTechniques =
+            if settings.Outlines then Set.ofList [ Surface.ActorCel; Surface.ActorOutline ]
+            else Set.ofList [ Surface.ActorCel ]
+        Set.union staticTechniques actorTechniques
+    else staticTechniques
+
+/// Pure deterministic program-set projection: every distinct technique the library can resolve to.
 let requiredPrograms (library: ShaderLibrary) : Set<Surface.Technique> =
     library
     |> Map.toSeq
-    |> Seq.collect (fun (_, definition) -> techniquesForComposition definition.Composition)
+    |> Seq.collect (fun (_, definition) -> requiredTechniquesForDefinition definition)
     |> Set.ofSeq
 
-/// Definition names whose presence or composition differs between two library values.
+/// Definition names whose presence or any authored field differs between two library values.
 let changedDefinitions (previous: ShaderLibrary) (next: ShaderLibrary) : Set<string> =
     let names =
         Seq.append (Map.keys previous) (Map.keys next)
         |> Set.ofSeq
     names |> Set.filter (fun name -> Map.tryFind name previous <> Map.tryFind name next)
+
+/// Definition names whose composition differs; settings-only edits do not trigger static refresh.
+let changedCompositions (previous: ShaderLibrary) (next: ShaderLibrary) : Set<string> =
+    let names =
+        Seq.append (Map.keys previous) (Map.keys next)
+        |> Set.ofSeq
+    names
+    |> Set.filter (fun name ->
+        match Map.tryFind name previous, Map.tryFind name next with
+        | Some before, Some after -> before.Composition <> after.Composition
+        | None, None -> false
+        | _ -> true)
 
 let private applyOverride (definition: ShaderDefinition) (overrideInside: Vector3 option) : Result<ResolvedShader, string> =
     match Surface.windowInside definition.Composition with
@@ -261,6 +319,26 @@ let resolvePropSlot (library: ShaderLibrary) (whole: Surface.ShaderAssignment op
 /// Whether an assignment chain names a definition currently in the library (used for registration/reload).
 let resolveAssignedName (library: ShaderLibrary) (name: string) : ShaderDefinition option =
     tryFind name library
+
+/// Resolve one actor's optional definition name, enforcing actor compatibility.
+let resolveActor (library: ShaderLibrary) (name: string option) : Result<ShaderDefinition, string> =
+    match name with
+    | None -> Error "actor has no shader definition selected"
+    | Some raw when String.IsNullOrWhiteSpace raw -> Error "actor has no shader definition selected"
+    | Some raw ->
+    match Map.tryFind (trimName raw) library with
+    | None -> Error (sprintf "unknown shader definition '%s'" (trimName raw))
+    | Some definition when Surface.isActorEligible definition.Composition && definition.ActorSettings.IsSome -> Ok definition
+    | Some definition -> Error (sprintf "shader definition '%s' is not compatible with actors; actors require imported cel without a window fade" definition.Name)
+
+/// Validate the optional project default actor shader.
+let validateDefaultActorShader (library: ShaderLibrary) (name: string option) : Result<unit, string> =
+    match name with
+    | None -> Ok ()
+    | Some raw ->
+    match resolveActor library (Some raw) with
+    | Ok _ -> Ok ()
+    | Error reason -> Error (sprintf "default actor shader '%s': %s" (trimName raw) reason)
 
 /// The definition a scope chain resolves to in a library, or None when it does not resolve.
 let effectiveDefinitionName (library: ShaderLibrary) (scopes: Surface.ShaderAssignment option list) : string option =

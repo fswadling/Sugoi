@@ -1,6 +1,13 @@
-[[Version 7]
+[[Version 8]
  [Shaders
-  [[[Name SchoolGlass]
+  [[[Name ActorStandard]
+    [Composition
+     [[Lighting Cel] [Surface Imported]]]
+    [ActorSettings
+     [Some
+      [[FaceLighting [Some True]]
+       [Outlines [Some True]]]]]]
+   [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]
       [Surface
@@ -10,6 +17,7 @@
    [[Name Standard]
     [Composition
      [[Lighting Pbr] [Surface Imported]]]]]]
+ [DefaultActorShader [Some ActorStandard]]
  [Scenarios
   [[[Name "Midori School"]
     [Contents

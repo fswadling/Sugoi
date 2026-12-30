@@ -607,7 +607,7 @@ let ``moving an actor updates its capsule body in place instead of rebuilding`` 
     let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let assets = actorAssets ()
-    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics }
+    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None }
     let body = actorBody zone ref
 
     let moved = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
@@ -625,7 +625,7 @@ let ``rotating an actor updates its capsule body in place instead of rebuilding`
     let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let assets = actorAssets ()
-    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics }
+    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None }
     let body = actorBody zone ref
 
     let rotated = { transformIdentity with Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1.0f) }
@@ -640,7 +640,7 @@ let ``scaling an actor rebuilds its body to match`` () =
     let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let assets = actorAssets ()
-    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics }
+    let ref = Zone.spawnActor zone world assets { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None }
     let before = actorBody zone ref
 
     let scaled = { transformIdentity with Scale = Vector3(2.0f, 3.0f, 4.0f) }
@@ -992,7 +992,7 @@ let ``removing the last layer leaves standalone entities and the zone's light an
     let assets = managerWith [ "aiko", actorAsset "aiko" ] [ "crate", crateAsset () ] [ "room", roomAsset () ]
     let layerId = installLinked zone world assets "room" "room"
     let propsBefore = Zone.spawnProp zone world assets (entity "crate") "crate"
-    let actorBefore = Zone.spawnActor zone world assets { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }
+    let actorBefore = Zone.spawnActor zone world assets { Base = entity "hero"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Shader = None }
     let waypointBefore = Zone.spawnWaypoint zone (entity "wp")
     let triggerBefore = Zone.spawnTrigger zone (entity "area")
     zone.Light <- { zone.Light with Pitch = 60.0f }
@@ -2469,3 +2469,28 @@ let ``renaming an editable part moves its surface assignment key atomically`` ()
         Assert.Equal(Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlass")), entry.Assignments.Whole)
     | ValueNone -> Assert.Fail "expected the surface assignment key to move with the rename"
     Assert.Equal("renamed", (Zone.tryEntityAt zone ref).Value.Name)
+
+[<Fact>]
+let ``setting an actor's shader updates its appearance in place without touching physics or transform`` () =
+    let zone = TestSupport.newZone ()
+    let world = Physics.create ()
+    let assets = actorAssets ()
+    let authored = { actorStateWithShader "Hero" None with AssetId = "aiko" }
+    let ref = Zone.spawnActor zone world assets authored
+    let body = actorBody zone ref
+    Assert.True((zone.Actors.Get(handleOf ref)).Renderer.Appearance.Diagnostic)
+    do Zone.setActorShader zone ref (Some "StandardCel")
+    let actor = zone.Actors.Get(handleOf ref)
+    Assert.Equal(Some "StandardCel", actor.State.Shader)
+    Assert.False actor.Renderer.Appearance.Diagnostic
+    Assert.Equal(Surface.actorDefault, actor.Renderer.Appearance.Composition)
+    Assert.True actor.Renderer.Appearance.FaceLighting
+    Assert.True actor.Renderer.Appearance.Outlines
+    Assert.Equal(body, actorBody zone ref)
+    Assert.Equal(authored.Base.Transform, actor.State.Base.Transform)
+    Assert.Equal(authored.Physics, actor.State.Physics)
+    do Zone.setActorShader zone ref None
+    let reset = zone.Actors.Get(handleOf ref)
+    Assert.Equal(None, reset.State.Shader)
+    Assert.True reset.Renderer.Appearance.Diagnostic
+    Assert.Equal(body, actorBody zone ref)

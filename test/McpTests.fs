@@ -124,7 +124,8 @@ let private scenarioContents () : ScenarioRegistry.ScenarioContents =
         { Base = entity "Hero"
           AssetId = "akane"
           ShowCollider = false
-          Physics = dynamicPhysics }
+          Physics = dynamicPhysics
+          Shader = Some "StandardCel" }
     let zone : ScenarioZone.ScenarioZone =
         { Staging =
             { Layers = [||]
@@ -178,7 +179,8 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
                 Draggable = false }
           AssetId = "akane"
           ShowCollider = true
-          Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f } }
+          Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f }
+          Shader = Some "StandardCel" }
     let waypoints : ScenarioZone.ScenarioWaypoint array =
         [| { Base = entity "a"; Next = Some 1 }
            { Base = entity "b"; Next = None } |]
@@ -1667,7 +1669,7 @@ let ``set_scenario_contents creates or replaces in place and rejects invalid fra
 
     // Malformed, run-state and out-of-range fragments leave the library unchanged.
     let depth = undoDepth state
-    let snapshot = Project.encode state.Shaders state.Scenarios
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
     Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" "not contents"))
     let runContents = { contents with Cue = Cue.WaitState(1.0, 2.0) }
     Assert.Contains("run-state cue", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents runContents)))
@@ -1677,7 +1679,7 @@ let ``set_scenario_contents creates or replaces in place and rejects invalid fra
     let badContents = { contents with Zones = Map.ofList [ "start", badZone ] }
     Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents badContents)))
     Assert.Equal(depth, undoDepth state)
-    Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
     Assert.Contains("must not be blank", callErr shared &state "set_scenario_contents" (setContentsArgs "   " text))
 
 [<Fact>]
@@ -1715,7 +1717,7 @@ let ``clearing, deleting and registering scenarios follow the library rules`` ()
     Assert.True(ScenarioRegistry.exists "Intro" state.Scenarios)
 
     // Register captures all present zones and the screen cue under an existing name.
-    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}""")
+    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"StandardCel"}""")
     let cueText = Project.encodeCue (Cue.Print "registered")
     do ignore (callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize cueText)))
     do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
@@ -1739,11 +1741,11 @@ let ``clearing, deleting and registering scenarios follow the library rules`` ()
 
     // Register is refused while the screen cue is mid-run, leaving the library alone.
     let depth = undoDepth state
-    let snapshot = Project.encode state.Shaders state.Scenarios
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
     state.Cue <- Cue.WaitState(1.0, 2.0)
     Assert.Contains("still running", callErr shared &state "register_scenario" """{"name":"Scene"}""")
     Assert.Equal(depth, undoDepth state)
-    Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
     state.Cue <- Cue.Fin
     Assert.Contains("does not exist", callErr shared &state "register_scenario" """{"name":"Nope"}""")
 
@@ -1761,15 +1763,15 @@ let ``set_scenario_contents rejects a scenario whose shader reference cannot be 
             { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
               Actors = [||]; Waypoints = [||]; Triggers = [||] }
         let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Fin }
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         let beforeFile = File.ReadAllText Project.projectPath
-        let beforeLibrary = Project.encode state.Shaders state.Scenarios
+        let beforeLibrary = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
         let depth = undoDepth state
         let error = callErr shared &state "set_scenario_contents" (setContentsArgs "Broken" (Project.encodeContents contents))
         Assert.Contains("UnknownShader", error)
         Assert.Equal(depth, undoDepth state)
-        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.Scenarios)
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
 
 [<Fact>]
@@ -1780,15 +1782,15 @@ let ``register_scenario refuses an unselected layer and leaves the manifest unch
         let staged = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
         let layerId = uint32 (intOf staged "layerId")
         do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         let beforeFile = File.ReadAllText Project.projectPath
         let depth = undoDepth state
-        let snapshot = Project.encode state.Shaders state.Scenarios
+        let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
         let refused = callErr shared &state "register_scenario" """{"name":"Scene"}"""
         Assert.Contains("no shader definition selected", refused)
         Assert.Equal(depth, undoDepth state)
-        Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath)
         let zone = GameplayState.activeZone state
         let layer = (Zone.tryLayer zone layerId).Value
@@ -1843,38 +1845,38 @@ let ``scenario library edits auto-persist to the manifest and undo/redo keeps it
         let contents = scenarioContents ()
         let text = scenarioText ()
         do ignore (callOk shared &state "add_scenario" """{"name":"Intro"}""")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.True(File.Exists Project.projectPath)
         Assert.Contains("Intro", File.ReadAllText Project.projectPath)
 
         do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" text))
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         // Undo/redo of a library step is written too: the manifest always matches the running library.
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.True((ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios)).IsNone)
         do ignore (callOk shared &state "redo" "{}")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let cleared = callOk shared &state "clear_scenario" """{"name":"Intro"}"""
         Assert.True(boolOf cleared "persisted")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         let afterClear = (Project.loadFrom Project.projectPath).Scenarios
         Assert.True(ScenarioRegistry.exists "Intro" afterClear)
         Assert.True((ScenarioRegistry.tryContents "Intro" afterClear).IsNone)
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let deleted = callOk shared &state "delete_scenario" """{"name":"Intro"}"""
         Assert.True(boolOf deleted "persisted")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.False(ScenarioRegistry.exists "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let depth = undoDepth state
@@ -1999,7 +2001,7 @@ let ``every resource reads through the same dispatch path and leaves history alo
 
     let projectResource = Mcp.Tools.readResource shared &state "sugoi://project"
     Assert.False(projectResource.IsError)
-    Assert.Equal(Project.encode state.Shaders state.Scenarios, projectResource.Json)
+    Assert.Equal(Project.encode state.Shaders state.DefaultActorShader state.Scenarios, projectResource.Json)
     Assert.Contains("Intro", projectResource.Json)
 
     let diagnosticsResource = Mcp.Tools.readResource shared &state "sugoi://diagnostics"
@@ -2222,7 +2224,8 @@ let ``the tool catalog exposes exactly the editor surface and no play, runtime, 
           "set_zone_environment"; "set_zone_light"; "set_zone_skydome"; "set_layer_settings";
           "rename_layer"; "set_layer_placement"; "make_layer_editable"; "reset_layer"; "remove_layer";
           "list_entities"; "get_entity";
-          "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
+          "list_actor_shaders"; "spawn_actor"; "spawn_prop"; "spawn_waypoint"; "spawn_trigger"; "delete_entity";
+          "set_actor_shader";
           "duplicate_entity"; "rename_entity"; "set_transform"; "set_entity_flags"; "set_actor_physics";
           "set_part_motion"; "set_trigger"; "link_waypoint"; "set_player"; "get_cue"; "set_cue";
           "set_trigger_cue"; "list_advents"; "add_advent"; "remove_advent"; "list_scenarios";
@@ -2279,9 +2282,9 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
         Assert.Equal(depth + 1, undoDepth state)
         Assert.Equal(text, str (callOk shared &state "get_scenario" """{"name":"Rich"}""") "contents")
 
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         let beforeFile = File.ReadAllText Project.projectPath
-        let beforeLibrary = Project.encode state.Shaders state.Scenarios
+        let beforeLibrary = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
         let depth = undoDepth state
         Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" "not contents"))
         let badZone =
@@ -2297,8 +2300,8 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
             "run-state cue",
             callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" (Project.encodeContents { contents with Cue = Cue.WaitState(1.0, 2.0) })))
         Assert.Equal(depth, undoDepth state)
-        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.Scenarios)
-        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
 
 // ══════ spec 121: trigger event cues ══════
@@ -2430,3 +2433,241 @@ let ``trigger automation schemas require the event selector and omit interactabl
     Assert.True((propsOf "set_trigger_cue").TryGetProperty("event") |> fst)
     Assert.False((propsOf "set_trigger").TryGetProperty("interactable") |> fst)
     Assert.Contains("'event' = \"enter\" | \"exit\" | \"interact\"", Mcp.Tools.cueReference)
+
+// ── MCP actor shader authoring and history outcomes (spec 125) ──
+
+let private withAltCel (state: byref<GameplayState.GameplayState>) : unit =
+    let library =
+        ShaderLibrary.tryCreate "AltCel" Surface.actorDefault state.Shaders
+        |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "AltCel" { FaceLighting = true; Outlines = false } library)
+        |> function Ok library -> library | Error reason -> failwith reason
+    GameplayState.setShaderLibrary library &state
+
+let private actorCount (state: GameplayState.GameplayState) : uint32 =
+    (GameplayState.activeZone state).Actors.Count
+
+let private entityShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (refText: string) : JsonElement =
+    (callOk shared &state "get_entity" (sprintf """{"zone":"start","ref":"%s"}""" refText)).GetProperty("entity").GetProperty("shader")
+
+[<Fact>]
+let ``list_actor_shaders filters incompatible definitions and reports the default`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    withAltCel &state
+    let listed = callOk shared &state "list_actor_shaders" "{}"
+    Assert.Equal<string list>([ "AltCel"; "StandardCel" ], arrStrings listed "shaders")
+    Assert.Equal(JsonValueKind.Null, listed.GetProperty("default").ValueKind)
+    state.DefaultActorShader <- Some "AltCel"
+    let withDefault = callOk shared &state "list_actor_shaders" "{}"
+    Assert.Equal("AltCel", str withDefault "default")
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+    do ignore (callOk shared &state "list_actor_shaders" "{}")
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+
+[<Fact>]
+let ``spawn_actor follows the default accepts an explicit shader and rejects invalid choices`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    withAltCel &state
+    state.DefaultActorShader <- Some "StandardCel"
+    let first = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"First"}"""
+    let firstRef = str first "ref"
+    let firstShader = entityShader shared &state firstRef
+    Assert.Equal(JsonValueKind.String, firstShader.ValueKind)
+    Assert.Equal("StandardCel", firstShader.GetString())
+    Assert.Equal(1, undoDepth state)
+    let explicitSpawn = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Second","shader":"AltCel"}"""
+    let secondRef = str explicitSpawn "ref"
+    Assert.Equal("AltCel", (entityShader shared &state secondRef).GetString())
+    Assert.Equal("StandardCel", (entityShader shared &state firstRef).GetString())
+    state.DefaultActorShader <- Some "AltCel"
+    let third = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki","name":"Third"}"""
+    Assert.Equal("AltCel", (entityShader shared &state (str third "ref")).GetString())
+    // No default leaves the actor unassigned, observable as JSON null.
+    state.DefaultActorShader <- None
+    let unassigned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki","name":"Unassigned"}"""
+    let unassignedRef = str unassigned "ref"
+    Assert.Equal(JsonValueKind.Null, (entityShader shared &state unassignedRef).ValueKind)
+    // Invalid explicit choices fail without falling back, changing the scene or adding history.
+    let count = actorCount state
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+    for bad in [ "Missing"; "Standard"; "SchoolGlass"; "  " ] do
+        let args = sprintf """{"zone":"start","assetId":"akane","name":"Bad","shader":"%s"}""" bad
+        let error = callErr shared &state "spawn_actor" args
+        Assert.Contains("invalid actor shader", error)
+    // An explicitly supplied JSON null is a supplied invalid value, not an omitted choice.
+    let nullError = callErr shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Null","shader":null}"""
+    Assert.Contains("'shader' must be a string", nullError)
+    let numberError = callErr shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Number","shader":7}"""
+    Assert.Contains("'shader' must be a string", numberError)
+    Assert.Equal(count, actorCount state)
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+    Assert.Equal(JsonValueKind.Null, (entityShader shared &state unassignedRef).ValueKind)
+    // Spawning with a shader is one undoable action and restores its assignment on redo.
+    let beforeUndo = actorCount state
+    do ignore (callOk shared &state "undo" "{}")
+    Assert.Equal(beforeUndo - 1u, actorCount state)
+    do ignore (callOk shared &state "redo" "{}")
+    Assert.Equal(JsonValueKind.Null, (entityShader shared &state unassignedRef).ValueKind)
+
+[<Fact>]
+let ``set_actor_shader validates before mutation is one undo step and stays local`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        withAltCel &state
+        do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
+        let beforeFile = File.ReadAllText Project.projectPath
+        let beforeTime = File.GetLastWriteTimeUtc Project.projectPath
+        let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"StandardCel"}"""
+        let actorRef = str spawned "ref"
+        let depth = undoDepth state
+        let changed = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":" AltCel "}""" actorRef)
+        Assert.True(boolOf changed "changed")
+        Assert.False(boolOf changed "persisted")
+        Assert.Equal("AltCel", (changed.GetProperty("entity")).GetProperty("shader").GetString())
+        Assert.Equal(depth + 1, undoDepth state)
+        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString())
+        // Same value is a no-op with no history step.
+        let same = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"AltCel"}""" actorRef)
+        Assert.False(boolOf same "changed")
+        Assert.Equal(depth + 1, undoDepth state)
+        // Invalid and missing references are rejected side-effect free.
+        let count = actorCount state
+        let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+        for bad in [ "Missing"; "Standard"; "SchoolGlass"; "  " ] do
+            let args = sprintf """{"zone":"start","ref":"%s","shader":"%s"}""" actorRef bad
+            let error = callErr shared &state "set_actor_shader" args
+            Assert.NotEqual("", error)
+        Assert.Contains("requires an actor ref", callErr shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"waypoint:0:0:0","shader":"AltCel"}"""))
+        Assert.Contains("not present", callErr shared &state "set_actor_shader" (sprintf """{"zone":"Nope","ref":"%s","shader":"AltCel"}""" actorRef))
+        Assert.Equal(depth + 1, undoDepth state)
+        Assert.Equal(count, actorCount state)
+        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString())
+        Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        // Local assignment and spawn do not write the project manifest.
+        do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
+        Assert.Equal(beforeFile, File.ReadAllText Project.projectPath)
+        Assert.Equal(beforeTime, File.GetLastWriteTimeUtc Project.projectPath)
+        // Undo and redo move only this actor's assignment.
+        do ignore (callOk shared &state "undo" "{}")
+        Assert.Equal("StandardCel", (entityShader shared &state actorRef).GetString())
+        do ignore (callOk shared &state "redo" "{}")
+        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString()))
+
+[<Fact>]
+let ``registration and scenario fragments refuse unassigned or invalid actor shaders`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Unassigned"}"""
+    let actorRef = refOf (str spawned "ref")
+    do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+    Assert.Contains("no shader definition selected", callErr shared &state "register_scenario" """{"name":"Scene"}""")
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+    // A scenario fragment with an unknown or incompatible actor reference is rejected.
+    let contents = scenarioContents ()
+    let start = Map.find "start" contents.Zones
+    let badActor = { start.Actors.[0] with Shader = Some "Standard" }
+    let badContents = { contents with Zones = Map.ofList [ "start", { start with Actors = [| badActor |] } ] }
+    Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents badContents)))
+    let unassignedActor = { start.Actors.[0] with Shader = None }
+    let unassignedContents = { contents with Zones = Map.ofList [ "start", { start with Actors = [| unassignedActor |] } ] }
+    Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents unassignedContents)))
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+    // A valid assigned actor registers and round-trips its reference.
+    let zone = GameplayState.activeZone state
+    match Selection.setActorShader shared &state actorRef (Some "StandardCel") with
+    | Ok true -> ()
+    | other -> Assert.Fail(sprintf "expected actor assignment, got %A" other)
+    let registered = callOk shared &state "register_scenario" """{"name":"Scene"}"""
+    Assert.True(boolOf registered "changed")
+    let decoded = Project.tryDecodeContents (str (callOk shared &state "get_scenario" """{"name":"Scene"}""") "contents") |> expectOk
+    Assert.Equal(Some "StandardCel", (Map.find "start" decoded.Zones).Actors.[0].Shader)
+    Assert.True(Zone.isAlive zone actorRef)
+
+[<Fact>]
+let ``MCP undo and redo report refusals without changing scene or history`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    Assert.False(boolOf (callOk shared &state "undo" "{}") "changed")
+    Assert.False(boolOf (callOk shared &state "redo" "{}") "changed")
+    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.actorDefault)
+    let zone = GameplayState.activeZone state
+    let handle =
+        zone.Actors.Add
+            { State = actorStateWithShader "CueHero" (Some "Extra")
+              Physics = None
+              Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    let gameplayActor = actorRef handle.Index handle.Generation
+    let depth = undoDepth state
+    let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+    let error = callErr shared &state "undo" "{}"
+    Assert.Contains("undo refused", error)
+    Assert.Contains("Extra", error)
+    Assert.Equal(depth, undoDepth state)
+    Assert.Equal(0, redoDepth state)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+    Assert.True(Zone.isAlive zone gameplayActor)
+    Assert.Equal(Some "Extra", (Zone.captureActor zone gameplayActor).Shader)
+    // Redo of a removal is refused the same way.
+    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.actorDefault)
+    Assert.True(Selection.deleteShaderDefinition shared &state "Gone")
+    do ignore (callOk shared &state "undo" "{}")
+    let lateHandle =
+        zone.Actors.Add
+            { State = actorStateWithShader "LateHero" (Some "Gone")
+              Physics = None
+              Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
+    let lateActor = actorRef lateHandle.Index lateHandle.Generation
+    let applied = undoDepth state
+    let redo = redoDepth state
+    let redoError = callErr shared &state "redo" "{}"
+    Assert.Contains("redo refused", redoError)
+    Assert.Contains("Gone", redoError)
+    Assert.Equal(applied, undoDepth state)
+    Assert.Equal(redo, redoDepth state)
+    Assert.True((ShaderLibrary.tryFind "Gone" state.Shaders).IsSome)
+    Assert.True(Zone.isAlive zone lateActor)
+
+[<Fact>]
+let ``MCP undo and redo refuse a shader assignment whose actor no longer exists`` () =
+    let shared, initial = fixture ()
+    let mutable state = initial
+    let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}"""
+    let actorRef = refOf (str spawned "ref")
+    do ignore (callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"StandardCel"}""" (str spawned "ref")))
+    let zone = GameplayState.activeZone state
+    do Zone.removeActor zone state.Physics actorRef
+    let applied = undoDepth state
+    let redo = redoDepth state
+    let undoError = callErr shared &state "undo" "{}"
+    Assert.Contains("undo refused", undoError)
+    Assert.Contains("no longer live", undoError)
+    Assert.Equal(applied, undoDepth state)
+    Assert.Equal(redo, redoDepth state)
+    Assert.False(Zone.isAlive zone actorRef)
+    // Redo: assign, undo while live, remove the actor, then redo the assignment step.
+    let shared2, initial2 = fixture ()
+    let mutable second = initial2
+    let spawned2 = callOk shared2 &second "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}"""
+    let actorRef2 = refOf (str spawned2 "ref")
+    do ignore (callOk shared2 &second "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"StandardCel"}""" (str spawned2 "ref")))
+    do ignore (callOk shared2 &second "undo" "{}")
+    let zone2 = GameplayState.activeZone second
+    do Zone.removeActor zone2 second.Physics actorRef2
+    let applied2 = undoDepth second
+    let redo2 = redoDepth second
+    let redoError = callErr shared2 &second "redo" "{}"
+    Assert.Contains("redo refused", redoError)
+    Assert.Contains("no longer live", redoError)
+    Assert.Equal(applied2, undoDepth second)
+    Assert.Equal(redo2, redoDepth second)
+    Assert.False(Zone.isAlive zone2 actorRef2)

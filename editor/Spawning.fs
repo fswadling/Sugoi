@@ -135,12 +135,16 @@ let private hasRoom (kind: string) (place: string) (map: SlotMap.SlotMap<'T>) : 
 // Spawn a whole actor into the active zone. A name is a label, not an identity (spec 072), so this places an
 // actor named by `entity` and records nothing else: a duplicate name is a legitimate scene, and the Asset
 // Browser is the one surface that places an actor, so there is only this one rule.
-let spawnActor (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) : unit =
+let spawnActorWith (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) (explicitShader: string option) : unit =
     let zone = GameplayState.activeZone state
     if not (hasRoom "actor" state.ActiveZone zone.Actors) then () else
 
-    let ref = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = assetId; ShowCollider = false; Physics = kinematicPhysics }
-    do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref)) ref
+    let shader = match explicitShader with Some name -> Some name | None -> state.DefaultActorShader
+    let ref = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = assetId; ShowCollider = false; Physics = kinematicPhysics; Shader = shader }
+    do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref, zone.Instance)) ref
+
+let spawnActor (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) : unit =
+    do spawnActorWith shared &state entity assetId None
 
 let spawnProp (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) : unit =
     let zone = GameplayState.activeZone state
@@ -273,7 +277,7 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     | EntityKind.Actor ->
         let original = Zone.captureActor zone source
         let ref = Zone.spawnActor zone state.Physics shared.Assets { original with Base = entity }
-        do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref)) ref
+        do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref, zone.Instance)) ref
     | EntityKind.Prop ->
         let original = Zone.captureProp zone source
         let copied = { original with Base = entity }

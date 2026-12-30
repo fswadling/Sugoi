@@ -21,6 +21,26 @@ open Texture
 open Mesh
 open SlotMap
 
+/// Authored appearance resolved from the actor's named definition (spec 125).
+[<Struct>]
+type ActorAppearance =
+    { Composition : Surface.Composition
+      FaceLighting : bool
+      Outlines : bool
+      Diagnostic : bool }
+
+let private defaultAppearance : ActorAppearance =
+    { Composition = Surface.actorDefault
+      FaceLighting = true
+      Outlines = true
+      Diagnostic = false }
+
+let private diagnosticAppearance : ActorAppearance =
+    { Composition = Surface.actorDefault
+      FaceLighting = false
+      Outlines = false
+      Diagnostic = true }
+
 // Per-actor animation + skinning state. A value type so instances live inline in
 // the zone's actor slot map; `Asset` points at the shared loaded asset.
 [<Struct>]
@@ -42,7 +62,7 @@ type ActorRender =
       mutable LocomotionClip : string // the locomotion clip last switched to, so a repeat is a no-op
       mutable LastMissing : string        // the last clip name reported absent, so the report is once per event (spec 080, FR-013)
       mutable Culled : bool               // this frame's frustum decision (spec 113); CPU simulation still runs
-      Composition : Surface.Composition } // authored surface composition; actors default to imported cel
+      mutable Appearance : ActorAppearance } // resolved actor definition/settings or diagnostic (spec 125)
 
 // The animation slot capacity, re-exported for the editor's "at maximum" report
 // (FR-017): the Inspector opens `Entity`, which also declares a module `Actor`, so the
@@ -123,7 +143,7 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
       LocomotionClip = ""
       LastMissing = ""
       Culled = false
-      Composition = Surface.actorDefault }
+      Appearance = defaultAppearance }
 
 // The actor's per-frame step, called once per frame in *both* modes: advance the held clips' clocks
 // while playing, blend the pose, and — while playing — step and apply the sway (spec 091).
@@ -303,9 +323,44 @@ let upload (r: ActorRender) (cmd: Gpu.CommandBuffer) : unit =
 // and no distance fade: the line is thickest when the actor is closest, as any world-space feature is.
 let outlineWidth = 0.001f
 
-/// The surface technique selected by the actor's composition on skinned geometry.
+/// Resolve and apply an actor's shader reference against the current project library.
+let applyShader (library: ShaderLibrary.ShaderLibrary) (shader: string option) (r: byref<ActorRender>) : unit =
+    match ShaderLibrary.resolveActor library shader with
+    | Ok definition ->
+        let settings = ShaderLibrary.actorSettingsOf definition
+        r.Appearance <-
+            { Composition = definition.Composition
+              FaceLighting = settings.FaceLighting
+              Outlines = settings.Outlines
+              Diagnostic = false }
+    | Error _ -> r.Appearance <- diagnosticAppearance
+
+/// The surface technique selected by the actor's appearance on skinned geometry.
 let surfaceTechnique (r: ActorRender) : Surface.Technique =
-    Surface.technique Surface.Skinned r.Composition
+    if r.Appearance.Diagnostic then Surface.ActorCel
+    else Surface.technique Surface.Skinned r.Appearance.Composition
+
+let private diagnosticLight : Texture.Light =
+    { Direction = Vector3(0.0f, 0.0f, -1.0f)
+      Color = Vector3.Zero
+      Ambient = Vector3.One }
+
+/// Whether the actor's appearance draws the outline pass at all.
+let outlineEnabled (appearance: ActorAppearance) : bool =
+    not appearance.Diagnostic && appearance.Outlines
+
+/// Whether the actor's face regions use the established face lighting response.
+let faceLightingEnabled (appearance: ActorAppearance) : bool =
+    not appearance.Diagnostic && appearance.FaceLighting
+
+/// Scene-independent diagnostic lighting keeps the fixed diagnostic material visible in a dark scene.
+let drawLightFor (appearance: ActorAppearance) (light: Light) : Light =
+    if appearance.Diagnostic then diagnosticLight else light
+
+/// Fixed diagnostic material override, or no override for an assigned actor. A value option keeps the
+/// per-draw choice allocation-free.
+let materialOverrideFor (appearance: ActorAppearance) (asset: ActorAsset.ActorAsset) : Material voption =
+    if appearance.Diagnostic then ValueSome asset.DiagnosticMaterial else ValueNone
 
 // Bind this instance's bone storage buffer (vertex storage slot 0) and draw. Runs inside the render
 // pass, so the binding array is preallocated per instance (`BoneStorageBuffers`) rather than rebuilt
@@ -313,6 +368,7 @@ let surfaceTechnique (r: ActorRender) : Surface.Technique =
 // pipeline selection comes from the actor's composition and the explicit outline technique.
 let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipelines: Gpu.ActorPipelineSet) (viewProjection: Matrix4x4) (model: Matrix4x4) (light: Light) : unit =
     if not r.Culled then
+        let appearance = r.Appearance
         let surfacePipeline = SurfaceBinding.actorPipeline pipelines (surfaceTechnique r)
         let outlinePipeline = SurfaceBinding.actorPipeline pipelines Surface.ActorOutline
         do SDL.BindGPUVertexStorageBuffers(renderPass, 0u, r.BoneStorageBuffers, 1u)
@@ -328,10 +384,13 @@ let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) 
         do Actor.packCombinedWeights r.MorphSlots.Slots morphCount Gpu.MorphsMax entryBase r.MorphWeightBytes r.AutomaticWeights
 
         let posedModel = r.PosedModel
+        if outlineEnabled appearance then
+            do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
+            do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
+        let drawLight = drawLightFor appearance light
+        let materialOverride = materialOverrideFor appearance r.Asset
         do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
-        do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
-        do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
-        do Mesh.draw r.Asset.Mesh renderPass cmd surfacePipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
+        do Mesh.draw r.Asset.Mesh renderPass cmd surfacePipeline viewProjection posedModel r.NormalMatrix drawLight (faceLightDir model) (faceLightingEnabled appearance) materialOverride
 
 // Free this instance's GPU buffers (bone storage + upload transfer). Called when
 // an actor is removed from its zone. The shared `ActorAsset` (mesh + model) is

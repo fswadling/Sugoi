@@ -50,13 +50,14 @@ let percentCulled (s : FrameStats) : float32 =
     if eligible = 0 then 0.0f
     else 100.0f * float32 (totalCulled s) / float32 eligible
 
-/// Scene submission contribution of one retained actor: two passes (surface + outline), one
-/// indexed draw per submesh in each; triangles counted once per submitted instance per pass.
-let actorSubmission (submeshes : Mesh.Submesh array) : struct (int * int) =
+/// Scene submission contribution of one retained actor: the surface pass always runs; the outline
+/// pass adds a second pass only when enabled (diagnostic actors never draw outlines).
+let actorSubmission (outlinesEnabled: bool) (submeshes : Mesh.Submesh array) : struct (int * int) =
     let mutable triangles = 0
     for sub in submeshes do
         triangles <- triangles + sub.IndexCount / 3
-    struct (2 * submeshes.Length, 2 * triangles)
+    let passes = if outlinesEnabled then 2 else 1
+    struct (passes * submeshes.Length, passes * triangles)
 
 /// Complete a frame's timing from its CPU work (ms, excluding pacing sleep) and its own
 /// wall-clock interval (ms).

@@ -466,6 +466,7 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
         else Path.Combine(root, manifest.Textures)
     let textureDir = ActorAsset.textureDirectory actorDir declaredTextures
     let fallback = Texture.defaultMaterial loader'.White (Vector4(0.85f, 0.75f, 0.65f, 1.0f))
+    let diagnosticMaterial = Texture.defaultMaterial loader'.White Surface.diagnosticBaseColor
     let actorModel = Actor.createModel model
     let normals = Option.defaultWith (fun () -> Array.zeroCreate<float32> (vertexCount * 3)) model.Normals
     let uvs = Option.defaultWith (fun () -> Array.zeroCreate<float32> (vertexCount * 2)) model.Uvs
@@ -574,7 +575,8 @@ let private loadActorAsset (loader: Lazy<Loader>) (root: string) (manifest: Mani
       Model = actorModel
       Morphs = morphs
       Portraits = portraits
-      SwayChains = swayChains }
+      SwayChains = swayChains
+      DiagnosticMaterial = diagnosticMaterial }
 
     with _ ->
         match createdMorphBuffer with

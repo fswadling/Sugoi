@@ -505,7 +505,7 @@ layer attach pass or membership change, so resolving every part stays linear and
 whole-layer scan occurs. `SurfaceBinding` owns static/actor technique →
 pipeline selection and the 128/144-byte fragment upload plus per-technique sampler count;
 `StaticMesh.drawInstanced` binds geometry and draws. Actors keep their separate skinned submission
-but select `ActorCel`/`ActorOutline` from their fixed imported-cel composition through the same
+but select `ActorCel`/`ActorOutline` from their resolved actor appearance through the same
 technique vocabulary and `SurfaceBinding.actorPipeline`.
 
 Shared GLSL lives in `shaders/common/`: `cel.glsl` (one body ramp and light-colour rule, shared by
@@ -575,6 +575,28 @@ pure `ShaderLibrary.requiredPrograms` query returns every static technique a lib
 including the base-lighting technique beside each window technique (PBR fade → `StaticWindowPbr` +
 `StaticPbr`; cel fade → `StaticWindowCel` + `StaticCel`) and excluding `StaticDiagnostic`. No runtime
 shader compilation is added; the query is a deterministic projection for future compilation.
+
+## 23. Actor shader presentation (spec 125)
+
+Actors reference named project definitions rather than an implicit composition. `ActorRender.applyShader`
+resolves a reference into `ActorAppearance` (`Composition`, `FaceLighting`, `Outlines`, `Diagnostic`) once
+on spawn, occupy, assignment, shared-edit refresh or reload; the draw path never re-resolves the library or
+rebuilds animation, pose, morph, physics or buffer state. Compatible definitions are exactly imported `Cel`
+without a window fade; their optional `ActorSettings` group independently selects face lighting and
+outlines (both enabled by default). Static cel surfaces use the same lighting rule with no actor settings
+and are unchanged by toggling them.
+
+`FaceLighting` is passed to `Mesh.draw` as the face-treatment flag (disabled maps face regions to ordinary
+body lighting). `Outlines` independently gates the outline draw; both flags are reported by
+`ActorRender.faceLightingEnabled`/`outlineEnabled`. An unassigned or unresolved actor uses the fixed
+magenta `DiagnosticMaterial` built at asset load (`Surface.diagnosticBaseColor`) on the existing actor cel
+pipeline with scene-independent fixed lighting (`ActorRender.drawLightFor`: zero directional colour, one
+ambient) so dark scenes cannot hide it; diagnostics submit one pass and draw no outline. Actor submission
+statistics count two passes only when outlines are enabled, otherwise one. `ShaderLibrary.requiredPrograms`
+includes `ActorCel` for eligible cel and `ActorOutline` when any eligible definition enables outlines; no
+new SPIR-V binaries or runtime compilation are added. `project.manifest` format 8 persists the definition
+settings group, optional `DefaultActorShader` and optional actor `Shader` reference (compatible omitted
+settings decode enabled; incompatible settings are rejected).
 
 ## Known follow-ups
 

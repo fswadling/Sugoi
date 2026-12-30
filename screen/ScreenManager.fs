@@ -18,6 +18,14 @@ type ScreenManager =
       mutable Gameplay : GameplayState.GameplayState
       Overlay : DebugOverlay.State }
 
+/// Transfer a loaded project snapshot into gameplay state: the library, default actor shader
+/// and registered scenarios arrive together so startup cannot lose the default.
+let applyLoadedProject (snapshot: Project.Snapshot) (gameplay: byref<GameplayState.GameplayState>) : unit =
+    gameplay.Shaders <- snapshot.Shaders
+    gameplay.DefaultActorShader <- snapshot.DefaultActorShader
+    gameplay.Scenarios <- snapshot.Scenarios
+    for KeyValue (_, zone) in gameplay.Zones do zone.Library <- snapshot.Shaders
+
 let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui: Ui.Ui) (skydome: Skydome.Skydome) : ScreenManager =
     let shared = SharedState.create gpu
     // Load the project file once, at startup (spec 095 FR-007), so the author's scenarios are present from the
@@ -25,9 +33,7 @@ let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.D
     // the whole suite touch the filesystem.
     let mutable gameplay = GameplayState.create debugDraw gizmoDraw ui skydome
     let snapshot = Project.load gameplay.Project
-    gameplay.Shaders <- snapshot.Shaders
-    gameplay.Scenarios <- snapshot.Scenarios
-    for KeyValue (_, zone) in gameplay.Zones do zone.Library <- snapshot.Shaders
+    do applyLoadedProject snapshot &gameplay
     { Active = ScreenKind.MainMenu
       Transition = ScreenTransition.None
       Shared = shared

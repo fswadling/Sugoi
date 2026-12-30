@@ -117,6 +117,12 @@ module private Native =
 let textUnformatted (text: string) : unit =
     Native.textUnformatted(text, System.IntPtr.Zero)
 
+[<DllImport("cimgui", EntryPoint = "igPushTextWrapPos", CallingConvention = CallingConvention.Cdecl)>]
+extern void pushTextWrapPos(float32 wrapLocalPosX)
+
+[<DllImport("cimgui", EntryPoint = "igPopTextWrapPos", CallingConvention = CallingConvention.Cdecl)>]
+extern void popTextWrapPos()
+
 [<DllImport("cimgui", EntryPoint = "igSeparator", CallingConvention = CallingConvention.Cdecl)>]
 extern void separator()
 

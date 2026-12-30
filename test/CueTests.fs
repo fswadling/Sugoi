@@ -1042,7 +1042,7 @@ let ``an add op performs nothing when the place is at capacity`` () =
     let zone = GameplayState.activeZone state
     do ignore (waypointIn zone "door" Vector3.Zero Quaternion.Identity)
     while zone.Actors.Count < zone.Actors.Capacity do
-        do ignore (Zone.spawnActor zone state.Physics shared.Assets { Base = Entity.baseEntity "filler" transformIdentity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics })
+        do ignore (Zone.spawnActor zone state.Physics shared.Assets { Base = Entity.baseEntity "filler" transformIdentity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None })
 
     state.Cue <- AddActor(mainPlace, "Late", "aiko", "door")
     tick shared &state 0.0
@@ -1628,7 +1628,7 @@ let ``an in-flight move ends when its actor leaves, and does not follow a same-n
     do Zone.removeActor zone state.Physics ref
     let entity : Entity =
         { Name = "Aiko"; Transform = transformIdentity; Enabled = true; Visible = true; Selectable = true; Draggable = true }
-    let newcomer = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics }
+    let newcomer = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = "aiko"; ShowCollider = false; Physics = Entity.dynamicPhysics; Shader = None }
     let before = (zone.Actors.Get(handleOf newcomer)).State.Base.Transform.Position
 
     tick shared &state 0.5

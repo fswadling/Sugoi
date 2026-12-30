@@ -42,7 +42,7 @@ let deleteRef (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     // back to, so an unhandled kind cannot slip through quietly.
     let cmd =
         match ref.Kind with
-        | EntityKind.Actor -> ActorDelete (state.ActiveZone, ref, Zone.captureActor zone ref)
+        | EntityKind.Actor -> ActorDelete (state.ActiveZone, ref, Zone.captureActor zone ref, zone.Instance)
         | EntityKind.Prop -> PropDelete (state.ActiveZone, ref, Zone.captureProp zone ref)
         | EntityKind.Part ->
             let layer = Zone.tryLayerForPart zone ref
@@ -189,6 +189,42 @@ let updateTriggerRef (shared: SharedState.SharedState) (state: byref<GameplaySta
 
     let cmd = TriggerSet (state.ActiveZone, ref, before, after)
     do Undo.commit shared &state cmd
+
+/// Assign or reassign one actor's named shader as one local undoable step.
+let setActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (shader: string option) : Result<bool, string> =
+    let shader = Option.map ShaderLibrary.trimName shader
+    let zone = GameplayState.activeZone state
+    if ref.Kind <> EntityKind.Actor || not (Zone.isAlive zone ref) then Error "actor shader assignment requires a live actor" else
+    match ShaderLibrary.resolveActor state.Shaders shader with
+    | Error reason -> Error reason
+    | Ok _ ->
+    let before = (Zone.captureActor zone ref).Shader
+    if before = shader then Ok false else
+    do Undo.commit shared &state (ActorShaderSet (state.ActiveZone, ref, before, shader, zone.Instance))
+    Ok true
+
+/// Set or clear the project default actor shader as one state-level undoable step.
+let setDefaultActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (shader: string option) : bool =
+    let shader = Option.map ShaderLibrary.trimName shader
+    match ShaderLibrary.validateDefaultActorShader state.Shaders shader with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok () when shader = state.DefaultActorShader -> true
+    | Ok () ->
+        do Undo.commit shared &state (SetDefaultActorShader (state.DefaultActorShader, shader))
+        true
+
+/// Update actor presentation choices on a compatible shared definition (one undo step, persisted).
+let setActorSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (settings: Surface.ActorSettings) : bool =
+    match ShaderLibrary.trySetActorSettings name settings state.Shaders with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok next when obj.ReferenceEquals(next, state.Shaders) -> true
+    | Ok next ->
+        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+        true
 
 // Apply `change` to an actor's authored physics as one undoable step, recorded against the
 // ref the edit was made for. No-op when the ref no longer resolves or the change is a no-op,
@@ -627,7 +663,7 @@ let editShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamepla
         false
     | Ok next when obj.ReferenceEquals(next, state.Shaders) -> true
     | Ok next ->
-    let validation = ShaderUses.validateLibraryChange state.Shaders next (zoneRegions state) state.Scenarios shared.Assets
+    let validation = ShaderUses.validateLibraryChange state.Shaders next (zoneRegions state) state.Scenarios shared.Assets state.DefaultActorShader
     match validation with
     | Error reason ->
         do Diagnostics.reportf "shader library: %s" reason
@@ -654,12 +690,13 @@ let renameShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         false
     | Ok next ->
     let nextScenarios = ShaderUses.rewriteRegistry name newName state.Scenarios
-    do Undo.commit shared &state (ShaderRename (name, newName, state.Shaders, next, state.Scenarios, nextScenarios))
+    let nextDefault = ShaderUses.rewriteDefaultActorShader name newName state.DefaultActorShader
+    do Undo.commit shared &state (ShaderRename (name, newName, state.Shaders, next, state.Scenarios, nextScenarios, state.DefaultActorShader, nextDefault))
     true
 
 /// Delete an unused definition; refuse while any live or registered reference remains.
 let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
-    let uses = ShaderUses.usesOfDefinition name (zoneRegions state) state.Scenarios
+    let uses = ShaderUses.usesOfDefinition name (zoneRegions state) state.Scenarios state.DefaultActorShader
     if not uses.IsEmpty then
         let contexts =
             uses
@@ -667,6 +704,7 @@ let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
                 let where = match u.Origin, u.Scenario, u.Zone with
                             | ShaderUses.Live, _, zone -> zone |> Option.defaultValue "live"
                             | ShaderUses.Scenario, scenario, zone -> sprintf "scenario '%s' zone '%s'" (Option.defaultValue "" scenario) (Option.defaultValue "" zone)
+                            | ShaderUses.Project, _, _ -> "project"
                 sprintf "%s %s" where u.Owner)
             |> String.concat "; "
         do Diagnostics.reportf "shader library: cannot delete '%s': it is used by %s" name contexts
@@ -679,3 +717,7 @@ let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         | Ok next ->
             do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
             true
+
+/// Inline warning/refusal shown before a composition switch that would remove actor settings.
+let compositionConversionNotice (state: GameplayState.GameplayState) (name: string) (candidate: Surface.Composition) : string option =
+    ShaderUsage.compositionConversionNotice state name candidate

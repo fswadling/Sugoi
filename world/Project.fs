@@ -65,7 +65,7 @@ type ActorPhysicsDto =
       GravityFactor : float32 }
 
 [<SymbolicExpansion>]
-type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option }
+type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option; Shader : string option }
 
 [<SymbolicExpansion>]
 type LightingDto =
@@ -83,9 +83,15 @@ type CompositionDto =
       Surface : ExpressionDto }
 
 [<SymbolicExpansion>]
+type ActorSettingsDto =
+    { FaceLighting : bool option
+      Outlines : bool option }
+
+[<SymbolicExpansion>]
 type ShaderDefinitionDto =
     { Name : string
-      Composition : CompositionDto }
+      Composition : CompositionDto
+      ActorSettings : ActorSettingsDto option }
 
 [<SymbolicExpansion>]
 type ParameterOverridesDto =
@@ -208,9 +214,9 @@ type ContentsDto = { Zones : Map<string, ZoneDto>; Cue : Cue.Cue }
 [<SymbolicExpansion>]
 type EntryDto = { Name : string; Contents : ContentsDto option }
 
-/// The file root: the format version, the shared shader library and the scenario library.
+/// The file root: the format version, the shared shader library, the default actor shader and the scenario library.
 [<SymbolicExpansion>]
-type Project = { Version : int; Shaders : ShaderDefinitionDto array; Scenarios : EntryDto array }
+type Project = { Version : int; Shaders : ShaderDefinitionDto array; DefaultActorShader : string option; Scenarios : EntryDto array }
 
 // ── the file ──
 
@@ -218,9 +224,9 @@ type Project = { Version : int; Shaders : ShaderDefinitionDto array; Scenarios :
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 124 project shader library).
+/// The current format version (FR-010; spec 125 actor shader integration).
 [<Literal>]
-let projectVersion = 7
+let projectVersion = 8
 
 // ── the boundary conversions ──
 
@@ -307,13 +313,31 @@ let private ofCompositionDto (composition: CompositionDto) : Surface.Composition
     { Lighting = ofLightingDto composition.Lighting
       Surface = ofExpressionDto composition.Surface }
 
+let private toActorSettingsDto (settings: Surface.ActorSettings) : ActorSettingsDto =
+    { FaceLighting = Some settings.FaceLighting
+      Outlines = Some settings.Outlines }
+
 let private toShaderDefinitionDto (definition: ShaderLibrary.ShaderDefinition) : ShaderDefinitionDto =
     { Name = definition.Name
-      Composition = toCompositionDto definition.Composition }
+      Composition = toCompositionDto definition.Composition
+      ActorSettings = Option.map toActorSettingsDto definition.ActorSettings }
 
 let private ofShaderDefinitionDto (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
+    let composition = ofCompositionDto definition.Composition
+    let actorSettings =
+        if Surface.isActorEligible composition then
+            match definition.ActorSettings with
+            | None -> Some Surface.defaultActorSettings
+            | Some dto ->
+                Some { FaceLighting = defaultArg dto.FaceLighting true
+                       Outlines = defaultArg dto.Outlines true }
+        else
+            match definition.ActorSettings with
+            | None -> None
+            | Some _ -> invalidArg "ActorSettings" "actor settings are only valid on imported cel definitions"
     { Name = definition.Name
-      Composition = ofCompositionDto definition.Composition }
+      Composition = composition
+      ActorSettings = actorSettings }
 
 let private toShaderAssignmentDto (assignment: Surface.ShaderAssignment) : ShaderAssignmentDto =
     { Shader = assignment.Shader
@@ -515,7 +539,8 @@ let private toActorDto (a: ActorState) : ActorDto =
                        Mass = a.Physics.Mass
                        Friction = a.Physics.Friction
                        Restitution = a.Physics.Restitution
-                       GravityFactor = a.Physics.GravityFactor } }
+                       GravityFactor = a.Physics.GravityFactor }
+      Shader = a.Shader }
 
 let private ofActorDto (a: ActorDto) : ActorState =
     let physics =
@@ -527,7 +552,11 @@ let private ofActorDto (a: ActorDto) : ActorState =
             if not (p.Restitution >= minRestitution && p.Restitution <= maxRestitution) then invalidArg "Physics.Restitution" (sprintf "%g is outside [%g, %g]" p.Restitution minRestitution maxRestitution)
             if not (p.GravityFactor >= minGravityFactor && p.GravityFactor <= maxGravityFactor) then invalidArg "Physics.GravityFactor" (sprintf "%g is outside [%g, %g]" p.GravityFactor minGravityFactor maxGravityFactor)
             { Mobility = p.Mobility; Mass = p.Mass; Friction = p.Friction; Restitution = p.Restitution; GravityFactor = p.GravityFactor }
-    { Base = ofEntityDto a.Base; AssetId = a.AssetId; ShowCollider = a.ShowCollider; Physics = physics }
+    { Base = ofEntityDto a.Base
+      AssetId = a.AssetId
+      ShowCollider = a.ShowCollider
+      Physics = physics
+      Shader = Option.map (fun (name: string) -> name.Trim()) a.Shader }
 
 let private toWaypointDto (w: ScenarioWaypoint) : WaypointDto =
     { Base = toEntityDto w.Base; Next = w.Next }
@@ -567,9 +596,10 @@ let private ofContentsDto (c: ContentsDto) : ScenarioContents =
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
-let private toProject (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Project =
+let private toProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Project =
     { Version = projectVersion
       Shaders = library |> ShaderLibrary.definitions |> List.map toShaderDefinitionDto |> List.toArray
+      DefaultActorShader = defaultActorShader
       Scenarios =
         registry
         |> OMap.toSeq
@@ -608,15 +638,21 @@ let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (conte
     | Some reason -> Error reason
     | None -> Ok ()
 
-/// Whole-project validation for format 7: mandatory layer/prop selections, definition references,
-/// override compatibility and parameter values across every scenario and zone.
-let validateProject (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Result<unit, string> =
+/// Whole-project validation for format 8: default actor shader, actor references, mandatory layer/prop
+/// selections, definition references, override compatibility and parameter values.
+let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
     let mutable failure = None
     let check (context: string) (result: Result<unit, string>) =
         if failure.IsNone then
             match result with
             | Ok () -> ()
             | Error reason -> failure <- Some reason
+    check "project default actor shader" <|
+        match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
+        | Ok () -> Ok ()
+        | Error reason -> Error reason
+    if failure.IsNone then
+        check "project actors" <| ShaderUses.validateActorUses library defaultActorShader Seq.empty registry
     for scenarioName, contentsOpt in OMap.toSeq registry do
         match contentsOpt with
         | None -> ()
@@ -641,7 +677,7 @@ let validateProject (library: ShaderLibrary.ShaderLibrary) (registry: Registry) 
     | Some reason -> Error reason
     | None -> Ok ()
 
-let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * Registry =
+let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * string option * Registry =
     if project.Version <> projectVersion then
         failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
@@ -653,9 +689,10 @@ let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * Registr
         project.Scenarios
         |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
         |> OMap.ofSeq1
-    match validateProject library registry with
+    let defaultActorShader = Option.map (fun (name: string) -> name.Trim()) project.DefaultActorShader
+    match validateProject library defaultActorShader registry with
     | Error reason -> failwithf "project: %s" reason
-    | Ok () -> library, registry
+    | Ok () -> library, defaultActorShader, registry
 
 // ── the codec ──
 
@@ -859,7 +896,7 @@ let rec private stripEmptyPartMotions (symbol: Symbol) : Symbol =
             |> List.map stripEmptyPartMotions
             |> List.filter (fun item ->
                 match item with
-                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "PartMotions" -> false
+                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "PartMotions" || name = "ActorSettings" || name = "DefaultActorShader" -> false
                 | _ -> true)
         Symbol.Symbols(filtered, origin)
     | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPartMotions inner, origin)
@@ -869,21 +906,22 @@ let private prettyPrintProject (value: 'a) : string =
     let symbol = valueToSymbol value |> stripEmptyPartMotions
     PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
 
-/// One decoded project document: the shared shader library and the scenario library.
+/// One decoded project document: the shared shader library, default actor shader and scenario library.
 [<Struct>]
 type Snapshot =
     { Shaders : ShaderLibrary.ShaderLibrary
+      DefaultActorShader : string option
       Scenarios : Registry }
 
 /// The project as s-syntax text (FR-002).
-let encode (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : string =
-    prettyPrintProject (toProject library registry)
+let encode (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
+    prettyPrintProject (toProject library defaultActorShader registry)
 
 /// Text back to a project. Raises on malformed text or an unsupported version — both are the loader's to report.
 let decode (text: string) : Snapshot =
     withDecodeContext text (fun () ->
-        let library, registry = scvalue<Project> text |> ofProject
-        { Shaders = library; Scenarios = registry })
+        let library, defaultActorShader, registry = scvalue<Project> text |> ofProject
+        { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry })
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
@@ -926,7 +964,7 @@ let private writeAtomic (path: string) (text: string) : bool =
         false
 
 let private emptySnapshot () : Snapshot =
-    { Shaders = ShaderLibrary.empty; Scenarios = ScenarioRegistry.create () }
+    { Shaders = ShaderLibrary.empty; DefaultActorShader = None; Scenarios = ScenarioRegistry.create () }
 
 /// Decode with the **startup** policy: a good file's project, or a reported empty project for a damaged one (FR-009).
 let private decodeStartup (path: string) (text: string) : Snapshot =
@@ -945,8 +983,8 @@ let loadFrom (path: string) : Snapshot =
     | Some text -> decodeStartup path text
 
 /// Write the project atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
-let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
-    ignore (writeAtomic path (encode library registry))
+let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    ignore (writeAtomic path (encode library defaultActorShader registry))
 
 // ── the store and the watch (spec 096, spec 105) ──
 
@@ -983,7 +1021,9 @@ let createStore () : Store =
       RetryBlocked = false }
 
 let private sameSnapshot (a: Snapshot) (b: Snapshot) : bool =
-    obj.ReferenceEquals(a.Shaders, b.Shaders) && obj.ReferenceEquals(a.Scenarios, b.Scenarios)
+    obj.ReferenceEquals(a.Shaders, b.Shaders)
+    && a.DefaultActorShader = b.DefaultActorShader
+    && obj.ReferenceEquals(a.Scenarios, b.Scenarios)
 
 // The poll interval: at most one read of the file per this many seconds (FR-001).
 let private pollSeconds = 0.25
@@ -1012,11 +1052,11 @@ let load (store: Store) : Snapshot =
 /// instance, so the comparison is two reference checks and an unchanged project writes nothing (FR-015).
 /// `LastWritten` and the file's text advance only when the write succeeded, so a failed write is never
 /// mistaken for the file's content (FR-006).
-let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
-    let snapshot = { Shaders = library; Scenarios = registry }
+let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    let snapshot = { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if sameSnapshot snapshot store.LastWritten && not store.WriteFailed then () else
 
-    let text = encode library registry
+    let text = encode library defaultActorShader registry
     store.LastAttempted <- snapshot
     if writeAtomic projectPath text then
         do store.LastText <- text
@@ -1030,11 +1070,11 @@ let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (registry: Reg
 /// Persist from the frame loop (FR-003): a new edit attempts immediately, and a failed attempt is
 /// retried at most once per `retrySeconds`, so a persistent failure neither loses the edit nor writes
 /// and reports every frame.
-let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
-    let snapshot = { Shaders = library; Scenarios = registry }
+let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    let snapshot = { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if not (sameSnapshot snapshot store.LastAttempted) then
         store.RetryBlocked <- false
-        do persist store library registry
+        do persist store library defaultActorShader registry
     elif store.WriteFailed && not store.RetryBlocked then
         store.RetryAccumulator <- store.RetryAccumulator + dt
         if store.RetryAccumulator >= retrySeconds then
@@ -1043,7 +1083,7 @@ let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrar
             // a later deliberate edit is handled by the branch above.
             match readText projectPath with
             | Some text when text <> store.LastText -> store.RetryBlocked <- true
-            | _ -> do persist store library registry
+            | _ -> do persist store library defaultActorShader registry
 
 /// Whether the poll may run: only while the author is **editing**, and only when live reload is **on**. A pure
 /// predicate, so the gate the frame applies is itself testable (FR-008).
@@ -1054,7 +1094,7 @@ let pollEnabled (editing: bool) (liveReload: bool) : bool = editing && liveReloa
 /// advanced, so a rejected reload leaves the open project, tracker and external file untouched. `None` means
 /// nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent, undecodable or
 /// rejected; the last two are reported and retried next interval, leaving the running project alone.
-let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> Registry -> Result<unit, string>) : Snapshot option =
+let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
     store.Accumulator <- store.Accumulator + dt
     if store.Accumulator < pollSeconds then None else
 
@@ -1066,7 +1106,7 @@ let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderL
 
     match tryDecode text with
     | Ok snapshot ->
-        match validate snapshot.Shaders snapshot.Scenarios with
+        match validate snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios with
         | Error reason ->
             store.RetryBlocked <- true
             do Diagnostics.reportf "project: '%s' changed but was rejected (%s); keeping the running project" projectPath reason
@@ -1086,4 +1126,4 @@ let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderL
 
 /// Reload without extra live-reference validation (used by tests and contexts with no live scene).
 let pollExternal (store: Store) (dt: float) : Snapshot option =
-    pollExternalWith store dt (fun _ _ -> Ok ())
+    pollExternalWith store dt (fun _ _ _ -> Ok ())

@@ -45,16 +45,32 @@ let ``zero eligible objects yields zero percent culled and empty stats are zero`
     Assert.Equal(0, totalCulled empty)
 
 [<Fact>]
-let ``actorSubmission counts two passes of draws and triangles per submesh`` () =
-    let struct (d0, t0) = actorSubmission [||]
+let ``actorSubmission counts two passes with outlines and one without`` () =
+    let struct (d0, t0) = actorSubmission true [||]
     Assert.Equal(0, d0)
     Assert.Equal(0, t0)
-    let struct (d1, t1) = actorSubmission [| sub 9 |]
+    let struct (d1, t1) = actorSubmission true [| sub 9 |]
     Assert.Equal(2, d1)
     Assert.Equal(6, t1)
-    let struct (d2, t2) = actorSubmission [| sub 9; sub 3 |]
+    let struct (d2, t2) = actorSubmission true [| sub 9; sub 3 |]
     Assert.Equal(4, d2)
     Assert.Equal(8, t2)
+    let struct (d3, t3) = actorSubmission false [| sub 9 |]
+    Assert.Equal(1, d3)
+    Assert.Equal(3, t3)
+    let struct (d4, t4) = actorSubmission false [| sub 9; sub 3 |]
+    Assert.Equal(2, d4)
+    Assert.Equal(4, t4)
+    // A diagnostic actor never draws outlines and submits one pass even if an appearance flag were set.
+    let diagnostic : ActorRender.ActorAppearance =
+        { Composition = Surface.actorDefault
+          FaceLighting = true
+          Outlines = true
+          Diagnostic = true }
+    Assert.False(ActorRender.outlineEnabled diagnostic)
+    let struct (d5, t5) = actorSubmission (ActorRender.outlineEnabled diagnostic) [| sub 9 |]
+    Assert.Equal(1, d5)
+    Assert.Equal(3, t5)
 
 [<Fact>]
 let ``withTiming preserves counts and computes CPU ms and FPS from the same frame`` () =
@@ -99,8 +115,8 @@ let ``fresh editor state enables culling and toggling is a transient record upda
 [<Fact>]
 let ``project encode and decode round-trip without any culling field`` () =
     let registry = ScenarioRegistry.add "Draft" (ScenarioRegistry.create ())
-    let text = Project.encode ShaderLibrary.empty registry
+    let text = Project.encode ShaderLibrary.empty None registry
     Assert.DoesNotContain("FrustumCulling", text)
     Assert.DoesNotContain("Culling", text)
     let decoded = Project.decode text
-    Assert.Equal(text, Project.encode decoded.Shaders decoded.Scenarios)
+    Assert.Equal(text, Project.encode decoded.Shaders decoded.DefaultActorShader decoded.Scenarios)

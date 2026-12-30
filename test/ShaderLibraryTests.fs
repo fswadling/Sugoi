@@ -12,10 +12,10 @@ let private fadePbr = { Lighting = Pbr; Surface = WindowFade (Imported, inside) 
 let private fadeCel = { Lighting = Cel; Surface = WindowFade (Imported, inside) }
 
 let private library () =
-    [ { Name = "Standard"; Composition = importedPbr }
-      { Name = "StandardCel"; Composition = importedCel }
-      { Name = "SchoolGlass"; Composition = fadePbr }
-      { Name = "SchoolGlassCel"; Composition = fadeCel } ]
+    [ { Name = "Standard"; Composition = importedPbr; ActorSettings = None }
+      { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
+      { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
+      { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ]
     |> ShaderLibrary.ofList
     |> function
         | Ok library -> library
@@ -28,11 +28,11 @@ let private withInside (value: Vector3) (assignment: ShaderAssignment) =
 [<Fact>]
 let ``library validates names, duplicates, compositions and emptiness`` () =
     Assert.Equal(0, Map.count ShaderLibrary.empty)
-    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = " "; Composition = importedPbr } ]))
-    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "A "; Composition = importedPbr } ]))
-    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "A"; Composition = importedPbr }; { Name = "A"; Composition = importedCel } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = " "; Composition = importedPbr; ActorSettings = None } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "A "; Composition = importedPbr; ActorSettings = None } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "A"; Composition = importedPbr; ActorSettings = None }; { Name = "A"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings } ]))
     let nested = { Lighting = Pbr; Surface = WindowFade (WindowFade (Imported, inside), inside) }
-    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Bad"; Composition = nested } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Bad"; Composition = nested; ActorSettings = None } ]))
     Assert.Equal(Ok ShaderLibrary.empty, ShaderLibrary.ofList [])
 
 [<Fact>]
@@ -42,9 +42,9 @@ let ``shader definition names reject characters that cannot round-trip through m
         Assert.True(Result.isError (ShaderLibrary.tryCreate bad importedPbr lib), sprintf "create accepted %A" bad)
         Assert.True(Result.isError (ShaderLibrary.tryDuplicate "Standard" bad lib), sprintf "duplicate accepted %A" bad)
         Assert.True(Result.isError (ShaderLibrary.tryRename "Standard" bad lib), sprintf "rename accepted %A" bad)
-        Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = bad; Composition = importedPbr } ]), sprintf "ofList accepted %A" bad)
+        Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = bad; Composition = importedPbr; ActorSettings = None } ]), sprintf "ofList accepted %A" bad)
     // Untrimmed authored names cannot decode identically, so the definition list refuses them.
-    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "  padded"; Composition = importedPbr } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "  padded"; Composition = importedPbr; ActorSettings = None } ]))
     for good in [ "A B"; "A[B]"; "A;B"; "A\\B"; "#Glass"; "Glass #1"; "Glass;Edge"; "1.5" ] do
         match ShaderLibrary.tryRename "Standard" good lib with
         | Error reason -> Assert.Fail(sprintf "rename to %A failed: %s" good reason)
@@ -159,10 +159,10 @@ let ``pruning removes only overrides incompatible with a shader switch and repor
 let ``requiredPrograms includes base lighting for fading definitions and is invariant`` () =
     let lib = library ()
     let programs = ShaderLibrary.requiredPrograms lib
-    Assert.Equal<Set<Technique>>(Set.ofList [ StaticPbr; StaticCel; StaticWindowPbr; StaticWindowCel ], programs)
+    Assert.Equal<Set<Technique>>(Set.ofList [ StaticPbr; StaticCel; StaticWindowPbr; StaticWindowCel; ActorCel; ActorOutline ], programs)
     Assert.False(programs.Contains StaticDiagnostic)
     let fadingOnly =
-        ShaderLibrary.ofList [ { Name = "Only"; Composition = fadePbr } ]
+        ShaderLibrary.ofList [ { Name = "Only"; Composition = fadePbr; ActorSettings = None } ]
         |> function Ok l -> l | Error r -> failwith r
     Assert.Equal<Set<Technique>>(Set.ofList [ StaticWindowPbr; StaticPbr ], ShaderLibrary.requiredPrograms fadingOnly)
     let duplicated =
@@ -175,3 +175,93 @@ let ``requiredPrograms includes base lighting for fading definitions and is inva
         |> ShaderLibrary.tryRename "Only" "Renamed"
         |> function Ok l -> l | Error r -> failwith r
     Assert.Equal<Set<Technique>>(ShaderLibrary.requiredPrograms fadingOnly, ShaderLibrary.requiredPrograms renamed)
+
+// ── actor compatibility, settings and required programs (spec 125) ──
+
+let private definition (name: string) (composition: Surface.Composition) : ShaderLibrary.ShaderDefinition =
+    { Name = name; Composition = composition; ActorSettings = ShaderLibrary.actorSettingsFor composition }
+
+[<Fact>]
+let ``actor compatibility accepts exactly imported cel without window fade`` () =
+    Assert.True(Surface.isActorEligible importedCel)
+    Assert.False(Surface.isActorEligible importedPbr)
+    Assert.False(Surface.isActorEligible fadeCel)
+    Assert.False(Surface.isActorEligible fadePbr)
+    let nested = { Lighting = Cel; Surface = WindowFade (WindowFade (Imported, inside), inside) }
+    Assert.False(Surface.isActorEligible nested)
+
+[<Fact>]
+let ``compatible definitions require settings and incompatible definitions reject any group`` () =
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Missing"; Composition = importedCel; ActorSettings = None } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Pbr"; Composition = importedPbr; ActorSettings = Some Surface.defaultActorSettings } ]))
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Fade"; Composition = fadeCel; ActorSettings = Some Surface.defaultActorSettings } ]))
+    let allEnabled = { Surface.FaceLighting = true; Outlines = true }
+    Assert.True(Result.isError (ShaderLibrary.ofList [ { Name = "Pbr"; Composition = importedPbr; ActorSettings = Some allEnabled } ]))
+    let createdCel = ShaderLibrary.tryCreate "Cel" importedCel ShaderLibrary.empty |> function Ok l -> l | Error r -> failwith r
+    let createdPbr = ShaderLibrary.tryCreate "Pbr" importedPbr ShaderLibrary.empty |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some Surface.defaultActorSettings, (tryFind "Cel" createdCel).Value.ActorSettings)
+    Assert.Equal(None, (tryFind "Pbr" createdPbr).Value.ActorSettings)
+    let explicitOff = { Surface.FaceLighting = false; Outlines = false }
+    let configured =
+        createdCel
+        |> ShaderLibrary.trySetActorSettings "Cel" explicitOff
+        |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some explicitOff, (tryFind "Cel" configured).Value.ActorSettings)
+    Assert.True(Result.isError (ShaderLibrary.trySetActorSettings "Pbr" explicitOff createdPbr))
+    Assert.True(Result.isError (ShaderLibrary.trySetActorSettings "Missing" explicitOff createdCel))
+
+[<Fact>]
+let ``create edit duplicate and conversion follow actor compatibility`` () =
+    let lib = library ()
+    let convertedToPbr = ShaderLibrary.tryEdit "StandardCel" importedPbr lib |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(None, (tryFind "StandardCel" convertedToPbr).Value.ActorSettings)
+    let convertedToFade = ShaderLibrary.tryEdit "StandardCel" fadeCel lib |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(None, (tryFind "StandardCel" convertedToFade).Value.ActorSettings)
+    let enabledFromPbr = ShaderLibrary.tryEdit "Standard" importedCel lib |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some Surface.defaultActorSettings, (tryFind "Standard" enabledFromPbr).Value.ActorSettings)
+    let offAgain = ShaderLibrary.tryEdit "Standard" importedPbr enabledFromPbr |> function Ok l -> l | Error r -> failwith r
+    let backToCel = ShaderLibrary.tryEdit "Standard" importedCel offAgain |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some Surface.defaultActorSettings, (tryFind "Standard" backToCel).Value.ActorSettings)
+    let custom = { Surface.FaceLighting = false; Outlines = true }
+    let configured =
+        lib
+        |> ShaderLibrary.trySetActorSettings "StandardCel" custom
+        |> function Ok l -> l | Error r -> failwith r
+    let duplicate = ShaderLibrary.tryDuplicate "StandardCel" "Copy" configured |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some custom, (tryFind "Copy" duplicate).Value.ActorSettings)
+    let preserved = ShaderLibrary.tryEdit "StandardCel" importedPbr configured |> function Ok l -> l | Error r -> failwith r
+    let reversed = ShaderLibrary.tryEdit "StandardCel" importedCel preserved |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Some Surface.defaultActorSettings, (tryFind "StandardCel" reversed).Value.ActorSettings)
+
+[<Fact>]
+let ``actor and default references reject missing blank and incompatible definitions`` () =
+    let lib = library ()
+    Assert.Equal(Ok "StandardCel", ShaderLibrary.resolveActor lib (Some "StandardCel") |> Result.map (fun d -> d.Name))
+    Assert.True(Result.isError (ShaderLibrary.resolveActor lib None))
+    Assert.True(Result.isError (ShaderLibrary.resolveActor lib (Some "  ")))
+    Assert.True(Result.isError (ShaderLibrary.resolveActor lib (Some "Missing")))
+    Assert.True(Result.isError (ShaderLibrary.resolveActor lib (Some "Standard")))
+    Assert.True(Result.isError (ShaderLibrary.resolveActor lib (Some "SchoolGlass")))
+    Assert.Equal(Ok (), ShaderLibrary.validateDefaultActorShader lib None)
+    Assert.Equal(Ok (), ShaderLibrary.validateDefaultActorShader lib (Some " StandardCel "))
+    Assert.True(Result.isError (ShaderLibrary.validateDefaultActorShader lib (Some "Missing")))
+    Assert.True(Result.isError (ShaderLibrary.validateDefaultActorShader lib (Some "Standard")))
+    Assert.True(Result.isError (ShaderLibrary.validateDefaultActorShader lib (Some "SchoolGlassCel")))
+
+[<Fact>]
+let ``required programs cover static cel plus actor cel and conditional outline`` () =
+    Assert.Equal<Set<Technique>>(Set.empty, ShaderLibrary.requiredPrograms ShaderLibrary.empty)
+    let pbrOnly = ShaderLibrary.ofList [ definition "Pbr" importedPbr ] |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal<Set<Technique>>(Set.ofList [ StaticPbr ], ShaderLibrary.requiredPrograms pbrOnly)
+    let noOutline = ShaderLibrary.ofList [ definition "Cel" importedCel ] |> function Ok l -> l | Error r -> failwith r
+    let noOutline = ShaderLibrary.trySetActorSettings "Cel" { Surface.FaceLighting = true; Outlines = false } noOutline |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal<Set<Technique>>(Set.ofList [ StaticCel; ActorCel ], ShaderLibrary.requiredPrograms noOutline)
+    let withOutline = ShaderLibrary.trySetActorSettings "Cel" { Surface.FaceLighting = false; Outlines = true } noOutline |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal<Set<Technique>>(Set.ofList [ StaticCel; ActorCel; ActorOutline ], ShaderLibrary.requiredPrograms withOutline)
+    let mixed = ShaderLibrary.ofList [ definition "Pbr" importedPbr; definition "Cel" importedCel; definition "Glass" fadePbr ] |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal<Set<Technique>>(Set.ofList [ StaticPbr; StaticCel; StaticWindowPbr; ActorCel; ActorOutline ], ShaderLibrary.requiredPrograms mixed)
+    let duplicated =
+        mixed
+        |> ShaderLibrary.tryDuplicate "Cel" "CelCopy"
+        |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal<Set<Technique>>(ShaderLibrary.requiredPrograms mixed, ShaderLibrary.requiredPrograms duplicated)
