@@ -56,6 +56,16 @@ let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 /// second notion of "in progress".
 let canFile (cue: Cue) : bool = not (CueTree.executing cue)
 
+/// Validate mandatory shader selections and references, then capture the live scene for registration.
+/// Temporarily unavailable geometry with valid references remains registrable.
+let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioContents, string> =
+    let shaders = state.Shaders
+    let zones = state.Zones
+    let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
+    match ShaderUses.validateLive shaders regions true with
+    | Error reason -> Error reason
+    | Ok () -> Ok (capture zones state.Cue)
+
 // ── the panel ──
 
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
@@ -104,7 +114,9 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do ImGui.sameLine(0.0f, 8.0f)
                 do ImGui.beginDisabled (not fileable)
                 if ImGui.smallButton "Register" then
-                    do commit shared &state (setContents name (Some (capture state.Zones state.Cue)) state.Scenarios)
+                    match tryRegisterContents state with
+                    | Ok contents -> do commit shared &state (setContents name (Some contents) state.Scenarios)
+                    | Error reason -> do Diagnostics.reportf "scenario registration refused: %s" reason
                 do ImGui.endDisabled()
                 if not fileable then
                     do ImGui.setItemTooltip "The cue is still running — stop play first"

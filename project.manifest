@@ -1,4 +1,15 @@
-[[Version 6]
+[[Version 7]
+ [Shaders
+  [[[Name SchoolGlass]
+    [Composition
+     [[Lighting Pbr]
+      [Surface
+       [WindowFade
+        Imported
+        [[X 0] [Y 0] [Z -1]]]]]]]
+   [[Name Standard]
+    [Composition
+     [[Lighting Pbr] [Surface Imported]]]]]]
  [Scenarios
   [[[Name "Midori School"]
     [Contents
@@ -21,6 +32,10 @@
                   [[Visible True]
                    [Collision True]
                    [Streaming [Manual True]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces
                     [[[Name "door02_win4_1.001"]
                       [SubmeshIndex 204]
@@ -28,11 +43,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win4.001"]
                       [SubmeshIndex 206]
@@ -40,11 +55,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win3_1.001"]
                       [SubmeshIndex 208]
@@ -52,11 +67,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win3.001"]
                       [SubmeshIndex 210]
@@ -64,11 +79,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win2_3.001"]
                       [SubmeshIndex 212]
@@ -76,11 +91,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win2_2.001"]
                       [SubmeshIndex 214]
@@ -88,11 +103,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win2_1.001"]
                       [SubmeshIndex 216]
@@ -100,11 +115,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win2.001"]
                       [SubmeshIndex 216]
@@ -112,11 +127,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win1_3.001"]
                       [SubmeshIndex 218]
@@ -124,11 +139,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win1_2.001"]
                       [SubmeshIndex 220]
@@ -136,11 +151,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win1_1.001"]
                       [SubmeshIndex 222]
@@ -148,11 +163,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_win1.001"]
                       [SubmeshIndex 222]
@@ -160,11 +175,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door2_2.001"]
                       [SubmeshIndex 227]
@@ -172,11 +187,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door2_1.001"]
                       [SubmeshIndex 229]
@@ -184,11 +199,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door2.001"]
                       [SubmeshIndex 229]
@@ -196,11 +211,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door1_2.001"]
                       [SubmeshIndex 231]
@@ -208,11 +223,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door1_1.001"]
                       [SubmeshIndex 233]
@@ -220,11 +235,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door02_door1.001"]
                       [SubmeshIndex 233]
@@ -232,11 +247,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win6_1.001"]
                       [SubmeshIndex 237]
@@ -244,11 +259,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win6.001"]
                       [SubmeshIndex 239]
@@ -256,11 +271,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win5_1.001"]
                       [SubmeshIndex 241]
@@ -268,11 +283,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win5.001"]
                       [SubmeshIndex 243]
@@ -280,11 +295,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win4_1.001"]
                       [SubmeshIndex 245]
@@ -292,11 +307,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win4.001"]
                       [SubmeshIndex 247]
@@ -304,11 +319,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win3_1.001"]
                       [SubmeshIndex 249]
@@ -316,11 +331,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win3.001"]
                       [SubmeshIndex 251]
@@ -328,11 +343,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win2_1.001"]
                       [SubmeshIndex 253]
@@ -340,11 +355,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win2.001"]
                       [SubmeshIndex 255]
@@ -352,11 +367,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win1_1.001"]
                       [SubmeshIndex 257]
@@ -364,11 +379,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win1.001"]
                       [SubmeshIndex 259]
@@ -376,11 +391,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_2_1.001"]
                       [SubmeshIndex 263]
@@ -388,11 +403,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_2.001"]
                       [SubmeshIndex 265]
@@ -400,11 +415,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_1_1.001"]
                       [SubmeshIndex 267]
@@ -412,11 +427,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_1.001"]
                       [SubmeshIndex 269]
@@ -424,11 +439,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win4_1.003"]
                       [SubmeshIndex 273]
@@ -436,11 +451,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win4.003"]
                       [SubmeshIndex 275]
@@ -448,11 +463,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win3_1.003"]
                       [SubmeshIndex 277]
@@ -460,11 +475,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win3.003"]
                       [SubmeshIndex 279]
@@ -472,11 +487,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win2_1.003"]
                       [SubmeshIndex 281]
@@ -484,11 +499,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win2.003"]
                       [SubmeshIndex 283]
@@ -496,11 +511,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win1_1.003"]
                       [SubmeshIndex 285]
@@ -508,11 +523,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_win1.003"]
                       [SubmeshIndex 287]
@@ -520,11 +535,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_door2.001"]
                       [SubmeshIndex 291]
@@ -532,11 +547,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_door1.001"]
                       [SubmeshIndex 293]
@@ -544,11 +559,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_door.001"]
                       [SubmeshIndex 295]
@@ -556,11 +571,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_2_door.001"]
                       [SubmeshIndex 300]
@@ -568,11 +583,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_1_door.001"]
                       [SubmeshIndex 303]
@@ -580,11 +595,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door2.005"]
                       [SubmeshIndex 306]
@@ -592,11 +607,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door1.005"]
                       [SubmeshIndex 308]
@@ -604,11 +619,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8_3.001"]
                       [SubmeshIndex 310]
@@ -616,11 +631,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8_2.001"]
                       [SubmeshIndex 310]
@@ -628,11 +643,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8_1.001"]
                       [SubmeshIndex 310]
@@ -640,11 +655,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8.001"]
                       [SubmeshIndex 310]
@@ -652,11 +667,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7_3.001"]
                       [SubmeshIndex 312]
@@ -664,11 +679,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7_2.001"]
                       [SubmeshIndex 312]
@@ -676,11 +691,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7_1.001"]
                       [SubmeshIndex 312]
@@ -688,11 +703,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7.001"]
                       [SubmeshIndex 312]
@@ -700,11 +715,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6_3.001"]
                       [SubmeshIndex 314]
@@ -712,11 +727,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6_2.001"]
                       [SubmeshIndex 314]
@@ -724,11 +739,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6_1.001"]
                       [SubmeshIndex 314]
@@ -736,11 +751,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6.001"]
                       [SubmeshIndex 314]
@@ -748,11 +763,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5_3.001"]
                       [SubmeshIndex 316]
@@ -760,11 +775,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5_2.001"]
                       [SubmeshIndex 316]
@@ -772,11 +787,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5_1.001"]
                       [SubmeshIndex 316]
@@ -784,11 +799,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5.001"]
                       [SubmeshIndex 316]
@@ -796,11 +811,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4_3.001"]
                       [SubmeshIndex 318]
@@ -808,11 +823,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4_2.001"]
                       [SubmeshIndex 318]
@@ -820,11 +835,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4_1.001"]
                       [SubmeshIndex 318]
@@ -832,11 +847,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4.003"]
                       [SubmeshIndex 318]
@@ -844,11 +859,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3_3.001"]
                       [SubmeshIndex 321]
@@ -856,11 +871,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3_2.001"]
                       [SubmeshIndex 321]
@@ -868,11 +883,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3_1.001"]
                       [SubmeshIndex 321]
@@ -880,11 +895,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3.003"]
                       [SubmeshIndex 321]
@@ -892,11 +907,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_3.001"]
                       [SubmeshIndex 323]
@@ -904,11 +919,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_2.001"]
                       [SubmeshIndex 323]
@@ -916,11 +931,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_1.001"]
                       [SubmeshIndex 323]
@@ -928,11 +943,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2.003"]
                       [SubmeshIndex 323]
@@ -940,11 +955,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_3.001"]
                       [SubmeshIndex 325]
@@ -952,11 +967,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_2.001"]
                       [SubmeshIndex 325]
@@ -964,11 +979,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_1.001"]
                       [SubmeshIndex 325]
@@ -976,11 +991,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1.002"]
                       [SubmeshIndex 325]
@@ -988,11 +1003,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8_1.003"]
                       [SubmeshIndex 327]
@@ -1000,11 +1015,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_8.003"]
                       [SubmeshIndex 327]
@@ -1012,11 +1027,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7_1.003"]
                       [SubmeshIndex 329]
@@ -1024,11 +1039,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_7.003"]
                       [SubmeshIndex 329]
@@ -1036,11 +1051,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6_1.003"]
                       [SubmeshIndex 331]
@@ -1048,11 +1063,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_6.003"]
                       [SubmeshIndex 331]
@@ -1060,11 +1075,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5_1.003"]
                       [SubmeshIndex 333]
@@ -1072,11 +1087,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_5.003"]
                       [SubmeshIndex 333]
@@ -1084,11 +1099,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4_1.003"]
                       [SubmeshIndex 335]
@@ -1096,11 +1111,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_4.005"]
                       [SubmeshIndex 335]
@@ -1108,11 +1123,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3_1.003"]
                       [SubmeshIndex 337]
@@ -1120,11 +1135,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_3.005"]
                       [SubmeshIndex 337]
@@ -1132,11 +1147,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_1.003"]
                       [SubmeshIndex 339]
@@ -1144,11 +1159,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2.006"]
                       [SubmeshIndex 339]
@@ -1156,11 +1171,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_7.001"]
                       [SubmeshIndex 342]
@@ -1168,11 +1183,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_6.001"]
                       [SubmeshIndex 342]
@@ -1180,11 +1195,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win8_1.001"]
                       [SubmeshIndex 344]
@@ -1192,11 +1207,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win8.001"]
                       [SubmeshIndex 344]
@@ -1204,11 +1219,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win7_1.001"]
                       [SubmeshIndex 346]
@@ -1216,11 +1231,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win7.001"]
                       [SubmeshIndex 346]
@@ -1228,11 +1243,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win6_1.001"]
                       [SubmeshIndex 348]
@@ -1240,11 +1255,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win6.001"]
                       [SubmeshIndex 348]
@@ -1252,11 +1267,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win5_1.001"]
                       [SubmeshIndex 350]
@@ -1264,11 +1279,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win5.001"]
                       [SubmeshIndex 350]
@@ -1276,11 +1291,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win4_1.002"]
                       [SubmeshIndex 352]
@@ -1288,11 +1303,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win4.002"]
                       [SubmeshIndex 352]
@@ -1300,11 +1315,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win3_1.002"]
                       [SubmeshIndex 354]
@@ -1312,11 +1327,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win3.002"]
                       [SubmeshIndex 354]
@@ -1324,11 +1339,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win2_1.002"]
                       [SubmeshIndex 356]
@@ -1336,11 +1351,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win2.002"]
                       [SubmeshIndex 356]
@@ -1348,11 +1363,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win1_1.002"]
                       [SubmeshIndex 358]
@@ -1360,11 +1375,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win1.002"]
                       [SubmeshIndex 358]
@@ -1372,11 +1387,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win4_1.001"]
                       [SubmeshIndex 361]
@@ -1384,11 +1399,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win4.001"]
                       [SubmeshIndex 361]
@@ -1396,11 +1411,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win3_1.001"]
                       [SubmeshIndex 363]
@@ -1408,11 +1423,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win3.001"]
                       [SubmeshIndex 363]
@@ -1420,11 +1435,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win2_1.001"]
                       [SubmeshIndex 365]
@@ -1432,11 +1447,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win2.001"]
                       [SubmeshIndex 365]
@@ -1444,11 +1459,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win1_1.001"]
                       [SubmeshIndex 367]
@@ -1456,11 +1471,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_win1.001"]
                       [SubmeshIndex 367]
@@ -1468,11 +1483,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2.009"]
                       [SubmeshIndex 370]
@@ -1480,11 +1495,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1.009"]
                       [SubmeshIndex 370]
@@ -1492,11 +1507,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win2_7.001"]
                       [SubmeshIndex 372]
@@ -1504,11 +1519,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win2_6.001"]
                       [SubmeshIndex 372]
@@ -1516,11 +1531,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win2_1.001"]
                       [SubmeshIndex 372]
@@ -1528,11 +1543,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win2.001"]
                       [SubmeshIndex 372]
@@ -1540,11 +1555,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win1_7.001"]
                       [SubmeshIndex 374]
@@ -1552,11 +1567,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win1_6.001"]
                       [SubmeshIndex 374]
@@ -1564,11 +1579,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win1_1.001"]
                       [SubmeshIndex 374]
@@ -1576,11 +1591,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "win1.001"]
                       [SubmeshIndex 374]
@@ -1588,11 +1603,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "frame_9.001"]
                       [SubmeshIndex 377]
@@ -1600,11 +1615,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "frame_4.001"]
                       [SubmeshIndex 377]
@@ -1612,11 +1627,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "frame_3.001"]
                       [SubmeshIndex 377]
@@ -1624,11 +1639,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "frame_10.001"]
                       [SubmeshIndex 377]
@@ -1636,11 +1651,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_win4_2.001"]
                       [SubmeshIndex 588]
@@ -1648,11 +1663,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_win3_2.001"]
                       [SubmeshIndex 590]
@@ -1660,11 +1675,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_win2_2.001"]
                       [SubmeshIndex 592]
@@ -1672,11 +1687,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2_win1_2.001"]
                       [SubmeshIndex 594]
@@ -1684,11 +1699,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win2_5.002"]
                       [SubmeshIndex 596]
@@ -1696,11 +1711,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win2_2.002"]
                       [SubmeshIndex 596]
@@ -1708,11 +1723,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win1_5.002"]
                       [SubmeshIndex 598]
@@ -1720,11 +1735,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_1_win1_2.002"]
                       [SubmeshIndex 598]
@@ -1732,11 +1747,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door01_door_4.001"]
                       [SubmeshIndex 600]
@@ -1744,11 +1759,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_win2.001"]
                       [SubmeshIndex 481]
@@ -1756,11 +1771,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_win1.001"]
                       [SubmeshIndex 483]
@@ -1768,11 +1783,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_close.003"]
                       [SubmeshIndex 486]
@@ -1780,11 +1795,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_close.006"]
                       [SubmeshIndex 486]
@@ -1792,11 +1807,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_close.007"]
                       [SubmeshIndex 486]
@@ -1804,11 +1819,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_C_close.008"]
                       [SubmeshIndex 486]
@@ -1816,11 +1831,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.002"]
                       [SubmeshIndex 488]
@@ -1828,11 +1843,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.005"]
                       [SubmeshIndex 488]
@@ -1840,11 +1855,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.007"]
                       [SubmeshIndex 488]
@@ -1852,11 +1867,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.010"]
                       [SubmeshIndex 488]
@@ -1864,11 +1879,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.011"]
                       [SubmeshIndex 488]
@@ -1876,11 +1891,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.013"]
                       [SubmeshIndex 488]
@@ -1888,11 +1903,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.014"]
                       [SubmeshIndex 488]
@@ -1900,11 +1915,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_B_close.015"]
                       [SubmeshIndex 488]
@@ -1912,11 +1927,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door04_frame.001"]
                       [SubmeshIndex 533]
@@ -1924,11 +1939,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door04_door2.001"]
                       [SubmeshIndex 535]
@@ -1936,11 +1951,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "door04_door1.001"]
                       [SubmeshIndex 537]
@@ -1948,11 +1963,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]
@@ -2075,6 +2090,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces
                     [[[Name door03_1_door]
                       [SubmeshIndex 8]
@@ -2082,11 +2101,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
@@ -2105,6 +2124,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces
                     [[[Name window01_1_6]
                       [SubmeshIndex 5]
@@ -2112,11 +2135,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name "window01_2.001"]
                       [SubmeshIndex 7]
@@ -2124,11 +2147,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_3]
                       [SubmeshIndex 9]
@@ -2136,11 +2159,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_4]
                       [SubmeshIndex 11]
@@ -2148,11 +2171,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_5]
                       [SubmeshIndex 13]
@@ -2160,11 +2183,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_6]
                       [SubmeshIndex 15]
@@ -2172,11 +2195,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_7]
                       [SubmeshIndex 17]
@@ -2184,11 +2207,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_8]
                       [SubmeshIndex 19]
@@ -2196,11 +2219,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_1_7]
                       [SubmeshIndex 5]
@@ -2208,11 +2231,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_2_1]
                       [SubmeshIndex 7]
@@ -2220,11 +2243,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_3_1]
                       [SubmeshIndex 9]
@@ -2232,11 +2255,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_4_1]
                       [SubmeshIndex 11]
@@ -2244,11 +2267,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_5_1]
                       [SubmeshIndex 13]
@@ -2256,11 +2279,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_6_1]
                       [SubmeshIndex 15]
@@ -2268,11 +2291,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_7_1]
                       [SubmeshIndex 17]
@@ -2280,11 +2303,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name window01_8_1]
                       [SubmeshIndex 19]
@@ -2292,11 +2315,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_1]
                       [SubmeshIndex 21]
@@ -2304,11 +2327,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_2]
                       [SubmeshIndex 23]
@@ -2316,11 +2339,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win1]
                       [SubmeshIndex 26]
@@ -2328,11 +2351,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win2]
                       [SubmeshIndex 28]
@@ -2340,11 +2363,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win3]
                       [SubmeshIndex 30]
@@ -2352,11 +2375,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win4]
                       [SubmeshIndex 32]
@@ -2364,11 +2387,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win5]
                       [SubmeshIndex 34]
@@ -2376,11 +2399,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win6]
                       [SubmeshIndex 36]
@@ -2388,11 +2411,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_1_1]
                       [SubmeshIndex 38]
@@ -2400,11 +2423,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_2_1]
                       [SubmeshIndex 40]
@@ -2412,11 +2435,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win1_1]
                       [SubmeshIndex 43]
@@ -2424,11 +2447,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win2_1]
                       [SubmeshIndex 45]
@@ -2436,11 +2459,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win3_1]
                       [SubmeshIndex 47]
@@ -2448,11 +2471,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win4_1]
                       [SubmeshIndex 49]
@@ -2460,11 +2483,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win5_1]
                       [SubmeshIndex 51]
@@ -2472,11 +2495,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door01_win6_1]
                       [SubmeshIndex 53]
@@ -2484,11 +2507,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
@@ -2507,6 +2530,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]
@@ -2551,6 +2578,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]
@@ -2569,6 +2600,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]
@@ -2587,6 +2622,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces
                     [[[Name door]
                       [SubmeshIndex 113]
@@ -2594,11 +2633,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y 1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y 1] [Z 0]]]]]]]]]
                         [Slots []]]]]
                      [[Name door_1]
                       [SubmeshIndex 113]
@@ -2606,11 +2645,11 @@
                       [Assignments
                        [[Whole
                          [Some
-                          [[Lighting Pbr]
-                           [Surface
-                            [WindowFade
-                             Imported
-                             [[X 0] [Y -1] [Z 0]]]]]]]
+                          [[Shader [Some SchoolGlass]]
+                           [Overrides
+                            [[Inside
+                              [Some
+                               [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
@@ -2629,6 +2668,10 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]
+                   [Shader
+                    [[Shader [Some Standard]]
+                     [Overrides
+                      [[Inside None]]]]]
                    [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]]]]

@@ -27,6 +27,10 @@ let activate (_shared: SharedState.SharedState) (state: byref<GameplayState.Game
 // fresh entry. Kept separate from `update` so the transition rule is assertable headlessly.
 let applyModeTransition (wasEditing: bool) (state: byref<GameplayState.GameplayState>) : unit =
     if wasEditing <> state.Editing then
+        // Leaving editing cancels any uncommitted shader gesture (local or shared preview plus drafts)
+        // before play begins, restoring the committed library and resolved surfaces.
+        if wasEditing && not state.Editing then
+            do GameplayState.cancelShaderPreviews &state
         // Every edit/play boundary clears runtime poses and active motions in all zones.
         for KeyValue (_, zone) in state.Zones do
             do Zone.clearZonePartMotions zone state.Physics
@@ -110,14 +114,17 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     // Persist the scenario library if it changed (spec 095 FR-005): one reference comparison, so a write happens
     // only on an author action — an add, clear, register or delete, or the undo/redo of one. A failed write is
     // retried at a bounded interval rather than once per frame (spec 098 FR-003).
-    do Project.persistFrame state.Project (float frame.Dt) state.Scenarios
+    do Project.persistFrame state.Project (float frame.Dt) state.Shaders state.Scenarios
 
     // Pick up an external edit to the project file (spec 096): only while editing, and only when live reload is
     // on, and at most once per interval — so actual play performs no file I/O.
     if Project.pollEnabled state.Editing state.Editor.LiveReload then
-        let reloaded = Project.pollExternal state.Project (float frame.Dt)
+        let current = state
+        let reloaded =
+            Project.pollExternalWith state.Project (float frame.Dt) (fun library registry ->
+                GameplayState.validateExternalReload library registry shared.Assets current)
         match reloaded with
-        | Some registry -> state.Scenarios <- registry
+        | Some snapshot -> GameplayState.acceptExternalReload snapshot.Shaders snapshot.Scenarios &state
         // `open Screen` brings `ScreenTransition.None` into scope, so the option's empty case is matched
         // with a wildcard rather than the ambiguous `None`.
         | _ -> ()

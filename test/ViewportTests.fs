@@ -84,7 +84,7 @@ let ``the reference grid matches the pre-feature grid while editing`` () =
 
 let private layerState () : Assets.AssetManager * GameplayState.GameplayState * Zone.Zone * EntityRef =
     let assets = managerWith [] [] [ "room", roomAsset () ]
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = newState (gridDraw ())
     state.Zones.[GameplayState.startZone] <- zone
     let layerId = installLinked zone state.Physics assets "room" "room"
@@ -111,7 +111,7 @@ let ``markers and picking use the layer placement and hidden layers are excluded
     Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
     Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 10.5f))
 
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with Visible = false }
     Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 10.5f))
     state.GizmoDraw <- gridDraw ()
     Viewport.buildLines &state
@@ -122,14 +122,14 @@ let ``a visible collision-disabled layer stays pickable with no bodies while a h
     let assets, initial, zone, partRefValue = layerState ()
     let mutable state = initial
     let layerId = zone.Layers.[0].Id
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Collision = false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with Collision = false }
     Assert.Equal(0, zone.BodyToEntity.Count)
     Assert.True((Zone.tryLayer zone layerId).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsNone)
     Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (xRay 0.0f))
 
-    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics assets layerId TestSupport.testLayerSettings
     Assert.Equal(1, zone.BodyToEntity.Count)
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with Visible = false }
     Assert.Equal(1, zone.BodyToEntity.Count) // hidden collision-enabled bodies remain in physics
     Assert.Equal(None, Viewport.pick assets state.Physics state (xRay 0.0f))
 
@@ -143,14 +143,14 @@ let ``picking and markers skip an unloaded layer and include it again on re-enab
     Assert.True(state.GizmoDraw.Count > 0)
     Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
 
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.Equal(None, Viewport.pick assets state.Physics state (zRay 0.5f))
     state.GizmoDraw <- gridDraw ()
     Viewport.buildLines &state
     Assert.Equal(0, state.GizmoDraw.Count)
 
-    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics assets layerId TestSupport.testLayerSettings
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.Equal(Some partRefValue, Viewport.pick assets state.Physics state (zRay 0.5f))
     state.GizmoDraw <- gridDraw ()
@@ -171,7 +171,7 @@ let ``picking and markers skip a proximity-unwanted layer while a sibling layer 
         managerWith [] []
             [ "room", roomAsset ()
               "twin", residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] ]
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = newState (gridDraw ())
     state.Zones.[GameplayState.startZone] <- zone
     let firstId = installLinked zone state.Physics assets "room" "room"

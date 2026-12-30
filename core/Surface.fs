@@ -1,8 +1,9 @@
 module Surface
 
-// Composable surfaces (spec 123): the authored expression, its lighting choice, the assignments
-// that attach a composition to a prop or part (whole or per material slot), and the compact
-// technique tags the renderer resolves them to. Pure values only — no GPU handles, no editor state.
+// Composable surfaces (spec 123; shader library spec 124): the authored expression, its lighting
+// choice, reference-based assignments (shader name plus optional parameter overrides), part-scoped
+// assignments and the compact technique tags the renderer resolves them to. Pure values only — no
+// GPU handles, no editor state, and no implicit imported-PBR fallback.
 
 open System
 open System.Numerics
@@ -19,13 +20,27 @@ type Composition =
     { Lighting : Lighting
       Surface : Expression }
 
-type SlotOverride =
+/// Local parameter overrides for a shader assignment. `None` means inherit; `Some v` is a local
+/// explicit override even when it equals the inherited value. Only inside direction exists here.
+[<Struct>]
+type ParameterOverrides =
+    { Inside : Vector3 option }
+
+/// One authored shader assignment: an optional definition name plus parameter overrides.
+/// A layer or standalone prop must supply a name; a part or slot may leave it absent and inherit.
+[<Struct>]
+type ShaderAssignment =
+    { Shader : string option
+      Overrides : ParameterOverrides }
+
+[<Struct>]
+type SlotAssignment =
     { MaterialIndex : int
-      Value : Composition }
+      Assignment : ShaderAssignment }
 
 type Assignments =
-    { Whole : Composition option
-      Slots : SlotOverride array }
+    { Whole : ShaderAssignment option
+      Slots : SlotAssignment array }
 
 type PartSurface =
     { Name : string
@@ -40,12 +55,14 @@ type Geometry =
     | Skinned
 
 /// Supported geometry, modifier, lighting and auxiliary-pass selections. Static combinations are
-/// the four authored ones; actor body/face and outline stay explicit for separate submission.
+/// the four authored ones; `StaticDiagnostic` is the engine-owned missing-shader presentation and
+/// never selectable as a definition. Actor body/face and outline stay explicit for separate submission.
 type Technique =
     | StaticPbr
     | StaticCel
     | StaticWindowPbr
     | StaticWindowCel
+    | StaticDiagnostic
     | ActorCel
     | ActorOutline
 
@@ -64,11 +81,22 @@ type ResolvedEntry =
     { Technique : Technique
       InstanceData : SurfaceInstanceData }
 
-let defaultComposition : Composition =
+/// The starting composition offered when creating an ordinary definition (an explicit author choice,
+/// not an implicit rendering fallback).
+let importedPbr : Composition =
     { Lighting = Pbr; Surface = Imported }
 
 let actorDefault : Composition =
     { Lighting = Cel; Surface = Imported }
+
+let emptyOverrides : ParameterOverrides =
+    { Inside = None }
+
+let emptyShaderAssignment : ShaderAssignment =
+    { Shader = None; Overrides = emptyOverrides }
+
+let shaderOnly (name: string) : ShaderAssignment =
+    { Shader = Some name; Overrides = emptyOverrides }
 
 let emptyAssignments : Assignments =
     { Whole = None; Slots = [||] }
@@ -79,8 +107,14 @@ let emptyInstanceData : SurfaceInstanceData =
       Data2 = Vector4.Zero }
 
 let emptyResolved : ResolvedEntry =
-    { Technique = StaticPbr
+    { Technique = StaticDiagnostic
       InstanceData = emptyInstanceData }
+
+/// Canonical inside direction for a newly created window fade definition (spec 124).
+let canonicalInside : Vector3 = Vector3(0.0f, 0.0f, -1.0f)
+
+/// Fixed conspicuous diagnostic material values used by the engine-owned missing-shader presentation.
+let diagnosticBaseColor : Vector4 = Vector4(1.0f, 0.0f, 1.0f, 1.0f)
 
 // ── validation ──
 
@@ -100,6 +134,13 @@ let scopeLabel (materialIndex: int voption) : string =
 let issueLabel (materialIndex: int voption) (expression: Expression) (reason: string) : string =
     sprintf "%s > %s: %s" (scopeLabel materialIndex) (expressionPath expression) reason
 
+let assignmentIssueLabel (materialIndex: int voption) (assignment: ShaderAssignment) (reason: string) : string =
+    let target =
+        match assignment.Shader with
+        | Some name -> sprintf "Shader '%s'" name
+        | None -> "Shader"
+    sprintf "%s > %s: %s" (scopeLabel materialIndex) target reason
+
 let private finite (v: Vector3) : bool =
     Single.IsFinite v.X && Single.IsFinite v.Y && Single.IsFinite v.Z
 
@@ -118,16 +159,24 @@ let validateExpression (expression: Expression) : Result<unit, string> =
 let validateComposition (composition: Composition) : Result<unit, string> =
     validateExpression composition.Surface
 
+let validateOverrides (overrides: ParameterOverrides) : Result<unit, string> =
+    match overrides.Inside with
+    | None -> Ok ()
+    | Some inside -> validateInside inside
+
+let validateAssignment (assignment: ShaderAssignment) : Result<unit, string> =
+    validateOverrides assignment.Overrides
+
+let hasAssignment (assignment: ShaderAssignment) : bool =
+    assignment.Shader.IsSome || assignment.Overrides.Inside.IsSome
+
 let validateAssignments (assignments: Assignments) : Result<unit, string> =
     let wholeResult =
         match assignments.Whole with
         | None -> Ok ()
-        | Some composition ->
-            match validateComposition composition with
-            | Ok () -> Ok ()
-            | Error reason -> Error (issueLabel ValueNone composition.Surface reason)
+        | Some assignment -> validateAssignment assignment
     match wholeResult with
-    | Error reason -> Error reason
+    | Error reason -> Error (sprintf "%s: %s" (scopeLabel ValueNone) reason)
     | Ok () ->
     let slots = assignments.Slots
     let mutable failure = None
@@ -137,9 +186,9 @@ let validateAssignments (assignments: Assignments) : Result<unit, string> =
         if slot.MaterialIndex < -1 then
             failure <- Some (sprintf "%s: material index %d is below -1" (scopeLabel (ValueSome slot.MaterialIndex)) slot.MaterialIndex)
         else
-            let composition = validateComposition slot.Value
-            match composition with
-            | Error reason -> failure <- Some (issueLabel (ValueSome slot.MaterialIndex) slot.Value.Surface reason)
+            let overrides = validateAssignment slot.Assignment
+            match overrides with
+            | Error reason -> failure <- Some (sprintf "%s: %s" (scopeLabel (ValueSome slot.MaterialIndex)) reason)
             | Ok () ->
                 let mutable j = 0
                 while failure.IsNone && j < i do
@@ -185,25 +234,7 @@ let validatePartSurfaces (parts: PartSurface array) : Result<unit, string> =
     | None -> Ok ()
     | Some reason -> Error reason
 
-// ── effective composition ──
-
-let findSlot (assignments: Assignments) (materialIndex: int) : SlotOverride voption =
-    let mutable found = ValueNone
-    let mutable i = 0
-    while found.IsNone && i < assignments.Slots.Length do
-        if assignments.Slots.[i].MaterialIndex = materialIndex then found <- ValueSome assignments.Slots.[i]
-        i <- i + 1
-    found
-
-/// Slot override, otherwise Whole, otherwise the imported PBR default.
-let resolve (assignments: Assignments) (materialIndex: int) : Composition =
-    let slot = findSlot assignments materialIndex
-    match slot with
-    | ValueSome slot -> slot.Value
-    | ValueNone ->
-    match assignments.Whole with
-    | Some whole -> whole
-    | None -> defaultComposition
+// ── techniques ──
 
 let technique (geometry: Geometry) (composition: Composition) : Technique =
     match geometry, composition.Surface, composition.Lighting with
@@ -230,14 +261,23 @@ let windowInside (composition: Composition) : Vector3 voption =
 
 // ── immutable editing ──
 
-let withWhole (whole: Composition option) (assignments: Assignments) : Assignments =
+let findSlot (assignments: Assignments) (materialIndex: int) : SlotAssignment voption =
+    let mutable found = ValueNone
+    let mutable i = 0
+    while found.IsNone && i < assignments.Slots.Length do
+        if assignments.Slots.[i].MaterialIndex = materialIndex then found <- ValueSome assignments.Slots.[i]
+        i <- i + 1
+    found
+
+let withWhole (whole: ShaderAssignment option) (assignments: Assignments) : Assignments =
     { assignments with Whole = whole }
 
 let clearWhole (assignments: Assignments) : Assignments =
     { assignments with Whole = None }
 
-let setSlot (materialIndex: int) (value: Composition) (assignments: Assignments) : Assignments =
-    let slot = { MaterialIndex = materialIndex; Value = value }
+let rec setSlot (materialIndex: int) (assignment: ShaderAssignment) (assignments: Assignments) : Assignments =
+    if not (hasAssignment assignment) then clearSlot materialIndex assignments else
+    let slot = { MaterialIndex = materialIndex; Assignment = assignment }
     let mutable replaced = false
     let slots =
         assignments.Slots
@@ -252,20 +292,23 @@ let setSlot (materialIndex: int) (value: Composition) (assignments: Assignments)
     next.[assignments.Slots.Length] <- slot
     { assignments with Slots = Array.sortBy (fun s -> s.MaterialIndex) next }
 
-let clearSlot (materialIndex: int) (assignments: Assignments) : Assignments =
+and clearSlot (materialIndex: int) (assignments: Assignments) : Assignments =
     if assignments.Slots.Length = 0 then assignments else
-    let kept = ResizeArray<SlotOverride>(assignments.Slots.Length)
+    let kept = ResizeArray<SlotAssignment>(assignments.Slots.Length)
     let mutable removed = false
     for slot in assignments.Slots do
         if slot.MaterialIndex = materialIndex then removed <- true else do kept.Add slot
     if removed then { assignments with Slots = kept.ToArray() } else assignments
+
+let defaultComposition : Composition = importedPbr
 
 let sortedAssignments (assignments: Assignments) : Assignments =
     if assignments.Slots.Length <= 1 then assignments else
     { assignments with Slots = Array.sortBy (fun s -> s.MaterialIndex) assignments.Slots }
 
 let hasAssignments (assignments: Assignments) : bool =
-    assignments.Whole.IsSome || assignments.Slots.Length > 0
+    let whole = match assignments.Whole with Some a -> hasAssignment a | None -> false
+    whole || assignments.Slots |> Array.exists (fun s -> hasAssignment s.Assignment)
 
 let withLighting (lighting: Lighting) (composition: Composition) : Composition =
     { composition with Lighting = lighting }
@@ -292,9 +335,10 @@ let rec flipExpression (expression: Expression) : Expression =
 let flipComposition (composition: Composition) : Composition =
     { composition with Surface = flipExpression composition.Surface }
 
-let flipAssignments (assignments: Assignments) : Assignments =
-    { Whole = Option.map flipComposition assignments.Whole
-      Slots = Array.map (fun slot -> { slot with Value = flipComposition slot.Value }) assignments.Slots }
+let flipOverride (assignment: ShaderAssignment) : ShaderAssignment =
+    match assignment.Overrides.Inside with
+    | None -> assignment
+    | Some inside -> { assignment with Overrides = { Inside = Some -inside } }
 
 // ── part-scoped assignments ──
 

@@ -17,7 +17,7 @@ open Command
 
 // The docked panels in focus order. The viewport is a passthru node, not an
 // ImGui window, so it is intentionally absent from this list.
-let private panelNames = [| "Outliner"; "Inspector"; "Asset Browser"; "Advent"; "Miscellaneous"; "Songs"; "Scenario"; "Dialogue"; "Cue"; "Sounds" |]
+let private panelNames = [| "Outliner"; "Inspector"; "Shaders"; "Asset Browser"; "Advent"; "Miscellaneous"; "Songs"; "Scenario"; "Dialogue"; "Cue"; "Sounds" |]
 
 // Compute the index the focus should move to (forward/backward, wrapping).
 let private nextPanelIndex (forward: bool) : int =
@@ -254,16 +254,24 @@ let updateNudge (physics: Physics.World) (input: Input.Input) (state: byref<Game
 
 // ── Undo / redo ──
 
+// Cancel any outstanding shader gesture before an action changes selection, history or the scene,
+// so an uncommitted preview cannot outlive its draft.
+let private cancelShaderGesture (state: byref<GameplayState.GameplayState>) : unit =
+    if GameplayState.hasShaderPreviews state then
+        do GameplayState.cancelShaderPreviews &state
+
 // Apply one undo/redo step and reconcile the selection: a swapped environment
 // dangles a Part selection. Both the shortcut and the Edit menu route through here
 // so the reconcile can't be missed. The step is one command on the one history —
 // `Undo` owns which zone it belongs to (spec 048).
 let private undoStep (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    do cancelShaderGesture &state
     do Undo.undoHistory shared &state
     do Selection.dropStalePartSelection &state
 
 // Redo re-applies the most recently undone command.
 let private redoStep (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    do cancelShaderGesture &state
     do Undo.redoHistory shared &state
     do Selection.dropStalePartSelection &state
 
@@ -292,8 +300,12 @@ let handleShortcuts (shared: SharedState.SharedState) (input: Input.Input) (stat
 
         // focus / delete / duplicate
         if Input.isPressed Input.Key.F input then focus &state
-        if Input.isPressed Input.Key.Delete input then Selection.delete shared &state
-        if Input.isCtrl input && Input.isPressed Input.Key.D input then Selection.duplicate shared &state
+        if Input.isPressed Input.Key.Delete input then
+            do cancelShaderGesture &state
+            do Selection.delete shared &state
+        if Input.isCtrl input && Input.isPressed Input.Key.D input then
+            do cancelShaderGesture &state
+            do Selection.duplicate shared &state
 
         // undo / redo (blocked mid-drag so an in-progress gesture isn't corrupted)
         if state.Editor.Drag = None then
@@ -305,10 +317,12 @@ let handleShortcuts (shared: SharedState.SharedState) (input: Input.Input) (stat
             // Shift is required, so this does not shadow the conventional `Ctrl+C`; a focused text field never
             // reaches here (the `wantTextInput` early return above), and a mid-drag gesture is not corrupted.
             if Input.isCtrl input && Input.isShift input && Input.isPressed Input.Key.C input then
+                do cancelShaderGesture &state
                 Undo.clearZones shared &state
 
-    // Escape returns to the main menu
+    // Escape returns to the main menu after cancelling any in-progress shader gesture.
     if Input.isPressed Input.Key.Escape input then
+        do cancelShaderGesture &state
         transition <- Screen.ScreenTransition.Next Screen.ScreenKind.MainMenu
 
     // Ctrl+Tab / Ctrl+Shift+Tab cycle docked panel focus
@@ -446,6 +460,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             // Retire every zone and reset the cue, as one step on the one history (spec 084). Gated like Undo/Redo: not
             // mid-drag and not while a field is focused.
             if ImGui.menuItem("Clear World", "Ctrl+Shift+C", false, idle) then
+                do cancelShaderGesture &state
                 do Undo.clearZones shared &state
             do ImGui.endMenu()
 
@@ -465,6 +480,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
     // this order is the tab order (kept aligned with `cimgui_setup_dock_layout` for reference), submitting the
     // Inspector first makes it the leftmost tab, and the focus queued above selects it.
     do Inspector.draw shared &state
+    do ShaderPanel.draw shared &state
     do Outliner.draw shared &state
     do AssetBrowser.draw shared &state
     // The cue panel (spec 047): the screen's cue, read-only where it is executing and editable ahead of it.

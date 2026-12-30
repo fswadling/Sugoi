@@ -35,6 +35,9 @@ type PartMotionTarget =
 
 type Zone =
     { Actors : SlotMap<Actor>
+      // Current project shader library cache for slice resolution; GameplayState owns the
+      // authoritative value and refreshes every zone when it changes (spec 124).
+      mutable Library : ShaderLibrary.ShaderLibrary
       // Ordered environment layers (spec 114): a compact array with an explicit live count.
       mutable Layers : EnvironmentLayer array
       mutable LayerCount : int
@@ -86,6 +89,7 @@ let PropsCapacity = 32u
 
 let create () : Zone =
     { Actors = SlotMap<Actor>(ActorsCapacity)
+      Library = ShaderLibrary.empty
       Layers = Array.empty
       LayerCount = 0
       NextEpoch = 0u
@@ -861,7 +865,7 @@ let private refreshLayerPartsForKeys (zone: Zone) (layerIndex: int) (keys: Envir
                 let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
                 if matchesKey p.State then
                     let renderer = p.Renderer
-                    p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith lookup p.State renderer }
+                    p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith zone.Library layer lookup p.State renderer }
         do EnvironmentBatch.markDirty zone.Batch
 
 // Change an existing entity's name at the ref (Actor/Prop/Part/Waypoint/Trigger). No-op
@@ -1003,8 +1007,8 @@ let occupyActor (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager
                                           Renderer = renderer })
     do mapBody zone attachment ref
 
-let private reportUnresolvedPropSurfaces (context: EnvironmentLayer.DiagnosticContext) (state: PropState) (renderer: EnvironmentRender.EnvironmentRender) : unit =
-    let issues = EnvironmentLayer.unresolvedAssignments renderer.Asset renderer.SubmeshIndex renderer.SubmeshCount renderer.Bounds state.Surfaces
+let private reportUnresolvedPropSurfaces (context: EnvironmentLayer.DiagnosticContext) (library: ShaderLibrary.ShaderLibrary) (state: PropState) (renderer: EnvironmentRender.EnvironmentRender) : unit =
+    let issues = SurfaceResolver.unresolvedAssignments library None renderer.Asset renderer.SubmeshIndex renderer.SubmeshCount renderer.Bounds state.Surfaces
     let location = EnvironmentLayer.diagnosticLocation context
     for reason in issues do
         do Diagnostics.reportf "%sprop '%s': %s" location state.Base.Name reason
@@ -1014,7 +1018,7 @@ let occupyPropWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (w
     do ensureSlotFree zone.Props ref
     let binding = bindingOf state
     let created = propRenderer assets ValueNone binding
-    let renderer = { created with Slice = SurfaceResolver.propSlice state created }
+    let renderer = { created with Slice = SurfaceResolver.propSlice zone.Library state created }
     let attachment = attachPropPhysics world zone assets ValueNone binding state.Base.Transform
     do zone.Props.Occupy(handleOf ref, { State = state
                                          Physics = attachment
@@ -1022,7 +1026,7 @@ let occupyPropWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (w
                                          Runtime = noPartRuntimePose })
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
-    do reportUnresolvedPropSurfaces context state renderer
+    do reportUnresolvedPropSurfaces context zone.Library state renderer
 
 let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
     occupyPropWith EnvironmentLayer.noDiagnosticContext zone world assets ref state
@@ -1040,7 +1044,7 @@ let occupyPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
     if layer.State = Active && Assets.isEnvironmentResident assets layer.AssetId then
         let binding = bindingOf state
         let created = propRenderer assets (ValueSome layer) binding
-        let renderer = { created with Slice = SurfaceResolver.partSlice layer state created }
+        let renderer = { created with Slice = SurfaceResolver.partSlice zone.Library layer state created }
         let worldTransform = Entity.composeTransform layer.Placement state.Base.Transform
         let attachment =
             if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
@@ -1215,14 +1219,14 @@ let private meshProp (entity: Entity) (binding: AssetBinding) : Prop =
 let spawnPropStateWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (state: PropState) : EntityRef =
     let binding = bindingOf state
     let created = propRenderer assets ValueNone binding
-    let renderer = { created with Slice = SurfaceResolver.propSlice state created }
+    let renderer = { created with Slice = SurfaceResolver.propSlice zone.Library state created }
     let attachment = attachPropPhysics world zone assets ValueNone binding state.Base.Transform
     let prop = { State = state; Physics = attachment; Renderer = renderer; Runtime = noPartRuntimePose }
     let handle = zone.Props.Add(prop)
     let ref = propRef handle.Index handle.Generation
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
-    do reportUnresolvedPropSurfaces context state renderer
+    do reportUnresolvedPropSurfaces context zone.Library state renderer
     ref
 
 let spawnPropState (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (state: PropState) : EntityRef =
@@ -1381,7 +1385,7 @@ let private attachPart (zone: Zone) (world: Physics.World) (assets: Assets.Asset
     let local = effectiveTransform p
     let binding = bindingOf p.State
     let created = propRenderer assets (ValueSome layer) binding
-    let renderer = { created with Slice = SurfaceResolver.partSliceWith lookup p.State created }
+    let renderer = { created with Slice = SurfaceResolver.partSliceWith zone.Library layer lookup p.State created }
     let worldTransform = Entity.composeTransform layer.Placement local
     let attachment =
         if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
@@ -1467,12 +1471,19 @@ let private reportLayerFailure (context: EnvironmentLayer.DiagnosticContext) (ol
         do Diagnostics.reportf "%slayer '%s' (source '%s'): %s" location layer.Name layer.AssetId reason
     | _ -> ()
 
-let private reportUnresolvedPartSurfaces (context: EnvironmentLayer.DiagnosticContext) (layer: EnvironmentLayer) (assets: Assets.AssetManager) : unit =
-    if layer.Settings.PartSurfaces.Length = 0 || layer.State <> Active then () else
+let private reportUnresolvedPartSurfaces (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (layer: EnvironmentLayer) (assets: Assets.AssetManager) : unit =
+    if layer.State <> Active then () else
     let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
     if assets.Environments.TryGetValue(layer.AssetId, &asset) && EnvironmentAsset.isResident asset then
-        let issues = EnvironmentLayer.unresolvedPartSurfaces asset layer.Parts layer.Settings.PartSurfaces
         let location = EnvironmentLayer.diagnosticLocation context
+        match EnvironmentLayer.unresolvedLayerShader zone.Library layer with
+        | Some reason -> do Diagnostics.reportf "%slayer '%s' (source '%s'): %s" location layer.Name layer.AssetId reason
+        | None ->
+            // Deferred geometry eligibility is reported once the layer's layout is available.
+            match SurfaceResolver.validateLayerEligibilityCurrent zone.Library layer with
+            | Error reason -> do Diagnostics.reportf "%slayer '%s' (source '%s'): %s" location layer.Name layer.AssetId reason
+            | Ok () -> ()
+        let issues = SurfaceResolver.unresolvedPartSurfaces zone.Library layer asset layer.Parts
         for (surface, reason) in issues do
             let range = sprintf "%d..%d" surface.SubmeshIndex (surface.SubmeshIndex + surface.SubmeshCount - 1)
             do Diagnostics.reportf "%slayer '%s' (source '%s'): part surface '%s' (submeshes %s) %s" location layer.Name layer.AssetId surface.Name range reason
@@ -1531,7 +1542,7 @@ let private reconcileLayerAt (context: EnvironmentLayer.DiagnosticContext) (zone
             layer <- { layer with State = Active; SourceRevision = revision }
             zone.Layers.[index] <- layer
             do attachLayerParts zone world assets index
-            do reportUnresolvedPartSurfaces context layer assets
+            do reportUnresolvedPartSurfaces context zone layer assets
             do reportUnresolvedMotions context layer
     else
         // source not resident: tear down any active resources so no stale geometry survives
@@ -1692,6 +1703,16 @@ let setLayerSettingsWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zo
     | None -> ()
     | Some index ->
     let old = zone.Layers.[index]
+    let shaderChanged = old.Settings.Shader <> settings.Shader
+    if shaderChanged && (settings.Shader.Shader.IsSome || settings.Shader.Overrides.Inside.IsSome) then
+        match Surface.validateAssignment settings.Shader with
+        | Error reason -> invalidOp (sprintf "layer shader: %s" reason)
+        | Ok () ->
+        // Selection validates new edits before committing. Undo may restore an assignment accepted
+        // while its geometry was unavailable: keep it authored and report it when the layout resolves.
+        match SurfaceResolver.validateLayerEligibility zone.Library old settings.Shader with
+        | Error _ -> ()
+        | Ok () -> ()
     let modeChanged =
         match old.Settings.Streaming, settings.Streaming with
         | Manual _, Manual _ -> false
@@ -1708,12 +1729,12 @@ let setLayerSettingsWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zo
     if old.Settings.Collision <> settings.Collision && old.State = Active then
         do setLayerCollision zone world assets index settings.Collision
     let surfacesChanged = old.Settings.PartSurfaces <> settings.PartSurfaces
-    if old.Settings.Visible <> settings.Visible || surfacesChanged then
+    if old.Settings.Visible <> settings.Visible || surfacesChanged || shaderChanged then
         do EnvironmentBatch.markDirty zone.Batch
-    if surfacesChanged then
-        // Active parts re-resolve only when their assignment entry changed; unloaded layers keep
-        // authored settings and resolve when they next attach.
-        if updated.State = Active then
+    if surfacesChanged || shaderChanged then
+        // Active parts re-resolve when their assignment entry or the layer selection changed;
+        // unloaded layers keep authored settings and resolve when they next attach.
+        if updated.State = Active && Assets.isEnvironmentResident assets updated.AssetId then
             let oldAssignments = EnvironmentLayer.buildAssignmentIndex old.Settings.PartSurfaces
             let lookup = EnvironmentLayer.buildPartLookup updated
             let stored (index: EnvironmentLayer.AssignmentIndex) (key: EnvironmentLayer.PartKey) =
@@ -1727,10 +1748,10 @@ let setLayerSettingsWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zo
                     let p = &updated.Parts.Get { Index = uint32 i; Generation = slot.Generation }
                     let state = p.State
                     let key = EnvironmentLayer.partKey state.Base.Name state.SubmeshIndex state.SubmeshCount
-                    if stored oldAssignments key <> stored lookup.Assignments key then
+                    if shaderChanged || stored oldAssignments key <> stored lookup.Assignments key then
                         let renderer = p.Renderer
-                        p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith lookup state renderer }
-        do reportUnresolvedPartSurfaces context updated assets
+                        p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith zone.Library updated lookup state renderer }
+        do reportUnresolvedPartSurfaces context zone updated assets
 
 let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerId: uint32) (settings: LayerSettings) : unit =
     setLayerSettingsWith EnvironmentLayer.noDiagnosticContext zone world assets layerId settings
@@ -1746,13 +1767,128 @@ let setPropSurfacesWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zon
     let current = p
     if current.State.Surfaces <> surfaces then
         let state = { current.State with Surfaces = surfaces }
-        let renderer = { current.Renderer with Slice = SurfaceResolver.propSlice state current.Renderer }
+        let renderer = { current.Renderer with Slice = SurfaceResolver.propSlice zone.Library state current.Renderer }
         p <- { current with State = state; Renderer = renderer }
         do EnvironmentBatch.markDirty zone.Batch
-        do reportUnresolvedPropSurfaces context state renderer
+        do reportUnresolvedPropSurfaces context zone.Library state renderer
 
 let setPropSurfaces (zone: Zone) (ref: EntityRef) (surfaces: Surface.Assignments) : unit =
     setPropSurfacesWith EnvironmentLayer.noDiagnosticContext zone ref surfaces
+
+/// Apply a transient layer-settings override to every active inheriting part without changing
+/// authored state.
+let previewLayerSettings (zone: Zone) (layerId: uint32) (settings: LayerSettings) : unit =
+    match tryLayer zone layerId with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    if layer.State <> Active then () else
+    let preview = { layer with Settings = settings }
+    let lookup = EnvironmentLayer.buildPartLookup layer
+    let slots = layer.Parts.Slots
+    for i in 0 .. slots.Length - 1 do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+            let renderer = p.Renderer
+            p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith zone.Library preview lookup p.State renderer }
+    do EnvironmentBatch.markDirty zone.Batch
+
+/// Apply a transient override to one live part's resolved slice without changing authored state.
+let previewPartAssignments (zone: Zone) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (assignments: Surface.Assignments) : unit =
+    match tryLayer zone layerId with
+    | ValueNone -> ()
+    | ValueSome layer ->
+    match EnvironmentLayer.partResolutionIn layer.Parts partName submeshIndex submeshCount with
+    | EnvironmentLayer.Unique ->
+        let slots = layer.Parts.Slots
+        let mutable i = 0
+        while i < slots.Length do
+            let slot = &slots.[i]
+            if slot.Alive then
+                let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                if String.Equals(p.State.Base.Name, partName, StringComparison.Ordinal)
+                   && p.State.SubmeshIndex = submeshIndex
+                   && p.State.SubmeshCount = submeshCount then
+                    let renderer = p.Renderer
+                    let subs = EnvironmentAsset.submeshes renderer.Asset
+                    p.Renderer <- { renderer with Slice = SurfaceResolver.resolvePartSlice zone.Library layer.Settings.Shader assignments.Whole assignments renderer.Bounds subs renderer.SubmeshIndex renderer.SubmeshCount }
+            i <- i + 1
+        do EnvironmentBatch.markDirty zone.Batch
+    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> ()
+
+/// Apply a transient override to one live prop's resolved slice without changing authored state.
+let previewPropAssignments (zone: Zone) (ref: EntityRef) (assignments: Surface.Assignments) : unit =
+    if ref.Kind <> EntityKind.Prop || not (zone.Props.IsAlive(handleOf ref)) then () else
+    let p = &zone.Props.Get(handleOf ref)
+    let renderer = p.Renderer
+    let subs = EnvironmentAsset.submeshes renderer.Asset
+    p.Renderer <- { renderer with Slice = SurfaceResolver.resolvePropSlice zone.Library assignments renderer.Bounds subs renderer.SubmeshIndex renderer.SubmeshCount }
+    do EnvironmentBatch.markDirty zone.Batch
+
+/// Re-resolve every active part and every prop against the zone's current shader library.
+let refreshSurfaces (zone: Zone) : unit =
+    for i in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[i]
+        if layer.State = Active then
+            let lookup = EnvironmentLayer.buildPartLookup layer
+            let slots = layer.Parts.Slots
+            for k in 0 .. slots.Length - 1 do
+                let slot = &slots.[k]
+                if slot.Alive then
+                    let p = &layer.Parts.Get { Index = uint32 k; Generation = slot.Generation }
+                    let renderer = p.Renderer
+                    p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith zone.Library layer lookup p.State renderer }
+    let propSlots = zone.Props.Slots
+    for k in 0 .. propSlots.Length - 1 do
+        let slot = &propSlots.[k]
+        if slot.Alive then
+            let p = &zone.Props.Get { Index = uint32 k; Generation = slot.Generation }
+            let renderer = p.Renderer
+            p.Renderer <- { renderer with Slice = SurfaceResolver.propSlice zone.Library p.State renderer }
+    do EnvironmentBatch.markDirty zone.Batch
+
+/// Re-resolve only the active parts and props whose effective definition changed between two
+/// library values; unrelated placements keep their resolved slices (shared-edit/preview invalidation).
+let refreshSurfacesChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) (next: ShaderLibrary.ShaderLibrary) : unit =
+    let changed = ShaderLibrary.changedDefinitions previous next
+    if changed.IsEmpty then () else
+    let referenced (chain: Surface.ShaderAssignment option list) =
+        let oldName = ShaderLibrary.effectiveDefinitionName previous chain
+        let newName = ShaderLibrary.effectiveDefinitionName next chain
+        (oldName |> Option.exists changed.Contains) || (newName |> Option.exists changed.Contains)
+    let mutable dirty = false
+    for i in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[i]
+        if layer.State = Active then
+            let lookup = EnvironmentLayer.buildPartLookup layer
+            let slots = layer.Parts.Slots
+            for k in 0 .. slots.Length - 1 do
+                let slot = &slots.[k]
+                if slot.Alive then
+                    let p = &layer.Parts.Get { Index = uint32 k; Generation = slot.Generation }
+                    let assignments = EnvironmentLayer.assignmentsAt lookup p.State.Base.Name p.State.SubmeshIndex p.State.SubmeshCount
+                    let parent = Some layer.Settings.Shader
+                    let affected =
+                        referenced [ assignments.Whole; parent ]
+                        || assignments.Slots |> Array.exists (fun s -> referenced [ Some s.Assignment; assignments.Whole; parent ])
+                    if affected then
+                        let renderer = p.Renderer
+                        p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith zone.Library layer lookup p.State renderer }
+                        dirty <- true
+    let propSlots = zone.Props.Slots
+    for k in 0 .. propSlots.Length - 1 do
+        let slot = &propSlots.[k]
+        if slot.Alive then
+            let p = &zone.Props.Get { Index = uint32 k; Generation = slot.Generation }
+            let assignments = p.State.Surfaces
+            let affected =
+                referenced [ assignments.Whole ]
+                || assignments.Slots |> Array.exists (fun s -> referenced [ Some s.Assignment; assignments.Whole ])
+            if affected then
+                let renderer = p.Renderer
+                p.Renderer <- { renderer with Slice = SurfaceResolver.propSlice zone.Library p.State renderer }
+                dirty <- true
+    if dirty then do EnvironmentBatch.markDirty zone.Batch
 
 /// One layer's streaming decision. Fresh evaluation closes the load margin immediately (no stale wanted
 /// bit or accumulated dwell); normal evaluation applies the hysteresis/dwell step.

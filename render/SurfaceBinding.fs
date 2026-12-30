@@ -24,11 +24,28 @@ let private alphaModeCode (mode: Gltf.AlphaMode) : float32 =
 
 let private samplersFor (technique: Technique) : uint32 =
     match technique with
-    | StaticCel | StaticWindowCel | ActorCel | ActorOutline -> 1u
+    | StaticCel | StaticWindowCel | StaticDiagnostic | ActorCel | ActorOutline -> 1u
     | StaticPbr | StaticWindowPbr -> 4u
+
+/// Fixed conspicuous diagnostic material for the engine-owned missing-shader presentation.
+let diagnosticMaterial (material: Material) : Material =
+    { material with
+        BaseColor = Surface.diagnosticBaseColor
+        Metallic = 0.0f
+        Roughness = 1.0f
+        Emissive = Vector3.Zero
+        HasAlbedo = false
+        HasNormal = false
+        HasMetallicRoughness = false
+        HasEmissive = false
+        NormalTwoComponent = false
+        AlphaMode = Gltf.Opaque
+        AlphaCutoff = 0.5f
+        DoubleSided = false }
 
 /// Pack and push the static fragment uniform block for a technique; window variants append finish.
 let push (cmd: CommandBuffer) (technique: Technique) (material: Material) (light: Light) (cameraPos: Vector3) : unit =
+    let material = if technique = StaticDiagnostic then diagnosticMaterial material else material
     let bytes = staging
     do writeVector4 bytes 0 material.BaseColor
     do writeVector4 bytes 16 (Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, alphaModeCode material.AlphaMode))
@@ -53,6 +70,7 @@ let push (cmd: CommandBuffer) (technique: Technique) (material: Material) (light
 /// Bind the technique's samplers: albedo only for cel, all four for PBR.
 let bind (renderPass: RenderPass) (technique: Technique) (material: Material) : unit =
     let count = samplersFor technique
+    if technique = StaticDiagnostic && material.Bindings.Length = 0 then () else
     do SDL.BindGPUFragmentSamplers(renderPass, 0u, material.Bindings, count)
 
 // ── pipeline selection ──
@@ -67,6 +85,7 @@ let staticPipeline (pipelines: StaticPipelineSet) (technique: Technique) (materi
             if material.AlphaMode = Gltf.Blend then pipelines.CelBlend else pipelines.CelOpaque
         | StaticWindowPbr -> pipelines.PbrWindow
         | StaticWindowCel -> pipelines.CelWindow
+        | StaticDiagnostic -> pipelines.CelOpaque
         | ActorCel | ActorOutline ->
             invalidOp (sprintf "surface binding: technique %A is not a static technique" technique)
     if material.DoubleSided then set.DoubleSided

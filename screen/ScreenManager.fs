@@ -24,7 +24,10 @@ let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.D
     // first frame. Not in `GameplayState.create`, which the headless fixtures call — a disk read there would make
     // the whole suite touch the filesystem.
     let mutable gameplay = GameplayState.create debugDraw gizmoDraw ui skydome
-    gameplay.Scenarios <- Project.load gameplay.Project
+    let snapshot = Project.load gameplay.Project
+    gameplay.Shaders <- snapshot.Shaders
+    gameplay.Scenarios <- snapshot.Scenarios
+    for KeyValue (_, zone) in gameplay.Zones do zone.Library <- snapshot.Shaders
     { Active = ScreenKind.MainMenu
       Transition = ScreenTransition.None
       Shared = shared

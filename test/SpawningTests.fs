@@ -41,7 +41,7 @@ let private gameplayState (zone: Zone.Zone) : GameplayState.GameplayState =
 let ``a create carries the authored value it was given, and redo rebuilds the resources`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnProp shared &state (entity "crate") "crate"
@@ -72,7 +72,7 @@ let ``a create is refused when the kind's map is at capacity`` () =
     // spec 080, US5: filling a kind to its fixed capacity must refuse the next create rather than let
     // `SlotMap.Add` raise. Triggers cap at 32; fill the map directly, then create through `Spawning`.
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
     for i in 1 .. int zone.Triggers.Capacity do
         do ignore (Zone.spawnTrigger zone (entity (sprintf "t%d" i)))
@@ -89,7 +89,7 @@ let ``a create is refused when the kind's map is at capacity`` () =
 let ``duplicating a part spawns a copy, selects it, and pushes the reversing command`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let mutable state = gameplayState (Zone.create ())
+    let mutable state = gameplayState (TestSupport.newZone ())
     let zone = GameplayState.activeZone state
     let layerId = installLinked zone state.Physics assets "room" "room"
     do Zone.setLayerLink zone state.Physics layerId Editable
@@ -117,11 +117,36 @@ let ``duplicating a part spawns a copy, selects it, and pushes the reversing com
     | other -> Assert.Fail(sprintf "expected a PartCreate command, got %A" other)
 
 [<Fact>]
+let ``duplicating a prop copies its shader assignments without a false diagnostic`` () =
+    do Diagnostics.clear ()
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let glass = residentAsset "glassprop" [| blendSub |] [||]
+    let assets = managerWith [] [ "glassprop", glass ] []
+    let shared = sharedState assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    let ref = Zone.spawnProp zone state.Physics assets (entity "glass prop") "glassprop"
+    let assignments : Surface.Assignments =
+        { Whole = Some (TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass")); Slots = [||] }
+    Selection.setPropAssignments shared &state ref assignments
+    do Diagnostics.clear ()
+    Spawning.duplicate shared &state ref (entity "glass prop copy")
+    Assert.Equal(0, Diagnostics.errorCount ())
+    match state.Editor.Selection with
+    | Some copy when copy <> ref ->
+        let duplicated = zone.Props.Get(handleOf copy)
+        Assert.Equal<Surface.Assignments>(assignments, duplicated.State.Surfaces)
+        Assert.Equal(Surface.StaticWindowPbr, duplicated.Renderer.Slice.[0].Technique)
+        Assert.Equal(Vector4(Vector3.UnitZ, 0.0f), duplicated.Renderer.Slice.[0].InstanceData.Data2)
+    | _ -> Assert.Fail "expected the duplicate selected"
+
+[<Fact>]
 let ``duplicating a linked layer's part is refused with a reason and touches nothing`` () =
     do Diagnostics.clear ()
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let mutable state = gameplayState (Zone.create ())
+    let mutable state = gameplayState (TestSupport.newZone ())
     let zone = GameplayState.activeZone state
     let layerId = installLinked zone state.Physics assets "room" "room"
     let layer = (Zone.tryLayer zone layerId).Value
@@ -140,7 +165,7 @@ let ``duplicate capacity is checked per layer and a full layer refuses without c
     do Diagnostics.clear ()
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let mutable state = gameplayState (Zone.create ())
+    let mutable state = gameplayState (TestSupport.newZone ())
     let zone = GameplayState.activeZone state
     // Build a full editable layer (capacity 1, one valid part) and a spacious editable layer.
     let sourceLayer = installLinked zone state.Physics assets "room" "source"
@@ -175,7 +200,7 @@ let ``duplicate capacity is checked per layer and a full layer refuses without c
 let ``duplicate names in separate editable layers resolve and edit only their own layer`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let mutable state = gameplayState (Zone.create ())
+    let mutable state = gameplayState (TestSupport.newZone ())
     let zone = GameplayState.activeZone state
     let firstId = installLinked zone state.Physics assets "room" "first"
     let secondId = installLinked zone state.Physics assets "room" "second"
@@ -208,16 +233,16 @@ let ``duplicating an ambiguous part does not copy its suppressed surface assignm
         residentAsset "glass" [| blendSub |] [| environmentPart "window" 0 1; environmentPart "window" 0 1 |]
     let assets = managerWith [] [] [ "glass", asset ]
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
     let layerId = installLinked zone state.Physics assets "glass" "glass"
     do Zone.setLayerLink zone state.Physics layerId Editable
     let assignments : Surface.Assignments =
-        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) }
+        { Whole = Some (TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass"))
           Slots = [||] }
     let surface : Surface.PartSurface =
         { Name = "window"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = assignments }
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with PartSurfaces = [| surface |] }
     let layer = (Zone.tryLayer zone layerId).Value
     let source = partRef layer.PartEpoch 0u 0u
     for index in 0u .. 1u do
@@ -230,8 +255,8 @@ let ``duplicating an ambiguous part does not copy its suppressed surface assignm
     Assert.Equal(3u, duplicated.Parts.Count)
     Assert.Equal<Surface.PartSurface array>([| surface |], duplicated.Settings.PartSurfaces)
     let copied = duplicated.Parts.Get(handleOf copy)
-    Assert.Empty(copied.Renderer.Slice)
-    Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt copied.Renderer 0).Technique)
+    Assert.Equal(1, copied.Renderer.Slice.Length)
+    Assert.Equal(Surface.StaticPbr, copied.Renderer.Slice.[0].Technique)
 
     do Undo.undoHistory shared &state
     Assert.False(Zone.isAlive zone copy)
@@ -248,7 +273,7 @@ let ``duplicating an ambiguous part does not copy its suppressed surface assignm
 [<Fact>]
 let ``seventeen editable layers keep surviving edits and selection after removing the middle and adding a replacement`` () =
     let assets = headlessAssets ()
-    let mutable state = gameplayState (Zone.create ())
+    let mutable state = gameplayState (TestSupport.newZone ())
     let zone = GameplayState.activeZone state
     let layerIds =
         [ for i in 0 .. 16 do
@@ -281,7 +306,7 @@ let ``seventeen editable layers keep surviving edits and selection after removin
 [<Fact>]
 let ``duplicating a waypoint spawns a copy, selects it, and pushes the reversing command`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let source = Zone.spawnWaypoint zone (entity "start")
     let mutable state = gameplayState zone
 
@@ -304,7 +329,7 @@ let ``duplicating a waypoint spawns a copy, selects it, and pushes the reversing
 [<Fact>]
 let ``a duplicate records the copy's own authored value, so redo restores the copy`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let source = Zone.spawnWaypoint zone (entity "start")
     let mutable state = gameplayState zone
 
@@ -331,7 +356,7 @@ let ``a duplicate records the copy's own authored value, so redo restores the co
 [<Fact>]
 let ``deleting a waypoint and undoing restores its transform at the recorded slot`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let moved =
         { transformIdentity with
             Position = Vector3(1.0f, 2.0f, 3.0f)
@@ -351,7 +376,7 @@ let ``deleting a waypoint and undoing restores its transform at the recorded slo
 
 [<Fact>]
 let ``a waypoint at the player copies her position and full rotation with unit scale`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let position = Vector3(1.0f, 2.0f, 3.0f)
     let rotation = Quaternion.CreateFromYawPitchRoll(0.75f, 0.3f, 0.0f)
     let baseActor = actor "Aiko"
@@ -381,7 +406,7 @@ let ``a waypoint at the player copies her position and full rotation with unit s
 
 [<Fact>]
 let ``the player anchor is unavailable without a live player`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let camera = Camera.create Vector3.Zero Vector3.UnitZ
     Assert.False(Spawning.anchorAvailable zone EditorState.Player)
     Assert.True((Spawning.waypointAt zone camera EditorState.Player).IsNone)
@@ -394,7 +419,7 @@ let ``the player anchor is unavailable without a live player`` () =
 [<Fact>]
 let ``spawning at the player creates and selects one waypoint in one step`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     zone.Player <- ValueSome (zone.Actors.Add(actor "Aiko"))
     let mutable state = gameplayState zone
 
@@ -418,7 +443,7 @@ let ``spawning at the player creates and selects one waypoint in one step`` () =
 [<Fact>]
 let ``creation names waypoints per anchor and reuses the lowest free number`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnWaypointAt &state EditorState.Camera
@@ -444,7 +469,7 @@ let ``creation names waypoints per anchor and reuses the lowest free number`` ()
 
 [<Fact>]
 let ``creating at an anchor is refused at capacity and records nothing`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     for i in 1 .. int zone.Waypoints.Capacity do
         do ignore (Zone.spawnWaypoint zone (entity (sprintf "w%d" i)))
     let mutable state = gameplayState zone
@@ -458,7 +483,7 @@ let ``creating at an anchor is refused at capacity and records nothing`` () =
 [<Fact>]
 let ``adding a next waypoint links it and undoes as one step`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let a = Zone.spawnWaypoint zone (entity "a")
     let mutable state = gameplayState zone
 
@@ -492,7 +517,7 @@ let ``adding a next waypoint links it and undoes as one step`` () =
 [<Fact>]
 let ``extending a middle waypoint inserts it and undo restores both links`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let a = Zone.spawnWaypoint zone (entity "a")
     let original = Zone.spawnWaypoint zone (entity "original")
     do Zone.setWaypointNext zone a (Some original)
@@ -520,7 +545,7 @@ let ``extending a middle waypoint inserts it and undo restores both links`` () =
 [<Fact>]
 let ``a duplicated waypoint carries the link to the same successor`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let a = Zone.spawnWaypoint zone (entity "a")
     let b = Zone.spawnWaypoint zone (entity "b")
     do Zone.setWaypointNext zone a (Some b)
@@ -544,7 +569,7 @@ let ``a duplicated waypoint carries the link to the same successor`` () =
 [<Fact>]
 let ``a trigger at the player uses her feet minus 0.1 m and the default volume`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let feet = Vector3(1.0f, 2.0f, 3.0f)
     let baseActor = actor "Aiko"
     let player =
@@ -587,7 +612,7 @@ let ``a trigger at the player uses her feet minus 0.1 m and the default volume``
 
 [<Fact>]
 let ``a trigger at the camera uses the camera's exact position`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let camera = Camera.create (Vector3(4.0f, 5.0f, 6.0f)) (Vector3(4.0f, 5.0f, 7.0f))
 
     match Spawning.triggerAt zone camera EditorState.Camera with
@@ -600,7 +625,7 @@ let ``a trigger at the camera uses the camera's exact position`` () =
 
 [<Fact>]
 let ``the origin anchor is zero and an unavailable player creates nothing`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let camera = Camera.create (Vector3(1.0f, 2.0f, 3.0f)) Vector3.Zero
 
     match Spawning.triggerAt zone camera EditorState.Origin with
@@ -622,7 +647,7 @@ let ``the origin anchor is zero and an unavailable player creates nothing`` () =
 
 [<Fact>]
 let ``a trigger created at an anchor does not follow the player or camera`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let handle = zone.Actors.Add(actor "Aiko")
     zone.Player <- ValueSome handle
     let mutable state = gameplayState zone
@@ -647,7 +672,7 @@ let ``a trigger created at an anchor does not follow the player or camera`` () =
 [<Fact>]
 let ``trigger creation names per anchor and reuses the lowest free number`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnTriggerAt &state EditorState.Camera
@@ -677,7 +702,7 @@ let ``trigger creation names per anchor and reuses the lowest free number`` () =
 
 [<Fact>]
 let ``trigger creation at an anchor is refused at capacity and records nothing`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     for i in 1 .. int zone.Triggers.Capacity do
         do ignore (Zone.spawnTrigger zone (entity (sprintf "t%d" i)))
     let mutable state = gameplayState zone
@@ -692,7 +717,7 @@ let ``trigger creation at an anchor is refused at capacity and records nothing``
 let ``an actor spawned at the player uses her feet and rotation with unit scale`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let feet = Vector3(1.0f, 2.0f, 3.0f)
     let rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.75f)
     let baseActor = actor "Aiko"
@@ -736,7 +761,7 @@ let ``an actor spawned at the player uses her feet and rotation with unit scale`
 let ``an actor spawned at the camera faces the horizontal view and stays upright`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let camera = Camera.create (Vector3(4.0f, 5.0f, 6.0f)) (Vector3(5.0f, 5.0f, 6.0f))
     let mutable state = gameplayState zone
     state.Camera <- camera
@@ -763,7 +788,7 @@ let ``an actor spawned at the camera faces the horizontal view and stays upright
 let ``an actor spawned at the origin keeps identity`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnActorAt shared &state (Spawning.baseEntity "aiko") "aiko" EditorState.Origin
@@ -777,7 +802,7 @@ let ``an actor spawned at the origin keeps identity`` () =
 let ``actor spawns refuse an unavailable player and a full map`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnActorAt shared &state (Spawning.baseEntity "aiko") "aiko" EditorState.Player
@@ -800,7 +825,7 @@ let ``actor spawns refuse an unavailable player and a full map`` () =
 let ``a prop spawned at the player uses her transform and keeps its asset`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let feet = Vector3(1.0f, 2.0f, 3.0f)
     let rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.75f)
     let baseActor = actor "Aiko"
@@ -845,7 +870,7 @@ let ``a prop spawned at the player uses her transform and keeps its asset`` () =
 let ``a prop spawned at the camera uses its position and horizontal yaw`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let camera = Camera.create (Vector3(4.0f, 5.0f, 6.0f)) (Vector3(5.0f, 5.0f, 6.0f))
     let mutable state = gameplayState zone
     state.Camera <- camera
@@ -872,7 +897,7 @@ let ``a prop spawned at the camera uses its position and horizontal yaw`` () =
 let ``a prop spawned at the origin keeps identity`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnPropAt shared &state (Spawning.baseEntity "crate") "crate" EditorState.Origin
@@ -886,7 +911,7 @@ let ``a prop spawned at the origin keeps identity`` () =
 let ``prop spawns refuse an unavailable player and a full map`` () =
     let assets = headlessAssets ()
     let shared = sharedState assets
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     Spawning.spawnPropAt shared &state (Spawning.baseEntity "crate") "crate" EditorState.Player
@@ -908,7 +933,7 @@ let ``prop spawns refuse an unavailable player and a full map`` () =
 [<Fact>]
 let ``duplicating a trigger copies its payload but not its runtime state`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let source = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone source
     do Zone.setTrigger zone source
@@ -944,7 +969,7 @@ let ``duplicating a trigger copies its payload but not its runtime state`` () =
 [<Fact>]
 let ``deleting a trigger and undoing restores its authored shape`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
     do Zone.setTrigger zone ref
@@ -978,7 +1003,7 @@ let ``deleting a trigger and undoing restores its authored shape`` () =
 [<Fact>]
 let ``duplicating a kind with no entity fails loudly`` () =
     let shared = bareShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     for kind in [ EntityKind.Environment ] do
@@ -995,7 +1020,7 @@ let ``duplicating a kind with no entity fails loudly`` () =
 [<Fact>]
 let ``restoring onto an occupied slot reports the reused slot instead of clobbering it`` () =
     let assets = headlessAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let layerId = installLinked zone world assets "room" "room"
     let layer = (Zone.tryLayer zone layerId).Value
@@ -1023,7 +1048,7 @@ let ``restoring onto an occupied slot reports the reused slot instead of clobber
 [<Fact>]
 let ``stageZone replaces the zone's props with the template's`` () =
     let assets = headlessAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let shared = sharedState assets
     let mutable state = gameplayState zone
 
@@ -1073,7 +1098,7 @@ let ``stageZone replaces the zone's props with the template's`` () =
 [<Fact>]
 let ``a template that records no props clears the zone's`` () =
     let assets = headlessAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let shared = sharedState assets
     let mutable state = gameplayState zone
 
@@ -1092,7 +1117,7 @@ let ``a template that records no props clears the zone's`` () =
 [<Fact>]
 let ``stageZone restores the template's light`` () =
     let assets = headlessAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let shared = sharedState assets
     let mutable state = gameplayState zone
 

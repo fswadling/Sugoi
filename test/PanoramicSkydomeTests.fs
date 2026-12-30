@@ -189,7 +189,7 @@ let ``zone reconcile shares a reference keeps it on layout edits and releases on
         let keyB, preparedB = seedSky root cacheDir "skies/b.png" 8 4
         let loader = loaderWith [ keyA, cacheEntry preparedA 0; keyB, cacheEntry preparedB 0 ]
         let manager = managerWith root loader
-        let zone = Zone.create ()
+        let zone = TestSupport.newZone ()
         zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/a.png" }
         withTextureCache cacheDir (fun () ->
             do reconcileSkyNow "start" zone manager "skies/a.png"
@@ -226,7 +226,7 @@ let ``a failed reference is retained without retry and clears when leaving panor
         let cacheDir = Path.Combine(dir, "cache")
         Directory.CreateDirectory(Path.Combine(root, "skies")) |> ignore
         let manager = managerWith root (loaderWith [])
-        let zone = Zone.create ()
+        let zone = TestSupport.newZone ()
         zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/missing.png" }
         withTextureCache cacheDir (fun () ->
             do reconcileSkyNow "start" zone manager "skies/missing.png"
@@ -288,12 +288,13 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
 [<Fact>]
 let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
     let legacy : Project.Project =
-        { Version = 6
+        { Version = 7
+          Shaders = [||]
           Scenarios =
             [| { Name = "Legacy"
                  Contents = Some { Zones = Map.ofList [ "on", modeLessZone true; "off", modeLessZone false ]; Cue = Fin } } |] }
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
-    let reloaded = Project.decode text
+    let reloaded = (Project.decode text).Scenarios
     let zones = (Option.get (tryContents "Legacy" reloaded)).Zones
     let onSky = (Map.find "on" zones).Staging.Skydome
     let offSky = (Map.find "off" zones).Staging.Skydome
@@ -315,7 +316,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
         { Name = "island"
           AssetId = "island-env"
           Placement = Entity.transformIdentity
-          Settings = Entity.defaultLayerSettings
+          Settings = TestSupport.testLayerSettings
           Link = Entity.Linked
           Parts = [||]
           PartMotions = Map.empty }
@@ -324,7 +325,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
     let contents : ScenarioContents =
         { Zones = Map.ofList [ "start", start; "island", scenarioZoneWith islandStaging ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
-    let reloaded = Project.decode (Project.encode registry)
+    let reloaded = (Project.decode (Project.encode TestSupport.testShaderLibrary registry)).Scenarios
     let zones = (Option.get (tryContents "Intro" reloaded)).Zones
     let reloadedStart = (Map.find "start" zones).Staging.Skydome
     let reloadedIsland = (Map.find "island" zones).Staging
@@ -332,7 +333,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
     Assert.Equal(otherSky, reloadedIsland.Skydome)
     Assert.Equal("island-env", reloadedIsland.Layers.[0].AssetId)
     // The live capture carries the same full value into staging too.
-    let live = Zone.create ()
+    let live = TestSupport.newZone ()
     live.Skydome <- sharedSky
     Assert.Equal(sharedSky, (ScenarioZone.captureStaging live).Skydome)
 
@@ -372,7 +373,7 @@ let ``a missing active reference fails once with a diagnostic naming zone and re
             let cacheDir = Path.Combine(dir, "cache")
             Directory.CreateDirectory(Path.Combine(root, "skies")) |> ignore
             let manager = managerWith root (loaderWith [])
-            let zone = Zone.create ()
+            let zone = TestSupport.newZone ()
             zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/missing.png" }
             withTextureCache cacheDir (fun () ->
                 do reconcileSkyNow "start" zone manager "skies/missing.png"
@@ -403,7 +404,7 @@ let ``a corrupt active reference fails with the readable-image diagnostic`` () =
             Directory.CreateDirectory(Path.GetDirectoryName source) |> ignore
             do File.WriteAllBytes(source, [| 1uy; 2uy; 3uy; 4uy |])
             let manager = managerWith root (loaderWith [])
-            let zone = Zone.create ()
+            let zone = TestSupport.newZone ()
             zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/corrupt.png" }
             withTextureCache cacheDir (fun () ->
                 do reconcileSkyNow "corrupt" zone manager "skies/corrupt.png"
@@ -426,7 +427,7 @@ let ``an incorrect-aspect active reference fails with the 2:1 diagnostic`` () =
             let key, prepared = seedSky root cacheDir "skies/wide.png" 12 4
             let loader = loaderWith [ key, cacheEntry prepared 0 ]
             let manager = managerWith root loader
-            let zone = Zone.create ()
+            let zone = TestSupport.newZone ()
             zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/wide.png" }
             withTextureCache cacheDir (fun () ->
                 do reconcileSkyNow "aspect" zone manager "skies/wide.png"
@@ -449,7 +450,7 @@ let ``a valid replacement reference restores a failed sky`` () =
             let key, prepared = seedSky root cacheDir "skies/good.png" 8 4
             let loader = loaderWith [ key, cacheEntry prepared 0 ]
             let manager = managerWith root loader
-            let zone = Zone.create ()
+            let zone = TestSupport.newZone ()
             zone.Skydome <- { Skydome.defaultSettings with Mode = Skydome.Panoramic; Panorama = Some "skies/missing.png" }
             withTextureCache cacheDir (fun () ->
                 do reconcileSkyNow "start" zone manager "skies/missing.png"
@@ -469,11 +470,11 @@ let ``a valid replacement reference restores a failed sky`` () =
 [<Fact>]
 let ``zone contents preserve and restore the authored sky`` () =
     let sky = panoramicSky "skies/zone.png" 42.0f 0.5f
-    let source = Zone.create ()
+    let source = TestSupport.newZone ()
     source.Skydome <- sky
     let contents = Zone.captureZone source
     Assert.Equal(sky, contents.Skydome)
-    let target = Zone.create ()
+    let target = TestSupport.newZone ()
     let manager = TestSupport.managerWith [] [] []
     do Zone.occupyZone target (Physics.create ()) manager contents
     Assert.Equal(sky, target.Skydome)
@@ -521,7 +522,7 @@ let ``mode changes retain inactive settings and lighting stays independent`` () 
         let loader = loaderWith [ key, cacheEntry prepared 0 ]
         let manager = managerWith root loader
         let shared = headlessSharedWith manager
-        let zone = Zone.create ()
+        let zone = TestSupport.newZone ()
         let mutable state = stateWithZone zone
         let sky = panoramicSky "skies/city.png" 45.0f 0.5f
         withTextureCache cacheDir (fun () ->
@@ -564,7 +565,7 @@ let ``mode changes retain inactive settings and lighting stays independent`` () 
 [<Fact>]
 let ``a sky drag previews live and commits one undo step on release`` () =
     let shared = headlessShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     zone.Skydome <- { zone.Skydome with Mode = Skydome.Procedural }
     let mutable state = stateWithZone zone
     let before = zone.Skydome
@@ -587,7 +588,7 @@ let ``a sky drag previews live and commits one undo step on release`` () =
 [<Fact>]
 let ``a sky drag returning to its starting value records nothing`` () =
     let shared = headlessShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     zone.Skydome <- { zone.Skydome with Mode = Skydome.Procedural }
     let mutable state = stateWithZone zone
     let before = zone.Skydome
@@ -619,7 +620,7 @@ let ``a repaired reference is retried when selected again and restores the sky``
             let loader = loaderWith []
             let manager = managerWith root loader
             let shared = headlessSharedWith manager
-            let zone = Zone.create ()
+            let zone = TestSupport.newZone ()
             let sky = panoramicSky "skies/repaired.png" 30.0f 0.5f
             zone.Skydome <- sky
             let mutable state = stateWithZone zone
@@ -655,8 +656,8 @@ let ``editing previewing and undoing one zone sky leaves another zone unchanged`
         let loader = loaderWith [ keyA, cacheEntry preparedA 0; keyB, cacheEntry preparedB 0 ]
         let manager = managerWith root loader
         let shared = headlessSharedWith manager
-        let zone = Zone.create ()
-        let other = Zone.create ()
+        let zone = TestSupport.newZone ()
+        let other = TestSupport.newZone ()
         let otherSky = panoramicSky "skies/b.png" 210.0f 0.4f
         other.Skydome <- otherSky
         let mutable state = stateWithZone zone

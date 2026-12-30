@@ -116,6 +116,14 @@ bool cimgui_is_window_active(const char* name)
     return window != nullptr && window->Active;
 }
 
+// True when a window with the given name is docked (used by native layout tests).
+bool cimgui_is_window_docked(const char* name)
+{
+    if (ImGui::GetCurrentContext() == nullptr) return false;
+    ImGuiWindow* window = ImGui::FindWindowByName(name);
+    return window != nullptr && window->DockIsActive;
+}
+
 // Build the default editor dock layout: Outliner with the Cast panel (left), Inspector
 // with the Cue/Advent/Miscellaneous panels (right), Asset Browser (bottom), and a passthru central
 // node for the 3D viewport.
@@ -158,6 +166,9 @@ void cimgui_setup_dock_layout(ImGuiID dockspace_id)
     // The Miscellaneous panel (spec 059) docks on the right as well: it edits game-wide runtime values
     // (the screen fade level is its first control) rather than a place or a selection.
     ImGui::DockBuilderDockWindow("Miscellaneous", right);
+    // The Shaders panel (spec 124) is a right-column editing surface beside the Inspector, so the
+    // live scene stays visible while shared definitions and their uses are edited.
+    ImGui::DockBuilderDockWindow("Shaders", right);
     ImGui::DockBuilderDockWindow("Asset Browser", bottom);
     // The Dialogue authoring surface (spec 038): a tab beside the Asset Browser at the bottom,
     // next to the other authoring surfaces rather than in the left column.

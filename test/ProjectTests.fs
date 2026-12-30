@@ -20,6 +20,26 @@ open ScenarioRegistry
 open ZoneTemplate
 open TestSupport
 
+// ── spec 124 shader library fixtures ──
+
+let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
+let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
+let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3(0.0f, 0.0f, -1.0f)) }
+let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3(0.0f, 0.0f, -1.0f)) }
+
+let private testLibrary : ShaderLibrary.ShaderLibrary =
+    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr }
+       { Name = "StandardCel"; Composition = importedCel }
+       { Name = "SchoolGlass"; Composition = fadePbr }
+       { Name = "SchoolGlassCel"; Composition = fadeCel } ] : ShaderLibrary.ShaderDefinition list)
+    |> ShaderLibrary.ofList
+    |> function Ok library -> library | Error reason -> failwith reason
+
+let private enc (registry: Registry) : string = Project.encode testLibrary registry
+let private dec (text: string) : Registry = (Project.decode text).Scenarios
+let private loadFrom (path: string) : Registry = (Project.loadFrom path).Scenarios
+let private standardSettings : LayerSettings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "Standard" }
+
 // ── fixtures ──
 
 // An authored zone: a light and prop in its staging, an actor, a chained waypoint pair, and a trigger whose cue
@@ -29,7 +49,7 @@ let private authoredZone () : ScenarioZone =
         { Layers = [||]
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] } } |] }
       Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
       Triggers = [| { Base = entity "area"
@@ -58,7 +78,7 @@ let private zoneWithCue (cue: Cue) : ScenarioZone =
 let private cueRoundTrip (cue: Cue) : Cue =
     let contents = { Zones = Map.ofList [ "start", zoneWithCue cue ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
-    let reloaded = Project.decode (Project.encode registry)
+    let reloaded = dec (enc registry)
     (Map.find "start" (Option.get (tryContents "Intro" reloaded)).Zones).Triggers.[0].Cues.Enter
 
 let private tempPath (stem: string) : string =
@@ -79,21 +99,25 @@ let private findRepoFile (relative: string) : string =
     | None -> failwithf "%s not found relative to the test output directory" relative
 
 [<Fact>]
-let ``the bundled Midori School manifest converts to format 6 preserving every fade direction`` () =
-    let registry = Project.loadFrom (findRepoFile "project.manifest")
+let ``the bundled Midori School manifest converts to format 7 preserving every fade direction`` () =
+    let snapshot = Project.loadFrom (findRepoFile "project.manifest")
+    let registry = snapshot.Scenarios
     let contents = (tryContents "Midori School" registry).Value
     let zone = Map.find "start" contents.Zones
     let rows = ResizeArray<string>()
     for layer in zone.Staging.Layers do
         for surface in layer.Settings.PartSurfaces do
             match surface.Assignments.Whole with
-            | Some { Surface = Surface.WindowFade (Surface.Imported, inside) } ->
-                let direction =
-                    sprintf "%s,%s,%s"
-                        (inside.X.ToString(CultureInfo.InvariantCulture))
-                        (inside.Y.ToString(CultureInfo.InvariantCulture))
-                        (inside.Z.ToString(CultureInfo.InvariantCulture))
-                rows.Add(String.Join("\t", [| "Midori School"; "start"; layer.Name; surface.Name; string surface.SubmeshIndex; string surface.SubmeshCount; direction |]))
+            | Some assignment when assignment.Shader = Some "SchoolGlass" ->
+                match assignment.Overrides.Inside with
+                | Some inside ->
+                    let direction =
+                        sprintf "%s,%s,%s"
+                            (inside.X.ToString(CultureInfo.InvariantCulture))
+                            (inside.Y.ToString(CultureInfo.InvariantCulture))
+                            (inside.Z.ToString(CultureInfo.InvariantCulture))
+                    rows.Add(String.Join("\t", [| "Midori School"; "start"; layer.Name; surface.Name; string surface.SubmeshIndex; string surface.SubmeshCount; direction |]))
+                | None -> ()
             | _ -> ()
     let actual = rows |> Seq.sort |> Seq.toArray
     let expected =
@@ -107,10 +131,10 @@ let ``the bundled Midori School manifest converts to format 6 preserving every f
 [<Fact>]
 let ``a library round-trips through encode and decode, equal scenario for scenario`` () =
     let registry = library ()
-    let reloaded = Project.decode (Project.encode registry)
+    let reloaded = dec (enc registry)
     // The names, their order and every authored field: the reloaded library re-encodes to the saved text.
     Assert.Equal<string list>(names registry, names reloaded)
-    Assert.Equal(Project.encode registry, Project.encode reloaded)
+    Assert.Equal(enc registry, enc reloaded)
 
     // The named-but-unregistered scenario survives as unregistered.
     Assert.True((tryContents "Draft" reloaded).IsNone)
@@ -131,9 +155,9 @@ let ``the physics setting round-trips through the project file`` () =
     let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = physics } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
-    let text = Project.encode registry
+    let text = enc registry
     Assert.Contains("[Physics", text)
-    let reloaded = Project.decode text
+    let reloaded = dec text
     let actor = (Map.find "start" (Option.get (tryContents "Intro" reloaded)).Zones).Actors.[0]
     Assert.Equal(123.0f, actor.Physics.Mass)
     Assert.Equal(1.5f, actor.Physics.Friction)
@@ -158,11 +182,12 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 6
+        { Version = 7
+          Shaders = [||]
           Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
 
     let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
-    let reloaded = Project.decode text
+    let reloaded = dec text
     let actor = (Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones).Actors.[0]
     Assert.Equal(Dynamic, actor.Physics.Mobility)
     Assert.Equal(dynamicPhysics, actor.Physics)
@@ -172,7 +197,7 @@ let ``an out-of-range physics value is rejected on decode`` () =
     let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = { dynamicPhysics with Mass = 1000.0f } } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
-    Assert.Throws<ArgumentException>(fun () -> Project.decode (Project.encode registry) |> ignore) |> ignore
+    Assert.Throws<ArgumentException>(fun () -> dec (enc registry) |> ignore) |> ignore
 
 [<Fact>]
 let ``every dialogue ending shape round-trips, and the old exposit stays cue-managed`` () =
@@ -216,21 +241,89 @@ let ``a cue written before loops still round-trips`` () =
 [<Fact>]
 let ``a captured scene round-trips`` () =
     let zones = Dictionary<string, Zone.Zone>()
-    let main = Zone.create ()
+    let main = TestSupport.newZone ()
     do ignore (Zone.spawnWaypoint main (entity "start"))
     do ignore (main.Actors.Add(actor "pupil"))
     zones.[GameplayState.startZone] <- main
 
     let registry = setContents "Intro" (Some (ScenarioRegistry.capture zones Fin)) (create ())
 
-    Assert.Equal(Project.encode registry, Project.encode (Project.decode (Project.encode registry)))
+    Assert.Equal(enc registry, enc (dec (enc registry)))
+
+[<Fact>]
+let ``shader names with spaces brackets semicolons and backslashes round-trip through the manifest`` () =
+    let names = [ "A B"; "A[B]"; "A;B"; "A\\B" ]
+    let library =
+        names
+        |> List.mapi (fun i name -> { ShaderLibrary.Name = name; Composition = if i % 2 = 0 then importedPbr else fadeCel } : ShaderLibrary.ShaderDefinition)
+        |> ShaderLibrary.ofList
+        |> function
+            | Ok library -> library
+            | Error reason -> failwith reason
+    let snapshot = Project.decode (Project.encode library (create ()))
+    Assert.Equal<Set<string>>(Set.ofList names, snapshot.Shaders |> Map.keys |> Set.ofSeq)
+
+[<Fact>]
+let ``shader name acceptance agrees with the actual manifest round trip`` () =
+    let candidates =
+        [ "Standard"; "A B"; "A[B]"; "A;B"; "A\\B"; "#Glass"; "Glass;Edge"; "Glass #1"; "Glass'1"; "Glass(1)"; "1.5"
+          "#1"; ";Glass"; "#ff"; "Cloud \"Bright\""; "Glass##Day"; "Two\nLines"; "  padded"; "" ]
+    for name in candidates do
+        let definition : ShaderLibrary.ShaderDefinition = { ShaderLibrary.Name = name; Composition = importedPbr }
+        match ShaderLibrary.ofList [ definition ] with
+        | Error _ -> ()
+        | Ok library ->
+            let reloaded = Project.decode (Project.encode library (create ()))
+            Assert.True((Map.containsKey name reloaded.Shaders), sprintf "accepted %A but the manifest did not round-trip" name)
+    for bad in [ "#1"; ";Glass"; "#ff"; "Cloud \"Bright\""; "Glass##Day"; "Red###Glass"; "  padded"; "" ] do
+        let rejected = ShaderLibrary.ofList [ { ShaderLibrary.Name = bad; Composition = importedPbr } ]
+        Assert.True(Result.isError rejected, sprintf "expected %A to be rejected" bad)
+
+[<Fact>]
+let ``registered assignments using special-character shader names round-trip`` () =
+    let names = [ "A B"; "Glass;Edge"; "#Glass"; "A[B]" ]
+    let library =
+        names
+        |> List.map (fun name -> { ShaderLibrary.Name = name; Composition = importedPbr } : ShaderLibrary.ShaderDefinition)
+        |> ShaderLibrary.ofList
+        |> function
+            | Ok library -> library
+            | Error reason -> failwith reason
+    let layerAt (index: int) (name: string) : LayerTemplate =
+        { Name = sprintf "layer%d" index
+          AssetId = "room"
+          Placement = transformIdentity
+          Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly name }
+          Link = Linked
+          Parts = [||]
+          PartMotions = Map.empty }
+    let propAt (index: int) (name: string) : PropState =
+        { Base = entity (sprintf "prop%d" index)
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (Surface.shaderOnly name); Slots = [||] } }
+    let zone =
+        { authoredZone () with
+            Staging =
+                { (authoredZone ()).Staging with
+                    Layers = names |> List.mapi layerAt |> List.toArray
+                    Props = names |> List.mapi propAt |> List.toArray } }
+    let contents : ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
+    let registry = setContents "Intro" (Some contents) (create ())
+    let snapshot = Project.decode (Project.encode library registry)
+    Assert.Equal<Set<string>>(Set.ofList names, snapshot.Shaders |> Map.keys |> Set.ofSeq)
+    let reloaded = Map.find "start" (Option.get (tryContents "Intro" snapshot.Scenarios)).Zones
+    for i, name in List.indexed names do
+        Assert.Equal(Some name, reloaded.Staging.Layers.[i].Settings.Shader.Shader)
+        Assert.Equal(Some name, reloaded.Staging.Props.[i].Surfaces.Whole.Value.Shader)
 
 [<Fact>]
 let ``an empty library and exact real numbers round-trip`` () =
     let empty = create ()
-    Assert.Equal(Project.encode empty, Project.encode (Project.decode (Project.encode empty)))
+    Assert.Equal(enc empty, enc (dec (enc empty)))
 
-    let reloaded = Project.decode (Project.encode (library ()))
+    let reloaded = dec (enc (library ()))
     let light = (Map.find "start" (Option.get (tryContents "Intro" reloaded)).Zones).Staging.Light
     Assert.Equal(0.2f, light.Ambient)
     Assert.Equal(Vector3(1.0f, 0.5f, 0.25f), light.Color)
@@ -241,7 +334,7 @@ let ``an empty library and exact real numbers round-trip`` () =
 let ``a missing file yields the empty library, reports nothing, and is not created`` () =
     let path = tempPath "absent"
     let before = Diagnostics.errorCount ()
-    let registry = Project.loadFrom path
+    let registry = loadFrom path
     Assert.Empty(names registry)
     Assert.Equal(before, Diagnostics.errorCount ())
     Assert.False(File.Exists path)
@@ -254,32 +347,32 @@ let ``persist writes on a change and nothing when unchanged, and touches nothing
         // the first persist writes; the same instance again writes nothing
         let registry = library ()
         let store = Project.createStore ()
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.True(File.Exists "project.manifest")
         let written = File.GetLastWriteTimeUtc "project.manifest"
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.Equal(written, File.GetLastWriteTimeUtc "project.manifest")
 
         // Content-based, so a write cannot hide behind an unchanged timestamp: plant a sentinel and
         // confirm an unchanged library leaves the file byte-for-byte alone (F-80).
         do File.WriteAllText("project.manifest", "sentinel")
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.Equal("sentinel", File.ReadAllText "project.manifest")
 
         // a change (a new instance) is written
-        do Project.persist store (remove "Draft" registry)
+        do Project.persist store testLibrary (remove "Draft" registry)
         Assert.DoesNotContain("Draft", File.ReadAllText "project.manifest")
 
         // an undo restores the prior instance, and the file holds the scenario again
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.Contains("Draft", File.ReadAllText "project.manifest")
 
         // a write and a load touch nothing but the library: the undo history and the zones are untouched
         let mutable state = headlessState ()
         let undoBefore = state.Editor.Undo
         let zonesBefore = state.Zones.Count
-        do Project.persist state.Project state.Scenarios
-        state.Scenarios <- Project.loadFrom "project.manifest"
+        do Project.persist state.Project state.Shaders state.Scenarios
+        state.Scenarios <- loadFrom "project.manifest"
         Assert.Equal(undoBefore, state.Editor.Undo)
         Assert.Equal(zonesBefore, state.Zones.Count))
 
@@ -293,21 +386,21 @@ let ``a failed write is not recorded as written and is retried after the interva
         let registry = library ()
         let store = Project.createStore ()
         let before = Diagnostics.errorCount ()
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.True(Diagnostics.errorCount () > before)
         do Directory.Delete("project.manifest", true)
         Assert.False(File.Exists "project.manifest")
 
         // below the 0.5 s retry interval: no attempt, so no new report and no file
         let before = Diagnostics.errorCount ()
-        do Project.persistFrame store 0.2 registry
+        do Project.persistFrame store 0.2 testLibrary registry
         Assert.Equal(before, Diagnostics.errorCount ())
         Assert.False(File.Exists "project.manifest")
 
         // past the interval: the pending edit is retried and lands
-        do Project.persistFrame store 0.4 registry
+        do Project.persistFrame store 0.4 testLibrary registry
         Assert.True(File.Exists "project.manifest")
-        Assert.Equal<string list>(names registry, names (Project.loadFrom "project.manifest")))
+        Assert.Equal<string list>(names registry, names (loadFrom "project.manifest")))
 
 // ── a damaged file (FR-009, FR-010) ──
 
@@ -317,7 +410,7 @@ let ``a malformed file is reported, yields the empty library, and is left unchan
     do File.WriteAllText(path, "this is not a project file")
     try
         let before = Diagnostics.errorCount ()
-        Assert.Empty(names (Project.loadFrom path))
+        Assert.Empty(names (loadFrom path))
         Assert.True(Diagnostics.errorCount () > before)
         Assert.Equal("this is not a project file", File.ReadAllText path)
     finally
@@ -329,7 +422,7 @@ let ``an unknown version is treated as a damaged file`` () =
     do File.WriteAllText(path, "[[Version 99] [Scenarios []]]")
     try
         let before = Diagnostics.errorCount ()
-        Assert.Empty(names (Project.loadFrom path))
+        Assert.Empty(names (loadFrom path))
         Assert.True(Diagnostics.errorCount () > before)
         Assert.Equal("[[Version 99] [Scenarios []]]", File.ReadAllText path)
     finally
@@ -341,10 +434,10 @@ let ``an unknown version is treated as a damaged file`` () =
 let ``saveTo writes atomically, leaves no temporary, and reloads`` () =
     let path = tempPath "save"
     try
-        do Project.saveTo path (library ())
+        do Project.saveTo path testLibrary (library ())
         Assert.True(File.Exists path)
         Assert.False(File.Exists(path + ".tmp"))
-        Assert.Equal<string list>(names (library ()), names (Project.loadFrom path))
+        Assert.Equal<string list>(names (library ()), names (loadFrom path))
     finally
         do File.Delete path
 
@@ -354,12 +447,12 @@ let ``a failed write is reported and leaves the existing good file`` () =
     do Directory.CreateDirectory dir |> ignore
     try
         let path = Path.Combine(dir, "project.manifest")
-        do Project.saveTo path (library ())
+        do Project.saveTo path testLibrary (library ())
         let good = File.ReadAllText path
 
         // a target whose parent directory does not exist: the write cannot complete
         let before = Diagnostics.errorCount ()
-        do Project.saveTo (Path.Combine(dir, "missing-subdir", "project.manifest")) (library ())
+        do Project.saveTo (Path.Combine(dir, "missing-subdir", "project.manifest")) testLibrary (library ())
 
         Assert.True(Diagnostics.errorCount () > before)
         Assert.Equal(good, File.ReadAllText path)
@@ -374,21 +467,21 @@ let ``an external edit is picked up, a rename-over save too, and the game's own 
         // the game writes the library, so the file holds a baseline
         let registry = library ()
         let store = Project.createStore ()
-        do Project.persist store registry
+        do Project.persist store testLibrary registry
         Assert.True((Project.pollExternal store 1.0).IsNone) // our own write is not a change
 
         // an external rewrite is picked up
         let changed = setContents "Intro" None registry
-        do File.WriteAllText("project.manifest", Project.encode changed)
+        do File.WriteAllText("project.manifest", enc changed)
         match Project.pollExternal store 1.0 with
-        | Some reloaded -> Assert.Equal(Project.encode changed, Project.encode reloaded)
+        | Some reloaded -> Assert.Equal(enc changed, enc reloaded.Scenarios)
         | _ -> Assert.Fail "the external rewrite was not picked up"
 
         // a temp-file-then-rename save is picked up the same way (a content poll, not an event)
-        do File.WriteAllText("project.manifest.tmp", Project.encode registry)
+        do File.WriteAllText("project.manifest.tmp", enc registry)
         do File.Move("project.manifest.tmp", "project.manifest", true)
         match Project.pollExternal store 1.0 with
-        | Some reloaded -> Assert.Equal(Project.encode registry, Project.encode reloaded)
+        | Some reloaded -> Assert.Equal(enc registry, enc reloaded.Scenarios)
         | _ -> Assert.Fail "the rename-over save was not picked up"
 
         // an identical rewrite is not a change
@@ -408,7 +501,7 @@ let ``an external edit is picked up, a rename-over save too, and the game's own 
 let ``a damaged or deleted external file leaves the running library alone`` () =
     withTempDir (fun _ ->
         let store = Project.createStore ()
-        do File.WriteAllText("project.manifest", Project.encode (library ()))
+        do File.WriteAllText("project.manifest", enc (library ()))
         do ignore (Project.load store) // establish the baseline
 
         // a malformed write is reported and installs nothing, and the file is left alone
@@ -419,7 +512,7 @@ let ``a damaged or deleted external file leaves the running library alone`` () =
         Assert.Equal("not a project", File.ReadAllText "project.manifest")
 
         // a later valid write is still picked up (the retry self-heals)
-        do File.WriteAllText("project.manifest", Project.encode (setContents "Intro" None (library ())))
+        do File.WriteAllText("project.manifest", enc (setContents "Intro" None (library ())))
         Assert.True((Project.pollExternal store 1.0).IsSome)
 
         // a deletion installs nothing
@@ -438,14 +531,14 @@ let ``the poll gate is pure, defaults to on, and the interval suppresses a secon
         Assert.False(Project.pollEnabled false false)
 
         let store = Project.createStore ()
-        do File.WriteAllText("project.manifest", Project.encode (library ()))
+        do File.WriteAllText("project.manifest", enc (library ()))
         do ignore (Project.load store)
         // read once to zero the interval accumulator
-        do File.WriteAllText("project.manifest", Project.encode (setContents "Intro" None (library ())))
+        do File.WriteAllText("project.manifest", enc (setContents "Intro" None (library ())))
         do ignore (Project.pollExternal store 1.0)
 
         // a fresh external change, just below and then past the interval
-        do File.WriteAllText("project.manifest", Project.encode (library ()))
+        do File.WriteAllText("project.manifest", enc (library ()))
         Assert.True((Project.pollExternal store 0.1).IsNone)
         Assert.True((Project.pollExternal store 0.1).IsNone)
         Assert.True((Project.pollExternal store 0.1).IsSome))
@@ -458,8 +551,8 @@ let ``project stores are independent and a copied gameplay state shares its stor
         let first = Project.createStore ()
         let second = Project.createStore ()
         let registry = library ()
-        do Project.persist first registry
-        Assert.True(obj.ReferenceEquals(first.LastWritten, registry))
+        do Project.persist first testLibrary registry
+        Assert.True(obj.ReferenceEquals(first.LastWritten.Scenarios, registry))
         Assert.False(obj.ReferenceEquals(second.LastWritten, registry))
         Assert.False(obj.ReferenceEquals(first, second))
 
@@ -510,8 +603,8 @@ let private layeredZone () : ScenarioZone =
         { Position = Vector3(-1.0f, 0.0f, 0.0f)
           Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f)
           Scale = Vector3.One }
-    let s1 = { defaultLayerSettings with Visible = false }
-    let s2 = { defaultLayerSettings with Collision = false }
+    let s1 = { standardSettings with Visible = false }
+    let s2 = { standardSettings with Collision = false }
     let linked : LayerTemplate =
         { Name = "Linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let editedPart : PropState =
@@ -525,7 +618,7 @@ let private layeredZone () : ScenarioZone =
         { Layers = [| linked; editable |]
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = Surface.emptyAssignments } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] } } |] }
       Actors = [||]
       Waypoints = [||]
       Triggers = [||] }
@@ -547,7 +640,7 @@ let ``a v2 project round-trips ordered linked and editable layers with placement
         Assert.Equal(Editable, staging.Layers.[1].Link)
         Assert.Equal(1, staging.Layers.[1].Parts.Length)
         Assert.Equal("edited wall", staging.Layers.[1].Parts.[0].Base.Name)
-        Assert.Equal({ defaultLayerSettings with Collision = false }, staging.Layers.[1].Settings)
+        Assert.Equal({ standardSettings with Collision = false }, staging.Layers.[1].Settings)
 
 let private legacyEntityDto (name: string) (x: float32) : Project.EntityDto =
     { Name = name
@@ -570,7 +663,7 @@ let private legacySky : Project.SkydomeDto =
 let ``a version 5 project is rejected by the breaking surface format change`` () =
     let raised =
         try
-            Project.decode "[[Version 5] [Scenarios []]]" |> ignore
+            dec "[[Version 5] [Scenarios []]]" |> ignore
             false
         with _ -> true
     Assert.True(raised)
@@ -580,7 +673,7 @@ let private partSurface (name: string) (submeshIndex: int) (submeshCount: int) (
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
       Assignments =
-        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+        { Whole = Some { Shader = Some "SchoolGlass"; Overrides = { Inside = Some inside } }
           Slots = [||] } }
 
 let private withLayerSurfaces (surfaces: Surface.PartSurface array) (contents: ScenarioContents) : ScenarioContents =
@@ -608,7 +701,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
     let contents = withLayerSurfaces surfaces { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
     let text = Project.encodeContents contents
     Assert.Contains("PartSurfaces", text)
-    Assert.Contains("WindowFade", text)
+    Assert.Contains("SchoolGlass", text)
     match Project.tryDecodeContents text with
     | Error message -> Assert.Fail message
     | Ok reloaded ->
@@ -617,9 +710,9 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[0].Settings.PartSurfaces)
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
-    let upgraded = Project.encode registry
-    Assert.Contains("[Version 6]", upgraded)
-    let reloadedRegistry = Project.decode upgraded
+    let upgraded = enc registry
+    Assert.Contains("[Version 7]", upgraded)
+    let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
 [<Fact>]
@@ -667,9 +760,9 @@ let ``part motion definitions round-trip through scenario contents and the proje
         for layer in (Map.find "start" reloaded.Zones).Staging.Layers do
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
-    let upgraded = Project.encode registry
-    Assert.Contains("[Version 6]", upgraded)
-    let reloadedRegistry = Project.decode upgraded
+    let upgraded = enc registry
+    Assert.Contains("[Version 7]", upgraded)
+    let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
 [<Fact>]
@@ -694,9 +787,9 @@ let private mixedStreamingZone () : ScenarioZone =
         [ for i in 0 .. 16 ->
             let settings =
                 match i % 3 with
-                | 0 -> { defaultLayerSettings with Streaming = Manual true }
-                | 1 -> { defaultLayerSettings with Streaming = Manual false }
-                | _ -> { defaultLayerSettings with Streaming = Proximity { LoadDistance = float32 i; UnloadDistance = float32 (i + 2); DwellSeconds = float32 (i % 4) } }
+                | 0 -> { standardSettings with Streaming = Manual true }
+                | 1 -> { standardSettings with Streaming = Manual false }
+                | _ -> { standardSettings with Streaming = Proximity { LoadDistance = float32 i; UnloadDistance = float32 (i + 2); DwellSeconds = float32 (i % 4) } }
             { Name = sprintf "layer-%d" i
               AssetId = sprintf "asset-%d" i
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
@@ -732,8 +825,8 @@ let ``layers mixing manual enabled disabled and proximity round-trip preserving 
             Assert.Equal(i % 3 <> 0, layers.[i].Settings.Visible)
             Assert.Equal(i % 5 <> 0, layers.[i].Settings.Collision)
     let registry = setContents "Intro" (Some contents) (create ())
-    let reloaded = Project.decode (Project.encode registry)
-    Assert.Contains("Streaming", Project.encode registry)
+    let reloaded = dec (enc registry)
+    Assert.Contains("Streaming", enc registry)
     Assert.Equal(Some contents, tryContents "Intro" reloaded)
 
 [<Fact>]
@@ -743,7 +836,7 @@ let ``decoding a scenario with invalid proximity values fails loudly`` () =
             { Name = "bad"
               AssetId = "asset"
               Placement = transformIdentity
-              Settings = { defaultLayerSettings with Streaming = Proximity { LoadDistance = 10.0f; UnloadDistance = 5.0f; DwellSeconds = 1.0f } }
+              Settings = { standardSettings with Streaming = Proximity { LoadDistance = 10.0f; UnloadDistance = 5.0f; DwellSeconds = 1.0f } }
               Link = Linked
               Parts = [||]
               PartMotions = Map.empty }
@@ -798,7 +891,7 @@ let ``part motion cues round-trip through cue text and scenario contents`` () =
         Assert.Equal(describe cue, describe (cueRoundTrip cue))
     let contents = { Zones = Map.ofList [ "start", zoneWithCue sequence ]; Cue = hinged }
     let registry = setContents "Intro" (Some contents) (create ())
-    let reloaded = Project.decode (Project.encode registry)
+    let reloaded = dec (enc registry)
     let restored = Option.get (tryContents "Intro" reloaded)
     Assert.Equal(describe hinged, describe restored.Cue)
     Assert.Equal(describe sequence, describe (Map.find "start" restored.Zones).Triggers.[0].Cues.Enter)
@@ -806,7 +899,7 @@ let ``part motion cues round-trip through cue text and scenario contents`` () =
 [<Fact>]
 let ``the shipped Midori manifest carries all 34 definitions and 20 triggers with one operated leaf per sliding pair`` () =
     let manifestPath = Path.Combine(__SOURCE_DIRECTORY__, "..", "project.manifest")
-    let registry = Project.decode (File.ReadAllText manifestPath)
+    let registry = dec (File.ReadAllText manifestPath)
     let contents = Option.get (tryContents "Midori School" registry)
     let zone = Map.find "start" contents.Zones
     let layer = zone.Staging.Layers |> Array.find (fun l -> l.Name = "Midori School")
@@ -917,23 +1010,23 @@ let ``the shipped Midori manifest carries all 34 definitions and 20 triggers wit
         | other -> Assert.Fail(sprintf "operated sliding leaf '%s' should slide, got %A" operated other)
 
 [<Fact>]
-let ``nested inline surface assignments survive two round trips with slot precedence and explicit defaults`` () =
-    let slot : Surface.SlotOverride =
+let ``reference assignments survive two round trips with slot precedence and explicit defaults`` () =
+    let slot : Surface.SlotAssignment =
         { MaterialIndex = 3
-          Value = ({ Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } : Surface.Composition) }
+          Assignment = { Shader = Some "SchoolGlass"; Overrides = { Inside = Some (Vector3.UnitZ) } } }
     let surface : Surface.PartSurface =
         { Name = "door"
           SubmeshIndex = 0
           SubmeshCount = 2
           Assignments =
-            { Whole = Some ({ Lighting = Surface.Cel; Surface = Surface.Imported } : Surface.Composition)
+            { Whole = Some (Surface.shaderOnly "StandardCel")
               Slots = [| slot |] } }
     let explicitDefault : Surface.PartSurface =
         { Name = "frame"
           SubmeshIndex = 2
           SubmeshCount = 1
           Assignments =
-            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.Imported } : Surface.Composition)
+            { Whole = Some (Surface.shaderOnly "Standard")
               Slots = [||] } }
     let contents = withLayerSurfaces [| surface; explicitDefault |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
     let text1 = Project.encodeContents contents
@@ -950,64 +1043,144 @@ let ``nested inline surface assignments survive two round trips with slot preced
     Assert.Equal(text1, text2)
     let layers = (Map.find "start" reloaded2.Zones).Staging.Layers
     let door = (Surface.findPart layers.[0].Settings.PartSurfaces "door" 0 2).Value
-    Assert.Equal(Surface.Cel, door.Assignments.Whole.Value.Lighting)
+    Assert.Equal(Some "StandardCel", door.Assignments.Whole.Value.Shader)
     Assert.Equal(1, door.Assignments.Slots.Length)
-    Assert.Equal(Surface.Pbr, (Surface.findSlot door.Assignments 3).Value.Value.Lighting)
+    Assert.Equal(Some "SchoolGlass", (Surface.findSlot door.Assignments 3).Value.Assignment.Shader)
     let frame = (Surface.findPart layers.[0].Settings.PartSurfaces "frame" 2 1).Value
-    Assert.True(frame.Assignments.Whole.IsSome)
+    Assert.Equal(Some "Standard", frame.Assignments.Whole.Value.Shader)
 
 [<Fact>]
-let ``an unknown modifier or duplicate fade decode with location context and the target owner`` () =
-    let surface : Surface.PartSurface =
-        { Name = "window01_1"
-          SubmeshIndex = 2
-          SubmeshCount = 1
-          Assignments =
-            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.Imported } : Surface.Composition)
-              Slots = [||] } }
-    let contents = withLayerSurfaces [| surface |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-    let text = Project.encodeContents contents
-    let fancy = text.Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
-    Assert.NotEqual(text, fancy)
-    let fancyDecoded = Project.tryDecodeContents fancy
-    match fancyDecoded with
-    | Ok _ -> Assert.Fail "expected an unknown modifier to fail decode"
-    | Error message ->
-        Assert.Contains("Fancy", message)
-        Assert.Contains("Surface", message)
-        Assert.Contains("window01_1", message)
-        Assert.Contains("zone 'start'", message)
-        Assert.Contains("Whole", message)
-
-    let registry = setContents "Intro" (Some contents) (create ())
-    let projectText = (Project.encode registry).Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
-    let projectFailure =
+let ``an unknown surface modifier in a definition fails project decode with its definition name`` () =
+    let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
+    let projectText = (enc registry).Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
+    let failure =
         try
-            Project.decode projectText |> ignore
+            dec projectText |> ignore
             None
         with ex -> Some ex.Message
-    match projectFailure with
+    match failure with
     | None -> Assert.Fail "expected an unknown modifier in a project to fail decode"
     | Some message ->
-        Assert.Contains("scenario 'Intro'", message)
-        Assert.Contains("zone 'start'", message)
-        Assert.Contains("window01_1", message)
+        Assert.Contains("Fancy", message)
+        Assert.Contains("Surface", message)
+        Assert.Contains("Standard", message)
 
-    let nested : Surface.PartSurface =
-        { Name = "door"
-          SubmeshIndex = 0
-          SubmeshCount = 1
-          Assignments =
-            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.WindowFade (Surface.Imported, Vector3.UnitZ), Vector3.UnitZ) } : Surface.Composition)
-              Slots = [||] } }
-    let nestedContents = withLayerSurfaces [| nested |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-    let nestedDecoded = Project.tryDecodeContents (Project.encodeContents nestedContents)
-    match nestedDecoded with
-    | Ok _ -> Assert.Fail "expected a duplicate fade to fail decode"
-    | Error message ->
-        Assert.Contains("at most one window fade", message)
-        Assert.Contains("PartSurfaces", message)
-        Assert.Contains("door", message)
+[<Fact>]
+let ``a rejected external reload keeps the file and tracker untouched while an accepted one clears history`` () =
+    withTempDir (fun _ ->
+        let assets = managerWith [] [] [ "room", roomAsset () ]
+        let mutable state = headlessState ()
+        let zone = GameplayState.activeZone state
+        let settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "SchoolGlass" }
+        let layer = { Zone.createLayer zone "room" "room" with Settings = settings }
+        do Zone.installLayer zone state.Physics assets layer
+        let store = Project.createStore ()
+        do Project.persist store state.Shaders state.Scenarios
+        let stripped =
+            match ShaderLibrary.tryRemove "SchoolGlass" state.Shaders with
+            | Ok library -> library
+            | Error reason -> failwith reason
+        let externalText = Project.encode stripped (library ())
+        do File.WriteAllText(Project.projectPath, externalText)
+        let poll () =
+            Project.pollExternalWith store 1.0 (fun library registry -> GameplayState.validateExternalReload library registry assets state)
+        Assert.True((poll ()).IsNone)
+        Assert.Equal(externalText, File.ReadAllText Project.projectPath)
+        do Project.persistFrame store 0.0 state.Shaders state.Scenarios
+        do Project.persistFrame store 0.0 state.Shaders state.Scenarios
+        Assert.Equal(externalText, File.ReadAllText Project.projectPath)
+        Assert.True((poll ()).IsNone)
+        let acceptedText = Project.encode state.Shaders (library ())
+        do File.WriteAllText(Project.projectPath, acceptedText)
+        state.Editor <-
+            { state.Editor with
+                Undo = Command.UndoStack.push state.Editor.Undo (Command.SetShaderLibrary (state.Shaders, state.Shaders))
+                ShaderEdit = Some { Name = "SchoolGlass"; Committed = Vector3.UnitZ; History = 1, 0; Inside = Vector3.UnitX }
+                SurfaceEdit = Some ({ Owner = partRef 1u 0u 0u; LayerId = 1u; PartEpoch = 1u; Scope = None; NodePath = []; Committed = Vector3.UnitZ; History = 1, 0; Inside = Vector3.UnitX } : EditorState.SurfaceEdit) }
+        match poll () with
+        | None -> Assert.Fail "expected the valid external reload to be accepted"
+        | Some snapshot ->
+            GameplayState.acceptExternalReload snapshot.Shaders snapshot.Scenarios &state
+            Assert.Empty state.Editor.Undo.Applied
+            Assert.True state.Editor.ShaderEdit.IsNone
+            Assert.True state.Editor.SurfaceEdit.IsNone
+            Assert.Equal(acceptedText, Project.encode state.Shaders state.Scenarios)
+            Assert.Equal(acceptedText, File.ReadAllText Project.projectPath))
+
+[<Fact>]
+let ``external reload validates fade eligibility for resident live and registered targets`` () =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let liveState = headlessState ()
+    let zone = GameplayState.activeZone liveState
+    let layer = { Zone.createLayer zone "room" "room" with Settings = standardSettings }
+    do Zone.installLayer zone liveState.Physics assets layer
+    let incoming =
+        match ShaderLibrary.tryEdit "Standard" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } liveState.Shaders with
+        | Ok library -> library
+        | Error reason -> failwith reason
+    match GameplayState.validateExternalReload incoming (create ()) assets liveState with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected an external fade on an opaque live layer to be rejected"
+
+    // A registered scenario's resident target is validated even when its placement is not live.
+    let template : LayerTemplate =
+        { Name = "room"; AssetId = "room"; Placement = transformIdentity; Settings = standardSettings
+          Link = Linked; Parts = [||]; PartMotions = Map.empty }
+    let registeredZone : ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Layers = [| template |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioContents = { Zones = Map.ofList [ "start", registeredZone ]; Cue = Fin }
+    let registry = setContents "Saved" (Some contents) (create ())
+    let savedState = headlessState ()
+    match GameplayState.validateExternalReload incoming registry assets savedState with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected an external fade on a resident registered opaque layer to be rejected"
+
+    // A scenario assignment change to a fading definition is validated even when the library is unchanged.
+    let fadeTemplate = { template with Settings = { standardSettings with Shader = Surface.shaderOnly "SchoolGlass" } }
+    let fadeZone = { registeredZone with Staging = { registeredZone.Staging with Layers = [| fadeTemplate |] } }
+    let fadeContents : ScenarioContents = { Zones = Map.ofList [ "start", fadeZone ]; Cue = Fin }
+    let fadeRegistry = setContents "Saved" (Some fadeContents) (create ())
+    match GameplayState.validateExternalReload savedState.Shaders fadeRegistry assets savedState with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected an incoming scenario fade on an opaque resident layer to be rejected"
+
+[<Fact>]
+let ``a pending write retry does not overwrite a rejected external edit`` () =
+    withTempDir (fun _ ->
+        let assets = managerWith [] [] [ "room", roomAsset () ]
+        let state = headlessState ()
+        let zone = GameplayState.activeZone state
+        let layer = { Zone.createLayer zone "room" "room" with Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "SchoolGlass" } }
+        do Zone.installLayer zone state.Physics assets layer
+        let store = Project.createStore ()
+        let baseline = library ()
+        do Project.persist store state.Shaders baseline
+        let pending = add "Pending" baseline
+        do File.Delete Project.projectPath
+        do Directory.CreateDirectory Project.projectPath |> ignore
+        do Project.persistFrame store 1.0 state.Shaders pending
+        Assert.True store.WriteFailed
+        do Directory.Delete(Project.projectPath, true)
+        let stripped =
+            match ShaderLibrary.tryRemove "SchoolGlass" state.Shaders with
+            | Ok library -> library
+            | Error reason -> failwith reason
+        let externalText = Project.encode stripped baseline
+        do File.WriteAllText(Project.projectPath, externalText)
+        // Even before the poll runs, a passive retry notices the external content and does not overwrite it.
+        do Project.persistFrame store 1.0 state.Shaders pending
+        Assert.True store.RetryBlocked
+        Assert.Equal(externalText, File.ReadAllText Project.projectPath)
+        let rejected = Project.pollExternalWith store 1.0 (fun library registry -> GameplayState.validateExternalReload library registry assets state)
+        Assert.True rejected.IsNone
+        // The outstanding retry still leaves the rejected external file untouched.
+        do Project.persistFrame store 1.0 state.Shaders pending
+        Assert.Equal(externalText, File.ReadAllText Project.projectPath)
+        // A later deliberate author edit is still written.
+        let later = add "Later" pending
+        do Project.persistFrame store 1.0 state.Shaders later
+        Assert.Equal(Project.encode state.Shaders later, File.ReadAllText Project.projectPath))
 
 [<Fact>]
 let ``an assignment for a missing part remains authored and round-trips`` () =
@@ -1016,7 +1189,7 @@ let ``an assignment for a missing part remains authored and round-trips`` () =
           SubmeshIndex = 12
           SubmeshCount = 2
           Assignments =
-            { Whole = Some ({ Lighting = Surface.Cel; Surface = Surface.Imported } : Surface.Composition)
+            { Whole = Some (Surface.shaderOnly "StandardCel")
               Slots = [||] } }
     let contents = withLayerSurfaces [| missing |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
     let decoded = Project.tryDecodeContents (Project.encodeContents contents)

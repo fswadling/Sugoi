@@ -1308,7 +1308,9 @@ let private registerScenario (shared: SharedState.SharedState) (state: byref<Gam
     let name = ScenarioRegistry.normalise raw
     if not (ScenarioRegistry.exists name state.Scenarios) then fail (sprintf "scenario '%s' does not exist; add it first" name) else
     if not (ScenarioPanel.canFile state.Cue) then fail "the screen cue is still running; finish or replace it before registering" else
-    let contents = ScenarioRegistry.capture state.Zones state.Cue
+    match ScenarioPanel.tryRegisterContents state with
+    | Error reason -> fail (sprintf "scenario registration refused: %s" reason)
+    | Ok contents ->
     do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
     okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
 
@@ -1348,7 +1350,11 @@ let private setScenarioContents (shared: SharedState.SharedState) (state: byref<
     | Error message -> fail (sprintf "invalid scenario contents: %s" message)
     | Ok contents when containsExecutingCue contents -> fail "scenario contents cannot contain a run-state cue"
     | Ok contents ->
-    do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
+    let nextRegistry = ScenarioRegistry.setContents name (Some contents) state.Scenarios
+    match ShaderUses.validateRegistry state.Shaders nextRegistry with
+    | Error reason -> fail (sprintf "invalid scenario contents: %s" reason)
+    | Ok () ->
+    do ScenarioPanel.commit shared &state nextRegistry
     okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
 
 // ── assets and diagnostics ──
@@ -1493,7 +1499,7 @@ let resources : ResourceDef list =
 let private readResourceImpl (shared: SharedState.SharedState) (state: GameplayState.GameplayState) (uri: string) : Outcome =
     match uri with
     | "sugoi://state" -> okOutcome [ "state", stateJson shared state ]
-    | "sugoi://project" -> { Json = Project.encode state.Scenarios; IsError = false }
+    | "sugoi://project" -> { Json = Project.encode state.Shaders state.Scenarios; IsError = false }
     | "sugoi://assets" -> okOutcome [ "assets", assetsJson shared.Assets ]
     | "sugoi://diagnostics" -> getDiagnostics (JsonDocument.Parse("{}").RootElement)
     | "sugoi://cue-reference" -> { Json = cueReference; IsError = false }

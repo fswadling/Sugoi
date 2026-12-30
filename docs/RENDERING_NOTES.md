@@ -554,6 +554,28 @@ done
 and every entry point that includes it must be recompiled. Shader failure unwinds partial pipeline
 creation and shutdown releases each of the 18 pipelines and their modules once.
 
+## 22. Project shader library and diagnostic presentation (spec 124)
+
+Authored assignments now reference reusable project definitions (`core/ShaderLibrary.fs`): a
+`ShaderAssignment` carries an optional definition name plus optional inside-direction override.
+Resolution walks slot → part → layer (or slot → whole for standalone props), letting the nearest
+scope select a definition and taking overrides from the nearest scope up to that selection, so an
+explicit child selection stops inheriting its parent's parameters. Resolution happens in
+`world/SurfaceResolver.fs` using the current `ShaderLibrary`; a part or slot without a selection is
+valid inheritance, while an unselected layer/standalone prop or unknown definition resolves to
+`StaticDiagnostic` per submesh. `StaticDiagnostic` maps to the existing cel opaque pipeline with a
+fixed conspicuous magenta material (`Surface.diagnosticBaseColor`) and never falls back to
+`StaticPbr`/imported PBR. Actors and valid window/inheritance paths keep their existing pipelines and
+binaries unchanged.
+
+Layer-scope eligibility inspects the inheriting submesh scope (mixed layer eligible when at least
+one inheriting submesh is `Gltf.Blend`; opaque/masked submeshes omit the fade and retain lighting;
+independent child selections are excluded; an entirely opaque known scope rejects the fade). The
+pure `ShaderLibrary.requiredPrograms` query returns every static technique a library can resolve to,
+including the base-lighting technique beside each window technique (PBR fade → `StaticWindowPbr` +
+`StaticPbr`; cel fade → `StaticWindowCel` + `StaticCel`) and excluding `StaticDiagnostic`. No runtime
+shader compilation is added; the query is a deterministic projection for future compilation.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

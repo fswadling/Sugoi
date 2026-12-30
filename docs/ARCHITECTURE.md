@@ -63,21 +63,35 @@ heap-allocated per entity.
     vocabulary while keeping their separate submission path.
   - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
     of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
-    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `PartSurfaces`), `Link` (`Linked` or `Editable`),
+    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `Shader`, `PartSurfaces`), `Link` (`Linked` or `Editable`),
     `PartEpoch`, its own `Parts : SlotMap<Prop>` (the imported glTF parts), derived runtime `State`
     (`Unloaded | Loading | Active | Failed | Incompatible`), and runtime-only `Wanted` /
     `ProximityDwellSeconds`. `Streaming` is `Manual of Loaded : bool` (the editor toggle) or
     `Proximity of LayerProximity` (load/unload margins and dwell, evaluated per frame against the
     active zone's bound player and the layer's world AABB from the source's JSON scene bounds).
-    `PartSurfaces` holds layer-owned surface assignments (`Surface.PartSurface`: exact part name,
-    submesh range and whole/slot `Assignments`) for composable surfaces (`specs/123-compose-surface-shading`).
+    `Shader` is the layer's required explicit shader selection (`Surface.ShaderAssignment`: a definition
+    name plus optional parameter overrides), inherited by every part and material slot unless they select
+    their own. There is no implicit PBR default: an unselected layer, standalone prop or unresolved
+    selection renders the engine-owned diagnostic presentation (`StaticDiagnostic`, fixed magenta material),
+    while an unselected part or slot with a valid parent is valid inheritance. `PartSurfaces` holds
+    layer-owned surface assignments (`Surface.PartSurface`: exact part name, submesh range and whole/slot
+    `Assignments`) for composable surfaces (`specs/123-compose-surface-shading`, `specs/124-add-shader-library`).
     A composition pairs `Pbr | Cel` lighting with a recursive surface expression (`Imported` or
     `WindowFade (input, inside)`); the directional 6–7 m fade is eligible only on `Gltf.Blend` submeshes,
-    independently of the lighting choice. Assignments are validated; unresolved targets and missing
+    independently of the lighting choice. A fade definition contributes both its window and base-lighting
+    techniques to `ShaderLibrary.requiredPrograms` because opaque or ineligible submeshes omit the fade and
+    retain lighting. Layer-scope eligibility evaluates the inheriting scope: a mixed layer is eligible when
+    at least one inheriting submesh supports the fade, independently selected children are excluded, and an
+    entirely opaque known scope rejects the fade. Editing, registration, reload and deferred geometry diagnostics share one eligibility rule:
+    explicit whole/slot fade selections are targets, parameter-only overrides inherit their parent scope, a
+    missing material slot or unavailable layout defers, and a child shader-ownership change revalidates the
+    affected parent scope. Assignments are validated; unresolved targets and missing
     material slots are kept and reported rather than dropped, including ordinary lighting overrides,
     for both environment parts and standalone props. An assignment whose part key matches multiple live
-    parts is ambiguous: it never binds to any of them (all resolve to the imported default), reports an
-    ambiguity diagnostic and refuses new edits. Deleting or renaming one of two ambiguous twins keeps
+    parts is ambiguous: it never binds to any of them (all inherit their layer selection), reports an
+    ambiguity diagnostic and refuses new edits. Eligibility, shared-edit and reload validation use the
+    same unique-part lookup as rendering, so an ambiguous override is retained for recovery but ignored
+    when evaluating parent eligibility or target geometry. Deleting or renaming one of two ambiguous twins keeps
     the authored key on its original identity and refreshes the remaining target, which then resolves
     uniquely; the Inspector exposes both missing and ambiguous entries for removal. Part identity and
     assignment lookups (`EnvironmentLayer.buildPartLookup`) are built once per attach pass or
@@ -103,8 +117,21 @@ heap-allocated per entity.
     pose; definitions are validated (`0 < |degrees| < 180`), survive rename/duplicate/reset/link changes,
     and are persisted with the project (`specs/122-part-motion`).
     A zone holds an ordered compact array of layers; inactive zones are not requested, streamed or pinned.
+  - **Project shader library** (`core/ShaderLibrary.fs`, `specs/124-add-shader-library`) — the project-owned
+    ordered map of reusable `ShaderDefinition` values (`Name`, `Composition`), shared by every scenario and
+    zone. Definitions are trimmed case-sensitive unique names with one of the four supported static
+    compositions; they never reference one another. Names are validated by round-tripping through Prime's
+    manifest S-syntax codec, so untrimmed names, control characters, embedded double quotes and atoms that
+    parse as numbers or comments (for example `#1` or `;Glass`) are refused on create, duplicate, rename and
+    decode. Names containing `##` are also refused because ImGui labels reserve it as the display/id separator. Layer/prop/part/slot assignments store references plus
+    nearest-scope parameter overrides, so a shared edit updates every inheriting use while local overrides
+    and explicit selections stay independent. Definition edits validate against live and registered uses
+    before mutation; rename rewrites every live and registered reference atomically; delete is refused while
+    any use remains. `requiredPrograms` is the pure deterministic program discovery projection (no runtime
+    shader compilation is added).
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
-    params, and inline surface assignments (`Surfaces : Surface.Assignments`) for standalone props.
+    params, and reference-based surface assignments (`Surfaces : Surface.Assignments`) for standalone props;
+    a standalone prop requires its own explicit selection.
     Environment parts reuse the same shape and add a runtime-only `PartRuntimePose` overlay
     (`HasPose`/`Pose`); their snapshots keep `Surfaces` empty because the owning layer's
     `PartSurfaces` is authoritative. `Entity.effectiveTransform` is the pose physics, rendering and picking use. While
@@ -269,10 +296,27 @@ redo of a change; the file is read once at startup and, **while editing**, polle
 (`specs/096-external-reload`) — an edit made outside the game, by the author or an agent, is picked up within a
 fraction of a second, the game's own writes are recognised and never reloaded, and a damaged or deleted file leaves
 the running library alone (play itself does no file I/O). A missing file is not an error; a damaged one at startup is
-reported and leaves an empty library. The format is version 6 (`specs/123-compose-surface-shading`):
-`LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry inline surface assignments, and
-`LayerDto.PartMotions` remains. Versions 1–5 are rejected (there is no legacy reader); the shipped
-`project.manifest` is format 6 and carries the Midori School definitions and approach/leave triggers.
+reported and leaves an empty library. The format is version 7 (`specs/124-add-shader-library`): top-level `Shaders`
+carries the project shader definitions, `LayerDto.Settings.Shader` is the required layer selection,
+`LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry reference-based assignments with optional
+parameter overrides, and `LayerDto.PartMotions` remains. Decode validates names, compositions, references,
+parameters and mandatory layer/prop selections; versions 1–6 are rejected (there is no legacy reader); the
+shipped `project.manifest` is format 7 and carries the Midori School definitions and approach/leave
+triggers. Scenario registration validates the live scene's mandatory selections and references through both
+the editor and MCP before filing it, leaving the registered scenario and manifest unchanged on refusal.
+External reload is atomic: read → decode → validate project → validate live and registered uses → accept
+or reject; only an accepted reload advances the persistence tracker, so a rejected external edit is never
+overwritten on disk, and acceptance replaces the library/scenarios and clears undo history and editor drafts.
+Shared library edits and external reloads use one validation policy: only uses whose effective definition
+changed are checked for references, overrides and known-target fade eligibility (live and registered
+scenarios whose asset is resident), so independent children are excluded from unrelated parent changes,
+unavailable geometry defers, and unrelated existing authoring errors do not block other work; external
+reload also validates every incoming resident scenario assignment. A pending write retry is
+blocked while an external change is rejected or unreadable and resumes only on a later deliberate edit.
+An assignment accepted while its geometry was unavailable is validated again when the layer attaches,
+reporting an incompatible selection while preserving it as authored; undo may therefore restore such a
+historical state without throwing. Accepted external reloads refresh all live slices, discarding any
+uncommitted preview before clearing editor drafts.
 Runtime/player save state is
 out of scope, and only the scenario library is persisted — the cast and zone registry were retired (`specs/074`,
 `specs/079`).

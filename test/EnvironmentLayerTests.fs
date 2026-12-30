@@ -87,7 +87,7 @@ let ``placementMatrix composes translation rotation and uniform scale about the 
         { Position = Vector3(4.0f, 5.0f, 6.0f)
           Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.5f)
           Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let layer = layerWith "room" "room" placement defaultLayerSettings Active
+    let layer = layerWith "room" "room" placement TestSupport.testLayerSettings Active
     let matrix = EnvironmentLayer.placementMatrix layer
     let point = Vector3(1.0f, 0.0f, 0.0f)
     let placed = Vector3.Transform(point, matrix)
@@ -134,14 +134,14 @@ let ``zero layers is ready`` () =
 
 [<Fact>]
 let ``all active layers are ready including hidden and collision-disabled`` () =
-    let hidden = layerWith "hidden" "a" identityTransform { defaultLayerSettings with Visible = false } Active
-    let noCollision = layerWith "nocollision" "b" identityTransform { defaultLayerSettings with Collision = false } Active
+    let hidden = layerWith "hidden" "a" identityTransform { TestSupport.testLayerSettings with Visible = false } Active
+    let noCollision = layerWith "nocollision" "b" identityTransform { TestSupport.testLayerSettings with Collision = false } Active
     Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ hidden; noCollision ])
 
 [<Fact>]
 let ``one active and one loading is loading in either array order then ready when both finish`` () =
-    let active = layerWith "a" "a" identityTransform defaultLayerSettings Active
-    let loading = layerWith "b" "b" identityTransform defaultLayerSettings Loading
+    let active = layerWith "a" "a" identityTransform TestSupport.testLayerSettings Active
+    let loading = layerWith "b" "b" identityTransform TestSupport.testLayerSettings Loading
     Assert.Equal(EnvironmentLayer.EnvironmentLoading, statusOf [ active; loading ])
     Assert.Equal(EnvironmentLayer.EnvironmentLoading, statusOf [ loading; active ])
     let doneLayer = { loading with State = Active }
@@ -149,10 +149,10 @@ let ``one active and one loading is loading in either array order then ready whe
 
 [<Fact>]
 let ``a failed or incompatible layer reports each affected layer with zone layer source and reason`` () =
-    let active = layerWith "live" "live" identityTransform defaultLayerSettings Active
-    let failed = layerWith "broken" "broken-asset" identityTransform defaultLayerSettings (Failed "load exploded")
-    let incompatible = layerWith "edited" "edit-asset" identityTransform defaultLayerSettings (Incompatible "part missing")
-    let loading = layerWith "pending" "pending-asset" identityTransform defaultLayerSettings Loading
+    let active = layerWith "live" "live" identityTransform TestSupport.testLayerSettings Active
+    let failed = layerWith "broken" "broken-asset" identityTransform TestSupport.testLayerSettings (Failed "load exploded")
+    let incompatible = layerWith "edited" "edit-asset" identityTransform TestSupport.testLayerSettings (Incompatible "part missing")
+    let loading = layerWith "pending" "pending-asset" identityTransform TestSupport.testLayerSettings Loading
     match statusOf [ active; failed; incompatible; loading ] with
     | EnvironmentLayer.EnvironmentFailed failures ->
         Assert.Equal(2, List.length failures)
@@ -169,14 +169,14 @@ let ``a failed or incompatible layer reports each affected layer with zone layer
 
 [<Fact>]
 let ``active plus unloaded is unloaded`` () =
-    let active = layerWith "a" "a" identityTransform defaultLayerSettings Active
-    let unloaded = layerWith "b" "b" identityTransform defaultLayerSettings Unloaded
+    let active = layerWith "a" "a" identityTransform TestSupport.testLayerSettings Active
+    let unloaded = layerWith "b" "b" identityTransform TestSupport.testLayerSettings Unloaded
     Assert.Equal(EnvironmentLayer.EnvironmentUnloaded, statusOf [ active; unloaded ])
 
 [<Fact>]
 let ``removing a failed layer with a loading one leaves loading and removing the last is ready`` () =
-    let failed = layerWith "failed" "broken" identityTransform defaultLayerSettings (Failed "boom")
-    let loading = layerWith "loading" "pending" identityTransform defaultLayerSettings Loading
+    let failed = layerWith "failed" "broken" identityTransform TestSupport.testLayerSettings (Failed "boom")
+    let loading = layerWith "loading" "pending" identityTransform TestSupport.testLayerSettings Loading
     match statusOf [ failed; loading ] with
     | EnvironmentLayer.EnvironmentFailed failures -> Assert.Equal(1, List.length failures)
     | other -> Assert.Fail(sprintf "expected Failed, got %A" other)
@@ -185,7 +185,7 @@ let ``removing a failed layer with a loading one leaves loading and removing the
 
 // ── Unloaded layers: labels, status and count (spec 117 US2) ──
 
-let private disabled = { defaultLayerSettings with Streaming = Manual false }
+let private disabled = { TestSupport.testLayerSettings with Streaming = Manual false }
 
 let private countOf (layers: EnvironmentLayer list) : int =
     let array = Array.ofList layers
@@ -203,15 +203,15 @@ let ``stateLabel marks an intentionally unloaded layer Unloaded (disabled) in an
           Failed "boom", "Failed: boom"
           Incompatible "missing", "Incompatible: missing" ]
     for (state, expected) in labels do
-        let layer = layerWith "room" "room" identityTransform defaultLayerSettings state
+        let layer = layerWith "room" "room" identityTransform TestSupport.testLayerSettings state
         Assert.Equal(expected, EnvironmentLayer.stateLabel layer)
 
 [<Fact>]
 let ``zoneStatus ignores intentionally unloaded layers in every state`` () =
-    let active = layerWith "live" "live" identityTransform defaultLayerSettings Active
-    let loading = layerWith "pending" "pending" identityTransform defaultLayerSettings Loading
-    let failed = layerWith "broken" "broken" identityTransform defaultLayerSettings (Failed "boom")
-    let parked = layerWith "parked" "parked" identityTransform defaultLayerSettings Unloaded
+    let active = layerWith "live" "live" identityTransform TestSupport.testLayerSettings Active
+    let loading = layerWith "pending" "pending" identityTransform TestSupport.testLayerSettings Loading
+    let failed = layerWith "broken" "broken" identityTransform TestSupport.testLayerSettings (Failed "boom")
+    let parked = layerWith "parked" "parked" identityTransform TestSupport.testLayerSettings Unloaded
     let offActive = layerWith "off-active" "off-a" identityTransform disabled Active
     let offLoading = layerWith "off-loading" "off-l" identityTransform disabled Loading
     let offFailed = layerWith "off-broken" "off-f" identityTransform disabled (Failed "boom")
@@ -229,8 +229,8 @@ let ``zoneStatus ignores intentionally unloaded layers in every state`` () =
 [<Fact>]
 let ``unloadedCount counts only intentionally unloaded layers`` () =
     Assert.Equal(0, countOf [])
-    let active = layerWith "a" "a" identityTransform defaultLayerSettings Active
-    let notYet = layerWith "b" "b" identityTransform defaultLayerSettings Unloaded
+    let active = layerWith "a" "a" identityTransform TestSupport.testLayerSettings Active
+    let notYet = layerWith "b" "b" identityTransform TestSupport.testLayerSettings Unloaded
     let off = layerWith "c" "c" identityTransform disabled Unloaded
     let offActive = layerWith "d" "d" identityTransform disabled Active
     Assert.Equal(2, countOf [ active; notYet; off; offActive ])
@@ -238,16 +238,16 @@ let ``unloadedCount counts only intentionally unloaded layers`` () =
 // ── Streaming modes, proximity math and readouts (spec 118) ──
 
 let private proximityLayer (settings: LayerProximity) (wanted: bool) (state: LayerState) : EnvironmentLayer =
-    let layer = layerWith "room" "room" identityTransform { defaultLayerSettings with Streaming = Proximity settings } state
+    let layer = layerWith "room" "room" identityTransform { TestSupport.testLayerSettings with Streaming = Proximity settings } state
     { layer with Wanted = wanted; ProximityDwellSeconds = 0.0f }
 
 [<Fact>]
 let ``defaults are Manual loaded and the default proximity thresholds`` () =
-    Assert.Equal(Manual true, defaultLayerSettings.Streaming)
+    Assert.Equal(Manual true, TestSupport.testLayerSettings.Streaming)
     Assert.Equal({ LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }, defaultLayerProximity)
-    Assert.True(EnvironmentLayer.initialWanted defaultLayerSettings)
-    Assert.False(EnvironmentLayer.initialWanted { defaultLayerSettings with Streaming = Manual false })
-    Assert.False(EnvironmentLayer.initialWanted { defaultLayerSettings with Streaming = Proximity defaultLayerProximity })
+    Assert.True(EnvironmentLayer.initialWanted TestSupport.testLayerSettings)
+    Assert.False(EnvironmentLayer.initialWanted { TestSupport.testLayerSettings with Streaming = Manual false })
+    Assert.False(EnvironmentLayer.initialWanted { TestSupport.testLayerSettings with Streaming = Proximity defaultLayerProximity })
 
 [<Fact>]
 let ``validateProximity accepts valid values and rejects negative non-finite and inverted margins`` () =
@@ -285,7 +285,7 @@ let ``worldBounds transforms source bounds by orientation and layer placement`` 
         { Position = Vector3(5.0f, 3.0f, 0.0f)
           Rotation = Quaternion.Identity
           Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let layer = layerWith "room" "room" placement defaultLayerSettings Active
+    let layer = layerWith "room" "room" placement TestSupport.testLayerSettings Active
     let actual = EnvironmentLayer.worldBounds layer asset
     let matrix = Matrix4x4.CreateFromQuaternion orientation * Entity.modelMatrix placement
     let expected = Gltf.transformBounds matrix source
@@ -332,7 +332,7 @@ let ``stepProximity loads resets dwell inside the band and unloads after the dwe
 
 [<Fact>]
 let ``stateLabel distinguishes Manual disabled from Proximity out of range`` () =
-    let manualOff = { defaultLayerSettings with Streaming = Manual false }
+    let manualOff = { TestSupport.testLayerSettings with Streaming = Manual false }
     for state in [ Unloaded; Loading; Active; Failed "boom"; Incompatible "missing" ] do
         let layer = layerWith "room" "room" identityTransform manualOff state
         Assert.Equal("Unloaded (disabled)", EnvironmentLayer.stateLabel layer)
@@ -346,12 +346,12 @@ let ``stateLabel distinguishes Manual disabled from Proximity out of range`` () 
           Incompatible "missing", "Incompatible: missing" ]
     for (state, expected) in wantedStates do
         Assert.Equal(expected, EnvironmentLayer.stateLabel (proximityLayer defaultLayerProximity true state))
-        let manual = layerWith "room" "room" identityTransform defaultLayerSettings state
+        let manual = layerWith "room" "room" identityTransform TestSupport.testLayerSettings state
         Assert.Equal(expected, EnvironmentLayer.stateLabel manual)
 
 [<Fact>]
 let ``zoneStatus skips non-wanted proximity layers and reports failures only when wanted`` () =
-    let active = layerWith "live" "live" identityTransform defaultLayerSettings Active
+    let active = layerWith "live" "live" identityTransform TestSupport.testLayerSettings Active
     let parked = proximityLayer defaultLayerProximity false Unloaded
     let parkedFailed = proximityLayer defaultLayerProximity false (Failed "boom")
     Assert.Equal(EnvironmentLayer.EnvironmentReady, statusOf [ active; parked; parkedFailed ])
@@ -370,12 +370,31 @@ let private flatPaneBounds : Gltf.Bounds =
 
 let private insideNegZ = Vector3(0.0f, 0.0f, -1.0f)
 
+let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
+let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
+let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, insideNegZ) }
+let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, insideNegZ) }
+
+let private testLibrary : ShaderLibrary.ShaderLibrary =
+    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr }
+       { Name = "StandardCel"; Composition = importedCel }
+       { Name = "SchoolGlass"; Composition = fadePbr }
+       { Name = "SchoolGlassCel"; Composition = fadeCel } ] : ShaderLibrary.ShaderDefinition list)
+    |> ShaderLibrary.ofList
+    |> function Ok library -> library | Error reason -> failwith reason
+
+let private shader (name: string) : Surface.ShaderAssignment = Surface.shaderOnly name
+let private withInside (inside: Vector3) (assignment: Surface.ShaderAssignment) =
+    { assignment with Overrides = { Inside = Some inside } }
+let private layerForSurfaces (name: string) =
+    layerWith name name transformIdentity { TestSupport.testLayerSettings with Shader = shader "Standard" } Active
+
 let private partSurfaceAt (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : Surface.PartSurface =
     { Name = name
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
       Assignments =
-        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+        { Whole = Some (withInside inside (shader "SchoolGlass"))
           Slots = [||] } }
 
 [<Fact>]
@@ -493,19 +512,22 @@ let ``unresolvedPartSurfaces reports missing and non-glass parts and keeps valid
             Material = { opaqueMaterial () with AlphaMode = Gltf.Blend } }
     let asset = residentAsset "room" [| blendSub |] [| environmentPart "pane" 0 1 |]
     let parts = withPart "pane" 0 1
-    Assert.Empty(EnvironmentLayer.unresolvedPartSurfaces asset parts [| partSurfaceAt "pane" 0 1 insideNegZ |])
-    let missing = EnvironmentLayer.unresolvedPartSurfaces asset parts [| partSurfaceAt "other" 0 1 insideNegZ |]
+    let layer = layerForSurfaces "glass"
+    Assert.Empty(SurfaceResolver.unresolvedPartSurfaces testLibrary layer asset parts)
+    let missingLayer = { layer with Settings = { layer.Settings with PartSurfaces = [| partSurfaceAt "other" 0 1 insideNegZ |] } }
+    let missing = SurfaceResolver.unresolvedPartSurfaces testLibrary missingLayer asset parts
     Assert.Equal(1, missing.Length)
     Assert.Contains("matching", snd missing.[0])
-    Assert.Contains("Whole > WindowFade > Imported", snd missing.[0])
+    Assert.Contains("Shader 'SchoolGlass'", snd missing.[0])
     let opaqueAsset = residentAsset "opaque" [| triangleSubmesh () |] [| environmentPart "frame" 0 1 |]
-    let noGlass = EnvironmentLayer.unresolvedPartSurfaces opaqueAsset (withPart "frame" 0 1) [| partSurfaceAt "frame" 0 1 insideNegZ |]
+    let opaqueLayer = { layer with Settings = { layer.Settings with PartSurfaces = [| partSurfaceAt "frame" 0 1 insideNegZ |] } }
+    let noGlass = SurfaceResolver.unresolvedPartSurfaces testLibrary opaqueLayer opaqueAsset (withPart "frame" 0 1)
     Assert.Equal(1, noGlass.Length)
     Assert.Contains("glass", snd noGlass.[0])
 
 [<Fact>]
 let ``linked layers defer surface validation until their source layout materialises`` () =
-    let pending = layerWith "glass" "glass" transformIdentity defaultLayerSettings Unloaded
+    let pending = layerWith "glass" "glass" transformIdentity TestSupport.testLayerSettings Unloaded
     Assert.True(EnvironmentLayer.partLayoutPending pending)
     Assert.False(EnvironmentLayer.partLayoutPending { pending with SourceRevision = 1UL })
     Assert.False(EnvironmentLayer.partLayoutPending { pending with Link = Editable })
@@ -521,29 +543,29 @@ let private modeSub (materialIndex: int) (mode: Gltf.AlphaMode) : EnvironmentAss
 let private rendererFor (asset: EnvironmentAsset.EnvironmentAsset) (submeshCount: int) : EnvironmentRender.EnvironmentRender =
     EnvironmentRender.create asset Quaternion.Identity 0 submeshCount (EnvironmentAsset.bounds asset)
 
-let private fadeWhole (inside: Vector3) : Surface.Assignments =
-    { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+let private fadeWhole (_inside: Vector3) : Surface.Assignments =
+    { Whole = Some (shader "SchoolGlass")
       Slots = [||] }
 
 let private fadeSlot (slot: int) (inside: Vector3) : Surface.Assignments =
     { Whole = None
-      Slots = [| { Surface.MaterialIndex = slot; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } } |] }
+      Slots = [| { Surface.MaterialIndex = slot; Assignment = withInside inside (shader "SchoolGlass") } |] }
 
 [<Fact>]
 let ``fade eligibility requires a blended submesh in the target or slot`` () =
     let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |] [| environmentPart "mix" 0 2 |]
     let renderer = rendererFor asset 2
     let inside = Vector3.UnitZ
-    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeWhole inside))
-    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeSlot 3 inside))
-    let opaqueSlot = SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeSlot 4 inside)
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments (fadeWhole inside))
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments (fadeSlot 3 inside))
+    let opaqueSlot = SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments (fadeSlot 4 inside)
     match opaqueSlot with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected the opaque slot fade to be rejected"
 
     let opaque = residentAsset "opaque" [| modeSub 0 Gltf.Opaque |] [| environmentPart "wall" 0 1 |]
     let opaqueRenderer = rendererFor opaque 1
-    let opaqueTarget = SurfaceResolver.validateEligibility opaqueRenderer Surface.emptyAssignments (fadeWhole inside)
+    let opaqueTarget = SurfaceResolver.validateEligibility testLibrary None opaqueRenderer Surface.emptyAssignments (fadeWhole inside)
     match opaqueTarget with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected a fade on an opaque target to be rejected"
@@ -551,38 +573,38 @@ let ``fade eligibility requires a blended submesh in the target or slot`` () =
 [<Fact>]
 let ``resolution drops the fade on non-blended submeshes and suppresses it on invalid bounds`` () =
     let subs = [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
-    let inside = Vector3.UnitZ
-    let mixed = SurfaceResolver.resolveSlice (fadeWhole inside) bounds subs 0 2
+    let inside = insideNegZ
+    let mixed = SurfaceResolver.resolvePropSlice testLibrary (fadeWhole inside) bounds subs 0 2
     Assert.Equal(Surface.StaticWindowPbr, mixed.[0].Technique)
     Assert.Equal(1.0f, mixed.[0].InstanceData.Data0.W)
     Assert.Equal(Vector4(inside, 0.0f), mixed.[0].InstanceData.Data2)
     Assert.Equal(Surface.StaticPbr, mixed.[1].Technique)
-    Assert.Equal(Surface.emptyResolved, mixed.[1])
+    Assert.Equal({ Surface.emptyResolved with Technique = Surface.StaticPbr }, mixed.[1])
 
     let invalidBounds : Gltf.Bounds = { Min = Vector3.One; Max = Vector3.Zero }
-    let invalid = SurfaceResolver.resolveSlice (fadeWhole inside) invalidBounds [| modeSub 3 Gltf.Blend |] 0 1
+    let invalid = SurfaceResolver.resolvePropSlice testLibrary (fadeWhole inside) invalidBounds [| modeSub 3 Gltf.Blend |] 0 1
     Assert.Equal(Surface.StaticWindowPbr, invalid.[0].Technique)
     Assert.Equal(0.0f, invalid.[0].InstanceData.Data0.W)
 
-    let celFade : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, inside) }
-    let celMixed = SurfaceResolver.resolveSlice { Whole = Some celFade; Slots = [||] } bounds subs 0 2
+    let celAssignments : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    let celMixed = SurfaceResolver.resolvePropSlice testLibrary celAssignments bounds subs 0 2
     Assert.Equal(Surface.StaticWindowCel, celMixed.[0].Technique)
     Assert.Equal(Surface.StaticCel, celMixed.[1].Technique)
-    let unassigned = SurfaceResolver.resolveSlice Surface.emptyAssignments bounds subs 0 2
+    let unassigned = SurfaceResolver.resolvePropSlice testLibrary Surface.emptyAssignments bounds subs 0 2
     Assert.Empty(unassigned)
 
 [<Fact>]
 let ``a slot assignment applies to every primitive sharing its source material`` () =
     let subs = [| modeSub 3 Gltf.Blend; modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
-    let inside = Vector3.UnitZ
-    let celFade : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, inside) }
-    let resolved = SurfaceResolver.resolveSlice (fadeSlot 3 inside) bounds subs 0 3
+    let inside = insideNegZ
+    let resolved = SurfaceResolver.resolvePartSlice testLibrary (shader "Standard") None (fadeSlot 3 inside) bounds subs 0 3
     Assert.Equal(Surface.StaticWindowPbr, resolved.[0].Technique)
     Assert.Equal(Surface.StaticWindowPbr, resolved.[1].Technique)
     Assert.Equal(Vector4(inside, 0.0f), resolved.[1].InstanceData.Data2)
     Assert.Equal(Surface.StaticPbr, resolved.[2].Technique)
-    Assert.Equal(Surface.emptyResolved, resolved.[2])
-    let celResolved = SurfaceResolver.resolveSlice { Whole = None; Slots = [| { Surface.MaterialIndex = 3; Value = celFade } |] } bounds subs 0 3
+    Assert.Equal({ Surface.emptyResolved with Technique = Surface.StaticPbr }, resolved.[2])
+    let celAssignments : Surface.Assignments = { Whole = None; Slots = [| { Surface.MaterialIndex = 3; Assignment = shader "SchoolGlassCel" } |] }
+    let celResolved = SurfaceResolver.resolvePartSlice testLibrary (shader "Standard") None celAssignments bounds subs 0 3
     Assert.Equal(Surface.StaticWindowCel, celResolved.[0].Technique)
     Assert.Equal(Surface.StaticWindowCel, celResolved.[1].Technique)
     Assert.Equal(Surface.StaticPbr, celResolved.[2].Technique)
@@ -603,28 +625,110 @@ let ``effectiveComposition omits a fade on opaque or missing material slots`` ()
 let ``existing unresolved slot fades do not block unrelated edits or removal`` () =
     let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend |] [| environmentPart "mix" 0 1 |]
     let renderer = rendererFor asset 1
-    let inside = Vector3.UnitZ
-    let slot3 : Surface.SlotOverride = { MaterialIndex = 3; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } }
-    let slot5 : Surface.SlotOverride = { MaterialIndex = 5; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } }
+    let inside = insideNegZ
+    let slot3 : Surface.SlotAssignment = { MaterialIndex = 3; Assignment = withInside inside (shader "SchoolGlass") }
+    let slot5 : Surface.SlotAssignment = { MaterialIndex = 5; Assignment = withInside inside (shader "SchoolGlass") }
     let previous : Surface.Assignments = { Whole = None; Slots = [| slot3; slot5 |] }
     let afterRemoving3 : Surface.Assignments = { Whole = None; Slots = [| slot5 |] }
     let afterRemoving5 : Surface.Assignments = { Whole = None; Slots = [| slot3 |] }
-    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer previous afterRemoving3)
-    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer previous afterRemoving5)
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility testLibrary None renderer previous afterRemoving3)
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility testLibrary None renderer previous afterRemoving5)
     let introduced : Surface.Assignments = { Whole = None; Slots = [| slot5 |] }
-    let introducing5 = SurfaceResolver.validateEligibility renderer Surface.emptyAssignments introduced
-    match introducing5 with
+    // A missing material slot is unavailable geometry: its fade is deferred, not refused.
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments introduced)
+
+[<Fact>]
+let ``an explicit fading slot on an opaque material is rejected even when the parent fades`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |] [| environmentPart "door" 0 2 |]
+    let renderer = rendererFor asset 2
+    let parent = Some (shader "SchoolGlass")
+    let slot : Surface.Assignments =
+        { Whole = None
+          Slots = [| { MaterialIndex = 4; Assignment = shader "SchoolGlassCel" } |] }
+    match SurfaceResolver.validateAssignmentsFor testLibrary parent false renderer Surface.emptyAssignments slot with
     | Error reason -> Assert.Contains("blended glass", reason)
-    | Ok () -> Assert.Fail "expected a newly introduced missing-slot fade to be refused"
+    | Ok () -> Assert.Fail "expected an explicit fade on an opaque slot to be rejected despite an inherited parent fade"
+    let opaque = residentAsset "opaque" [| modeSub 4 Gltf.Opaque |] [| environmentPart "frame" 0 1 |]
+    let opaqueRenderer = rendererFor opaque 1
+    let whole : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    match SurfaceResolver.validateAssignmentsFor testLibrary parent false opaqueRenderer Surface.emptyAssignments whole with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected an explicit whole fade on an opaque part to be rejected despite an inherited parent fade"
+
+[<Fact>]
+let ``whole-scope fade eligibility excludes independently selected material slots`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |] [| environmentPart "door" 0 2 |]
+    let renderer = rendererFor asset 2
+    let assignments : Surface.Assignments =
+        { Whole = Some (shader "SchoolGlass")
+          Slots = [| { MaterialIndex = 3; Assignment = shader "StandardCel" } |] }
+    match SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments assignments with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected an independently selected glass slot to be excluded from whole eligibility"
+    match SurfaceResolver.validateTargetEligibility testLibrary None false renderer assignments with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected a known target with only independent glass to reject the whole fade"
+
+[<Fact>]
+let ``only unresolvable selections receive the diagnostic technique while inherited scopes and parameter overrides resolve`` () =
+    let subs = [| modeSub 3 Gltf.Blend |]
+    let layerFade = withInside insideNegZ (shader "SchoolGlass")
+    let inheriting = SurfaceResolver.resolvePartSlice testLibrary layerFade None Surface.emptyAssignments bounds subs 0 1
+    Assert.Equal(Surface.StaticWindowPbr, inheriting.[0].Technique)
+    let overrideOnly : Surface.Assignments =
+        { Whole = Some (withInside Vector3.UnitX Surface.emptyShaderAssignment); Slots = [||] }
+    let overridden = SurfaceResolver.resolvePartSlice testLibrary layerFade overrideOnly.Whole overrideOnly bounds subs 0 1
+    Assert.Equal(Surface.StaticWindowPbr, overridden.[0].Technique)
+    Assert.Equal(Vector4(Vector3.UnitX, 0.0f), overridden.[0].InstanceData.Data2)
+    let unknown : Surface.Assignments = { Whole = Some (shader "Unknown"); Slots = [||] }
+    let unresolved = SurfaceResolver.resolvePartSlice testLibrary layerFade unknown.Whole unknown bounds subs 0 1
+    Assert.Equal(Surface.StaticDiagnostic, unresolved.[0].Technique)
+    let unselectedParent = SurfaceResolver.resolvePartSlice testLibrary Surface.emptyShaderAssignment None Surface.emptyAssignments bounds subs 0 1
+    Assert.Equal(Surface.StaticDiagnostic, unselectedParent.[0].Technique)
 
 [<Fact>]
 let ``unresolvedPartSurfaces reports missing material slots carrying ordinary overrides too`` () =
     let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend |] [| environmentPart "pane" 0 1 |]
     let assignments : Surface.Assignments =
         { Whole = None
-          Slots = [| { Surface.MaterialIndex = 5; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+          Slots = [| { Surface.MaterialIndex = 5; Assignment = shader "StandardCel" } |] }
     let surface : Surface.PartSurface =
         { Name = "pane"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = assignments }
-    let unresolved = EnvironmentLayer.unresolvedPartSurfaces asset (withPart "pane" 0 1) [| surface |]
+    let layer = { layerForSurfaces "elig" with Settings = { TestSupport.testLayerSettings with Shader = shader "Standard"; PartSurfaces = [| surface |] } }
+    let unresolved = SurfaceResolver.unresolvedPartSurfaces testLibrary layer asset (withPart "pane" 0 1)
     Assert.Equal(1, unresolved.Length)
     Assert.Contains("not present", snd unresolved.[0])
+
+[<Fact>]
+let ``switching between fading definitions revalidates known geometry`` () =
+    let opaque = residentAsset "opaque" [| modeSub 4 Gltf.Opaque |] [| environmentPart "frame" 0 1 |]
+    let renderer = rendererFor opaque 1
+    let previous : Surface.Assignments = { Whole = Some (shader "SchoolGlass"); Slots = [||] }
+    let next : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    match SurfaceResolver.validateAssignmentsFor testLibrary None false renderer previous next with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected switching fade definitions on an opaque part to revalidate"
+    match SurfaceResolver.validateAssignmentsFor testLibrary None true renderer previous next with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected switching fade definitions on an opaque prop to revalidate"
+
+[<Fact>]
+let ``deferred eligibility excludes independently selected children and accepts parameter-only overrides`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |] [| environmentPart "door" 0 2 |]
+    let parts = withPart "door" 0 2
+    let independent : Surface.Assignments =
+        { Whole = Some (shader "SchoolGlass")
+          Slots = [| { Surface.MaterialIndex = 3; Assignment = shader "Standard" } |] }
+    let independentSurface : Surface.PartSurface =
+        { Name = "door"; SubmeshIndex = 0; SubmeshCount = 2; Assignments = independent }
+    let layer = { layerForSurfaces "elig" with Settings = { TestSupport.testLayerSettings with PartSurfaces = [| independentSurface |] } }
+    let rejected = SurfaceResolver.unresolvedPartSurfaces testLibrary layer asset parts
+    Assert.Equal(1, rejected.Length)
+    Assert.Contains("blended glass", snd rejected.[0])
+    let overrideOnly : Surface.Assignments =
+        { Whole = Some (shader "SchoolGlass")
+          Slots = [| { Surface.MaterialIndex = 4; Assignment = withInside Vector3.UnitX Surface.emptyShaderAssignment } |] }
+    let overrideSurface : Surface.PartSurface =
+        { Name = "door"; SubmeshIndex = 0; SubmeshCount = 2; Assignments = overrideOnly }
+    let acceptedLayer = { layer with Settings = { layer.Settings with PartSurfaces = [| overrideSurface |] } }
+    Assert.Empty(SurfaceResolver.unresolvedPartSurfaces testLibrary acceptedLayer asset parts)

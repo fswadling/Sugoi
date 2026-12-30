@@ -99,8 +99,8 @@ let ``fresh editor state enables culling and toggling is a transient record upda
 [<Fact>]
 let ``project encode and decode round-trip without any culling field`` () =
     let registry = ScenarioRegistry.add "Draft" (ScenarioRegistry.create ())
-    let text = Project.encode registry
+    let text = Project.encode ShaderLibrary.empty registry
     Assert.DoesNotContain("FrustumCulling", text)
     Assert.DoesNotContain("Culling", text)
     let decoded = Project.decode text
-    Assert.Equal(text, Project.encode decoded)
+    Assert.Equal(text, Project.encode decoded.Shaders decoded.Scenarios)

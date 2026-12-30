@@ -59,7 +59,7 @@ let private layerTemplate () : LayerTemplate =
     { Name = "island"
       AssetId = "island-env"
       Placement = transformIdentity
-      Settings = defaultLayerSettings
+      Settings = TestSupport.testLayerSettings
       Link = Linked
       Parts = [||]
       PartMotions = Map.empty }
@@ -514,8 +514,8 @@ let ``forking an absent zone materializes ordered linked and editable layers exa
     let mutable state = newState ()
     let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let s1 = { defaultLayerSettings with Visible = false }
-    let s2 = { defaultLayerSettings with Collision = false }
+    let s1 = { TestSupport.testLayerSettings with Visible = false }
+    let s2 = { TestSupport.testLayerSettings with Collision = false }
     let linked : LayerTemplate =
         { Name = "linked"; AssetId = "room"; Placement = p1; Settings = s1; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let editable : LayerTemplate =
@@ -561,7 +561,7 @@ let ``part motion definitions survive scenario capture fork restage and zone del
     let shared = layerShared ()
     let definitions = Map.ofList [ "wall", Entity.Slide(Vector3(0.0f, 0.0f, 1.0f)) ]
     let motionLayer : LayerTemplate =
-        { Name = "motion"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = definitions }
+        { Name = "motion"; AssetId = "room"; Placement = transformIdentity; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = definitions }
     let motionStaging : ZoneStaging = { Layers = [| motionLayer |]; Light = light; Skydome = sky; Props = [||] }
 
     // Restage into the present active zone: the definition applies to the resident wall and is captured.
@@ -609,7 +609,7 @@ let ``part motion cues survive scenario capture fork restage and zone delete res
     let screenCue = Parallel(openCue, opennessCue)
 
     // Capture from a live zone carries all three authored part-motion cues and the screen cue.
-    let live = Zone.create ()
+    let live = TestSupport.newZone ()
     let triggerRef = Zone.spawnTrigger live (entity "door-area")
     do Zone.setTrigger live triggerRef trigger
     let zones = Dictionary<string, Zone.Zone>()
@@ -683,7 +683,7 @@ let ``forking into a present zone replaces its layers once and undo restores the
 
     let p2 = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
     let linked : LayerTemplate =
-        { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+        { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let newStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
 
@@ -722,7 +722,7 @@ let ``invalid staging placement is refused before clearing the existing layers a
 
     let invalid : LayerTemplate =
         { Name = "broken"; AssetId = "room"; Placement = { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }
-          Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+          Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let badStaging : ZoneStaging = { Layers = [| invalid |]; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = badStaging } ] Cue.Fin
 
@@ -747,7 +747,7 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
     let hall = state.Zones.["Hall"]
     let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-    let s2 = { defaultLayerSettings with Visible = false }
+    let s2 = { TestSupport.testLayerSettings with Visible = false }
     let linked = let l = Zone.createLayer hall "room" "linked-room" in { l with Placement = p1 }
     GameplayState.addLayer shared &state "Hall" linked
     let editableDraft = let l = Zone.createLayer hall "room" "edited-room" in { l with Placement = p2; Settings = s2 }
@@ -788,9 +788,9 @@ let ``deleting a zone and undoing restores its layers ids epochs parts and place
 let ``forking a zone with an unloaded layer installs it unloaded and never requests or pins its source`` () =
     let shared = unloadedShared ()
     let mutable state = newState ()
-    let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
+    let off = { TestSupport.testLayerSettings with Streaming = Manual false; Visible = false }
     let live : LayerTemplate =
-        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let parked : LayerTemplate =
         { Name = "parked"
           AssetId = "dormant"
@@ -840,7 +840,7 @@ let ``restaging a present zone installs an unloaded layer without requesting it 
     let library = state.Zones.["Library"]
     GameplayState.addLayer shared &state "Library" (Zone.createLayer library "room" "library-room")
     GameplayState.switchZone shared &state GameplayState.startZone
-    let off = { defaultLayerSettings with Streaming = Manual false }
+    let off = { TestSupport.testLayerSettings with Streaming = Manual false }
     let parked : LayerTemplate =
         { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||] }
@@ -867,7 +867,7 @@ let ``restaging a present zone installs an unloaded layer without requesting it 
     Assert.Equal("original", start.Layers.[0].Name)
     Assert.Equal("room", start.Layers.[0].AssetId)
     Assert.Equal(LayerState.Active, start.Layers.[0].State)
-    Assert.Equal(defaultLayerSettings, start.Layers.[0].Settings)
+    Assert.Equal(Entity.defaultLayerSettings, start.Layers.[0].Settings)
 
     do Undo.redoHistory shared &state
     Assert.Equal(1, start.LayerCount)
@@ -883,7 +883,7 @@ let ``deleting a zone with an unloaded layer and undoing restores Loaded false w
     let mutable state = newState ()
     GameplayState.addZone shared &state "Hall"
     let hall = state.Zones.["Hall"]
-    let off = { defaultLayerSettings with Streaming = Manual false }
+    let off = { TestSupport.testLayerSettings with Streaming = Manual false }
     let parked = { Zone.createLayer hall "dormant" "parked" with Settings = off }
     GameplayState.addLayer shared &state "Hall" parked
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer hall parked.Id).Value.State)
@@ -914,11 +914,11 @@ let ``forking restaging deleting and undoing a zone preserve mixed streaming mod
     let proximity = { LoadDistance = 3.0f; UnloadDistance = 6.0f; DwellSeconds = 1.5f }
     let layers =
         [| { Name = "manual-on"; AssetId = "room"; Placement = transformIdentity
-             Settings = { defaultLayerSettings with Streaming = Manual true }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+             Settings = { TestSupport.testLayerSettings with Streaming = Manual true }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
            { Name = "manual-off"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }
-             Settings = { defaultLayerSettings with Streaming = Manual false }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+             Settings = { TestSupport.testLayerSettings with Streaming = Manual false }; Link = Linked; Parts = [||]; PartMotions = Map.empty }
            { Name = "proximity"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
-             Settings = { defaultLayerSettings with Streaming = Proximity proximity; Visible = false; Collision = false }
+             Settings = { TestSupport.testLayerSettings with Streaming = Proximity proximity; Visible = false; Collision = false }
              Link = Editable; Parts = [| editablePart "saved" 1.0f |]; PartMotions = Map.empty } |]
     let zoneStaging : ZoneStaging = { Layers = layers; Light = light; Skydome = sky; Props = [||] }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
@@ -974,9 +974,9 @@ let ``pane selections and inside directions survive fork restage undo delete res
              SubmeshIndex = 0
              SubmeshCount = 1
              Assignments =
-               { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+               { Whole = Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlass"))
                  Slots = [||] } } |]
-    let paneSettings = { defaultLayerSettings with PartSurfaces = surfaces }
+    let paneSettings = { TestSupport.testLayerSettings with PartSurfaces = surfaces }
     let linked : LayerTemplate =
         { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
@@ -1049,8 +1049,8 @@ let ``identical unresolved props in the same zone across scenarios report distin
     let shared = headlessSharedWith (managerWith [] [ "crate", crateAsset () ] [])
     let mutable state = newState ()
     let assignments : Surface.Assignments =
-        { Whole = None
-          Slots = [| { Surface.MaterialIndex = 4; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+        { Whole = Some (TestSupport.testAssignment "Standard")
+          Slots = [| { Surface.MaterialIndex = 4; Assignment = TestSupport.withInside (Vector3(0.0f, 0.0f, -1.0f)) (TestSupport.testAssignment "SchoolGlass") } |] }
     let hallWith (offset: Vector3) : ScenarioZone =
         let prop : PropState =
             { Base = { entity "styled crate" with Transform = { transformIdentity with Position = offset } }
@@ -1073,7 +1073,7 @@ let ``identical unresolved props in the same zone across scenarios report distin
     for report in reports do
         Assert.Equal(1, report.Count)
         Assert.Contains("zone 'Hall'", report.Message)
-        Assert.Contains("Slot 4 > Imported", report.Message)
+        Assert.Contains("Slot 4 > Shader 'SchoolGlass'", report.Message)
         Assert.Contains("slot material 4 is not present", report.Message)
     Assert.True(reports |> List.exists (fun report -> report.Message.Contains "scenario 'Intro'"))
     Assert.True(reports |> List.exists (fun report -> report.Message.Contains "scenario 'Evening'"))

@@ -239,7 +239,7 @@ let ``AddActor creates a kinematic actor`` () =
 [<Fact>]
 let ``a restored zone promotes a kinematic designated player`` () =
     let shared = actorShared ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let ref = actorRef 0u 0u
     let handle : SlotMap.Handle = { Index = 0u; Generation = 0u }
     let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics }

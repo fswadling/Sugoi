@@ -83,14 +83,28 @@ type CompositionDto =
       Surface : ExpressionDto }
 
 [<SymbolicExpansion>]
-type SlotOverrideDto =
+type ShaderDefinitionDto =
+    { Name : string
+      Composition : CompositionDto }
+
+[<SymbolicExpansion>]
+type ParameterOverridesDto =
+    { Inside : Vec3Dto option }
+
+[<SymbolicExpansion>]
+type ShaderAssignmentDto =
+    { Shader : string option
+      Overrides : ParameterOverridesDto }
+
+[<SymbolicExpansion>]
+type SlotAssignmentDto =
     { MaterialIndex : int
-      Value : CompositionDto }
+      Assignment : ShaderAssignmentDto }
 
 [<SymbolicExpansion>]
 type AssignmentsDto =
-    { Whole : CompositionDto option
-      Slots : SlotOverrideDto array }
+    { Whole : ShaderAssignmentDto option
+      Slots : SlotAssignmentDto array }
 
 [<SymbolicExpansion>]
 type PartSurfaceDto =
@@ -155,6 +169,7 @@ type LayerSettingsDto =
     { Visible : bool
       Collision : bool
       Streaming : LayerStreamingDto
+      Shader : ShaderAssignmentDto
       PartSurfaces : PartSurfaceDto array }
 
 [<SymbolicExpansion>]
@@ -193,9 +208,9 @@ type ContentsDto = { Zones : Map<string, ZoneDto>; Cue : Cue.Cue }
 [<SymbolicExpansion>]
 type EntryDto = { Name : string; Contents : ContentsDto option }
 
-/// The file root: the format version and the library as an ordered list of entries.
+/// The file root: the format version, the shared shader library and the scenario library.
 [<SymbolicExpansion>]
-type Project = { Version : int; Scenarios : EntryDto array }
+type Project = { Version : int; Shaders : ShaderDefinitionDto array; Scenarios : EntryDto array }
 
 // ── the file ──
 
@@ -203,9 +218,9 @@ type Project = { Version : int; Scenarios : EntryDto array }
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 123 composable surfaces).
+/// The current format version (FR-010; spec 124 project shader library).
 [<Literal>]
-let projectVersion = 6
+let projectVersion = 7
 
 // ── the boundary conversions ──
 
@@ -292,15 +307,52 @@ let private ofCompositionDto (composition: CompositionDto) : Surface.Composition
     { Lighting = ofLightingDto composition.Lighting
       Surface = ofExpressionDto composition.Surface }
 
+let private toShaderDefinitionDto (definition: ShaderLibrary.ShaderDefinition) : ShaderDefinitionDto =
+    { Name = definition.Name
+      Composition = toCompositionDto definition.Composition }
+
+let private ofShaderDefinitionDto (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
+    { Name = definition.Name
+      Composition = ofCompositionDto definition.Composition }
+
+let private toShaderAssignmentDto (assignment: Surface.ShaderAssignment) : ShaderAssignmentDto =
+    { Shader = assignment.Shader
+      Overrides =
+        { Inside =
+            match assignment.Overrides.Inside with
+            | None -> None
+            | Some inside -> Some (toVec3 inside) } }
+
+let private ofShaderAssignmentDto (owner: string) (assignment: ShaderAssignmentDto) : Surface.ShaderAssignment =
+    let overrides : Surface.ParameterOverrides =
+        { Inside =
+            match assignment.Overrides.Inside with
+            | None -> None
+            | Some inside -> Some (ofVec3 inside) }
+    let value : Surface.ShaderAssignment =
+        { Shader =
+            match assignment.Shader with
+            | None -> None
+            | Some name -> Some (name.Trim())
+          Overrides = overrides }
+    let validation = Surface.validateAssignment value
+    match validation with
+    | Ok () -> value
+    | Error reason -> invalidArg owner reason
+
 let private toAssignmentsDto (assignments: Surface.Assignments) : AssignmentsDto =
     let sorted = Surface.sortedAssignments assignments
-    { Whole = Option.map toCompositionDto sorted.Whole
-      Slots = sorted.Slots |> Array.map (fun (slot: Surface.SlotOverride) -> { MaterialIndex = slot.MaterialIndex; Value = toCompositionDto slot.Value }) }
+    { Whole = Option.map toShaderAssignmentDto sorted.Whole
+      Slots = sorted.Slots |> Array.map (fun (slot: Surface.SlotAssignment) -> { MaterialIndex = slot.MaterialIndex; Assignment = toShaderAssignmentDto slot.Assignment }) }
 
 let private ofAssignmentsDto (owner: string) (assignments: AssignmentsDto) : Surface.Assignments =
     let value : Surface.Assignments =
-        { Whole = Option.map ofCompositionDto assignments.Whole
-          Slots = assignments.Slots |> Array.map (fun (slot: SlotOverrideDto) -> ({ MaterialIndex = slot.MaterialIndex; Value = ofCompositionDto slot.Value } : Surface.SlotOverride)) }
+        { Whole = Option.map (ofShaderAssignmentDto (owner + ".Whole")) assignments.Whole
+          Slots =
+            assignments.Slots
+            |> Array.map (fun (slot: SlotAssignmentDto) ->
+                { MaterialIndex = slot.MaterialIndex
+                  Assignment = ofShaderAssignmentDto (sprintf "%s.Slot %d" owner slot.MaterialIndex) slot.Assignment }) }
     let validation = Surface.validateAssignments value
     match validation with
     | Ok () -> value
@@ -375,6 +427,7 @@ let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
     { Visible = s.Visible
       Collision = s.Collision
       Streaming = toLayerStreamingDto s.Streaming
+      Shader = toShaderAssignmentDto s.Shader
       PartSurfaces = Array.map toPartSurfaceDto s.PartSurfaces }
 
 let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : LayerSettings =
@@ -386,6 +439,7 @@ let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : Layer
         { Visible = s.Visible
           Collision = s.Collision
           Streaming = ofLayerStreamingDto s.Streaming
+          Shader = ofShaderAssignmentDto (sprintf "layer '%s'.Shader" layerName) s.Shader
           PartSurfaces = surfaces }
 
 let private toPartMotionDto (m: PartMotionDefinition) : PartMotionDto =
@@ -513,21 +567,95 @@ let private ofContentsDto (c: ContentsDto) : ScenarioContents =
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
-let private toProject (registry: Registry) : Project =
+let private toProject (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Project =
     { Version = projectVersion
+      Shaders = library |> ShaderLibrary.definitions |> List.map toShaderDefinitionDto |> List.toArray
       Scenarios =
         registry
         |> OMap.toSeq
         |> Seq.map (fun (name, contents) -> { Name = name; Contents = Option.map toContentsDto contents })
         |> Seq.toArray }
 
-let private ofProject (project: Project) : Registry =
+let private validateChain (library: ShaderLibrary.ShaderLibrary) (context: string) (chain: Surface.ShaderAssignment option list) : Result<unit, string> =
+    match ShaderLibrary.resolveChain library chain with
+    | Ok _ -> Ok ()
+    | Error reason -> Error (sprintf "%s: %s" context reason)
+
+let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (context: string) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (assignments: Surface.Assignments) : Result<unit, string> =
+    let wholeResult =
+        match assignments.Whole with
+        | None when requireSelection -> Error (sprintf "%s: no shader definition selected" context)
+        | None -> Ok ()
+        | Some assignment when requireSelection && assignment.Shader.IsNone ->
+            Error (sprintf "%s: no shader definition selected" context)
+        | Some assignment ->
+            match ShaderLibrary.resolveChain library [ Some assignment; parent ] with
+            | Ok _ -> Ok ()
+            | Error reason -> Error (sprintf "%s: %s" context reason)
+    match wholeResult with
+    | Error reason -> Error reason
+    | Ok () ->
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < assignments.Slots.Length do
+        let slot = assignments.Slots.[i]
+        if Surface.hasAssignment slot.Assignment then
+            match ShaderLibrary.resolveChain library [ Some slot.Assignment; assignments.Whole; parent ] with
+            | Ok _ -> ()
+            | Error reason -> failure <- Some (sprintf "%s slot %d: %s" context slot.MaterialIndex reason)
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// Whole-project validation for format 7: mandatory layer/prop selections, definition references,
+/// override compatibility and parameter values across every scenario and zone.
+let validateProject (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Result<unit, string> =
+    let mutable failure = None
+    let check (context: string) (result: Result<unit, string>) =
+        if failure.IsNone then
+            match result with
+            | Ok () -> ()
+            | Error reason -> failure <- Some reason
+    for scenarioName, contentsOpt in OMap.toSeq registry do
+        match contentsOpt with
+        | None -> ()
+        | Some contents ->
+            for KeyValue (zoneName, zone) in contents.Zones do
+                let staging = zone.Staging
+                for layer in staging.Layers do
+                    let layerContext = sprintf "scenario '%s' zone '%s' layer '%s'" scenarioName zoneName layer.Name
+                    match layer.Settings.Shader.Shader with
+                    | None -> check layerContext (Error (sprintf "%s: no shader definition selected" layerContext))
+                    | Some _ ->
+                        match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+                        | Ok _ -> ()
+                        | Error reason -> check layerContext (Error (sprintf "%s: %s" layerContext reason))
+                    for part in layer.Settings.PartSurfaces do
+                        let partContext = sprintf "%s part surface '%s' (submeshes %d..%d)" layerContext part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
+                        check partContext (validateAssignmentsFor library partContext (Some layer.Settings.Shader) false part.Assignments)
+                for prop in staging.Props do
+                    let propContext = sprintf "scenario '%s' zone '%s' prop '%s'" scenarioName zoneName prop.Base.Name
+                    check propContext (validateAssignmentsFor library propContext None true prop.Surfaces)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * Registry =
     if project.Version <> projectVersion then
         failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
-    project.Scenarios
-    |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
-    |> OMap.ofSeq1
+    let library = project.Shaders |> Array.toList |> List.map ofShaderDefinitionDto |> ShaderLibrary.ofList
+    match library with
+    | Error reason -> failwithf "project: %s" reason
+    | Ok library ->
+    let registry =
+        project.Scenarios
+        |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
+        |> OMap.ofSeq1
+    match validateProject library registry with
+    | Error reason -> failwithf "project: %s" reason
+    | Ok () -> library, registry
 
 // ── the codec ──
 
@@ -741,13 +869,21 @@ let private prettyPrintProject (value: 'a) : string =
     let symbol = valueToSymbol value |> stripEmptyPartMotions
     PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
 
-/// The library as s-syntax text (FR-002).
-let encode (registry: Registry) : string =
-    prettyPrintProject (toProject registry)
+/// One decoded project document: the shared shader library and the scenario library.
+[<Struct>]
+type Snapshot =
+    { Shaders : ShaderLibrary.ShaderLibrary
+      Scenarios : Registry }
 
-/// Text back to a library. Raises on malformed text or an unsupported version — both are the loader's to report.
-let decode (text: string) : Registry =
-    withDecodeContext text (fun () -> scvalue<Project> text |> ofProject)
+/// The project as s-syntax text (FR-002).
+let encode (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : string =
+    prettyPrintProject (toProject library registry)
+
+/// Text back to a project. Raises on malformed text or an unsupported version — both are the loader's to report.
+let decode (text: string) : Snapshot =
+    withDecodeContext text (fun () ->
+        let library, registry = scvalue<Project> text |> ofProject
+        { Shaders = library; Scenarios = registry })
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
@@ -771,8 +907,8 @@ let tryDecodeCue (text: string) : Result<Cue.Cue, string> =
 let private readText (path: string) : string option =
     if File.Exists path then Some (File.ReadAllText path) else None
 
-/// Text back to a library, or the failure's message when it cannot be read. The caller decides the policy.
-let private tryDecode (text: string) : Result<Registry, string> =
+/// Text back to a project, or the failure's message when it cannot be read. The caller decides the policy.
+let private tryDecode (text: string) : Result<Snapshot, string> =
     try Ok (decode text) with ex -> Error ex.Message
 
 /// Write `text` atomically: a temporary file, then a rename over the target, so an interrupted write cannot
@@ -789,25 +925,28 @@ let private writeAtomic (path: string) (text: string) : bool =
             try File.Delete temporary with _ -> ()
         false
 
-/// Decode with the **startup** policy: a good file's library, or a reported empty library for a damaged one (FR-009).
-let private decodeStartup (path: string) (text: string) : Registry =
+let private emptySnapshot () : Snapshot =
+    { Shaders = ShaderLibrary.empty; Scenarios = ScenarioRegistry.create () }
+
+/// Decode with the **startup** policy: a good file's project, or a reported empty project for a damaged one (FR-009).
+let private decodeStartup (path: string) (text: string) : Snapshot =
     match tryDecode text with
-    | Ok registry -> registry
+    | Ok snapshot -> snapshot
     | Error message ->
         do Diagnostics.reportf "project: '%s' could not be read (%s); starting with an empty library" path message
-        ScenarioRegistry.create ()
+        emptySnapshot ()
 
-/// Read a project file. A missing file is the empty library — the expected first run, not an error (FR-008). A
+/// Read a project file. A missing file is the empty project — the expected first run, not an error (FR-008). A
 /// file that cannot be read or parsed, or whose version is not understood, is reported and yields the empty
-/// library, leaving the file untouched (FR-009).
-let loadFrom (path: string) : Registry =
+/// project, leaving the file untouched (FR-009).
+let loadFrom (path: string) : Snapshot =
     match readText path with
-    | None -> ScenarioRegistry.create ()
+    | None -> emptySnapshot ()
     | Some text -> decodeStartup path text
 
-/// Write the library atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
-let saveTo (path: string) (registry: Registry) : unit =
-    ignore (writeAtomic path (encode registry))
+/// Write the project atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
+let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
+    ignore (writeAtomic path (encode library registry))
 
 // ── the store and the watch (spec 096, spec 105) ──
 
@@ -815,11 +954,11 @@ let saveTo (path: string) (registry: Registry) : unit =
 /// last attempt, the file text, the poll/retry timers, and the failed-write flag. A reference type so
 /// copies of the gameplay state share one watch state rather than forking it.
 type Store =
-    { // The library as last written (or loaded): the reference the change comparison is against.
-      mutable LastWritten : Registry
-      // The library of the last write **attempt**, successful or not. `LastWritten` records only success,
+    { // The project as last written (or loaded): the reference the change comparison is against.
+      mutable LastWritten : Snapshot
+      // The project of the last write **attempt**, successful or not. `LastWritten` records only success,
       // so this is what tells `persistFrame` that a failed attempt is the same edit rather than a new one.
-      mutable LastAttempted : Registry
+      mutable LastAttempted : Snapshot
       // The file's text as last written or read: the reference an external change is compared against. It
       // closes the feedback loop — the game's own saves read back identical, so they are never reloaded.
       mutable LastText : string
@@ -828,16 +967,23 @@ type Store =
       // A failed write is retried, but not once per frame: the edit is still pending and `LastWritten` must
       // not advance until it lands (FR-003, research D6).
       mutable WriteFailed : bool
-      mutable RetryAccumulator : float }
+      mutable RetryAccumulator : float
+      // A failed write is not retried over a file that changed externally and was rejected: the
+      // pending author state stays unsaved until a later deliberate edit (spec 124).
+      mutable RetryBlocked : bool }
 
 let createStore () : Store =
-    let empty = ScenarioRegistry.create ()
+    let empty = emptySnapshot ()
     { LastWritten = empty
       LastAttempted = empty
       LastText = ""
       Accumulator = 0.0
       WriteFailed = false
-      RetryAccumulator = 0.0 }
+      RetryAccumulator = 0.0
+      RetryBlocked = false }
+
+let private sameSnapshot (a: Snapshot) (b: Snapshot) : bool =
+    obj.ReferenceEquals(a.Shaders, b.Shaders) && obj.ReferenceEquals(a.Scenarios, b.Scenarios)
 
 // The poll interval: at most one read of the file per this many seconds (FR-001).
 let private pollSeconds = 0.25
@@ -846,59 +992,69 @@ let private pollSeconds = 0.25
 let private retrySeconds = 0.5
 
 /// Load the project file once, remembering it (FR-007).
-let load (store: Store) : Registry =
+let load (store: Store) : Snapshot =
     let text = readText projectPath
-    let registry =
+    let snapshot =
         match text with
-        | None -> ScenarioRegistry.create ()
+        | None -> emptySnapshot ()
         | Some text -> decodeStartup projectPath text
     match text with Some text -> store.LastText <- text | None -> ()
-    do store.LastWritten <- registry
-    do store.LastAttempted <- registry
+    do store.LastWritten <- snapshot
+    do store.LastAttempted <- snapshot
     store.WriteFailed <- false
     store.RetryAccumulator <- 0.0
-    registry
+    store.RetryBlocked <- false
+    snapshot
 
-/// Write the project file: one immediate attempt when `registry` is not the value last written, and a
-/// retry of a previously failed attempt. The library is immutable, so every change — an add, clear,
-/// register or delete, and the undo or redo of any of them — yields a new instance, so the comparison
-/// is one reference check and an unchanged library writes nothing (FR-015). `LastWritten` and the
-/// file's text advance only when the write succeeded, so a failed write is never mistaken for the
-/// file's content (FR-006).
-let persist (store: Store) (registry: Registry) : unit =
-    if obj.ReferenceEquals (registry, store.LastWritten) && not store.WriteFailed then () else
+/// Write the project file: one immediate attempt when either the library or the scenario registry is not the
+/// value last written, and a retry of a previously failed attempt. Both are immutable, so every change — a
+/// library edit, an add, clear, register or delete, and the undo or redo of any of them — yields a new
+/// instance, so the comparison is two reference checks and an unchanged project writes nothing (FR-015).
+/// `LastWritten` and the file's text advance only when the write succeeded, so a failed write is never
+/// mistaken for the file's content (FR-006).
+let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
+    let snapshot = { Shaders = library; Scenarios = registry }
+    if sameSnapshot snapshot store.LastWritten && not store.WriteFailed then () else
 
-    let text = encode registry
-    store.LastAttempted <- registry
+    let text = encode library registry
+    store.LastAttempted <- snapshot
     if writeAtomic projectPath text then
         do store.LastText <- text
-        do store.LastWritten <- registry
+        do store.LastWritten <- snapshot
         store.WriteFailed <- false
         store.RetryAccumulator <- 0.0
+        store.RetryBlocked <- false
     else
         store.WriteFailed <- true
 
 /// Persist from the frame loop (FR-003): a new edit attempts immediately, and a failed attempt is
 /// retried at most once per `retrySeconds`, so a persistent failure neither loses the edit nor writes
 /// and reports every frame.
-let persistFrame (store: Store) (dt: float) (registry: Registry) : unit =
-    if not (obj.ReferenceEquals (registry, store.LastAttempted)) then
-        do persist store registry
-    elif store.WriteFailed then
+let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : unit =
+    let snapshot = { Shaders = library; Scenarios = registry }
+    if not (sameSnapshot snapshot store.LastAttempted) then
+        store.RetryBlocked <- false
+        do persist store library registry
+    elif store.WriteFailed && not store.RetryBlocked then
         store.RetryAccumulator <- store.RetryAccumulator + dt
         if store.RetryAccumulator >= retrySeconds then
             store.RetryAccumulator <- 0.0
-            do persist store registry
+            // A passive retry never overwrites external content changed since the last write/read;
+            // a later deliberate edit is handled by the branch above.
+            match readText projectPath with
+            | Some text when text <> store.LastText -> store.RetryBlocked <- true
+            | _ -> do persist store library registry
 
 /// Whether the poll may run: only while the author is **editing**, and only when live reload is **on**. A pure
 /// predicate, so the gate the frame applies is itself testable (FR-008).
 let pollEnabled (editing: bool) (liveReload: bool) : bool = editing && liveReload
 
-/// Read the file at most once per interval; when an **external** change is found and decodes, return the reloaded
-/// library. `None` means nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent,
-/// or undecodable; the last is reported and retried next interval, leaving the running library alone
-/// (FR-001–FR-005, FR-007).
-let pollExternal (store: Store) (dt: float) : Registry option =
+/// Read the file at most once per interval; when an **external** change is found and decodes and the caller's
+/// validation accepts it, return the reloaded project. `validate` runs before the persistence tracker is
+/// advanced, so a rejected reload leaves the open project, tracker and external file untouched. `None` means
+/// nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent, undecodable or
+/// rejected; the last two are reported and retried next interval, leaving the running project alone.
+let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> Registry -> Result<unit, string>) : Snapshot option =
     store.Accumulator <- store.Accumulator + dt
     if store.Accumulator < pollSeconds then None else
 
@@ -909,13 +1065,25 @@ let pollExternal (store: Store) (dt: float) : Registry option =
     if text = store.LastText then None else
 
     match tryDecode text with
-    | Ok registry ->
-        do store.LastText <- text
-        do store.LastWritten <- registry
-        do store.LastAttempted <- registry
-        store.WriteFailed <- false
-        store.RetryAccumulator <- 0.0
-        Some registry
+    | Ok snapshot ->
+        match validate snapshot.Shaders snapshot.Scenarios with
+        | Error reason ->
+            store.RetryBlocked <- true
+            do Diagnostics.reportf "project: '%s' changed but was rejected (%s); keeping the running project" projectPath reason
+            None
+        | Ok () ->
+            do store.LastText <- text
+            do store.LastWritten <- snapshot
+            do store.LastAttempted <- snapshot
+            store.WriteFailed <- false
+            store.RetryAccumulator <- 0.0
+            store.RetryBlocked <- false
+            Some snapshot
     | Error message ->
-        do Diagnostics.reportf "project: '%s' changed but could not be read (%s); keeping the running library" projectPath message
+        store.RetryBlocked <- true
+        do Diagnostics.reportf "project: '%s' changed but could not be read (%s); keeping the running project" projectPath message
         None
+
+/// Reload without extra live-reference validation (used by tests and contexts with no live scene).
+let pollExternal (store: Store) (dt: float) : Snapshot option =
+    pollExternalWith store dt (fun _ _ -> Ok ())

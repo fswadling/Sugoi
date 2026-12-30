@@ -271,66 +271,16 @@ let diagnosticLocation (context: DiagnosticContext) : string =
     | None, ValueSome zone -> sprintf "zone '%s' " zone
     | None, ValueNone -> ""
 
-/// Assignment-level diagnostics for one target range; callers add their owner context.
-let unresolvedAssignments (asset: EnvironmentAsset.EnvironmentAsset) (start: int) (count: int) (bounds: Gltf.Bounds) (assignments: Surface.Assignments) : string array =
-    if not (Surface.hasAssignments assignments) then [||] else
-    let subs = EnvironmentAsset.submeshes asset
-    let issues = ResizeArray<string>()
-    let boundsValid = Gltf.boundsValid bounds
-    match assignments.Whole with
-    | Some composition when (Surface.windowInside composition).IsSome ->
-        if not boundsValid then
-            do issues.Add (Surface.issueLabel ValueNone composition.Surface "has invalid bounds")
-        if not (rangeHasBlended subs start count None) then
-            do issues.Add (Surface.issueLabel ValueNone composition.Surface "has no blended glass surface")
-    | _ -> ()
-    for slot in assignments.Slots do
-        let scope = ValueSome slot.MaterialIndex
-        if not (rangeHasMaterial subs start count slot.MaterialIndex) then
-            do issues.Add (Surface.issueLabel scope slot.Value.Surface (sprintf "slot material %d is not present" slot.MaterialIndex))
-        else
-            let inside = Surface.windowInside slot.Value
-            match inside with
-            | ValueSome _ when not (rangeHasBlended subs start count (Some slot.MaterialIndex)) ->
-                do issues.Add (Surface.issueLabel scope slot.Value.Surface (sprintf "slot material %d has no blended glass surface" slot.MaterialIndex))
-            | ValueSome _ when not boundsValid ->
-                do issues.Add (Surface.issueLabel scope slot.Value.Surface "has invalid bounds")
-            | _ -> ()
-    issues.ToArray()
+/// Diagnostics for a layer's required selection itself.
+let unresolvedLayerShader (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) : string option =
+    match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+    | Ok _ -> None
+    | Error reason -> Some (Surface.assignmentIssueLabel ValueNone layer.Settings.Shader reason)
 
 /// Whether a linked layer's source layout has not yet materialised, so its authored assignments
 /// cannot be validated against live parts yet.
 let partLayoutPending (layer: EnvironmentLayer) : bool =
     layer.Link = Linked && layer.SourceRevision = 0UL
-
-/// Part surfaces that no longer resolve to a live part, or whose assignment is unresolved in its target.
-let unresolvedPartSurfaces (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Prop>) (surfaces: Surface.PartSurface array) : (Surface.PartSurface * string) array =
-    if surfaces.Length = 0 then [||] else
-    let issues = ResizeArray<Surface.PartSurface * string>()
-    let index = buildPartIndex parts
-    for entry in surfaces do
-        let resolution = partResolution index entry.Name entry.SubmeshIndex entry.SubmeshCount
-        let targetReason =
-            match resolution with
-            | Missing -> Some "has no matching part"
-            | Ambiguous ->
-                let match' = index.[partKey entry.Name entry.SubmeshIndex entry.SubmeshCount]
-                Some (sprintf "matches %d parts (ambiguous)" match'.Count)
-            | Unique -> None
-        match targetReason with
-        | Some reason ->
-            if not (Surface.hasAssignments entry.Assignments) then do issues.Add(entry, reason) else
-            match entry.Assignments.Whole with
-            | Some composition -> do issues.Add(entry, Surface.issueLabel ValueNone composition.Surface reason)
-            | None -> ()
-            for slot in entry.Assignments.Slots do
-                do issues.Add(entry, Surface.issueLabel (ValueSome slot.MaterialIndex) slot.Value.Surface reason)
-        | None ->
-            let handle = index.[partKey entry.Name entry.SubmeshIndex entry.SubmeshCount].First
-            let bounds = (parts.Get handle).Renderer.Bounds
-            for reason in unresolvedAssignments asset entry.SubmeshIndex entry.SubmeshCount bounds entry.Assignments do
-                do issues.Add(entry, reason)
-    issues.ToArray()
 
 /// Stored part-motion definition names that no longer resolve to a live part.
 let unresolvedMotions (parts: SlotMap<Prop>) (motions: Map<string, PartMotionDefinition>) : string array =

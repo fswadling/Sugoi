@@ -62,7 +62,7 @@ let ``cameraPose allocates nothing per frame`` () =
 
 [<Fact>]
 let ``isPlayerLive is true only for a live designated actor`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     Assert.False(isPlayerLive zone)
 
     let stale : Handle = { Index = 0u; Generation = 99u }
@@ -79,7 +79,7 @@ let ``isPlayerLive is true only for a live designated actor`` () =
 
 [<Fact>]
 let ``systems are inert with no player designated`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let frame = input (Input.Key.mask Input.Key.W)
     let mutable follow = createFollow ()
@@ -91,7 +91,7 @@ let ``systems are inert with no player designated`` () =
 
 [<Fact>]
 let ``systems are inert with a stale designation`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let stale : Handle = { Index = 0u; Generation = 99u }
     zone.Player <- ValueSome stale
@@ -107,7 +107,7 @@ let ``systems are inert with a stale designation`` () =
 // is not synced renders where it was placed while its collider moves elsewhere.
 [<Fact>]
 let ``syncActors writes back every actor body`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let world = Physics.create ()
     let capsule : CapsuleCollider = { Radius = 0.35f; HalfHeight = 0.5f }
     let capsuleSettings : Physics.CapsuleSettings =

@@ -249,10 +249,60 @@ let private streamingForChoice (choice: StreamingChoice) : LayerStreaming =
     | ChooseManual -> Manual true
     | ChooseProximity -> Proximity defaultLayerProximity
 
+/// Apply the "Open in Shaders" action: select the definition and queue focus for the Shaders panel.
+let openDefinition (editor: EditorState.EditorState) (name: string) : EditorState.EditorState =
+    { editor with SelectedShader = Some name; PendingFocus = Some "Shaders" }
+
+/// Where a resolved scope's shader selection and inside direction came from, reported separately
+/// because shader selection and parameter inheritance are independent.
+[<Struct>]
+type ScopeSource =
+    { Selection : string
+      Parameters : string }
+
+/// Classify a nearest-first chain of labelled assignment scopes: the first scope naming a shader
+/// owns the selection, and the nearest override up to that scope owns the inside direction.
+let shaderOwnership (scopes: (string * Surface.ShaderAssignment option) list) : Result<ScopeSource, string> =
+    let mutable selectionIndex = None
+    scopes |> List.iteri (fun i (_, assignment) ->
+        if selectionIndex.IsNone then
+            match assignment with
+            | Some entry when entry.Shader.IsSome -> selectionIndex <- Some i
+            | _ -> ())
+    match selectionIndex with
+    | None -> Error "no shader definition selected"
+    | Some selectionIndex ->
+        let labelAt index = fst (List.item index scopes)
+        let selection =
+            if selectionIndex = 0 then "explicit selection"
+            else sprintf "inherited from %s" (labelAt selectionIndex)
+        let mutable overrideIndex = None
+        scopes |> List.iteri (fun i (_, assignment) ->
+            if i <= selectionIndex && overrideIndex.IsNone then
+                match assignment with
+                | Some entry when entry.Overrides.Inside.IsSome -> overrideIndex <- Some i
+                | _ -> ())
+        let parameters =
+            match overrideIndex with
+            | None -> "definition default"
+            | Some 0 -> "local override"
+            | Some index -> sprintf "inherited from %s" (labelAt index)
+        Ok { Selection = selection; Parameters = parameters }
+
+/// Decide how a stored layer shader draft applies to the layer currently drawn. A draft for this
+/// layer whose committed basis or history changed is cleared; another layer's draft is left alone.
+let layerShaderDraft (edit: EditorState.LayerShaderEdit option) (key: EditorState.LayerShaderEdit) (committedInside: Vector3) : struct (Vector3 * bool) =
+    match edit with
+    | Some current when current.LayerId = key.LayerId && current.Committed = key.Committed && current.History = key.History ->
+        struct (current.Inside, false)
+    | Some current when current.LayerId = key.LayerId -> struct (committedInside, true)
+    | _ -> struct (committedInside, false)
+
 let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (layerId: uint32) : unit =
     match Zone.tryLayer zone layerId with
     | ValueNone ->
-        if state.Editor.LayerEdit.IsSome then state.Editor <- { state.Editor with LayerEdit = None }
+        if state.Editor.LayerEdit.IsSome || state.Editor.LayerShaderEdit.IsSome then
+            state.Editor <- { state.Editor with LayerEdit = None; LayerShaderEdit = None }
         do ImGui.text("(layer not found)")
     | ValueSome layer ->
 
@@ -271,6 +321,90 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     do ImGui.textUnformatted (sprintf "State: %s" stateText)
     do ImGui.textUnformatted (sprintf "Link: %s" (match layer.Link with Linked -> "Linked" | Editable -> "Editable"))
     do ImGui.textUnformatted (sprintf "Parts: %d / %d" layer.Parts.Count layer.Parts.Capacity)
+
+    // ── Layer shader selection (spec 124): required explicit selection, inherited by parts. ──
+    do ImGui.separator()
+    do ImGui.textUnformatted "Shader"
+    let layerShader = layer.Settings.Shader
+    let layerShaderName = layerShader.Shader |> Option.defaultValue "(unselected)"
+    if ImGui.beginCombo("Layer shader", layerShaderName, 0) then
+        for definition in ShaderLibrary.definitions zone.Library do
+            let candidate = { layer.Settings with Shader = { layerShader with Shader = Some definition.Name } }
+            let warnings = if candidate.Shader = layer.Settings.Shader then [] else Selection.layerSwitchWarnings zone.Library candidate
+            let label =
+                if warnings.IsEmpty then definition.Name
+                else sprintf "%s (removes %d incompatible override%s)" definition.Name warnings.Length (if warnings.Length = 1 then "" else "s")
+            do ImGui.pushId definition.Name
+            if ImGui.selectable label (layerShaderName = definition.Name) then
+                do Selection.setLayerSettings shared &state layerId candidate
+                do ImGui.closeCurrentPopup()
+            if not warnings.IsEmpty then
+                do ImGui.setItemTooltip (String.concat "\n" warnings)
+            do ImGui.popId()
+        do ImGui.endCombo()
+    match ShaderLibrary.resolveLayer zone.Library layerShader with
+    | Error reason -> do ImGui.textUnformatted (sprintf "  Missing: %s" reason)
+    | Ok resolved ->
+        do ImGui.textUnformatted (sprintf "  Effective: %s" resolved.Definition.Name)
+        if ImGui.smallButton("Open in Shaders##layer") then
+            state.Editor <- openDefinition state.Editor resolved.Definition.Name
+        let ownership = shaderOwnership [ ("layer", Some layerShader) ]
+        match ownership with
+        | Error _ -> ()
+        | Ok ownership ->
+            do ImGui.textUnformatted (sprintf "  Selection: %s" ownership.Selection)
+            do ImGui.textUnformatted (sprintf "  Parameters: %s" ownership.Parameters)
+        match Surface.windowInside resolved.Effective with
+        | ValueSome inside ->
+            do ImGui.pushId (sprintf "layer_shader_%u" layerId)
+            do ImGui.textUnformatted (sprintf "  Inside: %.3f, %.3f, %.3f" inside.X inside.Y inside.Z)
+            let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+            let key : EditorState.LayerShaderEdit =
+                { LayerId = layerId
+                  Committed = inside
+                  History = history
+                  Inside = inside }
+            let draftOwned =
+                match state.Editor.LayerShaderEdit with
+                | Some current -> current.LayerId = key.LayerId && current.Committed = key.Committed && current.History = key.History
+                | None -> false
+            let struct (working, clearDraft) = layerShaderDraft state.Editor.LayerShaderEdit key inside
+            if clearDraft then state.Editor <- { state.Editor with LayerShaderEdit = None }
+            let mutable vx = working.X
+            let mutable vy = working.Y
+            let mutable vz = working.Z
+            let mutable edited = false
+            let mutable released = false
+            if ImGui.dragFloat("Inside X##layer", &vx, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            if ImGui.dragFloat("Inside Y##layer", &vy, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            if ImGui.dragFloat("Inside Z##layer", &vz, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            let draft = Vector3(vx, vy, vz)
+            if edited && not released then
+                state.Editor <- { state.Editor with LayerShaderEdit = Some { key with Inside = draft } }
+                match Surface.validateInside draft with
+                | Ok () -> do Selection.previewLayerSettings &state layerId { layer.Settings with Shader = { layerShader with Overrides = { Inside = Some draft } } }
+                | Error reason -> do Diagnostics.reportf "layer '%s': %s" layer.Name reason
+            if released then
+                state.Editor <- { state.Editor with LayerShaderEdit = None }
+                if not clearDraft && (draftOwned || edited) then
+                    match Surface.validateInside draft with
+                    | Ok () -> do Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = { layerShader with Overrides = { Inside = Some draft } } }
+                    | Error reason ->
+                        do Selection.restoreSurfacePreview &state
+                        do Diagnostics.reportf "layer '%s': %s" layer.Name reason
+                else
+                    do Selection.restoreSurfacePreview &state
+            if ImGui.button("Flip inside##layer", ImGui.ImVec2(0.0f, 0.0f)) then
+                do Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = { layerShader with Overrides = { Inside = Some -inside } } }
+            do ImGui.sameLine(0.0f, 8.0f)
+            if ImGui.button("Reset direction##layer", ImGui.ImVec2(0.0f, 0.0f)) then
+                do Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = { layerShader with Overrides = Surface.emptyOverrides } }
+            do ImGui.popId()
+        | ValueNone -> ()
+    do ImGui.separator()
 
     // ── Unresolved authored surface entries (missing or ambiguous) remain removable; a linked
     // layer whose source layout has not materialised yet defers validation instead of offering removals. ──
@@ -687,7 +821,7 @@ let private drawMotion (shared: SharedState.SharedState) (state: byref<GameplayS
         | Some edit when edit.Ref = ref -> state.Editor <- { state.Editor with PartMotionEdit = None }
         | _ -> ()
 
-// ── composable surfaces (spec 123) ──
+// ── shader assignments (spec 124) ──
 
 type private SurfaceTarget =
     { Ref : EntityRef
@@ -696,12 +830,15 @@ type private SurfaceTarget =
       World : Matrix4x4
       RoomBounds : Gltf.Bounds voption
       LayerId : uint32
+      LayerName : string
       PartEpoch : uint32
       Owner : string
       PartName : string
       SubmeshIndex : int
       SubmeshCount : int
-      IsPart : bool }
+      IsPart : bool
+      Parent : Surface.ShaderAssignment option
+      Library : ShaderLibrary.ShaderLibrary }
 
 let private makeSurfaceTarget (shared: SharedState.SharedState) (zone: Zone.Zone) (ref: EntityRef) : SurfaceTarget option =
     if ref.Kind = EntityKind.Part then
@@ -727,12 +864,15 @@ let private makeSurfaceTarget (shared: SharedState.SharedState) (zone: Zone.Zone
               World = world
               RoomBounds = roomBounds
               LayerId = layer.Id
+              LayerName = layer.Name
               PartEpoch = layer.PartEpoch
               Owner = state.Base.Name
               PartName = state.Base.Name
               SubmeshIndex = state.SubmeshIndex
               SubmeshCount = state.SubmeshCount
-              IsPart = true }
+              IsPart = true
+              Parent = Some layer.Settings.Shader
+              Library = zone.Library }
     elif ref.Kind = EntityKind.Prop && zone.Props.IsAlive(handleOf ref) then
         let prop = zone.Props.Get(handleOf ref)
         let renderer = prop.Renderer
@@ -743,26 +883,16 @@ let private makeSurfaceTarget (shared: SharedState.SharedState) (zone: Zone.Zone
               World = Entity.modelMatrix (Entity.effectiveTransform prop) * renderer.OrientationMatrix
               RoomBounds = ValueNone
               LayerId = 0u
+              LayerName = ""
               PartEpoch = 0u
               Owner = prop.State.Base.Name
               PartName = ""
               SubmeshIndex = 0
               SubmeshCount = 0
-              IsPart = false }
+              IsPart = false
+              Parent = None
+              Library = zone.Library }
     else None
-
-let private lightingLabel (lighting: Surface.Lighting) : string =
-    match lighting with
-    | Surface.Pbr -> "PBR"
-    | Surface.Cel -> "Cel"
-
-let rec private expressionLabel (expression: Surface.Expression) : string =
-    match expression with
-    | Surface.Imported -> "Imported"
-    | Surface.WindowFade (input, _) -> sprintf "WindowFade(%s)" (expressionLabel input)
-
-let private compositionLabel (composition: Surface.Composition) : string =
-    sprintf "%s + %s" (lightingLabel composition.Lighting) (expressionLabel composition.Surface)
 
 let private setTargetAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (assignments: Surface.Assignments) : unit =
     if target.IsPart then
@@ -770,32 +900,55 @@ let private setTargetAssignments (shared: SharedState.SharedState) (state: byref
     else
         do Selection.setPropAssignments shared &state target.Ref assignments
 
-let private explicitAt (scope: int option) (assignments: Surface.Assignments) : Surface.Composition option =
+let private explicitAt (scope: int option) (assignments: Surface.Assignments) : Surface.ShaderAssignment option =
     match scope with
     | None -> assignments.Whole
     | Some index ->
         let slot = Surface.findSlot assignments index
         match slot with
-        | ValueSome slot -> Some slot.Value
+        | ValueSome slot -> Some slot.Assignment
         | ValueNone -> None
 
-let private inheritedAt (scope: int option) (assignments: Surface.Assignments) : Surface.Composition =
+let private withScope (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
-    | None -> Surface.defaultComposition
-    | Some _ ->
-        match assignments.Whole with
-        | Some whole -> whole
-        | None -> Surface.defaultComposition
-
-let private withScope (scope: int option) (composition: Surface.Composition) (assignments: Surface.Assignments) : Surface.Assignments =
-    match scope with
-    | None -> { assignments with Whole = Some composition }
-    | Some index -> Surface.setSlot index composition assignments
+    | None -> { assignments with Whole = Some assignment }
+    | Some index -> Surface.setSlot index assignment assignments
 
 let private clearScope (scope: int option) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
     | None -> Surface.clearWhole assignments
     | Some index -> Surface.clearSlot index assignments
+
+let private slotAssignmentAt (scope: int option) (assignments: Surface.Assignments) : Surface.ShaderAssignment option =
+    match scope with
+    | None -> None
+    | Some index ->
+        let slot = Surface.findSlot assignments index
+        match slot with
+        | ValueSome slot -> Some slot.Assignment
+        | ValueNone -> None
+
+/// The labelled assignment chain resolved for a scope, nearest first.
+let private scopeChain (target: SurfaceTarget) (scope: int option) : (string * Surface.ShaderAssignment option) list =
+    let slot =
+        match scope with
+        | Some index -> [ (sprintf "slot %d" index, slotAssignmentAt (Some index) target.Assignments) ]
+        | None -> []
+    if target.IsPart then
+        slot @ [ ("part", target.Assignments.Whole); (sprintf "layer '%s'" target.LayerName, target.Parent) ]
+    else
+        slot @ [ ("prop", target.Assignments.Whole) ]
+
+let private resolveScope (target: SurfaceTarget) (scope: int option) : Result<ShaderLibrary.ResolvedShader, string> =
+    let slot = slotAssignmentAt scope target.Assignments
+    if target.IsPart then
+        match scope with
+        | None -> ShaderLibrary.resolveChain target.Library [ target.Assignments.Whole; target.Parent ]
+        | Some _ -> ShaderLibrary.resolveChain target.Library [ slot; target.Assignments.Whole; target.Parent ]
+    else
+        match scope with
+        | None -> ShaderLibrary.resolvePropWhole target.Library target.Assignments.Whole
+        | Some _ -> ShaderLibrary.resolvePropSlot target.Library target.Assignments.Whole slot
 
 let private suggestedInside (target: SurfaceTarget) : Vector3 =
     let direction = EnvironmentLayer.proposeInsideDirection target.Renderer.Bounds target.World target.RoomBounds
@@ -837,80 +990,130 @@ let private slotBlended (renderer: EnvironmentRender.EnvironmentRender) (materia
         i <- i + 1
     found
 
-let private commitExpression (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (assignments: Surface.Assignments) (scope: int option) (composition: Surface.Composition) (next: Surface.Expression) : unit =
-    do setTargetAssignments shared &state target (withScope scope { composition with Surface = next } assignments)
+let private sameSurfaceNode (current: EditorState.SurfaceEdit) (key: EditorState.SurfaceEdit) : bool =
+    current.Owner = key.Owner
+    && current.LayerId = key.LayerId
+    && current.PartEpoch = key.PartEpoch
+    && current.Scope = key.Scope
+    && current.NodePath = key.NodePath
+
+let private activeSurfaceDraft (edit: EditorState.SurfaceEdit option) (key: EditorState.SurfaceEdit) : bool =
+    match edit with
+    | Some current -> sameSurfaceNode current key && current.Committed = key.Committed && current.History = key.History
+    | None -> false
 
 /// Decide how a stored surface draft applies to the node currently being drawn. A sibling node's
 /// draft is left untouched; only a draft for this exact node whose committed basis or history
 /// changed is cleared.
 let surfaceDraft (edit: EditorState.SurfaceEdit option) (key: EditorState.SurfaceEdit) (committedInside: Vector3) : struct (Vector3 * bool) =
-    let sameNode (current: EditorState.SurfaceEdit) =
-        current.Owner = key.Owner
-        && current.LayerId = key.LayerId
-        && current.PartEpoch = key.PartEpoch
-        && current.Scope = key.Scope
-        && current.NodePath = key.NodePath
     match edit with
-    | Some current when sameNode current && current.Committed = key.Committed && current.History = key.History ->
-        struct (current.Inside, false)
-    | Some current when sameNode current -> struct (committedInside, true)
+    | Some current when activeSurfaceDraft edit key -> struct (current.Inside, false)
+    | Some current when sameSurfaceNode current key -> struct (committedInside, true)
     | _ -> struct (committedInside, false)
-
-let private surfaceNodeLabel (name: string) (nodePath: int list) : string =
-    sprintf "%s##surface%A" name nodePath
 
 let private scopeValue (scope: int option) : int voption =
     match scope with
     | None -> ValueNone
     | Some material -> ValueSome material
 
-let rec private drawExpression
+let private commitOverride (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (scope: int option) (assignment: Surface.ShaderAssignment) : unit =
+    let assignments = withScope scope assignment target.Assignments
+    do setTargetAssignments shared &state target assignments
+
+let private drawSurfaceScope
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (target: SurfaceTarget)
-    (assignments: Surface.Assignments)
     (scope: int option)
-    (allowWrap: bool)
-    (canFade: bool)
-    (nodePath: int list)
-    (expression: Surface.Expression)
-    (composition: Surface.Composition) : unit =
-    match expression with
-    | Surface.Imported ->
-        do ImGui.treeNodeEx(surfaceNodeLabel "Imported" nodePath, ImGui.treeNodeLeaf ||| ImGui.treeNodeNoTreePushOnOpen) |> ignore
-        if not allowWrap then
-            do ImGui.beginDisabled(true)
-            do ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) |> ignore
-            do ImGui.endDisabled()
-            do ImGui.textUnformatted "  A second window fade is not supported"
-        elif not canFade then
-            do ImGui.beginDisabled(true)
-            do ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) |> ignore
-            do ImGui.endDisabled()
-            do ImGui.textUnformatted "  No blended glass submesh in this target"
-        elif ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) then
-            let wrapped = Surface.tryWrapFade (suggestedInside target) Surface.Imported
-            match wrapped with
-            | Ok wrapped -> do commitExpression shared &state target assignments scope composition wrapped
-            | Error reason ->
-                let owner = sprintf "%s '%s'" (if target.IsPart then "part" else "prop") target.Owner
-                do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone owner (Surface.issueLabel (scopeValue scope) Surface.Imported reason)
-    | Surface.WindowFade (input, inside) ->
-        let opened = ImGui.treeNodeEx(surfaceNodeLabel "Window fade" nodePath, ImGui.treeNodeDefaultOpen ||| ImGui.treeNodeOpenOnArrow)
-        if opened then
-            do drawExpression shared &state target assignments scope false canFade (nodePath @ [0]) input composition
+    (label: string)
+    (note: string option) : unit =
+    let kind =
+        match target.Ref.Kind with
+        | EntityKind.Actor -> "actor"
+        | EntityKind.Environment -> "environment"
+        | EntityKind.Prop -> "prop"
+        | EntityKind.Part -> "part"
+        | EntityKind.Waypoint -> "waypoint"
+        | EntityKind.Trigger -> "trigger"
+    let scopeName = match scope with Some index -> sprintf "slot%d" index | None -> "whole"
+    do ImGui.pushId (sprintf "%s_%u_%u_%u_layer%u_epoch%u_%s" kind target.Ref.Index target.Ref.Generation target.Ref.Epoch target.LayerId target.PartEpoch scopeName)
+    let explicit = explicitAt scope target.Assignments
+    let resolved = resolveScope target scope
+    do ImGui.textUnformatted(sprintf "%s (%s)" label (if explicit.IsSome then "explicit" else "inherited"))
+    match note with
+    | Some text -> do ImGui.textUnformatted(sprintf "  %s" text)
+    | None -> ()
+    match resolved with
+    | Error reason ->
+        do ImGui.textUnformatted(sprintf "  Missing: %s" reason)
+    | Ok resolved ->
+        do ImGui.textUnformatted(sprintf "  Effective: %s" resolved.Definition.Name)
+        let ownership = shaderOwnership (scopeChain target scope)
+        match ownership with
+        | Error _ -> ()
+        | Ok ownership ->
+            do ImGui.textUnformatted(sprintf "  Selection: %s" ownership.Selection)
+            do ImGui.textUnformatted(sprintf "  Parameters: %s" ownership.Parameters)
+        if ImGui.smallButton("Open in Shaders") then
+            state.Editor <- openDefinition state.Editor resolved.Definition.Name
+        match Surface.windowInside resolved.Effective with
+        | ValueSome inside -> do ImGui.textUnformatted(sprintf "  Inside: %.3f, %.3f, %.3f" inside.X inside.Y inside.Z)
+        | ValueNone -> do ImGui.textUnformatted "  Inside: (none)"
+    let currentName =
+        match explicit with
+        | Some assignment -> assignment.Shader |> Option.defaultValue "(inherit)"
+        | None -> "(inherit)"
+    if ImGui.beginCombo("Shader", currentName, 0) then
+        for definition in ShaderLibrary.definitions target.Library do
+            let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+            let next = { baseAssignment with Shader = Some definition.Name }
+            let warnings = Selection.switchWarnings target.Library target.Parent scope next target.Assignments
+            let label =
+                if warnings.IsEmpty then definition.Name
+                else sprintf "%s (removes %d incompatible override%s)" definition.Name warnings.Length (if warnings.Length = 1 then "" else "s")
+            do ImGui.pushId definition.Name
+            if ImGui.selectable label (currentName = definition.Name) then
+                if target.IsPart then
+                    do Selection.switchPartAssignment shared &state target.LayerId target.PartName target.SubmeshIndex target.SubmeshCount scope next
+                else
+                    do Selection.switchPropAssignment shared &state target.Ref scope next
+                do ImGui.closeCurrentPopup()
+            if not warnings.IsEmpty then
+                do ImGui.setItemTooltip (String.concat "\n" warnings)
+            do ImGui.popId()
+        do ImGui.endCombo()
+    let canClearShader = (scope.IsSome || target.IsPart)
+    match explicit with
+    | Some assignment when canClearShader && assignment.Shader.IsSome ->
+        let next = { assignment with Shader = None }
+        let warnings = Selection.switchWarnings target.Library target.Parent scope next target.Assignments
+        let clearLabel =
+            if warnings.IsEmpty then "Clear shader selection"
+            else sprintf "Clear shader selection (removes %d incompatible override%s)" warnings.Length (if warnings.Length = 1 then "" else "s")
+        if ImGui.button(clearLabel, ImGui.ImVec2(0.0f, 0.0f)) then
+            if target.IsPart then
+                do Selection.switchPartAssignment shared &state target.LayerId target.PartName target.SubmeshIndex target.SubmeshCount scope next
+            else
+                do Selection.switchPropAssignment shared &state target.Ref scope next
+        if not warnings.IsEmpty then
+            do ImGui.setItemTooltip (String.concat "\n" warnings)
+    | _ -> ()
+    match resolved with
+    | Ok resolved ->
+        match Surface.windowInside resolved.Effective with
+        | ValueSome inside ->
             let key : EditorState.SurfaceEdit =
                 { Owner = target.Ref
                   LayerId = target.LayerId
                   PartEpoch = target.PartEpoch
                   Scope = scope
-                  NodePath = nodePath
+                  NodePath = []
                   Committed = inside
                   History = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
                   Inside = inside }
+            let draftOwned = activeSurfaceDraft state.Editor.SurfaceEdit key
             let struct (working, clearDraft) = surfaceDraft state.Editor.SurfaceEdit key inside
-            if clearDraft then
-                state.Editor <- { state.Editor with SurfaceEdit = None }
+            if clearDraft then state.Editor <- { state.Editor with SurfaceEdit = None }
             let mutable vx = working.X
             let mutable vy = working.Y
             let mutable vz = working.Z
@@ -923,62 +1126,50 @@ let rec private drawExpression
             if ImGui.dragFloat("Inside Z", &vz, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
             if ImGui.isItemDeactivatedAfterEdit() then released <- true
             let draft = Vector3(vx, vy, vz)
-            if edited then
+            let draftAssignment () =
+                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                withScope scope { baseAssignment with Overrides = { Inside = Some draft } } target.Assignments
+            if edited && not released then
                 state.Editor <- { state.Editor with SurfaceEdit = Some { key with Inside = draft } }
-            if released then
-                let validation = Surface.validateInside draft
-                match validation with
+                match Surface.validateInside draft with
                 | Ok () ->
-                    do commitExpression shared &state target assignments scope composition (Surface.WindowFade (input, draft))
+                    if target.IsPart then
+                        do Selection.previewPartAssignments &state target.LayerId target.PartName target.SubmeshIndex target.SubmeshCount (draftAssignment ())
+                    else
+                        do Selection.previewPropAssignments &state target.Ref (draftAssignment ())
+                | Error _ -> ()
+            if released then
+                if not clearDraft && (draftOwned || edited) then
+                    match Surface.validateInside draft with
+                    | Ok () ->
+                        let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                        do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some draft } }
+                        state.Editor <- { state.Editor with SurfaceEdit = None }
+                        do Selection.restoreSurfacePreview &state
+                    | Error reason ->
+                        do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone target.Owner (Surface.assignmentIssueLabel (scopeValue scope) (defaultArg explicit Surface.emptyShaderAssignment) reason)
+                        state.Editor <- { state.Editor with SurfaceEdit = None }
+                        do Selection.restoreSurfacePreview &state
+                else
                     state.Editor <- { state.Editor with SurfaceEdit = None }
-                | Error reason ->
-                    let owner = sprintf "%s '%s'" (if target.IsPart then "part" else "prop") target.Owner
-                    do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone owner (Surface.issueLabel (scopeValue scope) (Surface.WindowFade (input, draft)) reason)
-                    state.Editor <- { state.Editor with SurfaceEdit = None }
+                    do Selection.restoreSurfacePreview &state
+            if ImGui.button("Use suggested direction", ImGui.ImVec2(0.0f, 0.0f)) then
+                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some (suggestedInside target) } }
             if ImGui.button("Flip inside", ImGui.ImVec2(0.0f, 0.0f)) then
-                do commitExpression shared &state target assignments scope composition (Surface.WindowFade (input, -inside))
-            if ImGui.button("Remove modifier", ImGui.ImVec2(0.0f, 0.0f)) then
-                do commitExpression shared &state target assignments scope composition input
-            do ImGui.treePop()
-
-let private drawSurfaceScope
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (target: SurfaceTarget)
-    (assignments: Surface.Assignments)
-    (scope: int option)
-    (label: string)
-    (canFade: bool)
-    (note: string option) : unit =
-    do ImGui.pushId label
-    let explicit = explicitAt scope assignments
-    let inherited = inheritedAt scope assignments
-    let authored =
-        match explicit with
-        | Some value -> value
-        | None -> inherited
-    let effective = SurfaceResolver.effectiveComposition scope target.Renderer authored
-    do ImGui.textUnformatted(sprintf "%s (%s)" label (if explicit.IsSome then "explicit" else "inherited"))
-    do ImGui.textUnformatted(sprintf "  Effective: %s" (compositionLabel effective))
-    if effective <> authored then
-        do ImGui.textUnformatted(sprintf "  Authored: %s" (compositionLabel authored))
-    if explicit.IsNone then
-        do ImGui.textUnformatted(sprintf "  Inherited from %s" (if scope.IsNone then "the imported default" else "Whole"))
-    match note with
-    | Some text -> do ImGui.textUnformatted(sprintf "  %s" text)
-    | None -> ()
-    match explicit with
-    | None ->
-        if ImGui.button("Override", ImGui.ImVec2(0.0f, 0.0f)) then
-            do setTargetAssignments shared &state target (withScope scope effective assignments)
-    | Some composition ->
-        if ImGui.button("PBR", ImGui.ImVec2(0.0f, 0.0f)) && composition.Lighting <> Surface.Pbr then
-            do setTargetAssignments shared &state target (withScope scope { composition with Lighting = Surface.Pbr } assignments)
-        if ImGui.button("Cel", ImGui.ImVec2(0.0f, 0.0f)) && composition.Lighting <> Surface.Cel then
-            do setTargetAssignments shared &state target (withScope scope { composition with Lighting = Surface.Cel } assignments)
-        do drawExpression shared &state target assignments scope true canFade [] composition.Surface composition
-        if ImGui.button("Clear override", ImGui.ImVec2(0.0f, 0.0f)) then
-            do setTargetAssignments shared &state target (clearScope scope assignments)
+                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some -inside } }
+            if ImGui.button("Reset direction", ImGui.ImVec2(0.0f, 0.0f)) then
+                match explicit with
+                | Some assignment ->
+                    let next = { assignment with Overrides = Surface.emptyOverrides }
+                    if not (Surface.hasAssignment next) then
+                        do setTargetAssignments shared &state target (clearScope scope target.Assignments)
+                    else
+                        do commitOverride shared &state target scope next
+                | None -> ()
+        | ValueNone -> ()
+    | Error _ -> ()
     do ImGui.popId()
 
 let private drawSurfaces (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
@@ -988,11 +1179,11 @@ let private drawSurfaces (shared: SharedState.SharedState) (state: byref<Gamepla
     | Some target ->
     match state.Editor.SurfaceEdit with
     | Some edit when edit.Owner <> target.Ref || edit.LayerId <> target.LayerId || edit.PartEpoch <> target.PartEpoch || edit.History <> (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length) ->
-        state.Editor <- { state.Editor with SurfaceEdit = None }
+        do GameplayState.cancelShaderPreviews &state
     | _ -> ()
     do ImGui.textUnformatted "Surfaces"
     let wholeCanFade = EnvironmentLayer.hasBlendedGlass target.Renderer
-    do drawSurfaceScope shared &state target target.Assignments None "Whole" wholeCanFade (if wholeCanFade then None else Some "no blended glass submesh (fade disabled)")
+    do drawSurfaceScope shared &state target None "Whole" (if wholeCanFade then None else Some "no blended glass submesh (fade disabled)")
     for index in targetSlots target.Renderer target.Assignments do
         let present = slotPresent target.Renderer index
         let canFade = present && slotBlended target.Renderer index
@@ -1000,15 +1191,15 @@ let private drawSurfaces (shared: SharedState.SharedState) (state: byref<Gamepla
             if not present then Some "slot not present in this target"
             elif not canFade then Some "no blended glass submesh for this slot"
             else None
-        do drawSurfaceScope shared &state target target.Assignments (Some index) (sprintf "Slot %d" index) canFade note
+        do drawSurfaceScope shared &state target (Some index) (sprintf "Slot %d" index) note
 
-let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) =
+let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (afterContents: unit -> unit) : unit =
     if state.Editor.Selection.IsSome && (state.Editor.SkyPendingPanoramic || state.Editor.SkyPickError.IsSome) then
         state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None; SkyUiZone = None }
     let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
     match state.Editor.SurfaceEdit with
     | Some edit when state.Editor.Selection <> Some edit.Owner || edit.History <> history ->
-        state.Editor <- { state.Editor with SurfaceEdit = None }
+        do GameplayState.cancelShaderPreviews &state
     | _ -> ()
     let visible = ImGui.beginWindow("Inspector", System.IntPtr.Zero, 0)
     if visible then
@@ -1186,4 +1377,15 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
                 do drawLighting shared &state zone
                 do drawSkydome shared &state state.ActiveZone zone
 
+        do afterContents ()
     do ImGui.endWindow()
+
+let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    do drawWindow shared &state ignore
+
+/// Draw the Inspector and report the last submitted item's screen rectangle captured before the
+/// window ends; native interaction tests use it to locate controls.
+let drawCapturingLastItem (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : (ImGui.ImVec2 * ImGui.ImVec2) option =
+    let mutable captured = None
+    do drawWindow shared &state (fun () -> captured <- Some (ImGui.getItemRectMin(), ImGui.getItemRectMax()))
+    captured

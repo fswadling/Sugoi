@@ -297,10 +297,11 @@ type LayerSettings =
     { Visible : bool           // render, viewport selection and rendering/culling part statistics
       Collision : bool         // physics bodies exist for the layer's active parts
       Streaming : LayerStreaming   // authored residency intent: manual or proximity
+      Shader : Surface.ShaderAssignment // required explicit layer shader selection (spec 124)
       PartSurfaces : Surface.PartSurface array } // authored assignments for this layer's parts
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Streaming = Manual true; PartSurfaces = [||] }
+    { Visible = true; Collision = true; Streaming = Manual true; Shader = Surface.emptyShaderAssignment; PartSurfaces = [||] }
 
 let defaultLayerProximity : LayerProximity =
     { LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }

@@ -37,6 +37,9 @@ type GameplayState =
       // under each scenario, keyed by its name. Only the gameplay screen and its editor read it. Mutable because
       // a change produces a new library value.
       mutable Scenarios : ScenarioRegistry.Registry
+      // The project shader library (spec 124): definitions shared by every scenario and zone.
+      // Authoritative here; every live zone carries the same reference for slice resolution.
+      mutable Shaders : ShaderLibrary.ShaderLibrary
       // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
       // this struct share one watch state rather than forking it.
       Project : Project.Store
@@ -81,7 +84,9 @@ let startZone = "start"
 
 let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui: Ui.Ui) (skydome: Skydome.Skydome) : GameplayState =
     let zones = Dictionary<string, Zone.Zone>()
-    zones.[startZone] <- Zone.create ()
+    let start = Zone.create ()
+    start.Library <- ShaderLibrary.empty
+    zones.[startZone] <- start
     { Camera = Camera.create (Vector3(0.0f, 3.0f, 6.0f)) Vector3.Zero
       DebugDraw = debugDraw
       GizmoDraw = gizmoDraw
@@ -90,6 +95,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Dialogue = Dialogue.empty
       Zones = zones
       Scenarios = ScenarioRegistry.create ()
+      Shaders = ShaderLibrary.empty
       Project = Project.createStore ()
       Physics = Physics.create ()
       ActiveZone = startZone
@@ -278,7 +284,9 @@ let selectZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (
 let addZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "addZone: '%s' is already present" (name)) else
     let outgoing = state.ActiveZone
-    state.Zones.[name] <- Zone.create ()
+    let zone = Zone.create ()
+    zone.Library <- state.Shaders
+    state.Zones.[name] <- zone
     swapZone shared &state outgoing name
 
 let private referencedSources (state: GameplayState) : HashSet<string> =
@@ -358,6 +366,83 @@ let replaceLayer (shared: SharedState.SharedState) (state: byref<GameplayState>)
             do Zone.deactivatePhysics zone state.Physics
     | false, _ -> ()
     do refreshPinned shared &state
+
+/// Replace the project shader library, update every live zone's cache and re-resolve visible slices.
+let setShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<GameplayState>) : unit =
+    state.Shaders <- library
+    for KeyValue (_, zone) in state.Zones do
+        let previous = zone.Library
+        zone.Library <- library
+        if not (obj.ReferenceEquals(previous, library)) then do Zone.refreshSurfacesChanged zone previous library
+
+/// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
+let previewShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<GameplayState>) : unit =
+    for KeyValue (_, zone) in state.Zones do
+        let previous = zone.Library
+        zone.Library <- library
+        if not (obj.ReferenceEquals(previous, library)) then do Zone.refreshSurfacesChanged zone previous library
+
+/// Restore live resolution to the committed project library after a preview.
+let restoreShaderLibrary (state: byref<GameplayState>) : unit =
+    do setShaderLibrary state.Shaders &state
+
+/// Whether a shader gesture holds an uncommitted preview or draft.
+let hasShaderPreviews (state: GameplayState) : bool =
+    state.Editor.SurfaceEdit.IsSome
+    || state.Editor.ShaderEdit.IsSome
+    || state.Editor.LayerShaderEdit.IsSome
+
+/// Cancel an in-progress shader gesture: restore the committed project library and every live
+/// zone's authored resolved surfaces, then clear all shader drafts.
+let cancelShaderPreviews (state: byref<GameplayState>) : unit =
+    do ImGui.cancelActiveInteraction()
+    do restoreShaderLibrary &state
+    for KeyValue (_, zone) in state.Zones do
+        do Zone.refreshSurfaces zone
+    state.Editor <-
+        { state.Editor with
+            SurfaceEdit = None
+            ShaderEdit = None
+            LayerShaderEdit = None }
+
+/// Validate an incoming external project snapshot with the same policy as a shared library edit:
+/// affected references/overrides plus known-target fade eligibility for live and registered resident
+/// targets, deferring unavailable geometry.
+let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+    let regions = seq { for KeyValue (name, zone) in state.Zones do yield name, zone }
+    match ShaderUses.validateRegistry library registry with
+    | Error reason -> Error reason
+    | Ok () ->
+    match ShaderUses.validateRegistryEligibility library registry assets with
+    | Error reason -> Error reason
+    | Ok () -> ShaderUses.validateLibraryChange state.Shaders library regions registry assets
+
+/// Accept a validated external reload: replace the library/scenarios, refresh live uses and clear history/drafts.
+let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+    do ImGui.cancelActiveInteraction()
+    do setShaderLibrary library &state
+    // An accepted reload discards any uncommitted local preview; re-resolve every live slice so a
+    // preview value cannot survive a reload whose library definitions are unchanged.
+    for KeyValue (_, zone) in state.Zones do
+        do Zone.refreshSurfaces zone
+    state.Scenarios <- registry
+    state.Editor <-
+        { state.Editor with
+            Undo = UndoStack.create ()
+            SurfaceEdit = None
+            ShaderEdit = None
+            LayerShaderEdit = None
+            ShaderUsageCache = None
+            LayerEdit = None
+            PartMotionEdit = None
+            Drag = None
+            NudgeBefore = None
+            LayerNameEditing = false
+            LayerNameEditLayer = None
+            SkyGesture = None
+            SkyUiZone = None
+            SkyPickError = None
+            SkyPendingPanoramic = false }
 
 /// Request every layer source and reconcile the active zone's layers (used after edits and switches).
 let reconcileZoneLayers (shared: SharedState.SharedState) (state: byref<GameplayState>) (zoneName: string) : unit =
@@ -449,6 +534,7 @@ let presentZoneIn (scenario: string option) (shared: SharedState.SharedState) (s
     if state.Zones.ContainsKey name then invalidOp (sprintf "presentZone: '%s' is already present" name) else
     if not (validateStaging name staging) then () else
     let zone = Zone.create ()
+    zone.Library <- state.Shaders
     zone.Active <- false
     state.Zones.[name] <- zone
     do applyStaging scenario shared &state name staging
@@ -501,6 +587,7 @@ let replaceZones (shared: SharedState.SharedState) (state: byref<GameplayState>)
     // ── bring the new world up ──
     for (name, contents) in zones do
         let zone = Zone.create ()
+        zone.Library <- state.Shaders
         zone.Active <- false
         state.Zones.[name] <- zone
         do Zone.occupyZoneNamed name zone state.Physics shared.Assets contents

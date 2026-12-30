@@ -155,12 +155,13 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
         { Base = { entity "Crate" with Transform = { transformIdentity with Position = Vector3(1.0f, 0.5f, 0.0f) } }
           AssetId = Some "crate"
           SubmeshIndex = 0
-          SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] } }
     let layer : ZoneTemplate.LayerTemplate =
         { Name = "room"
           AssetId = "room"
           Placement = transformIdentity
-          Settings = defaultLayerSettings
+          Settings = TestSupport.testLayerSettings
           Link = Linked
           Parts = [||]
           PartMotions = Map.empty }
@@ -1175,7 +1176,7 @@ let ``layer JSON exposes loaded and MCP part edits respect the unloaded gate`` (
     do Selection.makeLayerEditable shared &state layerId
     let layer = (Zone.tryLayer zone layerId).Value
     let partText = refString (partRef layer.PartEpoch 0u 0u)
-    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     let summaryAfter = List.head (arrItems (callOk shared &state "list_zones" "{}") "zones")
     let layerAfter = List.head (arrItems summaryAfter "layers")
@@ -1210,7 +1211,7 @@ let ``layer JSON exposes streaming runtime loaded and proximity settings and gat
     Assert.Equal(JsonValueKind.Null, manual.GetProperty("proximity").ValueKind)
 
     let proximity = { LoadDistance = 3.0f; UnloadDistance = 5.0f; DwellSeconds = 1.5f }
-    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with Streaming = Proximity proximity }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { TestSupport.testLayerSettings with Streaming = Proximity proximity }
     let proxied = layerJson ()
     Assert.Equal("Proximity", str proxied "streaming")
     Assert.True(boolOf proxied "loaded")
@@ -1666,7 +1667,7 @@ let ``set_scenario_contents creates or replaces in place and rejects invalid fra
 
     // Malformed, run-state and out-of-range fragments leave the library unchanged.
     let depth = undoDepth state
-    let snapshot = Project.encode state.Scenarios
+    let snapshot = Project.encode state.Shaders state.Scenarios
     Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" "not contents"))
     let runContents = { contents with Cue = Cue.WaitState(1.0, 2.0) }
     Assert.Contains("run-state cue", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents runContents)))
@@ -1676,7 +1677,7 @@ let ``set_scenario_contents creates or replaces in place and rejects invalid fra
     let badContents = { contents with Zones = Map.ofList [ "start", badZone ] }
     Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "First" (Project.encodeContents badContents)))
     Assert.Equal(depth, undoDepth state)
-    Assert.Equal(snapshot, Project.encode state.Scenarios)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
     Assert.Contains("must not be blank", callErr shared &state "set_scenario_contents" (setContentsArgs "   " text))
 
 [<Fact>]
@@ -1738,13 +1739,64 @@ let ``clearing, deleting and registering scenarios follow the library rules`` ()
 
     // Register is refused while the screen cue is mid-run, leaving the library alone.
     let depth = undoDepth state
-    let snapshot = Project.encode state.Scenarios
+    let snapshot = Project.encode state.Shaders state.Scenarios
     state.Cue <- Cue.WaitState(1.0, 2.0)
     Assert.Contains("still running", callErr shared &state "register_scenario" """{"name":"Scene"}""")
     Assert.Equal(depth, undoDepth state)
-    Assert.Equal(snapshot, Project.encode state.Scenarios)
+    Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
     state.Cue <- Cue.Fin
     Assert.Contains("does not exist", callErr shared &state "register_scenario" """{"name":"Nope"}""")
+
+[<Fact>]
+let ``set_scenario_contents rejects a scenario whose shader reference cannot be reopened`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        do ignore (callOk shared &state "add_scenario" """{"name":"Broken"}""")
+        let layer : ZoneTemplate.LayerTemplate =
+            { Name = "a"; AssetId = "room"; Placement = transformIdentity
+              Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "UnknownShader" }
+              Link = Linked; Parts = [||]; PartMotions = Map.empty }
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Fin }
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        let beforeFile = File.ReadAllText Project.projectPath
+        let beforeLibrary = Project.encode state.Shaders state.Scenarios
+        let depth = undoDepth state
+        let error = callErr shared &state "set_scenario_contents" (setContentsArgs "Broken" (Project.encodeContents contents))
+        Assert.Contains("UnknownShader", error)
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
+
+[<Fact>]
+let ``register_scenario refuses an unselected layer and leaves the manifest unchanged`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let staged = callOk shared &state "set_zone_environment" """{"zone":"start","assetId":"room"}"""
+        let layerId = uint32 (intOf staged "layerId")
+        do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        let beforeFile = File.ReadAllText Project.projectPath
+        let depth = undoDepth state
+        let snapshot = Project.encode state.Shaders state.Scenarios
+        let refused = callErr shared &state "register_scenario" """{"name":"Scene"}"""
+        Assert.Contains("no shader definition selected", refused)
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(snapshot, Project.encode state.Shaders state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(beforeFile, File.ReadAllText Project.projectPath)
+        let zone = GameplayState.activeZone state
+        let layer = (Zone.tryLayer zone layerId).Value
+        do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Shader = Surface.shaderOnly "Standard" }
+        let registered = callOk shared &state "register_scenario" """{"name":"Scene"}"""
+        Assert.True(boolOf registered "changed")
+        let decoded = Project.tryDecodeContents (str (callOk shared &state "get_scenario" """{"name":"Scene"}""") "contents") |> expectOk
+        Assert.Equal(Some "Standard", (Map.find "start" decoded.Zones).Staging.Layers.[0].Settings.Shader.Shader))
 
 [<Fact>]
 let ``forking materialises a registered scenario and refuses when a zone is full`` () =
@@ -1791,39 +1843,39 @@ let ``scenario library edits auto-persist to the manifest and undo/redo keeps it
         let contents = scenarioContents ()
         let text = scenarioText ()
         do ignore (callOk shared &state "add_scenario" """{"name":"Intro"}""")
-        Project.persistFrame state.Project 0.0 state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
         Assert.True(File.Exists Project.projectPath)
         Assert.Contains("Intro", File.ReadAllText Project.projectPath)
 
         do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Intro" text))
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         // Undo/redo of a library step is written too: the manifest always matches the running library.
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.True((ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath)).IsNone)
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.True((ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios)).IsNone)
         do ignore (callOk shared &state "redo" "{}")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let cleared = callOk shared &state "clear_scenario" """{"name":"Intro"}"""
         Assert.True(boolOf cleared "persisted")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        let afterClear = Project.loadFrom Project.projectPath
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        let afterClear = (Project.loadFrom Project.projectPath).Scenarios
         Assert.True(ScenarioRegistry.exists "Intro" afterClear)
         Assert.True((ScenarioRegistry.tryContents "Intro" afterClear).IsNone)
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let deleted = callOk shared &state "delete_scenario" """{"name":"Intro"}"""
         Assert.True(boolOf deleted "persisted")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.False(ScenarioRegistry.exists "Intro" (Project.loadFrom Project.projectPath))
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.False(ScenarioRegistry.exists "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
         do ignore (callOk shared &state "undo" "{}")
-        Project.persistFrame state.Project 0.0 state.Scenarios
-        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" (Project.loadFrom Project.projectPath))
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
+        Assert.Equal(Some contents, ScenarioRegistry.tryContents "Intro" ((Project.loadFrom Project.projectPath).Scenarios))
 
         let depth = undoDepth state
         do ignore (callOk shared &state "list_scenarios" "{}")
@@ -1947,7 +1999,7 @@ let ``every resource reads through the same dispatch path and leaves history alo
 
     let projectResource = Mcp.Tools.readResource shared &state "sugoi://project"
     Assert.False(projectResource.IsError)
-    Assert.Equal(Project.encode state.Scenarios, projectResource.Json)
+    Assert.Equal(Project.encode state.Shaders state.Scenarios, projectResource.Json)
     Assert.Contains("Intro", projectResource.Json)
 
     let diagnosticsResource = Mcp.Tools.readResource shared &state "sugoi://diagnostics"
@@ -2227,9 +2279,9 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
         Assert.Equal(depth + 1, undoDepth state)
         Assert.Equal(text, str (callOk shared &state "get_scenario" """{"name":"Rich"}""") "contents")
 
-        Project.persistFrame state.Project 0.0 state.Scenarios
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
         let beforeFile = File.ReadAllText Project.projectPath
-        let beforeLibrary = Project.encode state.Scenarios
+        let beforeLibrary = Project.encode state.Shaders state.Scenarios
         let depth = undoDepth state
         Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" "not contents"))
         let badZone =
@@ -2245,8 +2297,8 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
             "run-state cue",
             callErr shared &state "set_scenario_contents" (setContentsArgs "Rich" (Project.encodeContents { contents with Cue = Cue.WaitState(1.0, 2.0) })))
         Assert.Equal(depth, undoDepth state)
-        Assert.Equal(beforeLibrary, Project.encode state.Scenarios)
-        Project.persistFrame state.Project 0.0 state.Scenarios
+        Assert.Equal(beforeLibrary, Project.encode state.Shaders state.Scenarios)
+        Project.persistFrame state.Project 0.0 state.Shaders state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
 
 // ══════ spec 121: trigger event cues ══════

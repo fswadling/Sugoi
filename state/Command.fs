@@ -124,6 +124,10 @@ type Command =
     // zones — so it is a state-level step carried by `Undo` and never by the zone-level runner. The library is a
     // persistent ordered map, so the pair is a reference snapshot, and one shape covers every kind of edit.
     | SetScenario of Previous : ScenarioRegistry.Registry * Next : ScenarioRegistry.Registry
+    // The project shader library was edited (spec 124): a create, edit, duplicate, delete or undo/redo
+    // persists immediately; a rename also rewrites every live and registered reference atomically.
+    | SetShaderLibrary of Previous : ShaderLibrary.ShaderLibrary * Next : ShaderLibrary.ShaderLibrary
+    | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry
     // The music mix was edited (spec 087): a weight, loop, master or row-set change, as a before/after pair
     // of the whole mix — the mix is immutable, so the pair is a reference snapshot. Like `SetCue`, `Advent`
     // and `SetScenario`, it is not a zone's (the mix is project-wide), so it is a state-level step carried by
@@ -178,6 +182,8 @@ let placeOf (cmd: Command) : string option =
     | SetCue _
     | Advent _
     | SetScenario _
+    | SetShaderLibrary _
+    | ShaderRename _
     | SetMix _ ->
         None
 

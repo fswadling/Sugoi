@@ -3,6 +3,10 @@ module ImGui
 // Minimal P/Invoke binding to cimgui's C API (`ig*` functions). This is
 // intentionally small — just what the current demo/editor needs — and should be
 // grown as widgets are required (see native/ and docs for the rationale).
+//
+// Every boolean return and boolean/byref parameter is annotated `UnmanagedType.I1`: the C++ ABI
+// uses a one-byte bool, whereas .NET's default Boolean marshalling reads/writes a four-byte BOOL
+// (garbage upper bytes otherwise make idle `isItemDeactivatedAfterEdit`/`dragFloat` return true).
 
 open System.Runtime.InteropServices
 
@@ -31,6 +35,33 @@ extern nativeint createContext(nativeint sharedFontAtlas)
 [<DllImport("cimgui", EntryPoint = "igDestroyContext", CallingConvention = CallingConvention.Cdecl)>]
 extern void destroyContext(nativeint ctx)
 
+// The current context's ImGuiIO pointer (cimgui's igGetIO_Nil): headless frames set
+// DisplaySize/DeltaTime/RendererHasTextures through it.
+[<DllImport("cimgui", EntryPoint = "igGetIO_Nil", CallingConvention = CallingConvention.Cdecl)>]
+extern nativeint getIO()
+
+[<DllImport("cimgui", EntryPoint = "igGetCurrentContext", CallingConvention = CallingConvention.Cdecl)>]
+extern nativeint currentContext()
+
+[<DllImport("cimgui", EntryPoint = "igClearActiveID", CallingConvention = CallingConvention.Cdecl)>]
+extern void clearActiveIDRaw()
+
+/// Clear the active widget interaction when a context exists (cimgui's igClearActiveID is not
+/// context-safe). Cancelling a shader gesture uses this so the still-held mouse cannot keep driving
+/// the old widget or commit it on release.
+let cancelActiveInteraction () : unit =
+    if currentContext() <> nativeint 0 then
+        clearActiveIDRaw()
+
+[<DllImport("cimgui", EntryPoint = "igGetItemRectMin", CallingConvention = CallingConvention.Cdecl)>]
+extern ImVec2 getItemRectMin()
+
+[<DllImport("cimgui", EntryPoint = "igGetItemRectMax", CallingConvention = CallingConvention.Cdecl)>]
+extern ImVec2 getItemRectMax()
+
+[<DllImport("cimgui", EntryPoint = "igGetStyle", CallingConvention = CallingConvention.Cdecl)>]
+extern nativeint getStyle()
+
 [<DllImport("cimgui", EntryPoint = "igNewFrame", CallingConvention = CallingConvention.Cdecl)>]
 extern void newFrame()
 
@@ -44,25 +75,30 @@ extern nativeint getDrawData()
 extern void showDemoWindow(nativeint pOpen)
 
 [<DllImport("cimgui", EntryPoint = "igBegin", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool beginWindow(string name, nativeint pOpen, int flags)
 
 [<DllImport("cimgui", EntryPoint = "igEnd", CallingConvention = CallingConvention.Cdecl)>]
 extern void endWindow()
 
 [<DllImport("cimgui", EntryPoint = "igBeginChild_Str", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool beginChild(string strId, ImVec2 size, int childFlags, int windowFlags)
 
 [<DllImport("cimgui", EntryPoint = "igEndChild", CallingConvention = CallingConvention.Cdecl)>]
 extern void endChild()
 
 [<DllImport("cimgui", EntryPoint = "igButton", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool button(string label, ImVec2 size)
 
 [<DllImport("cimgui", EntryPoint = "igSmallButton", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool smallButton(string label)
 
 [<DllImport("cimgui", EntryPoint = "igCheckbox", CallingConvention = CallingConvention.Cdecl)>]
-extern bool checkbox(string label, bool& v)
+[<return: MarshalAs(UnmanagedType.I1)>]
+extern bool checkbox(string label, [<MarshalAs(UnmanagedType.I1)>] bool& v)
 
 [<DllImport("cimgui", EntryPoint = "igSameLine", CallingConvention = CallingConvention.Cdecl)>]
 extern void sameLine(float32 offsetFromStartX, float32 spacing)
@@ -85,9 +121,11 @@ let textUnformatted (text: string) : unit =
 extern void separator()
 
 [<DllImport("cimgui", EntryPoint = "igCollapsingHeader_TreeNodeFlags", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool collapsingHeader(string label, int flags)
 
 [<DllImport("cimgui", EntryPoint = "igTreeNodeEx_Str", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool treeNodeEx(string label, int flags)
 
 [<DllImport("cimgui", EntryPoint = "igTreePop", CallingConvention = CallingConvention.Cdecl)>]
@@ -115,21 +153,25 @@ extern void enableDocking()
 extern void setupDockLayout(uint32 dockspaceId)
 
 [<DllImport("cimgui", EntryPoint = "igBeginMainMenuBar", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool beginMainMenuBar()
 
 [<DllImport("cimgui", EntryPoint = "igEndMainMenuBar", CallingConvention = CallingConvention.Cdecl)>]
 extern void endMainMenuBar()
 
 [<DllImport("cimgui", EntryPoint = "igBeginMenu", CallingConvention = CallingConvention.Cdecl)>]
-extern bool beginMenu(string label, bool enabled)
+[<return: MarshalAs(UnmanagedType.I1)>]
+extern bool beginMenu(string label, [<MarshalAs(UnmanagedType.I1)>] bool enabled)
 
 [<DllImport("cimgui", EntryPoint = "igEndMenu", CallingConvention = CallingConvention.Cdecl)>]
 extern void endMenu()
 
 [<DllImport("cimgui", EntryPoint = "igMenuItem_Bool", CallingConvention = CallingConvention.Cdecl)>]
-extern bool menuItem(string label, string shortcut, bool selected, bool enabled)
+[<return: MarshalAs(UnmanagedType.I1)>]
+extern bool menuItem(string label, string shortcut, [<MarshalAs(UnmanagedType.I1)>] bool selected, [<MarshalAs(UnmanagedType.I1)>] bool enabled)
 
 [<DllImport("cimgui", EntryPoint = "cimgui_want_text_input", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool wantTextInput()
 
 [<DllImport("cimgui", EntryPoint = "cimgui_set_window_focus", CallingConvention = CallingConvention.Cdecl)>]
@@ -144,11 +186,18 @@ extern void pushStyleColorU32(int idx, uint32 col)
 extern void popStyleColor(int count)
 
 [<DllImport("cimgui", EntryPoint = "cimgui_is_window_active", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool isWindowActive(string name)
+
+// True when a window with the given name is docked. Context-safe (false with no current context).
+[<DllImport("cimgui", EntryPoint = "cimgui_is_window_docked", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
+extern bool isWindowDocked(string name)
 
 // True while any ImGui control has captured the mouse (io.WantCaptureMouse).
 // Context-safe (false with no current context).
 [<DllImport("cimgui", EntryPoint = "cimgui_want_capture_mouse", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool wantCaptureMouse()
 
 // Main viewport (window) size in display pixels (io.DisplaySize). Context-safe
@@ -159,28 +208,33 @@ extern ImVec2 displaySize()
 // A single-line text field over a caller-owned NUL-terminated UTF-8 buffer
 // (cimgui's igInputText). Returns true while the field is being edited.
 [<DllImport("cimgui", EntryPoint = "igInputText", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool inputText(string label, byte[] buf, unativeint bufSize, int flags, nativeint callback, nativeint userData)
 
 // True for the frame in which the last item was deactivated after its value was
 // edited (cimgui's igIsItemDeactivatedAfterEdit). Read immediately after the widget;
 // merely focusing and leaving a field without editing does not set it.
 [<DllImport("cimgui", EntryPoint = "igIsItemDeactivatedAfterEdit", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool isItemDeactivatedAfterEdit()
 
 // True for the frame the last item was clicked with the given mouse button
 // (cimgui's igIsItemClicked; 0 is the left button).
 [<DllImport("cimgui", EntryPoint = "igIsItemClicked", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool isItemClicked(int mouseButton)
 
 // True while the last item is the active one (cimgui's igIsItemActive), i.e. it still has
 // the keyboard or mouse focus, so an edit of it may be in progress. Read straight after the
 // widget, like `isItemDeactivatedAfterEdit`.
 [<DllImport("cimgui", EntryPoint = "igIsItemActive", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool isItemActive()
 
 // True for the frame a popup (or child) window first appears (cimgui's igIsWindowAppearing): a filtered combo
 // uses it to clear its filter and focus the filter field each time the dropdown opens.
 [<DllImport("cimgui", EntryPoint = "igIsWindowAppearing", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool isWindowAppearing()
 
 // Focus the *next* widget drawn (cimgui's igSetKeyboardFocusHere), so an opened combo's filter field takes
@@ -192,34 +246,38 @@ extern void setKeyboardFocusHere(int offset)
 // item, which sends the next Tab back to the first widget; a structural edit re-shows it so Tab resumes from the
 // restored focus rather than restarting at the top.
 [<DllImport("cimgui", EntryPoint = "igSetNavCursorVisible", CallingConvention = CallingConvention.Cdecl)>]
-extern void setNavCursorVisible(bool visible)
+extern void setNavCursorVisible([<MarshalAs(UnmanagedType.I1)>] bool visible)
 
 // A draggable float field over a caller-owned value (cimgui's igDragFloat). Returns true
 // while the value is being dragged; a caller wanting one commit per drag reads
 // `isItemDeactivatedAfterEdit` straight after it.
 [<DllImport("cimgui", EntryPoint = "igDragFloat", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool dragFloat(string label, float32& v, float32 speed, float32 min, float32 max, string format, int flags)
 
 // A draggable whole-number field over a caller-owned value (cimgui's igDragInt). Returns true
 // while the value is being dragged; a caller wanting one commit per drag reads
 // `isItemDeactivatedAfterEdit` straight after it.
 [<DllImport("cimgui", EntryPoint = "igDragInt", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool dragInt(string label, int& v, float32 speed, int min, int max, string format, int flags)
 
 // A bounded slider over a caller-owned value (cimgui's igSliderFloat). Returns true while the value is
 // being dragged; the write is in place.
 [<DllImport("cimgui", EntryPoint = "igSliderFloat", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool sliderFloat(string label, float32& v, float32 min, float32 max, string format, int flags)
 
 // A colour edit widget over a caller-owned `float[3]` (cimgui's igColorEdit3). The array marshals
 // as a writable pointer, as `inputText`'s byte buffer does. Returns true while the colour is being
 // edited; a caller wanting one commit per edit reads `isItemDeactivatedAfterEdit` straight after it.
 [<DllImport("cimgui", EntryPoint = "igColorEdit3", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool colorEdit3(string label, float32[] col, int flags)
 
 // Visually disable (and block) the widgets drawn between these two calls.
 [<DllImport("cimgui", EntryPoint = "igBeginDisabled", CallingConvention = CallingConvention.Cdecl)>]
-extern void beginDisabled(bool disabled)
+extern void beginDisabled([<MarshalAs(UnmanagedType.I1)>] bool disabled)
 
 [<DllImport("cimgui", EntryPoint = "igEndDisabled", CallingConvention = CallingConvention.Cdecl)>]
 extern void endDisabled()
@@ -244,6 +302,7 @@ extern void popId()
 // is open, in which case the caller draws `selectableBool` items and calls `endCombo`. The label is
 // what the widget is keyed by, and an empty preview draws nothing where the current value goes.
 [<DllImport("cimgui", EntryPoint = "igBeginCombo", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool beginCombo(string label, string previewValue, int flags)
 
 // An action popup: `openPopup` is called by the item that opens it (a button), and the caller draws
@@ -253,6 +312,7 @@ extern bool beginCombo(string label, string previewValue, int flags)
 extern void openPopup(string strId, int popupFlags)
 
 [<DllImport("cimgui", EntryPoint = "igBeginPopup", CallingConvention = CallingConvention.Cdecl)>]
+[<return: MarshalAs(UnmanagedType.I1)>]
 extern bool beginPopup(string strId, int flags)
 
 [<DllImport("cimgui", EntryPoint = "igEndPopup", CallingConvention = CallingConvention.Cdecl)>]
@@ -269,7 +329,8 @@ extern void closeCurrentPopup()
 // A selectable row (cimgui's igSelectable_Bool), returning true when it is clicked. `selected`
 // marks the row as the current value; `size` of (0, 0) spans the available width.
 [<DllImport("cimgui", EntryPoint = "igSelectable_Bool", CallingConvention = CallingConvention.Cdecl)>]
-extern bool selectableBool(string label, bool selected, int flags, ImVec2 size)
+[<return: MarshalAs(UnmanagedType.I1)>]
+extern bool selectableBool(string label, [<MarshalAs(UnmanagedType.I1)>] bool selected, int flags, ImVec2 size)
 
 // ── shared editor helpers (spec 098 T068) ──
 

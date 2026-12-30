@@ -83,10 +83,10 @@ let ``canAdd refuses a blank name and one already present`` () =
 [<Fact>]
 let ``the capture carries every present zone and the cue`` () =
     let zones = Dictionary<string, Zone.Zone>()
-    let main = Zone.create ()
+    let main = TestSupport.newZone ()
     do ignore (Zone.spawnWaypoint main (entity "start"))
     zones.[GameplayState.startZone] <- main
-    zones.["Island"] <- Zone.create ()
+    zones.["Island"] <- TestSupport.newZone ()
     let cue = Cue.Print "scenario"
 
     let contents = capture zones cue
@@ -102,7 +102,7 @@ let ``the capture carries every present zone and the cue`` () =
 
 [<Fact>]
 let ``a captured zone is ref-free: waypoint chains become indices`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let first = Zone.spawnWaypoint zone (entity "a")
     let second = Zone.spawnWaypoint zone (entity "b")
     do Zone.setWaypointNext zone first (Some second)
@@ -126,7 +126,7 @@ let ``a captured zone is ref-free: waypoint chains become indices`` () =
 let ``a dangling waypoint link is captured as absent`` () =
     // spec 080, US6: the runtime reads a link whose target is gone as a chain end; the capture must agree
     // rather than raise, so a scene the runtime accepts can be registered.
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let a = Zone.spawnWaypoint zone (entity "a")
     let b = Zone.spawnWaypoint zone (entity "b")
     do Zone.setWaypointNext zone a (Some b)
@@ -141,8 +141,8 @@ let ``a dangling waypoint link is captured as absent`` () =
 [<Fact>]
 let ``a place with no narrative entities is captured as an empty scenario zone`` () =
     let zones = Dictionary<string, Zone.Zone>()
-    zones.[GameplayState.startZone] <- Zone.create ()
-    zones.["Island"] <- Zone.create ()
+    zones.[GameplayState.startZone] <- TestSupport.newZone ()
+    zones.["Island"] <- TestSupport.newZone ()
 
     let contents = capture zones Cue.Fin
 
@@ -164,12 +164,12 @@ let private layerAssets () : Assets.AssetManager =
 [<Fact>]
 let ``staging capture keeps ordered layers with their settings link and editable parts while omitting linked parts`` () =
     let assets = layerAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let state = stateWithZone zone
     let p1 = { transformIdentity with Position = Vector3(1.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f); Scale = Vector3(2.0f, 2.0f, 2.0f) }
-    let s1 = { defaultLayerSettings with Visible = false }
-    let s2 = { defaultLayerSettings with Collision = false }
+    let s1 = { TestSupport.testLayerSettings with Visible = false }
+    let s2 = { TestSupport.testLayerSettings with Collision = false }
     let first = let l = Zone.createLayer zone "room" "first" in { l with Placement = p1; Settings = s1 }
     do Zone.installLayer zone state.Physics assets first
     let second = let l = Zone.createLayer zone "twin" "second" in { l with Placement = p2; Settings = s2 }
@@ -206,7 +206,7 @@ let ``staging capture keeps ordered layers with their settings link and editable
     Assert.Empty(thirdTemplate.Parts)
 
     // A linked layer still awaiting its first load captures its source and placement, never its parts.
-    let loadingZone = Zone.create ()
+    let loadingZone = TestSupport.newZone ()
     let loading = { Zone.createLayer loadingZone "room" "waiting" with State = Loading }
     loadingZone.Layers <- [| loading |]
     loadingZone.LayerCount <- 1
@@ -219,7 +219,7 @@ let ``staging capture keeps ordered layers with their settings link and editable
 [<Fact>]
 let ``staging capture preserves loaded and unloaded settings across a mixed seventeen-layer zone`` () =
     let assets = layerAssets ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let state = stateWithZone zone
     let savedPart : PropState =
         { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
@@ -227,7 +227,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
         let assetId = if i % 2 = 0 then "room" else "twin"
         let link = if i % 3 = 0 then Editable else Linked
         let settings =
-            { defaultLayerSettings with
+            { TestSupport.testLayerSettings with
                 Streaming = Manual (i % 2 = 0)
                 Visible = i % 3 <> 0
                 Collision = i % 5 <> 0 }
@@ -425,7 +425,7 @@ let ``the zone-level runner refuses a scenario step, which is state-level`` () =
 
 [<Fact>]
 let ``trigger capture preserves all three event cues and never occupancy`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let ref = Zone.spawnTrigger zone (entity "area")
     let payload = Zone.captureTrigger zone ref
     let cues = { Enter = Cue.Wait 1.0; Exit = Cue.Print "exit"; Interact = Cue.Wait 3.0 }

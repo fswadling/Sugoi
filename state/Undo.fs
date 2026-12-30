@@ -100,6 +100,14 @@ let rec apply (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     // since spec 083), so the state-level runner carries it as it carries the adventure flags. The library lives on
     // the gameplay state, beside the zones.
     | SetScenario (_, next) -> state.Scenarios <- next
+    | SetShaderLibrary (_, next) -> GameplayState.setShaderLibrary next &state
+    | ShaderRename (oldName, newName, _, nextLibrary, _, nextScenarios) ->
+        for KeyValue (_, zone) in state.Zones do
+            ShaderUses.rewriteZone oldName newName zone
+            zone.Library <- nextLibrary
+            do Zone.refreshSurfaces zone
+        state.Shaders <- nextLibrary
+        state.Scenarios <- nextScenarios
     // The music mix is not a zone's either: the step writes `SharedState.Mix` and brings the runtime decks
     // in line with the new authored value (spec 087 D9), so a weight, loop, master or row-set change — or
     // undoing one — is heard immediately on a playing row.
@@ -149,8 +157,10 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
             skip "undo" cmd (sprintf "the place '%s' is already present" name)
         else
 
-        state.Zones.[name] <- Zone.create ()
-        state.Zones.[name].Active <- false
+        let zone = Zone.create ()
+        zone.Library <- state.Shaders
+        zone.Active <- false
+        state.Zones.[name] <- zone
         Zone.occupyZoneNamed name state.Zones.[name] state.Physics shared.Assets contents
         do Zone.reconcileSky name state.Zones.[name] shared.Assets
         Zone.deactivatePhysics state.Zones.[name] state.Physics
@@ -189,6 +199,14 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
     | SetCue (previous, _) -> state.Cue <- previous
     | Advent (previous, _) -> shared.Advents <- previous
     | SetScenario (previous, _) -> state.Scenarios <- previous
+    | SetShaderLibrary (previous, _) -> GameplayState.setShaderLibrary previous &state
+    | ShaderRename (oldName, newName, previousLibrary, _, previousScenarios, _) ->
+        for KeyValue (_, zone) in state.Zones do
+            ShaderUses.rewriteZone newName oldName zone
+            zone.Library <- previousLibrary
+            do Zone.refreshSurfaces zone
+        state.Shaders <- previousLibrary
+        state.Scenarios <- previousScenarios
     | SetMix (previous, _) ->
         shared.Mix <- previous
         Music.reconcile shared.Assets.Audio shared.Rack shared.Mix

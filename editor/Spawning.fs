@@ -276,10 +276,8 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref)) ref
     | EntityKind.Prop ->
         let original = Zone.captureProp zone source
-        let binding = { AssetId = original.AssetId; SubmeshIndex = original.SubmeshIndex; SubmeshCount = original.SubmeshCount }
-        let ref = Zone.spawnPropBinding zone state.Physics shared.Assets entity binding
-        if Surface.hasAssignments original.Surfaces then
-            do Zone.setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone ref original.Surfaces
+        let copied = { original with Base = entity }
+        let ref = Zone.spawnPropStateWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone state.Physics shared.Assets copied
         do commit &state (PropCreate (state.ActiveZone, ref, Zone.captureProp zone ref)) ref
     | EntityKind.Part ->
         let original = Zone.capturePart zone source

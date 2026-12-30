@@ -7,6 +7,10 @@
 
   <ItemGroup>
     <Compile Include="TestSupport.fs" />
+    <!-- Project shader library (spec 124): definitions, resolution, overrides and required programs. -->
+    <Compile Include="ShaderLibraryTests.fs" />
+    <!-- The Shaders panel's commit paths (spec 124): library edits, reference rewriting and previews. -->
+    <Compile Include="ShaderPanelTests.fs" />
     <!-- Composable surfaces (spec 123): expression shape, validation, precedence and editing. -->
     <Compile Include="SurfaceTests.fs" />
     <Compile Include="SlotMapTests.fs" />

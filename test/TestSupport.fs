@@ -233,16 +233,49 @@ let headlessShared () : SharedState.SharedState =
 
 /// A headless gameplay state: `Unchecked.defaultof` for the GPU pieces, so every path that reads only
 /// authored/runtime state runs with no device.
+// ── spec 124 shader library fixtures ──
+
+let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
+let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
+let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }
+let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }
+
+let testShaderLibrary : ShaderLibrary.ShaderLibrary =
+    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr }
+       { Name = "StandardCel"; Composition = importedCel }
+       { Name = "SchoolGlass"; Composition = fadePbr }
+       { Name = "SchoolGlassCel"; Composition = fadeCel } ] : ShaderLibrary.ShaderDefinition list)
+    |> ShaderLibrary.ofList
+    |> function Ok library -> library | Error reason -> failwith reason
+
+let testLayerSettings : Entity.LayerSettings =
+    { Entity.defaultLayerSettings with Shader = Surface.shaderOnly "Standard" }
+
+let testAssignment (name: string) : Surface.ShaderAssignment = Surface.shaderOnly name
+
+let withInside (inside: Vector3) (assignment: Surface.ShaderAssignment) : Surface.ShaderAssignment =
+    { assignment with Overrides = { Inside = Some inside } }
+
+let newZone () : Zone.Zone =
+    let zone = Zone.create ()
+    zone.Library <- testShaderLibrary
+    zone
+
 let headlessState () : GameplayState.GameplayState =
-    GameplayState.create
-        (Unchecked.defaultof<DebugDraw.DebugDraw>)
-        (Unchecked.defaultof<DebugDraw.DebugDraw>)
-        (Unchecked.defaultof<Ui.Ui>)
-        (Unchecked.defaultof<Skydome.Skydome>)
+    let mutable state =
+        GameplayState.create
+            (Unchecked.defaultof<DebugDraw.DebugDraw>)
+            (Unchecked.defaultof<DebugDraw.DebugDraw>)
+            (Unchecked.defaultof<Ui.Ui>)
+            (Unchecked.defaultof<Skydome.Skydome>)
+    state.Shaders <- testShaderLibrary
+    state.Zones.[GameplayState.startZone].Library <- testShaderLibrary
+    state
 
 /// A gameplay state whose start zone is `zone`, ready for the real `Zone`/`Spawning` paths.
 let stateWithZone (zone: Zone.Zone) : GameplayState.GameplayState =
     let state = headlessState ()
+    if obj.ReferenceEquals(zone.Library, ShaderLibrary.empty) then zone.Library <- testShaderLibrary
     state.Zones.[GameplayState.startZone] <- zone
     state
 
@@ -544,7 +577,7 @@ let populatedClassroom () : Assets.AssetManager * GameplayState.GameplayState * 
 
 /// Install a fresh linked layer for `assetId` into a zone and return its layer id.
 let installLinked (zone: Zone.Zone) (physics: Physics.World) (assets: Assets.AssetManager) (assetId: string) (name: string) : uint32 =
-    let layer = Zone.createLayer zone assetId name
+    let layer = { Zone.createLayer zone assetId name with Settings = testLayerSettings }
     do Zone.installLayer zone physics assets layer
     layer.Id
 

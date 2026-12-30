@@ -44,12 +44,14 @@ A single editor workspace with a menu bar and dockable panels (ImGui docking):
 | **Asset Browser** | bottom | actors/props spawn at the chosen anchor; clicking an environment adds an environment layer to the active zone |
 | **Dialogue** | bottom | the dialogue state put on screen by hand — shown, kind, speaker, expression, text (spec 038) |
 | **Songs** | bottom | the global music bed — add music assets, a row each with transport, a scrub, a weight and a loop toggle over one master (spec 087) |
+| **Shaders** | right | the project shader library — list/create/edit/duplicate/rename/delete definitions, shared default parameters and usage display (spec 124); a tab beside the Inspector, with its usage list in a bounded scroll region |
 
 The sub-editors are dockable windows/tabs opened from a **Window** menu, not
 separate screens. Scenario and Zone Registry dock as tabs in
 the **left** panel (alongside the Outliner) and are shown by default:
 
 - **Advent** — the story milestones as an ordered **string set** (spec 082), edited by naming one and adding it or removing it (spec 055), docked on the **right**.
+- **Shaders** (spec 124) docks on the **right** beside the Inspector so shared-definition edits keep the live scene visible; **Open in Shaders** selects the definition and queues focus for the panel, and the usage list scrolls within a fixed-height region.
 - **Scenario** — the game's scenarios, one row each, named by hand: a text field + **Add** names one, **Delete**
   removes it, **Register** files the current scene's zones (each with its staging and its narrative entities) and the
   cue under it, **Clear** empties it but keeps the name, and **Fork** runs it — ensuring and restaging the
@@ -352,9 +354,15 @@ the active zone's own stack, so a designation is one Ctrl+Z, and undoing a re-de
 nothing, so the control can be pressed twice without leaving an empty step behind.
 
 The Inspector's **layer subject** (`SelectedLayer`, spec 114) shows a layer's name, source, state/link/part counts,
-placement (translated/Euler-rotated/uniform-scaled, validated), independent Visible/Collision settings, a Streaming mode
-combo (`Manual` with its Loaded checkbox, or `Proximity` with load/unload distance and dwell seconds; invalid
-proximity values are refused and keep the previous settings), Make Editable and Reset to Source controls, and Remove.
+the required explicit **Shader** selection inherited by its parts (with its inside direction, flip and reset, an
+**Open in Shaders** control and separate **Selection**/**Parameters** source lines), the
+resolved/unresolved status (child shader-ownership changes revalidate the parent layer selection), placement
+(translated/Euler-rotated/uniform-scaled, validated), independent
+Visible/Collision settings, a Streaming mode combo (`Manual` with its Loaded checkbox, or `Proximity` with
+load/unload distance and dwell seconds; invalid proximity values are refused and keep the previous settings), Make
+Editable and Reset to Source controls, and Remove. A layer inside-direction drag retains a
+`LayerShaderEdit` draft across frames, previews inheriting parts live and commits the draft's final
+`LayerSettingsSet` step on release.
 Placed edits commit as `LayerTransform`/`LayerSettingsSet` steps. A linked layer's parts are read-only in the entity
 subject. The per-layer readout distinguishes `Unloaded (disabled)` for Manual disabled from `Unloaded (proximity)` for
 an out-of-range Proximity layer; the Outliner lists layers in zone order with nested part rows and shows each zone's
@@ -479,63 +487,109 @@ and the default selection keeps all usable manual controls. Trial imports use se
 output directories and manifest paths; playback and preview show the combined automatic
 and manual weights through the same renderer path.
 
-## Composable surfaces (spec 123)
+## Composable surfaces and the shader library (specs 123/124)
 
 The Inspector edits one surface target at a time: a standalone prop (`PropState.Surfaces`)
 or an environment layer part (`LayerSettings.PartSurfaces`, keyed by exact part name and
-submesh range, linked and editable layers alike). Each target has a **Whole** scope and
-one scope per distinct material slot present in the target (plus any authored slot
-still stored). A scope is **explicit** when an assignment is stored there and
-**inherited** otherwise; a missing whole value inherits `Pbr + Imported`, and a missing
-slot inherits the whole composition. **Override** copies the effective composition into
-the scope, **Clear override** returns it to inheritance, and stored values equal to the
-parent are preserved rather than collapsed.
+submesh range, linked and editable layers alike), with the layer's own required `Shader`
+selection above them. A scope is **explicit** when an assignment is stored there and
+**inherited** otherwise; a part or slot with no selection inherits its layer/parent
+selection and may store parameter-only overrides. The Inspector reports the shader **Selection** source
+(explicit here or inherited from the named scope) separately from the **Parameters** source (definition
+default, inherited from the named scope, or local override) for layers, parts/whole and material slots,
+so an explicit selection with shared defaults is distinguishable from one carrying local overrides.
+There is no implicit PBR default: an
+unselected layer or standalone prop, or an unknown definition reference, renders the
+engine-owned diagnostic `StaticDiagnostic` presentation; the Inspector reports it as
+missing and offers direct definition access. **Override** copies the effective composition
+into the scope, **Clear override** returns it to inheritance, and stored values equal to
+the parent are preserved rather than collapsed.
 
-The expression editor is a recursive, expandable tree: a composition is `Pbr` or `Cel`
-lighting plus an expression, starting at an `Imported` leaf or an expandable
-`WindowFade (input, inside)` node; **Wrap in window fade** wraps the current node,
-**Remove modifier** promotes its input, and **Flip inside** negates the direction. The
-inside-direction drag keeps a draft on `EditorState.SurfaceEdit` keyed by owner,
-layer, part epoch, scope and node path, so a selection, layer reload or history change
-drops it, while a sibling expression leaves another node's draft untouched; discrete
-edits commit immediately, and a drag commits once on release. Window fade is disabled
-with a local explanation when the target has no blended glass submesh, when the
-selected slot is not present, or when wrapping would nest a second fade. Invalid or
-no-op edits are reported to `Diagnostics` and produce no history entry. Existing unresolved slots never block removing another slot or editing unrelated lighting;
-only a newly introduced ineligible fade is refused. A scope shows the resolved **Effective**
-composition (a fade is omitted on opaque or missing material slots) and, when it differs from the
-authored expression, the **Authored** line too. Ambiguous part keys (same name and submesh range)
-refuse surface edits with a diagnostic and resolve to the imported default.
+The **Shaders** panel manages the project library: create/edit/duplicate/rename/delete
+`ShaderDefinition` values, edit shared default inside directions, and see every live and
+registered use. Each definition row gets its own ImGui ID scope (`pushId`/`popId`) so authored names
+cannot collide with other widget labels such as the creation field. Usage discovery and its final display strings (header and indented lines) are cached on
+`EditorState.ShaderUsageCache` until the selected definition or a relevant authored input (library,
+scenarios, undo stack, zone count) changes, and shared previews re-resolve only placements whose
+effective definition changed. Shader library commands return an explicit success result, so a failed
+create/rename/duplicate never changes the panel's selected definition or clears its input. Definition
+names are validated by round-tripping through the manifest S-syntax codec before committing, so a name
+that would make the saved project unreadable (such as `#1` or `;Glass`) is refused, and `##` is refused
+because ImGui label separators are reserved. Rename rewrites every reference atomically; delete is refused while any
+use remains; edits that would invalidate an explicit override or known target are refused
+as a whole with no partial change, while unrelated existing authoring errors (for example an
+unassigned prop) do not block editing a different definition. Shared definition edits and undo/redo
+persist through the project file, while local placement edits stay live until scenario registration.
+Registration validates mandatory layer/prop selections and references (unknown names), allowing valid
+references to temporarily unavailable geometry; `set_scenario_contents` validates the proposed
+registry against the library before committing.
 
-Every committed edit is one undo step: `LayerSettingsSet` for a layer part (copied
-`PartSurfaces` array, including linked layers) or `PropSurfacesSet` for a standalone
-prop. Undo/redo restores the whole assignments value, and duplicate copies the
-assignment under the new part key. Explicit part deletion removes its owned entry and
-captures it with `PartDelete`, so undo restores both; a source asset that temporarily
-loses a part keeps the entry unresolved. Unresolved entries — missing or ambiguous — stay authored, are
-exposed in the Inspector for removal and are reported by activation/source refresh, including
-missing material slots carrying ordinary lighting overrides. A linked layer whose source layout has
-not materialised yet (`SourceRevision = 0`) shows a pending-validation message instead of offering
-removal. Renaming, duplicating or deleting one of two ambiguous twins keeps the authored key until
-the remaining target resolves uniquely; a duplicate copies only the source's effective assignments.
+The expression editor is a recursive, expandable tree (extracted to `editor/SurfaceEditor.fs`
+for both the Inspector and Shaders panel): a composition is `Pbr` or `Cel` lighting plus an
+expression, starting at an `Imported` leaf or an expandable `WindowFade (input, inside)` node;
+**Wrap in window fade** wraps the current node, **Remove modifier** promotes its input,
+**Flip inside** negates the direction, and **Use suggested direction** applies the geometry-derived pane
+proposal as a local inside override without changing the shader selection. A drag previews valid intermediate values live through
+`Zone.previewLayerSettings`/`previewPartAssignments`/`previewPropAssignments` or
+`GameplayState.previewShaderLibrary` without touching authored state, history or persistence,
+keeping its draft on `EditorState.SurfaceEdit`/`ShaderEdit`/`LayerShaderEdit` keyed by
+scope/owner/parameter/history, and commits one undo step on release; undo restores the original
+appearance. Leaving editing mode (entering Play) cancels any in-progress shader gesture: the committed
+project library and resolved live surfaces are restored and all three shader drafts are cleared.
+Shortcuts that change selection or history (delete, duplicate, undo/redo, clear world), Escape returning
+to the main menu, and stale-draft disposals in the Inspector cancel outstanding shader previews through
+the same path first, so an uncommitted preview never outlives its draft. Cancellation also clears ImGui's active interaction
+(`igClearActiveID` when a context exists) so a still-held mouse cannot keep driving the cancelled
+widget; shader drag widgets scope their ImGui IDs by target entity/layer/definition, and a release
+commits only when it belongs to the active draft for that scope. Duplicating a prop spawns the copy from the complete
+copied state, so its assignments and diagnostics are valid from creation. Intermediate values are validated before previewing, so an invalid value retains the
+last valid appearance instead of showing the diagnostic material; invalid drafts are still retained
+until release, where they report and leave the library and history unchanged. Usage entries name the
+owning environment layer so repeated layers of the same asset remain distinguishable. Before a shader choice is committed, candidate part/prop/layer choices calculate the
+overrides that would be removed and show the warning alongside the choice (label and tooltip);
+the choice still commits immediately and prunes now-incompatible overrides, while an explicit
+selection remains independent of its parent until cleared.
 
-An inline format-6 example (whole PBR with a window fade on a layer part):
+Window fade is eligible only on `Gltf.Blend` submeshes. Layer-scope eligibility evaluates the
+effective inheriting scope (mixed layer eligible if at least one inheriting submesh supports the
+fade; opaque/masked submeshes retain lighting; independently selected children excluded; entirely
+opaque known scope rejected). Invalid or no-op edits are reported to `Diagnostics` and produce no
+history entry. Existing unresolved slots never block removing another slot or editing unrelated
+lighting; only a newly introduced ineligible fade is refused. A scope shows the resolved
+**Effective** definition/parameters and, when it differs, the **Authored** line too. Ambiguous part
+keys (same name and submesh range) refuse surface edits with a diagnostic and inherit the layer
+selection rather than binding to either part.
+
+Every committed edit is one undo step: `LayerSettingsSet` for a layer or layer part (copied
+`PartSurfaces` array, including linked layers), `PropSurfacesSet` for a standalone prop, and
+`SetShaderLibrary`/`ShaderRename` for library edits. Undo/redo restores the whole assignments
+value, and duplicate copies the assignment under the new part key. Explicit part deletion removes
+its owned entry and captures it with `PartDelete`, so undo restores both; a source asset that
+temporarily loses a part keeps the entry unresolved. Unresolved entries — missing or ambiguous — stay
+authored, are exposed in the Inspector for removal and are reported by activation/source refresh,
+including missing material slots carrying ordinary lighting overrides. A linked layer whose source
+layout has not materialised yet (`SourceRevision = 0`) shows a pending-validation message instead of
+offering removal. Renaming, duplicating or deleting one of two ambiguous twins keeps the authored key
+until the remaining target resolves uniquely; a duplicate copies only the source's effective
+assignments. An accepted external reload clears undo history and active edit drafts; a rejected one
+leaves the running project, persistence tracking and external file untouched.
+
+An inline format-7 example (layer selection, whole part assignment and slot override):
 
 ```text
 [LayerSettings
  [[Visible True]
   [Collision True]
   [Streaming [Manual True]]
+  [Shader [[Shader [Some SchoolGlass]] [Overrides [[Inside None]]]]]
   [PartSurfaces
    [[[Name "window01_1"]
      [SubmeshIndex 2]
      [SubmeshCount 1]
      [Assignments
       [[Whole
-        [Some
-         [[Lighting Pbr]
-          [Surface
-           [WindowFade Imported [[X 0] [Y 0] [Z -1]]]]]]]
+        [Some [[Shader [Some SchoolGlass]]
+               [Overrides [[Inside [Some [[X 0] [Y 0] [Z -1]]]]]]]]]
        [Slots []]]]]]]]
 ```
 

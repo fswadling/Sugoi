@@ -14,7 +14,7 @@ open TestSupport
 
 // A zone whose only actor is the designated player, standing at `position`.
 let private zoneWithPlayer (position: Vector3) : Zone.Zone =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let hero : Actor =
         { State =
             { Base = { entity "hero" with Transform = { transformIdentity with Position = position } }
@@ -155,7 +155,7 @@ let ``a disabled trigger never reports the player inside`` () =
 
 [<Fact>]
 let ``with no live player nothing is inside`` () =
-    let noneDesignated = Zone.create ()
+    let noneDesignated = TestSupport.newZone ()
     let ref = add noneDesignated Vector3.Zero 2.0f 3.0f false true ""
     Assert.False(inside noneDesignated ref)
 
@@ -303,7 +303,7 @@ let ``an empty cue, a disabled trigger and no live player fire nothing`` () =
     | Fin -> ()
     | _ -> Assert.Fail "a disabled trigger must fire nothing"
 
-    let bare = Zone.create ()
+    let bare = TestSupport.newZone ()
     let plain = add bare Vector3.Zero 2.0f 3.0f false true ""
     do setCue bare plain (Wait 1.0)
     let (withNoPlayer, _) = step bare Fin
@@ -600,7 +600,7 @@ let ``editing trigger cues changes nothing until a play update and occupancy is 
     let captured = Zone.captureTrigger zone ref
 
     // Restoring a captured trigger starts unoccupied, and the first play update is a fresh entry.
-    let target = Zone.create ()
+    let target = TestSupport.newZone ()
     let targetRef = triggerRef 0u 0u
     do Zone.occupyTrigger target targetRef captured
     Assert.False((Zone.tryTriggerAt target targetRef).Value.Triggered)

@@ -125,7 +125,8 @@ Sugoi/
 │   ├── Gltf.fs                 #   scoped glTF parser (environments/props)
 │   ├── Input.fs                #   keyboard/mouse snapshot
 │   ├── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
-│   └── Surface.fs              #   composable surfaces: expression validation, assignments and technique tags (spec 123)
+│   ├── Surface.fs              #   composable surfaces: expression validation, reference-based assignments and technique tags (specs 123/124)
+│   └── ShaderLibrary.fs        #   the project shader library: definitions, resolution chain, pruning, rewriting and required programs (spec 124)
 ├── physics/                    # Jolt Physics (NuGet `JoltPhysicsSharp`)
 │   └── Physics.fs              #   Jolt-backed world + a thin F# adapter
 ├── render/                     # generic GPU / visual modules
@@ -160,7 +161,8 @@ Sugoi/
 │   ├── Entity.fs               #   entity kinds, EntityRef, transform, base, layer types (`EnvironmentLayer`), part-motion definitions and runtime pose (specs 114/122)
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
 │   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
-│   ├── SurfaceResolver.fs      #   placement-owned generic surface slices, technique selection and edit eligibility (spec 123)
+│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124)
+│   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, validation and atomic reference rewriting (spec 124)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
 │   │                           #     active-motion array, effective-pose body sync, owns its batch; the authored contents a delete carries, `ZoneContents` (specs 048/114/122)
@@ -182,7 +184,7 @@ Sugoi/
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`, version 6 with layers, part-motion definitions and inline surface assignments; older versions rejected) at the launch working directory (specs 095/114/122/123); its reference `Store` owns the watch state (spec 105)
+│   └── Project.fs              #   the project file: the shader library and scenario library as s-syntax (`project.manifest`, version 7 with layers, layer shader selections, part-motion definitions and reference-based surface assignments; older versions rejected; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
@@ -202,11 +204,13 @@ Sugoi/
 ├── editor/                     # editor (consumes everything below)
 │   ├── Editor.fs               #   orchestration: docking, shortcuts
 │   ├── Spawning.fs             #   single entity-creation surface (undo-paired)
-│   ├── Selection.fs            #   selection edits (delete / duplicate) and surface assignment commits (spec 123)
+│   ├── Selection.fs            #   selection edits (delete / duplicate), surface/shader assignment commits, switch pruning and library definition CRUD (specs 123/124)
 │   ├── Raycast.fs              #   screen-ray picking math
 │   ├── Viewport.fs             #   3D viewport + gizmos
 │   ├── Outliner.fs
-│   ├── Inspector.fs            #   single editing surface for the selection, including the recursive surface editor (spec 123)
+│   ├── SurfaceEditor.fs        #   recursive composition editor and shared controls used by Inspector and Shaders panel (specs 123/124)
+│   ├── Inspector.fs            #   single editing surface for the selection, including layer/part/prop/slot shader selection, inheritance and overrides (specs 123/124)
+│   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, usage display and shared previews (spec 124)
 │   ├── AssetBrowser.fs
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)
@@ -217,7 +221,7 @@ Sugoi/
 │   ├── CueEditor.fs            #   the cue panel (spec 047) + the inline trigger-cue editor (spec 058); a SetCue/TriggerSet step on the one history
 │   └── CueTree.fs              #   shared recursive cue-tree control (spec 047)
 ├── native/                     # native libs (ImGui + cimgui + backends)
-├── test/                       # one <Module>Tests.fs per module (flat)
+├── test/                       # one <Module>Tests.fs per module (flat), e.g. ShaderLibraryTests.fs and ShaderPanelTests.fs (spec 124)
 ├── assets/                     # data: glTF, IQM, textures, manifests
 ├── shaders/                    # data: SPIR-V / GLSL entry points; common/ holds shared GLSL includes (spec 123)
 ├── docs/

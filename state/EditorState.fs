@@ -106,6 +106,32 @@ type SurfaceEdit =
       History : int * int
       Inside : Vector3 }
 
+/// The Shaders panel's in-progress shared default direction edit (spec 124).
+type ShaderEdit =
+    { Name : string
+      Committed : Vector3
+      History : int * int
+      Inside : Vector3 }
+
+/// The Layer Inspector's in-progress shader direction edit (spec 124).
+type LayerShaderEdit =
+    { LayerId : uint32
+      Committed : Vector3
+      History : int * int
+      Inside : Vector3 }
+
+/// Cached shader usage discovery for the Shaders panel (spec 124), invalidated when a relevant
+/// authored input (library, scenarios, undo stack or zone count) changes.
+type ShaderUsageCache =
+    { Library : ShaderLibrary.ShaderLibrary
+      Scenarios : ScenarioRegistry.Registry
+      Undo : UndoStack
+      ZoneCount : int
+      Uses : ShaderUses.ShaderUse list
+      FormattedDefinition : string option
+      FormattedLines : string list
+      FormattedHeader : string }
+
 /// Cached unresolved authored part-surface entries for the selected layer, keyed on the layer's
 /// identity/state/revision, its parts count and the current history depth.
 type LayerSurfaceDiagnostics =
@@ -235,6 +261,13 @@ type EditorState =
       PartMotionEdit : PartMotionEdit option
       // The Inspector's in-progress surface direction edit (spec 123); transient UI scaffolding.
       SurfaceEdit : SurfaceEdit option
+      // The Shaders panel selection and in-progress shared default edit (spec 124); transient.
+      SelectedShader : string option
+      ShaderEdit : ShaderEdit option
+      LayerShaderEdit : LayerShaderEdit option
+      ShaderUsageCache : ShaderUsageCache option
+      ShaderNameBuffer : byte[]
+      ShaderRenameBuffer : byte[]
       // Cached unresolved layer part-surface entries for the Layer Inspector (spec 123); transient.
       LayerSurfaceDiagnostics : LayerSurfaceDiagnostics option
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
@@ -318,6 +351,12 @@ let create () : EditorState =
       LayerEdit = None
       PartMotionEdit = None
       SurfaceEdit = None
+      SelectedShader = None
+      ShaderEdit = None
+      LayerShaderEdit = None
+      ShaderUsageCache = None
+      ShaderNameBuffer = Array.zeroCreate entityNameBufferSize
+      ShaderRenameBuffer = Array.zeroCreate entityNameBufferSize
       LayerSurfaceDiagnostics = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize

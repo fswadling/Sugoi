@@ -74,7 +74,7 @@ let ``presentZone makes an absent place present with its template and leaves the
     let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
     let layerTemplate : ZoneTemplate.LayerTemplate =
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
-          Settings = defaultLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
+          Settings = TestSupport.testLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [| layerTemplate |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
 
@@ -105,8 +105,8 @@ let ``identical unresolved props in separate zones report distinct diagnostics w
     let shared = sharedState (propAssets ())
     let mutable state = newState ()
     let assignments : Surface.Assignments =
-        { Whole = None
-          Slots = [| { Surface.MaterialIndex = 4; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+        { Whole = Some (TestSupport.testAssignment "Standard")
+          Slots = [| { Surface.MaterialIndex = 4; Assignment = TestSupport.withInside (Vector3(0.0f, 0.0f, -1.0f)) (TestSupport.testAssignment "SchoolGlass") } |] }
     let prop : PropState =
         { Base = entity "styled crate"
           AssetId = Some "crate"
@@ -123,7 +123,7 @@ let ``identical unresolved props in separate zones report distinct diagnostics w
     Assert.Equal(2, reports.Length)
     for report in reports do
         Assert.Equal(1, report.Count)
-        Assert.Contains("Slot 4 > Imported", report.Message)
+        Assert.Contains("Slot 4 > Shader 'SchoolGlass'", report.Message)
         Assert.Contains("slot material 4 is not present", report.Message)
     Assert.True(reports |> List.exists (fun report -> report.Message.Contains (sprintf "zone '%s'" mainPlace)))
     Assert.True(reports |> List.exists (fun report -> report.Message.Contains (sprintf "zone '%s'" classroomPlace)))
@@ -492,7 +492,7 @@ let ``a switch to a zone naming an unknown environment asset reports a failed la
           Name = "room"
           AssetId = "missing"
           Placement = transformIdentity
-          Settings = defaultLayerSettings
+          Settings = TestSupport.testLayerSettings
           Link = Linked
           PartEpoch = 1u
           Parts = SlotMap<Prop>(4u)
@@ -618,7 +618,7 @@ let ``a zone's contents carry its actors and its player designation`` () =
     Assert.Equal(ValueSome handle, contents.Player)
 
     // And `occupyZone` puts the designation back — a field of its own, which needs no actor to restore.
-    let target = Zone.create ()
+    let target = TestSupport.newZone ()
     do Zone.occupyZone target state.Physics shared.Assets { contents with Actors = [] }
     Assert.Equal(ValueSome handle, target.Player)
 
@@ -897,7 +897,7 @@ let private roomAndTwinAssets () : Assets.AssetManager =
 
 let private placedLayer (zone: Zone.Zone) (assetId: string) (name: string) (position: Vector3) : EnvironmentLayer =
     let layer = Zone.createLayer zone assetId name
-    { layer with Placement = { transformIdentity with Position = position } }
+    { layer with Placement = { transformIdentity with Position = position }; Settings = TestSupport.testLayerSettings }
 
 let private partNames (layer: EnvironmentLayer) : string list =
     let names = ResizeArray<string>()
@@ -1049,7 +1049,7 @@ let ``eviction deactivates the layer and its return restores parts placement and
     Assert.Equal(LayerState.Active, restored.State)
     Assert.Equal(1u, restored.Parts.Count)
     Assert.Equal(placed, restored.Placement)
-    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.Equal(TestSupport.testLayerSettings, restored.Settings)
     Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
     Assert.Equal(1, zone.BodyToEntity.Count)
     Assert.True(Zone.isAlive zone (partRef restored.PartEpoch 0u 0u))
@@ -1090,7 +1090,7 @@ let ``an unknown source becomes a failed layer preserving its settings while oth
     let zone = GameplayState.activeZone state
     let live = Zone.createLayer zone "room" "live"
     GameplayState.addLayer shared &state mainPlace live
-    let settings = { defaultLayerSettings with Visible = false; Collision = false }
+    let settings = { TestSupport.testLayerSettings with Visible = false; Collision = false }
     let placement = { transformIdentity with Position = Vector3(1.0f, 2.0f, 3.0f) }
     let broken = Zone.createLayer zone "missing" "broken"
     let broken = { broken with Placement = placement; Settings = settings }
@@ -1163,8 +1163,8 @@ let ``linked layers in two rooms refresh to a revised source layout at their own
     let mainZone = GameplayState.activeZone state
     let p1 = { transformIdentity with Position = Vector3(0.0f, 0.0f, 0.0f) }
     let p2 = { transformIdentity with Position = Vector3(8.0f, 0.0f, 0.0f) }
-    let s1 = defaultLayerSettings
-    let s2 = { defaultLayerSettings with Visible = false }
+    let s1 = TestSupport.testLayerSettings
+    let s2 = { TestSupport.testLayerSettings with Visible = false }
     let roomA = { placedLayer mainZone "grounds" "room-a" p1.Position with Placement = p1; Settings = s1 }
     GameplayState.addLayer shared &state mainPlace roomA
     GameplayState.addZone shared &state "other"
@@ -1234,7 +1234,7 @@ let ``supplied classroom and school grounds install as two ordered layers with 2
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
     let standalone = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
-    let noCollision = { defaultLayerSettings with Collision = false }
+    let noCollision = { TestSupport.testLayerSettings with Collision = false }
     let classroom = { placedLayer zone "classroom" "classroom" Vector3.Zero with Settings = noCollision }
     let grounds = { placedLayer zone "schoolgrounds" "grounds" (Vector3(12.0f, 0.0f, 0.0f)) with Settings = noCollision }
     GameplayState.addLayer shared &state mainPlace classroom
@@ -1351,7 +1351,7 @@ let ``unloading a layer tears down its resources and re-enabling restores it fro
     GameplayState.addLayer shared &state mainPlace twin
     Assert.Equal(2, zone.BodyToEntity.Count)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let unloaded = (Zone.tryLayer zone placed.Id).Value
     Assert.Equal(LayerState.Unloaded, unloaded.State)
@@ -1368,7 +1368,7 @@ let ``unloading a layer tears down its resources and re-enabling restores it fro
     Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
     Assert.Equal(1, Zone.unloadedLayerCount zone)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id TestSupport.testLayerSettings
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let restored = (Zone.tryLayer zone placed.Id).Value
     Assert.Equal(LayerState.Active, restored.State)
@@ -1378,7 +1378,7 @@ let ``unloading a layer tears down its resources and re-enabling restores it fro
     Assert.True(shared.Assets.PinnedIds.Contains "room")
     Assert.True(shared.Assets.Pool.IsNone)
     Assert.Equal(placed.Placement, restored.Placement)
-    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.Equal(TestSupport.testLayerSettings, restored.Settings)
     Assert.Equal(0, Zone.unloadedLayerCount zone)
 
 [<Fact>]
@@ -1390,7 +1390,7 @@ let ``unloading a layer then losing its source restores it asynchronously when l
     GameplayState.addLayer shared &state mainPlace placed
     let loaded = loadedRoom shared
     let placement = placed.Placement
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone placed.Id).Value.State)
@@ -1402,7 +1402,7 @@ let ``unloading a layer then losing its source restores it asynchronously when l
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone placed.Id).Value.State)
     Assert.Equal(1u, (Zone.tryLayer zone placed.Id).Value.Parts.Count)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics shared.Assets placed.Id TestSupport.testLayerSettings
     do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
     Assert.Equal(LayerState.Loading, (Zone.tryLayer zone placed.Id).Value.State)
     Assert.True((Zone.tryLayer zone placed.Id).Value.Parts.Get { Index = 0u; Generation = 0u } |> fun p -> p.Physics.IsNone)
@@ -1414,7 +1414,7 @@ let ``unloading a layer then losing its source restores it asynchronously when l
     Assert.True((restored.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsSome)
     Assert.Equal(1, zone.BodyToEntity.Count)
     Assert.Equal(placement, restored.Placement)
-    Assert.Equal(defaultLayerSettings, restored.Settings)
+    Assert.Equal(TestSupport.testLayerSettings, restored.Settings)
     Assert.True(Zone.isAlive zone (partRef restored.PartEpoch 0u 0u))
 
 [<Fact>]
@@ -1427,7 +1427,7 @@ let ``a shared source stays protected for loaded layers while an unloaded-only s
     let mainUnloaded = placedLayer main "room" "main-unloaded" (Vector3(2.0f, 0.0f, 0.0f))
     GameplayState.addLayer shared &state mainPlace mainLoaded
     GameplayState.addLayer shared &state mainPlace mainUnloaded
-    do Zone.setLayerSettings main state.Physics shared.Assets mainUnloaded.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings main state.Physics shared.Assets mainUnloaded.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer main mainUnloaded.Id).Value.State)
@@ -1453,13 +1453,13 @@ let ``a shared source stays protected for loaded layers while an unloaded-only s
 
     // With every referencing layer unloaded, the source is unpinned but still cached under budget.
     GameplayState.switchZone shared &state "other"
-    do Zone.setLayerSettings other state.Physics shared.Assets otherLoaded.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings other state.Physics shared.Assets otherLoaded.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers "other" other state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.False(shared.Assets.PinnedIds.Contains "room")
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     GameplayState.switchZone shared &state mainPlace
-    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
     do GameplayState.refreshPinned shared &state
     Assert.False(shared.Assets.PinnedIds.Contains "room")
@@ -1471,7 +1471,7 @@ let ``a shared source stays protected for loaded layers while an unloaded-only s
     Assert.False(Assets.isEnvironmentResident shared.Assets "room")
 
     // Re-enabling after eviction loads asynchronously and restores.
-    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id defaultLayerSettings
+    do Zone.setLayerSettings main state.Physics shared.Assets mainLoaded.Id TestSupport.testLayerSettings
     shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
     do Zone.reconcileLayers mainPlace main state.Physics shared.Assets
     Assert.Equal(LayerState.Loading, (Zone.tryLayer main mainLoaded.Id).Value.State)
@@ -1492,7 +1492,7 @@ let ``a hidden loaded layer stays resident and becomes renderable again when sho
     let zone = GameplayState.activeZone state
     let layer = placedLayer zone "room" "room" Vector3.Zero
     GameplayState.addLayer shared &state mainPlace layer
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Visible = false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { TestSupport.testLayerSettings with Visible = false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let hidden = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, hidden.State)
@@ -1502,7 +1502,7 @@ let ``a hidden loaded layer stays resident and becomes renderable again when sho
     Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(0, zone.Batch.PartEligible)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id TestSupport.testLayerSettings
     Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
     Assert.Equal(1, zone.Batch.InstanceCount)
@@ -1515,13 +1515,13 @@ let ``visibility and collision changes on an unloaded layer never load it and ar
     let zone = GameplayState.activeZone state
     let layer = placedLayer zone "room" "room" Vector3.Zero
     GameplayState.addLayer shared &state mainPlace layer
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     Assert.True(shared.Assets.Pool.IsNone)
 
-    let settings = { defaultLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
+    let settings = { TestSupport.testLayerSettings with Streaming = Manual false; Visible = false; Collision = false }
     do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id settings
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let stored = (Zone.tryLayer zone layer.Id).Value
@@ -1551,7 +1551,7 @@ let ``unloading while a source is loading suppresses late geometry across ten tr
     let loaded = loadedRoom shared
     for _ in 1 .. 10 do
         shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Loading
-        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
+        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { TestSupport.testLayerSettings with Streaming = Manual false }
         do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
         shared.Assets.Environments.["room"].Residency <- EnvironmentAsset.Resident loaded
         do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
@@ -1560,7 +1560,7 @@ let ``unloading while a source is loading suppresses late geometry across ten tr
         Assert.Equal(1u, unloaded.Parts.Count)
         Assert.True((unloaded.Parts.Get { Index = 0u; Generation = 0u }).Physics.IsNone)
         Assert.Equal(0, zone.BodyToEntity.Count)
-        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+        do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id TestSupport.testLayerSettings
         do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
         Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
         Assert.Equal(1, zone.BodyToEntity.Count)
@@ -1572,7 +1572,7 @@ let ``an unloaded layer with a missing source reports nothing until loaded then 
     let mutable state = newState ()
     let zone = GameplayState.activeZone state
     let baseLayer = Zone.createLayer zone "missing" "missing"
-    let layer = { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
+    let layer = { baseLayer with Settings = { TestSupport.testLayerSettings with Streaming = Manual false } }
     let errorsBefore = Diagnostics.errorCount ()
     GameplayState.addLayer shared &state mainPlace layer
     do GameplayState.reconcileZoneLayers shared &state mainPlace
@@ -1581,7 +1581,7 @@ let ``an unloaded layer with a missing source reports nothing until loaded then 
     Assert.Equal(errorsBefore, Diagnostics.errorCount ())
     Assert.Equal(0u, unloaded.Parts.Count)
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id TestSupport.testLayerSettings
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     match (Zone.tryLayer zone layer.Id).Value.State with
     | LayerState.Failed reason -> Assert.Contains("unknown environment asset", reason)
@@ -1589,11 +1589,11 @@ let ``an unloaded layer with a missing source reports nothing until loaded then 
     Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
     Assert.Contains("zone 'start' layer 'missing'", Diagnostics.lastMessage ())
 
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id { TestSupport.testLayerSettings with Streaming = Manual false }
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layer.Id).Value.State)
     Assert.Equal(errorsBefore + 1, Diagnostics.errorCount ())
-    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id TestSupport.testLayerSettings
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     match (Zone.tryLayer zone layer.Id).Value.State with
     | LayerState.Failed _ -> ()
@@ -1616,7 +1616,7 @@ let ``disabled layers leave status ready report only loaded failures and make no
     let roomLayer = placedLayer main "room" "room" Vector3.Zero
     GameplayState.addLayer shared &state mainPlace roomLayer
     let baseLayer = Zone.createLayer main "twin" "twin-off"
-    let offLayer = { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
+    let offLayer = { baseLayer with Settings = { TestSupport.testLayerSettings with Streaming = Manual false } }
     GameplayState.addLayer shared &state mainPlace offLayer
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace main)
@@ -1672,8 +1672,8 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     let shared = sharedState (managerWith [] [] [ "room", roomAsset (); "twin", twin ])
     let mutable state = newState ()
     let live : ZoneTemplate.LayerTemplate =
-        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = defaultLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
-    let off = { defaultLayerSettings with Streaming = Manual false; Visible = false }
+        { Name = "live"; AssetId = "room"; Placement = transformIdentity; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
+    let off = { TestSupport.testLayerSettings with Streaming = Manual false; Visible = false }
     let parked : ZoneTemplate.LayerTemplate =
         { Name = "parked"
           AssetId = "twin"
@@ -1723,7 +1723,7 @@ let ``staging preserves standalone prop surface assignments`` () =
     let zone = GameplayState.activeZone state
     let ref = Zone.spawnProp zone state.Physics shared.Assets (entity "styled crate") "crate"
     let assignments : Surface.Assignments =
-        { Whole = Some { Lighting = Surface.Cel; Surface = Surface.Imported }
+        { Whole = Some (TestSupport.testAssignment "StandardCel")
           Slots = [||] }
     do Zone.setPropSurfaces zone ref assignments
     let staging = ScenarioZone.captureStaging zone
@@ -1742,7 +1742,7 @@ let ``adding and replacing zones request and pin only loaded layers`` () =
     let mutable state = newState ()
     let main = GameplayState.activeZone state
     GameplayState.addLayer shared &state mainPlace (placedLayer main "room" "live" Vector3.Zero)
-    let off = { defaultLayerSettings with Streaming = Manual false }
+    let off = { TestSupport.testLayerSettings with Streaming = Manual false }
     let baseLayer = Zone.createLayer main "twin" "parked"
     let parked = { baseLayer with Settings = off }
     GameplayState.addLayer shared &state mainPlace parked
@@ -1782,7 +1782,7 @@ let ``mixed loaded and unloaded layers reconcile and refresh pins without alloca
         let assetId = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
         let baseLayer = placedLayer zone assetId (sprintf "layer-%d" i) (Vector3(float32 i * 0.1f, 0.0f, 0.0f))
         let layer =
-            if i % 2 = 0 then baseLayer else { baseLayer with Settings = { defaultLayerSettings with Streaming = Manual false } }
+            if i % 2 = 0 then baseLayer else { baseLayer with Settings = { TestSupport.testLayerSettings with Streaming = Manual false } }
         GameplayState.addLayer shared &state mainPlace layer
     Assert.Equal(17, zone.LayerCount)
     Assert.Equal(8, Zone.unloadedLayerCount zone)
@@ -1809,7 +1809,7 @@ let ``mixed loaded and unloaded layers reconcile and refresh pins without alloca
 // ── Proximity streaming (spec 118 US2/US3) ──
 
 let private proximitySettings (loadDistance: float32) (unloadDistance: float32) (dwellSeconds: float32) : LayerSettings =
-    { defaultLayerSettings with Streaming = Proximity { LoadDistance = loadDistance; UnloadDistance = unloadDistance; DwellSeconds = dwellSeconds } }
+    { TestSupport.testLayerSettings with Streaming = Proximity { LoadDistance = loadDistance; UnloadDistance = unloadDistance; DwellSeconds = dwellSeconds } }
 
 let private bindPlayer (zone: Zone.Zone) (world: Physics.World) (position: Vector3) : EntityRef =
     let handle = zone.Actors.Add(actor "player")
@@ -2155,8 +2155,8 @@ let ``mixed-mode seventeen-layer streaming refresh and reconcile allocate nothin
     for i in 0 .. 16 do
         let settings =
             match i % 3 with
-            | 0 -> { defaultLayerSettings with Streaming = Manual true }
-            | 1 -> { defaultLayerSettings with Streaming = Manual false }
+            | 0 -> { TestSupport.testLayerSettings with Streaming = Manual true }
+            | 1 -> { TestSupport.testLayerSettings with Streaming = Manual false }
             | _ -> proximitySettings 1.0f 2.0f 0.0f
         let layer =
             { placedLayer zone (sprintf "asset-%d" i) (sprintf "layer-%d" i) (Vector3(float32 i * 10.0f, 0.0f, 0.0f)) with
@@ -2195,10 +2195,10 @@ let ``manual-loaded and wanted proximity layers keep a shared source protected o
     let zone = GameplayState.activeZone state
     let manualLoaded =
         { placedLayer zone "room" "manual-loaded" Vector3.Zero with
-            Settings = { defaultLayerSettings with Streaming = Manual true } }
+            Settings = { TestSupport.testLayerSettings with Streaming = Manual true } }
     let manualOff =
         { placedLayer zone "room" "manual-off" (Vector3(2.0f, 0.0f, 0.0f)) with
-            Settings = { defaultLayerSettings with Streaming = Manual false } }
+            Settings = { TestSupport.testLayerSettings with Streaming = Manual false } }
     let proxy =
         { placedLayer zone "room" "proxy" (Vector3(4.0f, 0.0f, 0.0f)) with
             Settings = proximitySettings 2.0f 3.0f 0.0f }
@@ -2369,7 +2369,7 @@ let ``proximity unload and restore leave sibling actors props and layers unchang
     let npcRef = actorRef npcHandle.Index npcHandle.Generation
     let sibling =
         { placedLayer zone "side" "side" (Vector3(10.0f, 0.0f, 0.0f)) with
-            Settings = defaultLayerSettings }
+            Settings = TestSupport.testLayerSettings }
     GameplayState.addLayer shared &state mainPlace sibling
     let siblingBefore = (Zone.tryLayer zone sibling.Id).Value
     let siblingPartRef = partRef siblingBefore.PartEpoch 0u 0u
@@ -2426,7 +2426,7 @@ let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int)
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
       Assignments =
-        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+        { Whole = Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlass"))
           Slots = [||] } }
 
 [<Fact>]
@@ -2438,7 +2438,7 @@ let ``pane selections survive link changes reset to source and layer removal und
     let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
     let ghost = paneSelection "ghost" 5 1 (Vector3.UnitZ)
     let panes = [| pane; ghost |]
-    let settings = { defaultLayerSettings with PartSurfaces = panes }
+    let settings = { TestSupport.testLayerSettings with PartSurfaces = panes }
     let layer = { Zone.createLayer zone "glass" "glass" with Settings = settings }
     GameplayState.addLayer shared &state mainPlace layer
 
@@ -2537,7 +2537,7 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
     let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
     let layer =
         { Zone.createLayer zone "glass" "glass" with
-            Settings = { defaultLayerSettings with PartSurfaces = [| pane |] } }
+            Settings = { TestSupport.testLayerSettings with PartSurfaces = [| pane |] } }
     GameplayState.addLayer shared &state mainPlace layer
     Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
     zone.Batch.OpaqueUploadDirty <- false

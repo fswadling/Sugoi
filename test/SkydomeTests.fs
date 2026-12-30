@@ -39,7 +39,7 @@ let ``the default sky carries the reference colours as a horizon-to-zenith pair`
 
 [<Fact>]
 let ``a fresh zone carries the default sky`` () =
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     Assert.Equal(Skydome.defaultSettings, zone.Skydome)
 
 // ── the editor step (FR-010, SC-004) ──
@@ -47,7 +47,7 @@ let ``a fresh zone carries the default sky`` () =
 [<Fact>]
 let ``setSkydome records one step and undo and redo round-trip the sky`` () =
     let shared = sharedState ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
     let before = zone.Skydome
 
@@ -66,7 +66,7 @@ let ``setSkydome records one step and undo and redo round-trip the sky`` () =
 [<Fact>]
 let ``a no-op setSkydome records nothing`` () =
     let shared = sharedState ()
-    let zone = Zone.create ()
+    let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
 
     do Selection.setSkydome shared &state id

@@ -105,7 +105,7 @@ let ``switching environments resets the batch, so no previous registration survi
         managerWith [] []
             [ "a", environmentWithMesh "a" 1n
               "b", environmentWithMesh "b" 2n ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
 
     do installLinked zone state.Physics assets "a" "a" |> ignore
@@ -190,7 +190,7 @@ let private manyPartsScene () : Assets.AssetManager * GameplayState.GameplayStat
              else
                  yield partAt (sprintf "p%d" i) 0 (Vector3(50.0f, 0.0f, -5.0f)) |]
     let assets = managerWith [] [] [ "many", residentAsset "many" [| triangleSubmesh () |] parts ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "many" "many" |> ignore
     assets, state, zone
@@ -248,7 +248,7 @@ let ``a membership-changing camera sweep across two groups reuses full-scene cap
     let partB = partAt "b" 1 (Vector3(-0.5f, -0.5f, 4.5f))
     let asset = residentAsset "two-groups" [| subWithIdentity 11n; subWithIdentity 12n |] [| partA; partB |]
     let assets = managerWith [] [] [ "two-groups", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "two-groups" "two-groups" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
@@ -277,7 +277,7 @@ let ``an equal-count membership swap rebuilds with the new object selected`` () 
     let partB = partAt "b" 1 (Vector3(-0.5f, -0.5f, 4.5f))
     let asset = residentAsset "two-groups" [| subWithIdentity 21n; subWithIdentity 22n |] [| partA; partB |]
     let assets = managerWith [] [] [ "two-groups", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "two-groups" "two-groups" |> ignore
     let front = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
@@ -293,7 +293,7 @@ let ``an equal-count membership swap rebuilds with the new object selected`` () 
 [<Fact>]
 let ``same-slot prop replacement marked dirty rebuilds`` () =
     let assets = managerWith [] [ "crate", crateAsset () ] []
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let first = spawnProp zone state.Physics assets (entity "first") "crate"
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -327,7 +327,7 @@ let ``toggling culling off and on rebuilds once per transition then stays clean`
 
 [<Fact>]
 let ``an empty scene has zero counts and zero draws`` () =
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let frustum = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, -1.0f))
     Assert.True(gatherStatic 0n zone frustum Vector3.Zero)
@@ -353,7 +353,7 @@ let private multiLayerRig () : Assets.AssetManager * GameplayState.GameplayState
         managerWith [] []
             [ "a", singlePartAsset "a" 31n -5.0f
               "b", singlePartAsset "b" 32n -5.0f ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     assets, state, zone
 
@@ -405,7 +405,7 @@ let ``hiding a layer excludes it from eligible retained counts draw calls and in
     Assert.Equal(2, zone.Batch.PartEligible)
     Assert.Equal(2, zone.Batch.InstanceCount)
 
-    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Visible = false }
+    do Zone.setLayerSettings zone state.Physics assets firstId { TestSupport.testLayerSettings with Visible = false }
     Assert.Equal(LayerState.Active, (Zone.tryLayer zone firstId).Value.State)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
@@ -416,7 +416,7 @@ let ``hiding a layer excludes it from eligible retained counts draw calls and in
     Assert.Equal(1, zone.Batch.SubmittedTriangles)
     Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
-    do Zone.setLayerSettings zone state.Physics assets firstId defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics assets firstId TestSupport.testLayerSettings
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.PartEligible)
     Assert.Equal(2, zone.Batch.InstanceCount)
@@ -458,7 +458,7 @@ let ``seventeen layers survive removing the middle and adding a replacement with
     let assetList =
         [ for i in 0 .. 17 -> sprintf "layer-asset-%d" i, singlePartAsset (sprintf "layer-asset-%d" i) (nativeint (100 + i)) -5.0f ]
     let assets = managerWith [] [] assetList
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     for i in 0 .. 16 do
         let id = installLinked zone state.Physics assets (sprintf "layer-asset-%d" i) (sprintf "layer-%d" i)
@@ -526,7 +526,7 @@ let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int)
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
       Assignments =
-        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+        { Whole = Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlass"))
           Slots = [||] } }
 
 let private glassAssetWithHandles (id: string) (vertexBuffer: nativeint) (indexBuffer: nativeint) : EnvironmentAsset =
@@ -547,11 +547,11 @@ let private glassAssetWithHandles (id: string) (vertexBuffer: nativeint) (indexB
 [<Fact>]
 let ``editable source replacement drops stale draw groups when vertex handles are reused`` () =
     let assets = managerWith [] [] [ "glass", glassAssetWithHandles "glass" 901n 11n ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = installLinked zone state.Physics assets "glass" "glass"
     do Zone.setLayerLink zone state.Physics layerId Editable
-    let settings = { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
+    let settings = { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
     do Zone.setLayerSettings zone state.Physics assets layerId settings
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     let firstSlot = zone.Batch.Lookup.[struct (901n, Surface.StaticWindowPbr, false)]
@@ -594,7 +594,7 @@ let private assertEnabledFade (staging: byte array) (index: int) (inside: Vector
 [<Fact>]
 let ``blended submeshes split from opaque groups and count as transparent draws`` () =
     let assets = managerWith [] [] [ "mix", mixedAsset "mix" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "mix" "mix" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -632,7 +632,7 @@ let ``sortTransparent orders far to near stably and reports whether order change
 [<Fact>]
 let ``camera movement reorders transparent instances without touching opaque upload state`` () =
     let assets = managerWith [] [] [ "panes", transparentPanesAsset () ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "panes" "panes" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -661,7 +661,7 @@ let ``camera movement reorders transparent instances without touching opaque upl
 [<Fact>]
 let ``transparent instances are excluded by frustum culling and hidden layers`` () =
     let assets = managerWith [] [] [ "pane", transparentSingleAsset () ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = installLinked zone state.Physics assets "pane" "pane"
     let lookAway = cameraFrustum Vector3.Zero (Vector3(0.0f, 0.0f, 1.0f))
@@ -673,7 +673,7 @@ let ``transparent instances are excluded by frustum culling and hidden layers`` 
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.TransparentCount)
     Assert.Equal(1, zone.Batch.TransparentDrawCalls)
-    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with Visible = false }
+    do Zone.setLayerSettings zone state.Physics assets layerId { TestSupport.testLayerSettings with Visible = false }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(0, zone.Batch.TransparentCount)
     Assert.Equal(0, zone.Batch.TransparentDrawCalls)
@@ -685,7 +685,7 @@ let ``transparent instances are excluded by frustum culling and hidden layers`` 
 let ``mask and opaque submeshes stay on the opaque path`` () =
     let part = partAt "cut" 0 (Vector3(0.0f, 0.0f, -5.0f))
     let assets = managerWith [] [] [ "cut", residentAsset "cut" [| subWithMode 131n Gltf.Mask |] [| part |] ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "cut" "cut" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -698,7 +698,7 @@ let ``mask and opaque submeshes stay on the opaque path`` () =
 [<Fact>]
 let ``transparent clean frames and camera reordering allocate nothing and reset clears state`` () =
     let assets = managerWith [] [] [ "panes", transparentPanesAsset () ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "panes" "panes" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -720,7 +720,7 @@ let ``transparent clean frames and camera reordering allocate nothing and reset 
 let ``environment release and reload clears and restores transparent state`` () =
     let asset = transparentSingleAsset ()
     let assets = managerWith [] [] [ "pane", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "pane" "pane" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -764,7 +764,7 @@ let ``an unloaded layer is excluded from batch counts and re-enable restores it`
     Assert.Equal(2, zone.Batch.InstanceCount)
     Assert.Equal(2, zone.Batch.DrawCalls)
 
-    do Zone.setLayerSettings zone state.Physics assets firstId { defaultLayerSettings with Streaming = Manual false }
+    do Zone.setLayerSettings zone state.Physics assets firstId { TestSupport.testLayerSettings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartEligible)
@@ -775,7 +775,7 @@ let ``an unloaded layer is excluded from batch counts and re-enable restores it`
     Assert.Equal(1, zone.Batch.SubmittedTriangles)
     Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
-    do Zone.setLayerSettings zone state.Physics assets firstId defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics assets firstId TestSupport.testLayerSettings
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.PartEligible)
@@ -817,7 +817,7 @@ let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no a
             let asset = singlePartAsset id (nativeint (200 + i)) -5.0f
             id, (if i % 2 = 0 then asset else { asset with Residency = EnvironmentAsset.NotLoaded }) ]
     let assets = managerWith [] [] assetList
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     for i in 0 .. 16 do
         let assetId = if i % 2 = 0 then sprintf "live-%d" i else sprintf "parked-%d" i
@@ -825,7 +825,7 @@ let ``a mixed loaded and unloaded seventeen-layer zone gathers cleanly with no a
         let layer =
             { baseLayer with
                 Placement = { transformIdentity with Position = Vector3(float32 i * 0.1f, 0.0f, 0.0f) }
-                Settings = if i % 2 = 0 then defaultLayerSettings else { defaultLayerSettings with Streaming = Manual false } }
+                Settings = if i % 2 = 0 then TestSupport.testLayerSettings else { TestSupport.testLayerSettings with Streaming = Manual false } }
         do Zone.installLayer zone state.Physics assets layer
     Assert.Equal(17, zone.LayerCount)
     Assert.Equal(8, Zone.unloadedLayerCount zone)
@@ -870,7 +870,7 @@ let ``reversesOrientation detects mirrored, twice-mirrored and collapsed matrice
 [<Fact>]
 let ``single-sided materials split normal and mirrored facing groups`` () =
     let assets = managerWith [] [] [ "side", sideAsset "side" 501n false ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "side" "side" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -894,7 +894,7 @@ let ``single-sided materials split normal and mirrored facing groups`` () =
 [<Fact>]
 let ``double-sided materials stay in one unmirrored group when placed mirrored`` () =
     let assets = managerWith [] [] [ "both", sideAsset "both" 502n true ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "both" "both" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -913,7 +913,7 @@ let ``double-sided materials stay in one unmirrored group when placed mirrored``
 [<Fact>]
 let ``mirrored collapsed and ordinary instances of one mesh keep independent facing`` () =
     let assets = managerWith [] [] [ "side", sideAsset "side" 503n false ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "side" "normal" |> ignore
     let mirroredId = installLinked zone state.Physics assets "side" "mirrored"
@@ -934,7 +934,7 @@ let ``mirrored collapsed and ordinary instances of one mesh keep independent fac
 let ``single-sided transparent normal and mirrored instances stay sorted and draw separate runs`` () =
     let asset = residentAsset "pane" [| subWithMode 601n Gltf.Blend |] [| partAt "pane" 0 Vector3.Zero |]
     let assets = managerWith [] [] [ "pane", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let farId = installLinked zone state.Physics assets "pane" "far"
     let nearId = installLinked zone state.Physics assets "pane" "near"
@@ -977,12 +977,12 @@ let ``a selected pane enables fade only on its blend submesh and leaves opaque f
             [| subWithMode 101n Gltf.Opaque; subWithMode 102n Gltf.Blend; subWithMode 103n Gltf.Blend |]
             [| mixedPart; otherPart |]
     let assets = managerWith [] [] [ "mix", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = installLinked zone state.Physics assets "mix" "mix"
     let inside = Vector3.UnitZ
     do Zone.setLayerSettings zone state.Physics assets layerId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "mix" 0 2 inside |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "mix" 0 2 inside |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.InstanceCount)
     Assert.Equal(2, zone.Batch.TransparentCount)
@@ -1006,7 +1006,7 @@ let ``unselected glass and standalone glass props receive disabled fade paramete
     let asset = residentAsset "glass" [| subWithMode 104n Gltf.Blend |] [| partAt "other" 0 (Vector3(0.0f, 0.0f, -4.0f)) |]
     let propAsset = residentAsset "glassprop" [| subWithMode 105n Gltf.Blend |] [||]
     let assets = managerWith [] [ "glassprop", propAsset ] [ "glass", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "glass" "glass" |> ignore
     do spawnProp zone state.Physics assets (entity "glass prop") "glassprop" |> ignore
@@ -1019,7 +1019,7 @@ let ``unselected glass and standalone glass props receive disabled fade paramete
 [<Fact>]
 let ``toggling and clearing a pane selection dirties the batch and rewrites staging`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = paneLayer zone state assets "pane" "pane"
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -1030,7 +1030,7 @@ let ``toggling and clearing a pane selection dirties the batch and rewrites stag
     zone.Batch.TransparentUploadDirty <- false
 
     let inside = Vector3(0.0f, 0.0f, -1.0f)
-    let selected = { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 inside |] }
+    let selected = { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 inside |] }
     do Zone.setLayerSettings zone state.Physics assets layerId selected
     Assert.True(zone.Batch.Dirty)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -1048,7 +1048,7 @@ let ``toggling and clearing a pane selection dirties the batch and rewrites stag
     Assert.False(zone.Batch.Dirty)
     Assert.False(gatherStatic 0n zone ValueNone Vector3.Zero)
 
-    do Zone.setLayerSettings zone state.Physics assets layerId defaultLayerSettings
+    do Zone.setLayerSettings zone state.Physics assets layerId TestSupport.testLayerSettings
     Assert.True(zone.Batch.Dirty)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.TransparentUploadDirty)
@@ -1062,12 +1062,12 @@ let ``transparent reordering preserves fade parameters with their items`` () =
            partAt "near" 0 (Vector3(0.0f, 0.0f, -1.0f)) |]
     let asset = residentAsset "panes" [| subWithMode 111n Gltf.Blend |] parts
     let assets = managerWith [] [] [ "panes", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = installLinked zone state.Physics assets "panes" "panes"
     let inside = Vector3.UnitZ
     do Zone.setLayerSettings zone state.Physics assets layerId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "far" 0 1 inside |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "far" 0 1 inside |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
     Assert.True(zone.Batch.TransparentItems.[0].FadeEnabled)
@@ -1084,11 +1084,11 @@ let ``transparent reordering preserves fade parameters with their items`` () =
 [<Fact>]
 let ``clean fixed camera rebuilds and uploads nothing with a selected pane`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = paneLayer zone state assets "pane" "pane"
     do Zone.setLayerSettings zone state.Physics assets layerId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     zone.Batch.OpaqueUploadDirty <- false
     zone.Batch.TransparentUploadDirty <- false
@@ -1104,12 +1104,12 @@ let ``clean fixed camera rebuilds and uploads nothing with a selected pane`` () 
 [<Fact>]
 let ``warmed camera motion keeps fade parameters unchanged and allocates nothing over 600 frames`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = paneLayer zone state assets "pane" "pane"
     let inside = Vector3.UnitZ
     do Zone.setLayerSettings zone state.Physics assets layerId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 inside |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 inside |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     zone.Batch.OpaqueUploadDirty <- false
     zone.Batch.TransparentUploadDirty <- false
@@ -1129,14 +1129,14 @@ let ``warmed camera motion keeps fade parameters unchanged and allocates nothing
 [<Fact>]
 let ``opposite inside directions share one compatible draw group and keep their own vectors`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let firstId = installLinked zone state.Physics assets "pane" "first"
     let secondId = installLinked zone state.Physics assets "pane" "second"
     do Zone.setLayerSettings zone state.Physics assets firstId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
     do Zone.setLayerSettings zone state.Physics assets secondId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 -Vector3.UnitZ |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 -Vector3.UnitZ |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(2, zone.Batch.TransparentCount)
     Assert.Equal(1, zone.Batch.TransparentDrawCalls)
@@ -1158,11 +1158,11 @@ let ``invalid bounds keep the window technique but suppress the fade`` () =
           SubmeshCount = 1 }
     let asset = residentAsset "bad" [| subWithMode 711n Gltf.Blend |] [| invalidPart |]
     let assets = managerWith [] [] [ "bad", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let layerId = installLinked zone state.Physics assets "bad" "bad"
     do Zone.setLayerSettings zone state.Physics assets layerId
-        { defaultLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
+        { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.TransparentCount)
     let item = zone.Batch.TransparentItems.[0]
@@ -1179,7 +1179,7 @@ let ``an imported finish with no fade modifier stays on the ordinary PBR techniq
             Material = { baseSub.Material with AlphaMode = Gltf.Blend; PaneFinish = Some (Vector4(1.0f, 0.0f, 0.0f, 0.2f)) } }
     let asset = residentAsset "finish" [| sub |] [| partAt "pane" 0 (Vector3(0.0f, 0.0f, -5.0f)) |]
     let assets = managerWith [] [] [ "finish", asset ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     do installLinked zone state.Physics assets "finish" "finish" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
@@ -1192,7 +1192,7 @@ let ``an imported finish with no fade modifier stays on the ordinary PBR techniq
 [<Fact>]
 let ``different lighting techniques split draw groups on the same mesh`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let pbrId = installLinked zone state.Physics assets "pane" "pbr"
     let celId = installLinked zone state.Physics assets "pane" "cel"
@@ -1201,10 +1201,10 @@ let ``different lighting techniques split draw groups on the same mesh`` () =
     let cel =
         { pbr with
             Assignments =
-              { Whole = Some { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, inside) }
+              { Whole = Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlassCel"))
                 Slots = [||] } }
-    do Zone.setLayerSettings zone state.Physics assets pbrId { defaultLayerSettings with PartSurfaces = [| pbr |] }
-    do Zone.setLayerSettings zone state.Physics assets celId { defaultLayerSettings with PartSurfaces = [| cel |] }
+    do Zone.setLayerSettings zone state.Physics assets pbrId { TestSupport.testLayerSettings with PartSurfaces = [| pbr |] }
+    do Zone.setLayerSettings zone state.Physics assets celId { TestSupport.testLayerSettings with PartSurfaces = [| cel |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticWindowPbr, false)))
     Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticWindowCel, false)))
@@ -1217,7 +1217,7 @@ let ``an A B A transparent order stays three runs`` () =
     let assetA = residentAsset "a" [| subWithMode 811n Gltf.Blend |] [| partAt "pane" 0 Vector3.Zero |]
     let assetB = residentAsset "b" [| subWithMode 812n Gltf.Blend |] [| partAt "pane" 0 Vector3.Zero |]
     let assets = managerWith [] [] [ "a", assetA; "b", assetB ]
-    let state = stateWithZone (Zone.create ())
+    let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let farId = installLinked zone state.Physics assets "a" "far"
     let midId = installLinked zone state.Physics assets "b" "mid"

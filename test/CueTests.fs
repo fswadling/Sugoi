@@ -2366,7 +2366,7 @@ let ``missing ambiguous non-resident and static targets are diagnostic no-ops`` 
 
     // Non-resident layer is a no-op too.
     let unloaded = Zone.createLayer zone "room" "parked"
-    let unloaded = { unloaded with Settings = { defaultLayerSettings with Streaming = Manual false } }
+    let unloaded = { unloaded with Settings = { TestSupport.testLayerSettings with Streaming = Manual false } }
     do Zone.installLayer zone state.Physics shared.Assets unloaded
     state.Cue <- OpenPart(mainPlace, "parked", "wall", 1.0)
     tick shared &state 0.0
@@ -2427,7 +2427,7 @@ let ``interruption starts from the current pose and a recreated zone never match
     // A recreated zone cannot match an old waiting token.
     let mutable waiting = PartMotionState("OpenPart", mainPlace, oldToken)
     let oldZone = state.Zones.[mainPlace]
-    let replacement = Zone.create ()
+    let replacement = TestSupport.newZone ()
     state.Zones.[mainPlace] <- replacement
     let layer2 = installMotionLayer shared &state "room" "room" (motionDefs ())
     let left2 = motionRef replacement "room" "left"
