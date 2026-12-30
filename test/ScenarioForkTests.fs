@@ -476,7 +476,7 @@ let ``a fork refuses a target whose props the scenario's staging would not fit``
     let start = GameplayState.activeZone state
     let bigProps =
         Array.init (int start.Props.Capacity + 1) (fun i ->
-            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 })
+            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments })
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = { (staging ()) with Props = bigProps } } ] Cue.Fin
     do register shared &state c
 
@@ -501,7 +501,7 @@ let private editablePart (name: string) (x: float32) : PropState =
     { Base = { entity name with Transform = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) } }
       AssetId = None
       SubmeshIndex = 0
-      SubmeshCount = 1 }
+      SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
 
 let private requireSome (value: 'T option) : 'T =
     match value with
@@ -969,9 +969,14 @@ let ``pane selections and inside directions survive fork restage undo delete res
     let shared = layerShared ()
     let mutable state = newState ()
     let inside = Vector3(0.0f, 0.0f, -1.0f)
-    let panes : SelectedPane array =
-        [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Inside = inside } |]
-    let paneSettings = { defaultLayerSettings with Panes = panes }
+    let surfaces : Surface.PartSurface array =
+        [| { Name = "wall"
+             SubmeshIndex = 0
+             SubmeshCount = 1
+             Assignments =
+               { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+                 Slots = [||] } } |]
+    let paneSettings = { defaultLayerSettings with PartSurfaces = surfaces }
     let linked : LayerTemplate =
         { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
@@ -981,7 +986,7 @@ let ``pane selections and inside directions survive fork restage undo delete res
     do ScenarioPanel.fork shared &state "Intro"
     let start = GameplayState.activeZone state
     Assert.Equal(1, start.LayerCount)
-    Assert.Equal<SelectedPane array>(panes, start.Layers.[0].Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(surfaces, start.Layers.[0].Settings.PartSurfaces)
     Assert.Equal<ZoneStaging>(zoneStaging, ScenarioZone.captureStaging start)
 
     // Undo and redo the restage: the selection survives both.
@@ -989,21 +994,21 @@ let ``pane selections and inside directions survive fork restage undo delete res
     Assert.Equal(0, start.LayerCount)
     do Undo.redoHistory shared &state
     Assert.Equal(1, start.LayerCount)
-    Assert.Equal<SelectedPane array>(panes, start.Layers.[0].Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(surfaces, start.Layers.[0].Settings.PartSurfaces)
 
     // Delete and restore the zone: selections and inside directions survive on the captured zone.
     GameplayState.addZone shared &state "Moon"
     let moon = state.Zones.["Moon"]
     let moonLayer = { Zone.createLayer moon "room" "moon" with Settings = paneSettings }
     GameplayState.addLayer shared &state "Moon" moonLayer
-    Assert.Equal<SelectedPane array>(panes, moon.Layers.[0].Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(surfaces, moon.Layers.[0].Settings.PartSurfaces)
     let captured = Zone.captureZone moon
     GameplayState.switchZone shared &state GameplayState.startZone
     do Undo.apply shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
     do Undo.undo shared &state (ZoneDelete (GameplayState.startZone, "Moon", captured))
     let restored = state.Zones.["Moon"]
     Assert.Equal(1, restored.LayerCount)
-    Assert.Equal<SelectedPane array>(panes, restored.Layers.[0].Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(surfaces, restored.Layers.[0].Settings.PartSurfaces)
 
     // The project file round-trips the captured selection and inside direction.
     let contentsNow =
@@ -1013,7 +1018,7 @@ let ``pane selections and inside directions survive fork restage undo delete res
     | Error message -> Assert.Fail message
     | Ok reloaded ->
         let layers = (Map.find GameplayState.startZone reloaded.Zones).Staging.Layers
-        Assert.Equal<SelectedPane array>(panes, layers.[0].Settings.Panes)
+        Assert.Equal<Surface.PartSurface array>(surfaces, layers.[0].Settings.PartSurfaces)
 
 [<Fact>]
 let ``a forked trigger carries all three event cues and starts unoccupied`` () =
@@ -1037,3 +1042,38 @@ let ``a forked trigger carries all three event cues and starts unoccupied`` () =
     Assert.Equal("Print(exit)", describe live.State.Cues.Exit)
     Assert.Equal("Wait 3", describe live.State.Cues.Interact)
     Assert.False live.Triggered
+
+[<Fact>]
+let ``identical unresolved props in the same zone across scenarios report distinct scenario context`` () =
+    do Diagnostics.clear ()
+    let shared = headlessSharedWith (managerWith [] [ "crate", crateAsset () ] [])
+    let mutable state = newState ()
+    let assignments : Surface.Assignments =
+        { Whole = None
+          Slots = [| { Surface.MaterialIndex = 4; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+    let hallWith (offset: Vector3) : ScenarioZone =
+        let prop : PropState =
+            { Base = { entity "styled crate" with Transform = { transformIdentity with Position = offset } }
+              AssetId = Some "crate"
+              SubmeshIndex = 0
+              SubmeshCount = 0
+              Surfaces = assignments }
+        { Staging = { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
+          Actors = [||]
+          Waypoints = [||]
+          Triggers = [||] }
+    do ScenarioPanel.commit shared &state (setContents "Intro" (Some (contents [ "Hall", hallWith Vector3.Zero ] Cue.Fin)) state.Scenarios)
+    do ScenarioPanel.commit shared &state (setContents "Evening" (Some (contents [ "Hall", hallWith Vector3.UnitX ] Cue.Fin)) state.Scenarios)
+
+    do ScenarioPanel.fork shared &state "Intro"
+    do ScenarioPanel.fork shared &state "Evening"
+
+    let reports = Diagnostics.recent () |> List.filter (fun report -> report.Message.Contains "styled crate")
+    Assert.Equal(2, reports.Length)
+    for report in reports do
+        Assert.Equal(1, report.Count)
+        Assert.Contains("zone 'Hall'", report.Message)
+        Assert.Contains("Slot 4 > Imported", report.Message)
+        Assert.Contains("slot material 4 is not present", report.Message)
+    Assert.True(reports |> List.exists (fun report -> report.Message.Contains "scenario 'Intro'"))
+    Assert.True(reports |> List.exists (fun report -> report.Message.Contains "scenario 'Evening'"))

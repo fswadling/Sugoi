@@ -94,6 +94,10 @@ extern bool treeNodeEx(string label, int flags)
 extern void treePop()
 
 let treeNodeSelected = 1 <<< 0
+let treeNodeNoTreePushOnOpen = 1 <<< 3
+let treeNodeDefaultOpen = 1 <<< 5
+let treeNodeOpenOnArrow = 1 <<< 7
+let treeNodeLeaf = 1 <<< 8
 
 [<DllImport("cimgui", EntryPoint = "igIndent", CallingConvention = CallingConvention.Cdecl)>]
 extern void indent(float32 width)

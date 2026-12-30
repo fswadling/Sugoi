@@ -40,7 +40,9 @@ type Command =
     | PropCreate of ZoneId : string * Ref : EntityRef * Prop : PropState
     | PropDelete of ZoneId : string * Ref : EntityRef * Prop : PropState
     | PartCreate of ZoneId : string * Ref : EntityRef * Part : PropState
-    | PartDelete of ZoneId : string * Ref : EntityRef * Part : PropState
+    // Explicit part deletion removes its layer-owned surface entry too; undo restores that entry
+    // with the part. A source that merely lost the part keeps its entry as unresolved.
+    | PartDelete of ZoneId : string * Ref : EntityRef * Part : PropState * Surface : Surface.PartSurface option
     | WaypointCreate of ZoneId : string * Ref : EntityRef * Waypoint : Waypoint
     | WaypointDelete of ZoneId : string * Ref : EntityRef * Waypoint : Waypoint
     | TriggerCreate of ZoneId : string * Ref : EntityRef * Trigger : TriggerState
@@ -49,6 +51,8 @@ type Command =
     | Link of ZoneId : string * Ref : EntityRef * Before : EntityRef option * After : EntityRef option
     | TriggerSet of ZoneId : string * Ref : EntityRef * Before : TriggerState * After : TriggerState
     | ActorPhysicsSet of ZoneId : string * Ref : EntityRef * Before : ActorPhysics * After : ActorPhysics
+    // Standalone prop surface assignments (spec 123): a stable entity ref and immutable before/after.
+    | PropSurfacesSet of ZoneId : string * Ref : EntityRef * Before : Surface.Assignments * After : Surface.Assignments
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
     | LinkSpawn of ZoneId : string * From : EntityRef * Before : EntityRef option * Ref : EntityRef * Waypoint : Waypoint
     // Environment layers (spec 114). Add/remove/reset are state-level because they reassess
@@ -142,7 +146,7 @@ let placeOf (cmd: Command) : string option =
     | PropCreate (place, _, _)
     | PropDelete (place, _, _)
     | PartCreate (place, _, _)
-    | PartDelete (place, _, _)
+    | PartDelete (place, _, _, _)
     | WaypointCreate (place, _, _)
     | WaypointDelete (place, _, _)
     | TriggerCreate (place, _, _)
@@ -150,6 +154,7 @@ let placeOf (cmd: Command) : string option =
     | Link (place, _, _, _)
     | TriggerSet (place, _, _, _)
     | ActorPhysicsSet (place, _, _, _)
+    | PropSurfacesSet (place, _, _, _)
     | LinkSpawn (place, _, _, _, _)
     | LayerTransform (place, _, _, _)
     | LayerRename (place, _, _, _)
@@ -196,13 +201,13 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         occupyActor zone physics assets r actor
     | ActorDelete (_, r, _) ->
         removeActor zone physics r
-    | PropCreate (_, r, prop) ->
-        occupyProp zone physics assets r prop
+    | PropCreate (place, r, prop) ->
+        occupyPropWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets r prop
     | PropDelete (_, r, _) ->
         removeProp zone physics r
     | PartCreate (_, r, part) ->
         occupyPart zone physics assets r part
-    | PartDelete (_, r, _) ->
+    | PartDelete (_, r, _, _) ->
         removePart zone physics r
     | WaypointCreate (_, r, waypoint) ->
         occupyWaypoint zone r waypoint
@@ -218,6 +223,8 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setTrigger zone r after
     | ActorPhysicsSet (_, r, _, after) ->
         setActorPhysics zone physics assets r after
+    | PropSurfacesSet (place, r, _, after) ->
+        setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r after
     | LinkSpawn (_, from, _, r, waypoint) ->
         occupyWaypoint zone r waypoint
         setWaypointNext zone from (Some r)
@@ -225,8 +232,8 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setLayerPlacement zone physics assets layerId after
     | LayerRename (_, layerId, _, after) ->
         renameLayer zone layerId after
-    | LayerSettingsSet (_, layerId, _, after) ->
-        setLayerSettings zone physics assets layerId after
+    | LayerSettingsSet (place, layerId, _, after) ->
+        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId after
     | LayerLinkSet (_, layerId, _, after) ->
         setLayerLink zone physics layerId after
     | PartMotionSet (_, layerId, part, _, after) ->
@@ -261,12 +268,22 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         occupyActor zone physics assets r actor
     | PropCreate (_, r, _) ->
         removeProp zone physics r
-    | PropDelete (_, r, prop) ->
-        occupyProp zone physics assets r prop
+    | PropDelete (place, r, prop) ->
+        occupyPropWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets r prop
     | PartCreate (_, r, _) ->
         removePart zone physics r
-    | PartDelete (_, r, part) ->
+    | PartDelete (place, r, part, surface) ->
         occupyPart zone physics assets r part
+        match surface with
+        | Some entry ->
+            let layer = tryLayerForPart zone r
+            match layer with
+            | ValueNone -> ()
+            | ValueSome layer ->
+                let surfaces = Surface.upsertPart layer.Settings.PartSurfaces entry
+                if surfaces <> layer.Settings.PartSurfaces then
+                    setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layer.Id { layer.Settings with PartSurfaces = surfaces }
+        | None -> ()
     | WaypointCreate (_, r, _) ->
         removeWaypoint zone r
     | WaypointDelete (_, r, waypoint) ->
@@ -281,6 +298,8 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setTrigger zone r before
     | ActorPhysicsSet (_, r, before, _) ->
         setActorPhysics zone physics assets r before
+    | PropSurfacesSet (place, r, before, _) ->
+        setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r before
     | LinkSpawn (_, from, before, r, _) ->
         setWaypointNext zone from before
         removeWaypoint zone r
@@ -288,8 +307,8 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setLayerPlacement zone physics assets layerId before
     | LayerRename (_, layerId, before, _) ->
         renameLayer zone layerId before
-    | LayerSettingsSet (_, layerId, before, _) ->
-        setLayerSettings zone physics assets layerId before
+    | LayerSettingsSet (place, layerId, before, _) ->
+        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId before
     | LayerLinkSet (_, layerId, before, _) ->
         setLayerLink zone physics layerId before
     | PartMotionSet (_, layerId, part, before, _) ->

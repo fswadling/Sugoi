@@ -7,6 +7,7 @@ module ProjectTests
 
 open System
 open System.Collections.Generic
+open System.Globalization
 open System.IO
 open System.Numerics
 open Xunit
@@ -19,38 +20,6 @@ open ScenarioRegistry
 open ZoneTemplate
 open TestSupport
 
-// The pre-feature record tree: an actor with no physics field. Encoding this and decoding it with the
-// current `Project` proves the optional field is backward-compatible. Kept in a nested module so its
-// `Zones`/`Cue` labels do not collide with `ScenarioContents` in the rest of this file.
-module LegacyDtos =
-    [<SymbolicExpansion>]
-    type ActorDto =
-        { Base : Project.EntityDto
-          AssetId : string
-          ShowCollider : bool }
-
-    [<SymbolicExpansion>]
-    type ZoneDto =
-        { Staging : Project.StagingDto
-          Actors : ActorDto array
-          Waypoints : Project.WaypointDto array
-          Triggers : Project.TriggerDto array }
-
-    [<SymbolicExpansion>]
-    type ContentsDto =
-        { Zones : Map<string, ZoneDto>
-          Cue : Cue.Cue }
-
-    [<SymbolicExpansion>]
-    type EntryDto =
-        { Name : string
-          Contents : ContentsDto option }
-
-    [<SymbolicExpansion>]
-    type Project =
-        { Version : int
-          Scenarios : EntryDto array }
-
 // ── fixtures ──
 
 // An authored zone: a light and prop in its staging, an actor, a chained waypoint pair, and a trigger whose cue
@@ -60,7 +29,7 @@ let private authoredZone () : ScenarioZone =
         { Layers = [||]
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1 } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments } |] }
       Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
       Triggers = [| { Base = entity "area"
@@ -94,6 +63,44 @@ let private cueRoundTrip (cue: Cue) : Cue =
 
 let private tempPath (stem: string) : string =
     Path.Combine(Path.GetTempPath(), sprintf "sugoi-%s-%s.manifest" stem (Guid.NewGuid().ToString "N"))
+
+// Locate a checked-in fixture by walking up from the test output directory.
+let private findRepoFile (relative: string) : string =
+    let rec up (dir: DirectoryInfo) (depth: int) : string option =
+        if depth > 8 then None
+        else
+        let candidate = Path.Combine(dir.FullName, relative)
+        if File.Exists candidate then Some candidate
+        elif dir.Parent = null then None
+        else up dir.Parent (depth + 1)
+    let found = up (DirectoryInfo(AppContext.BaseDirectory)) 0
+    match found with
+    | Some path -> path
+    | None -> failwithf "%s not found relative to the test output directory" relative
+
+[<Fact>]
+let ``the bundled Midori School manifest converts to format 6 preserving every fade direction`` () =
+    let registry = Project.loadFrom (findRepoFile "project.manifest")
+    let contents = (tryContents "Midori School" registry).Value
+    let zone = Map.find "start" contents.Zones
+    let rows = ResizeArray<string>()
+    for layer in zone.Staging.Layers do
+        for surface in layer.Settings.PartSurfaces do
+            match surface.Assignments.Whole with
+            | Some { Surface = Surface.WindowFade (Surface.Imported, inside) } ->
+                let direction =
+                    sprintf "%s,%s,%s"
+                        (inside.X.ToString(CultureInfo.InvariantCulture))
+                        (inside.Y.ToString(CultureInfo.InvariantCulture))
+                        (inside.Z.ToString(CultureInfo.InvariantCulture))
+                rows.Add(String.Join("\t", [| "Midori School"; "start"; layer.Name; surface.Name; string surface.SubmeshIndex; string surface.SubmeshCount; direction |]))
+            | _ -> ()
+    let actual = rows |> Seq.sort |> Seq.toArray
+    let expected =
+        File.ReadAllLines(findRepoFile "test/fixtures/midori-fades.txt")
+        |> Array.filter (fun line -> not (String.IsNullOrWhiteSpace line) && not (line.StartsWith "#"))
+        |> Array.sort
+    Assert.Equal<string array>(expected, actual)
 
 // ── the round trip (FR-003, FR-004, FR-011) ──
 
@@ -140,21 +147,21 @@ let ``an actor record without a physics field decodes as dynamic`` () =
         { Name = "aiko"; Position = { X = 0.0f; Y = 0.0f; Z = 0.0f }; Rotation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
           Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Enabled = true; Visible = true; Selectable = true; Draggable = true }
     let staging : Project.StagingDto =
-        { Layers = None
+        { Layers = Some [||]
           Environment = None
           Light = { Pitch = 0.0f; Yaw = 0.0f; Color = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Ambient = 0.1f }
           Skydome = { Enabled = false; Zenith = { X = 0.0f; Y = 0.0f; Z = 1.0f }; Horizon = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Mode = None; Panorama = None; Rotation = None; Brightness = None }
           Props = [||] }
-    let zone : LegacyDtos.ZoneDto =
+    let zone : Project.ZoneDto =
         { Staging = staging
-          Actors = [| { Base = entityDto; AssetId = "aiko"; ShowCollider = false } |]
+          Actors = [| { Base = entityDto; AssetId = "aiko"; ShowCollider = false; Physics = None } |]
           Waypoints = [||]
           Triggers = [||] }
-    let legacy : LegacyDtos.Project =
-        { Version = 1
+    let project : Project.Project =
+        { Version = 6
           Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
 
-    let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
+    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
     let reloaded = Project.decode text
     let actor = (Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones).Actors.[0]
     Assert.Equal(Dynamic, actor.Physics.Mobility)
@@ -511,14 +518,14 @@ let private layeredZone () : ScenarioZone =
         { Base = { entity "edited wall" with Transform = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) } }
           AssetId = None
           SubmeshIndex = 0
-          SubmeshCount = 1 }
+          SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
     let editable : LayerTemplate =
         { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |]; PartMotions = Map.empty }
     { Staging =
         { Layers = [| linked; editable |]
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0 } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = Surface.emptyAssignments } |] }
       Actors = [||]
       Waypoints = [||]
       Triggers = [||] }
@@ -559,163 +566,83 @@ let private legacySky : Project.SkydomeDto =
     { Enabled = true; Zenith = { X = 0.1f; Y = 0.2f; Z = 0.3f }; Horizon = { X = 0.4f; Y = 0.5f; Z = 0.6f }
       Mode = Some Skydome.Procedural; Panorama = None; Rotation = None; Brightness = None }
 
-let private legacyZoneWith (environment: Project.TemplateDto option) (props: Project.PropDto array) : LegacyDtos.ZoneDto =
-    { Staging =
-        { Layers = None
-          Environment = environment
-          Light = legacyLight
-          Skydome = legacySky
-          Props = props }
-      Actors = [||]
-      Waypoints = [||]
-      Triggers = [||] }
+[<Fact>]
+let ``a version 5 project is rejected by the breaking surface format change`` () =
+    let raised =
+        try
+            Project.decode "[[Version 5] [Scenarios []]]" |> ignore
+            false
+        with _ -> true
+    Assert.True(raised)
 
-let private legacyProject (zones: (string * LegacyDtos.ZoneDto) list) : LegacyDtos.Project =
-    { Version = 1
-      Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList zones; Cue = Fin } } |] }
+let private partSurface (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : Surface.PartSurface =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+          Slots = [||] } }
 
-let private decodeLegacy (project: LegacyDtos.Project) : ScenarioZone =
-    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
-    let registry = Project.decode text
-    Map.find "start" (Option.get (tryContents "Legacy" registry)).Zones
+let private withLayerSurfaces (surfaces: Surface.PartSurface array) (contents: ScenarioContents) : ScenarioContents =
+    let zone = Map.find "start" contents.Zones
+    let layers = zone.Staging.Layers |> Array.map (fun layer -> { layer with Settings = { layer.Settings with PartSurfaces = surfaces } })
+    { contents with Zones = contents.Zones.Add("start", { zone with Staging = { zone.Staging with Layers = layers } }) }
 
 [<Fact>]
-let ``a v1 empty zone decodes to zero layers`` () =
-    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith None [||] ])
-    Assert.Empty(zone.Staging.Layers)
+let ``empty part surfaces encode as an empty array and decode to empty`` () =
+    let contents = withLayerSurfaces [||] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.Contains("[PartSurfaces []]", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        for layer in (Map.find "start" reloaded.Zones).Staging.Layers do
+            Assert.Empty(layer.Settings.PartSurfaces)
 
 [<Fact>]
-let ``a v1 single environment decodes to one editable layer preserving parts placement and prop counts`` () =
-    let part : Project.PropDto =
-        { Base = legacyEntityDto "legacy part" 1.0f
-          AssetId = None
-          SubmeshIndex = 0
-          SubmeshCount = 1 }
-    let prop : Project.PropDto =
-        { Base = legacyEntityDto "crate" 4.0f
-          AssetId = Some "crate"
-          SubmeshIndex = 0
-          SubmeshCount = 0 }
-    let template : Project.TemplateDto =
-        { AssetId = "hall"
-          Base = legacyEntityDto "Hall Base" 2.0f
-          Orientation = { X = 0.0f; Y = 0.7071068f; Z = 0.0f; W = 0.7071068f }
-          Light = legacyLight
-          Skydome = legacySky
-          Parts = [| part |]
-          Props = [| prop |] }
-    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [| prop |] ])
-    Assert.Equal(1, zone.Staging.Layers.Length)
-    let layer = zone.Staging.Layers.[0]
-    Assert.Equal("Hall Base", layer.Name)
-    Assert.Equal("hall", layer.AssetId)
-    Assert.Equal({ transformIdentity with Position = Vector3(2.0f, 0.0f, 0.0f) }, layer.Placement)
-    Assert.Equal(defaultLayerSettings, layer.Settings)
-    Assert.Equal(Editable, layer.Link)
-    Assert.Equal(1, layer.Parts.Length)
-    Assert.Equal("legacy part", layer.Parts.[0].Base.Name)
-    Assert.Equal(0, layer.Parts.[0].SubmeshIndex)
-    Assert.Equal(1, layer.Parts.[0].SubmeshCount)
-    Assert.Equal(1, zone.Staging.Props.Length)
-    Assert.Equal("crate", zone.Staging.Props.[0].Base.Name)
-    Assert.Empty(zone.Staging.Layers.[0].PartMotions)
-
-[<Fact>]
-let ``re-encoding a decoded v1 project writes v5 and preserves the same layer arrangement`` () =
-    let part : Project.PropDto =
-        { Base = legacyEntityDto "legacy part" 1.0f; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
-    let template : Project.TemplateDto =
-        { AssetId = "hall"
-          Base = legacyEntityDto "Hall Base" 2.0f
-          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
-          Light = legacyLight
-          Skydome = legacySky
-          Parts = [| part |]
-          Props = [||] }
-    let legacy = legacyProject [ "start", legacyZoneWith (Some template) [||] ]
-    let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
-    let registry = Project.decode text
+let ``part surfaces with fade directions round-trip through scenario contents and the project file`` () =
+    let surfaces =
+        [| partSurface "window01_1" 2 1 (Vector3(0.0f, 0.0f, -1.0f))
+           partSurface "door01_1" 0 2 (Vector3(1.0f, 0.0f, 0.0f)) |]
+    let contents = withLayerSurfaces surfaces { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    Assert.Contains("PartSurfaces", text)
+    Assert.Contains("WindowFade", text)
+    match Project.tryDecodeContents text with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        Assert.Equal(contents, reloaded)
+        let layers = (Map.find "start" reloaded.Zones).Staging.Layers
+        Assert.Equal<Surface.PartSurface array>(surfaces, layers.[0].Settings.PartSurfaces)
+        Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
+    let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 5]", upgraded)
-    let reloaded = Project.decode upgraded
-    let zone = Map.find "start" (Option.get (tryContents "Legacy" reloaded)).Zones
-    Assert.Equal(1, zone.Staging.Layers.Length)
-    Assert.Equal("Hall Base", zone.Staging.Layers.[0].Name)
-    Assert.Equal("hall", zone.Staging.Layers.[0].AssetId)
-    Assert.Equal(Editable, zone.Staging.Layers.[0].Link)
-    Assert.Equal(1, zone.Staging.Layers.[0].Parts.Length)
-    Assert.Equal(legacyLight.Pitch, reloaded |> tryContents "Legacy" |> Option.get |> fun c -> (Map.find "start" c.Zones).Staging.Light.Pitch)
+    Assert.Contains("[Version 6]", upgraded)
+    let reloadedRegistry = Project.decode upgraded
+    Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
 [<Fact>]
-let ``a version 5 project with no layers decodes to zero layers even when a legacy environment is present`` () =
-    let template : Project.TemplateDto =
-        { AssetId = "hall"
-          Base = legacyEntityDto "Hall Base" 2.0f
-          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
-          Light = legacyLight
-          Skydome = legacySky
-          Parts = [||]
-          Props = [||] }
-    let zone : Project.ZoneDto =
-        { Staging =
-            { Layers = None
-              Environment = Some template
-              Light = legacyLight
-              Skydome = legacySky
-              Props = [||] }
-          Actors = [||]
-          Waypoints = [||]
-          Triggers = [||] }
-    let project : Project.Project =
-        { Version = 5
-          Scenarios = [| { Name = "V5"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
-    let text = PrettyPrinter.prettyPrintValue project PrettyPrinter.defaultPrinter
-    let registry = Project.decode text
-    let decoded = Map.find "start" (Option.get (tryContents "V5" registry)).Zones
-    Assert.Empty(decoded.Staging.Layers)
-
-[<Fact>]
-let ``a version 4 project is rejected by the breaking part-motion format change`` () =
-    let raised =
-        try
-            Project.decode "[[Version 4] [Scenarios []]]" |> ignore
-            false
-        with _ -> true
-    Assert.True(raised)
-
-[<Fact>]
-let ``a version 2 project is rejected with no legacy loaded migration`` () =
-    let raised =
-        try
-            Project.decode "[[Version 2] [Scenarios []]]" |> ignore
-            false
-        with _ -> true
-    Assert.True(raised)
-
-[<Fact>]
-let ``a version 3 project is rejected because trigger cues changed shape`` () =
-    let raised =
-        try
-            Project.decode "[[Version 3] [Scenarios []]]" |> ignore
-            false
-        with _ -> true
-    Assert.True(raised)
-
-[<Fact>]
-let ``legacy environment migration falls back to the asset id when the base entity has no name`` () =
-    let template : Project.TemplateDto =
-        { AssetId = "hall"
-          Base = legacyEntityDto "" 0.0f
-          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
-          Light = legacyLight
-          Skydome = legacySky
-          Parts = [||]
-          Props = [||] }
-    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
-    Assert.Equal("hall", zone.Staging.Layers.[0].Name)
-    Assert.Empty(zone.Staging.Layers.[0].Parts)
-
-// ── Layer selected panes persistence (spec 120 US1) ──
+let ``decoding a scenario with invalid part surface data fails loudly`` () =
+    let cases =
+        [ "empty name", partSurface "" 0 1 (Vector3.UnitZ)
+          "negative index", partSurface "window" -1 1 (Vector3.UnitZ)
+          "zero count", partSurface "window" 0 0 (Vector3.UnitZ)
+          "zero inside", partSurface "window" 0 1 Vector3.Zero
+          "infinite inside", partSurface "window" 0 1 (Vector3(Single.PositiveInfinity, 0.0f, 0.0f)) ]
+    for (label, surface) in cases do
+        let contents = withLayerSurfaces [| surface |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+        let text = Project.encodeContents contents
+        let decoded = Project.tryDecodeContents text
+        match decoded with
+        | Ok _ -> Assert.Fail(sprintf "expected %s to fail decode" label)
+        | Error message -> Assert.Contains("PartSurfaces", message)
+    let duplicate = partSurface "window" 0 1 Vector3.UnitZ
+    let duplicateContents = withLayerSurfaces [| duplicate; duplicate |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let duplicateDecoded = Project.tryDecodeContents (Project.encodeContents duplicateContents)
+    match duplicateDecoded with
+    | Ok _ -> Assert.Fail "expected duplicate keys to fail decode"
+    | Error message -> Assert.Contains("duplicated", message)
 
 // ── Part motion definitions persistence (spec 122 US2) ──
 
@@ -741,7 +668,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = Project.encode registry
-    Assert.Contains("[Version 5]", upgraded)
+    Assert.Contains("[Version 6]", upgraded)
     let reloadedRegistry = Project.decode upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -760,81 +687,6 @@ let ``a stored invalid part motion definition fails decode loudly`` () =
             Assert.Contains("Layer.PartMotions", message)
             Assert.Contains(expected, message)
 
-let private selectedPane (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
-    { Name = name
-      SubmeshIndex = submeshIndex
-      SubmeshCount = submeshCount
-      Inside = inside }
-
-let private withLayerPanes (panes: SelectedPane array) (contents: ScenarioContents) : ScenarioContents =
-    let zone = Map.find "start" contents.Zones
-    let layers = zone.Staging.Layers |> Array.map (fun layer -> { layer with Settings = { layer.Settings with Panes = panes } })
-    { contents with Zones = contents.Zones.Add("start", { zone with Staging = { zone.Staging with Layers = layers } }) }
-
-[<Fact>]
-let ``empty pane selections encode without the field and decode to empty`` () =
-    let contents = withLayerPanes [||] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-    let text = Project.encodeContents contents
-    Assert.DoesNotContain("Panes", text)
-    match Project.tryDecodeContents text with
-    | Error message -> Assert.Fail message
-    | Ok reloaded ->
-        Assert.Equal(contents, reloaded)
-        for layer in (Map.find "start" reloaded.Zones).Staging.Layers do
-            Assert.Empty(layer.Settings.Panes)
-
-[<Fact>]
-let ``selected panes with inside directions round-trip through scenario contents and the project file`` () =
-    let panes =
-        [| selectedPane "window01_1" 2 1 (Vector3(0.0f, 0.0f, -1.0f))
-           selectedPane "door01_1" 0 2 (Vector3(1.0f, 0.0f, 0.0f)) |]
-    let contents = withLayerPanes panes { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-    let text = Project.encodeContents contents
-    Assert.Contains("Panes", text)
-    Assert.Contains("Inside", text)
-    match Project.tryDecodeContents text with
-    | Error message -> Assert.Fail message
-    | Ok reloaded ->
-        Assert.Equal(contents, reloaded)
-        let layers = (Map.find "start" reloaded.Zones).Staging.Layers
-        Assert.Equal<SelectedPane array>(panes, layers.[0].Settings.Panes)
-        Assert.Equal<SelectedPane array>(panes, layers.[1].Settings.Panes)
-    let registry = setContents "Intro" (Some contents) (create ())
-    let upgraded = Project.encode registry
-    Assert.Contains("[Version 5]", upgraded)
-    let reloadedRegistry = Project.decode upgraded
-    Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
-
-[<Fact>]
-let ``decoding a scenario with invalid pane selection data fails loudly`` () =
-    let cases =
-        [ "empty name", selectedPane "" 0 1 (Vector3.UnitZ)
-          "negative index", selectedPane "window" -1 1 (Vector3.UnitZ)
-          "zero count", selectedPane "window" 0 0 (Vector3.UnitZ)
-          "zero inside", selectedPane "window" 0 1 Vector3.Zero
-          "infinite inside", selectedPane "window" 0 1 (Vector3(Single.PositiveInfinity, 0.0f, 0.0f)) ]
-    for (label, pane) in cases do
-        let contents = withLayerPanes [| pane |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-        let text = Project.encodeContents contents
-        match Project.tryDecodeContents text with
-        | Ok _ -> Assert.Fail(sprintf "expected %s to fail decode" label)
-        | Error message -> Assert.Contains("LayerSettings.Panes", message)
-    let duplicate = selectedPane "window" 0 1 Vector3.UnitZ
-    let duplicateContents = withLayerPanes [| duplicate; duplicate |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
-    match Project.tryDecodeContents (Project.encodeContents duplicateContents) with
-    | Ok _ -> Assert.Fail "expected duplicate keys to fail decode"
-    | Error message -> Assert.Contains("duplicated", message)
-
-[<Fact>]
-let ``project version is 5 with optional pane selections`` () =
-    Assert.Equal(5, Project.projectVersion)
-    let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
-    let text = Project.encode registry
-    Assert.Contains("[Version 5]", text)
-    Assert.DoesNotContain("Panes", text)
-    let reloaded = Project.decode text
-    Assert.Equal(Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }, tryContents "Intro" reloaded)
-
 // ── Layer streaming mode persistence (spec 118 US4) ──
 
 let private mixedStreamingZone () : ScenarioZone =
@@ -850,7 +702,7 @@ let private mixedStreamingZone () : ScenarioZone =
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
               Settings = { settings with Visible = i % 3 <> 0; Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
-              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 } |] else [||]
+              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments } |] else [||]
               PartMotions = Map.empty } ]
         |> Array.ofList
     { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
@@ -901,21 +753,6 @@ let ``decoding a scenario with invalid proximity values fails loudly`` () =
     match Project.tryDecodeContents text with
     | Ok _ -> Assert.Fail "invalid proximity values must fail decode"
     | Error message -> Assert.Contains("proximity", message)
-
-[<Fact>]
-let ``a v1 legacy template migration defaults streaming to Manual loaded`` () =
-    let template : Project.TemplateDto =
-        { AssetId = "hall"
-          Base = legacyEntityDto "Hall Base" 1.0f
-          Orientation = { X = 0.0f; Y = 0.0f; Z = 0.0f; W = 1.0f }
-          Light = legacyLight
-          Skydome = legacySky
-          Parts = [||]
-          Props = [||] }
-    let zone = decodeLegacy (legacyProject [ "start", legacyZoneWith (Some template) [||] ])
-    Assert.Equal(1, zone.Staging.Layers.Length)
-    Assert.Equal(Manual true, zone.Staging.Layers.[0].Settings.Streaming)
-    Assert.Equal(defaultLayerSettings, zone.Staging.Layers.[0].Settings)
 
 // ── Trigger event cues persistence (spec 121 US2) ──
 
@@ -1078,3 +915,113 @@ let ``the shipped Midori manifest carries all 34 definitions and 20 triggers wit
         match layer.PartMotions.[operated] with
         | Entity.Slide offset -> assertNear 0.0001f 0.92f (abs offset.X)
         | other -> Assert.Fail(sprintf "operated sliding leaf '%s' should slide, got %A" operated other)
+
+[<Fact>]
+let ``nested inline surface assignments survive two round trips with slot precedence and explicit defaults`` () =
+    let slot : Surface.SlotOverride =
+        { MaterialIndex = 3
+          Value = ({ Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } : Surface.Composition) }
+    let surface : Surface.PartSurface =
+        { Name = "door"
+          SubmeshIndex = 0
+          SubmeshCount = 2
+          Assignments =
+            { Whole = Some ({ Lighting = Surface.Cel; Surface = Surface.Imported } : Surface.Composition)
+              Slots = [| slot |] } }
+    let explicitDefault : Surface.PartSurface =
+        { Name = "frame"
+          SubmeshIndex = 2
+          SubmeshCount = 1
+          Assignments =
+            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.Imported } : Surface.Composition)
+              Slots = [||] } }
+    let contents = withLayerSurfaces [| surface; explicitDefault |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text1 = Project.encodeContents contents
+    let reloaded1 =
+        match Project.tryDecodeContents text1 with
+        | Error message -> failwith message
+        | Ok value -> value
+    let text2 = Project.encodeContents reloaded1
+    let reloaded2 =
+        match Project.tryDecodeContents text2 with
+        | Error message -> failwith message
+        | Ok value -> value
+    Assert.Equal(contents, reloaded2)
+    Assert.Equal(text1, text2)
+    let layers = (Map.find "start" reloaded2.Zones).Staging.Layers
+    let door = (Surface.findPart layers.[0].Settings.PartSurfaces "door" 0 2).Value
+    Assert.Equal(Surface.Cel, door.Assignments.Whole.Value.Lighting)
+    Assert.Equal(1, door.Assignments.Slots.Length)
+    Assert.Equal(Surface.Pbr, (Surface.findSlot door.Assignments 3).Value.Value.Lighting)
+    let frame = (Surface.findPart layers.[0].Settings.PartSurfaces "frame" 2 1).Value
+    Assert.True(frame.Assignments.Whole.IsSome)
+
+[<Fact>]
+let ``an unknown modifier or duplicate fade decode with location context and the target owner`` () =
+    let surface : Surface.PartSurface =
+        { Name = "window01_1"
+          SubmeshIndex = 2
+          SubmeshCount = 1
+          Assignments =
+            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.Imported } : Surface.Composition)
+              Slots = [||] } }
+    let contents = withLayerSurfaces [| surface |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let text = Project.encodeContents contents
+    let fancy = text.Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
+    Assert.NotEqual(text, fancy)
+    let fancyDecoded = Project.tryDecodeContents fancy
+    match fancyDecoded with
+    | Ok _ -> Assert.Fail "expected an unknown modifier to fail decode"
+    | Error message ->
+        Assert.Contains("Fancy", message)
+        Assert.Contains("Surface", message)
+        Assert.Contains("window01_1", message)
+        Assert.Contains("zone 'start'", message)
+        Assert.Contains("Whole", message)
+
+    let registry = setContents "Intro" (Some contents) (create ())
+    let projectText = (Project.encode registry).Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
+    let projectFailure =
+        try
+            Project.decode projectText |> ignore
+            None
+        with ex -> Some ex.Message
+    match projectFailure with
+    | None -> Assert.Fail "expected an unknown modifier in a project to fail decode"
+    | Some message ->
+        Assert.Contains("scenario 'Intro'", message)
+        Assert.Contains("zone 'start'", message)
+        Assert.Contains("window01_1", message)
+
+    let nested : Surface.PartSurface =
+        { Name = "door"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Assignments =
+            { Whole = Some ({ Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.WindowFade (Surface.Imported, Vector3.UnitZ), Vector3.UnitZ) } : Surface.Composition)
+              Slots = [||] } }
+    let nestedContents = withLayerSurfaces [| nested |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let nestedDecoded = Project.tryDecodeContents (Project.encodeContents nestedContents)
+    match nestedDecoded with
+    | Ok _ -> Assert.Fail "expected a duplicate fade to fail decode"
+    | Error message ->
+        Assert.Contains("at most one window fade", message)
+        Assert.Contains("PartSurfaces", message)
+        Assert.Contains("door", message)
+
+[<Fact>]
+let ``an assignment for a missing part remains authored and round-trips`` () =
+    let missing : Surface.PartSurface =
+        { Name = "future_part"
+          SubmeshIndex = 12
+          SubmeshCount = 2
+          Assignments =
+            { Whole = Some ({ Lighting = Surface.Cel; Surface = Surface.Imported } : Surface.Composition)
+              Slots = [||] } }
+    let contents = withLayerSurfaces [| missing |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
+    let decoded = Project.tryDecodeContents (Project.encodeContents contents)
+    match decoded with
+    | Error message -> Assert.Fail message
+    | Ok reloaded ->
+        let layers = (Map.find "start" reloaded.Zones).Staging.Layers
+        Assert.Equal<Surface.PartSurface array>([| missing |], layers.[0].Settings.PartSurfaces)

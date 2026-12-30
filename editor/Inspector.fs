@@ -272,6 +272,53 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     do ImGui.textUnformatted (sprintf "Link: %s" (match layer.Link with Linked -> "Linked" | Editable -> "Editable"))
     do ImGui.textUnformatted (sprintf "Parts: %d / %d" layer.Parts.Count layer.Parts.Capacity)
 
+    // ── Unresolved authored surface entries (missing or ambiguous) remain removable; a linked
+    // layer whose source layout has not materialised yet defers validation instead of offering removals. ──
+    let layoutPending = EnvironmentLayer.partLayoutPending layer
+    let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+    let unresolved =
+        if layoutPending then Array.empty else
+        match state.Editor.LayerSurfaceDiagnostics with
+        | Some cache when cache.LayerId = layerId
+                          && cache.PartEpoch = layer.PartEpoch
+                          && cache.SourceRevision = layer.SourceRevision
+                          && cache.State = layer.State
+                          && cache.PartCount = layer.Parts.Count
+                          && cache.History = history
+                          && obj.ReferenceEquals(cache.Surfaces, layer.Settings.PartSurfaces) ->
+            cache.Entries
+        | _ ->
+            let index = EnvironmentLayer.buildPartIndex layer.Parts
+            let entries =
+                layer.Settings.PartSurfaces
+                |> Array.filter (fun entry ->
+                    match EnvironmentLayer.partResolution index entry.Name entry.SubmeshIndex entry.SubmeshCount with
+                    | EnvironmentLayer.Unique -> false
+                    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> true)
+            let cache : EditorState.LayerSurfaceDiagnostics =
+                { LayerId = layerId
+                  PartEpoch = layer.PartEpoch
+                  SourceRevision = layer.SourceRevision
+                  State = layer.State
+                  PartCount = layer.Parts.Count
+                  History = history
+                  Surfaces = layer.Settings.PartSurfaces
+                  Entries = entries }
+            state.Editor <- { state.Editor with LayerSurfaceDiagnostics = Some cache }
+            entries
+    if layoutPending then
+        if layer.Settings.PartSurfaces.Length > 0 then
+            do ImGui.textUnformatted "Surface assignments: pending validation until the source layout loads"
+    elif unresolved.Length > 0 then
+        do ImGui.separator()
+        do ImGui.textUnformatted "Unresolved surface assignments"
+        for entry in unresolved do
+            let range = sprintf "%d..%d" entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
+            do ImGui.textUnformatted (sprintf "  %s (submeshes %s)" entry.Name range)
+            let label = sprintf "Remove##%s:%d:%d" entry.Name entry.SubmeshIndex entry.SubmeshCount
+            if ImGui.button(label, ImGui.ImVec2(0.0f, 0.0f)) then
+                do Selection.removePartAssignments shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount
+
     // ── Working copy (spec 118): bind the numeric controls to one retained layer value so an
     // active drag accumulates (or a text edit finishes) before the single commit on release. ──
     let prior =
@@ -640,41 +687,329 @@ let private drawMotion (shared: SharedState.SharedState) (state: byref<GameplayS
         | Some edit when edit.Ref = ref -> state.Editor <- { state.Editor with PartMotionEdit = None }
         | _ -> ()
 
-// Part-level window-fade authoring (spec 120): select/deselect a placed pane, show its
-// inside direction and offer flipping it.
-let private drawPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
-    match Zone.tryLayerForPart zone ref with
-    | ValueNone -> ()
-    | ValueSome layer ->
-    let handle = handleOf ref
-    if layer.State <> Active || not (layer.Parts.IsAlive handle) then () else
-    let part = layer.Parts.Get handle
-    let partState = part.State
-    let renderer = part.Renderer
-    if not (EnvironmentLayer.hasBlendedGlass renderer) then
-        do ImGui.text("Window fade: (no blended glass surface)")
-    elif not (Gltf.boundsValid renderer.Bounds) then
-        do ImGui.text("Window fade: (invalid bounds)")
+// ── composable surfaces (spec 123) ──
+
+type private SurfaceTarget =
+    { Ref : EntityRef
+      Assignments : Surface.Assignments
+      Renderer : EnvironmentRender.EnvironmentRender
+      World : Matrix4x4
+      RoomBounds : Gltf.Bounds voption
+      LayerId : uint32
+      PartEpoch : uint32
+      Owner : string
+      PartName : string
+      SubmeshIndex : int
+      SubmeshCount : int
+      IsPart : bool }
+
+let private makeSurfaceTarget (shared: SharedState.SharedState) (zone: Zone.Zone) (ref: EntityRef) : SurfaceTarget option =
+    if ref.Kind = EntityKind.Part then
+        let layer = Zone.tryLayerForPart zone ref
+        match layer with
+        | ValueNone -> None
+        | ValueSome layer ->
+        let handle = handleOf ref
+        if layer.State <> Active || not (layer.Parts.IsAlive handle) then None else
+        let part = layer.Parts.Get handle
+        let state = part.State
+        let renderer = part.Renderer
+        let assignments = SurfaceResolver.partAssignments layer state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let world = Entity.modelMatrix (Entity.effectiveTransform part) * renderer.OrientationMatrix * EnvironmentLayer.placementMatrix layer
+        let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
+        let roomBounds =
+            if shared.Assets.Environments.TryGetValue(layer.AssetId, &asset) then EnvironmentLayer.worldBounds layer asset
+            else ValueNone
+        Some
+            { Ref = ref
+              Assignments = assignments
+              Renderer = renderer
+              World = world
+              RoomBounds = roomBounds
+              LayerId = layer.Id
+              PartEpoch = layer.PartEpoch
+              Owner = state.Base.Name
+              PartName = state.Base.Name
+              SubmeshIndex = state.SubmeshIndex
+              SubmeshCount = state.SubmeshCount
+              IsPart = true }
+    elif ref.Kind = EntityKind.Prop && zone.Props.IsAlive(handleOf ref) then
+        let prop = zone.Props.Get(handleOf ref)
+        let renderer = prop.Renderer
+        Some
+            { Ref = ref
+              Assignments = prop.State.Surfaces
+              Renderer = renderer
+              World = Entity.modelMatrix (Entity.effectiveTransform prop) * renderer.OrientationMatrix
+              RoomBounds = ValueNone
+              LayerId = 0u
+              PartEpoch = 0u
+              Owner = prop.State.Base.Name
+              PartName = ""
+              SubmeshIndex = 0
+              SubmeshCount = 0
+              IsPart = false }
+    else None
+
+let private lightingLabel (lighting: Surface.Lighting) : string =
+    match lighting with
+    | Surface.Pbr -> "PBR"
+    | Surface.Cel -> "Cel"
+
+let rec private expressionLabel (expression: Surface.Expression) : string =
+    match expression with
+    | Surface.Imported -> "Imported"
+    | Surface.WindowFade (input, _) -> sprintf "WindowFade(%s)" (expressionLabel input)
+
+let private compositionLabel (composition: Surface.Composition) : string =
+    sprintf "%s + %s" (lightingLabel composition.Lighting) (expressionLabel composition.Surface)
+
+let private setTargetAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (assignments: Surface.Assignments) : unit =
+    if target.IsPart then
+        do Selection.setPartAssignments shared &state target.LayerId target.PartName target.SubmeshIndex target.SubmeshCount assignments
     else
-        do ImGui.textUnformatted("Window fade")
-        let existing = EnvironmentLayer.findSelectedPane layer.Settings.Panes partState.Base.Name partState.SubmeshIndex partState.SubmeshCount
-        let selected =
-            match existing with
-            | ValueSome _ -> true
-            | ValueNone -> false
-        let mutable fade = selected
-        if ImGui.checkbox("Fade from outside", &fade) then
-            do Selection.setPaneFade shared &state layer.Id partState.Base.Name partState.SubmeshIndex partState.SubmeshCount fade
-        match existing with
-        | ValueSome pane ->
-            do ImGui.textUnformatted(sprintf "Inside: %.2f, %.2f, %.2f" pane.Inside.X pane.Inside.Y pane.Inside.Z)
+        do Selection.setPropAssignments shared &state target.Ref assignments
+
+let private explicitAt (scope: int option) (assignments: Surface.Assignments) : Surface.Composition option =
+    match scope with
+    | None -> assignments.Whole
+    | Some index ->
+        let slot = Surface.findSlot assignments index
+        match slot with
+        | ValueSome slot -> Some slot.Value
+        | ValueNone -> None
+
+let private inheritedAt (scope: int option) (assignments: Surface.Assignments) : Surface.Composition =
+    match scope with
+    | None -> Surface.defaultComposition
+    | Some _ ->
+        match assignments.Whole with
+        | Some whole -> whole
+        | None -> Surface.defaultComposition
+
+let private withScope (scope: int option) (composition: Surface.Composition) (assignments: Surface.Assignments) : Surface.Assignments =
+    match scope with
+    | None -> { assignments with Whole = Some composition }
+    | Some index -> Surface.setSlot index composition assignments
+
+let private clearScope (scope: int option) (assignments: Surface.Assignments) : Surface.Assignments =
+    match scope with
+    | None -> Surface.clearWhole assignments
+    | Some index -> Surface.clearSlot index assignments
+
+let private suggestedInside (target: SurfaceTarget) : Vector3 =
+    let direction = EnvironmentLayer.proposeInsideDirection target.Renderer.Bounds target.World target.RoomBounds
+    match direction with
+    | ValueSome inside -> inside
+    | ValueNone -> Vector3.UnitZ
+
+let private targetSlots (renderer: EnvironmentRender.EnvironmentRender) (assignments: Surface.Assignments) : int array =
+    let subs = EnvironmentAsset.submeshes renderer.Asset
+    let first = max 0 renderer.SubmeshIndex
+    let last = min (subs.Length - 1) (renderer.SubmeshIndex + renderer.SubmeshCount - 1)
+    let collected = ResizeArray<int>()
+    for i in first .. last do
+        let index = subs.[i].MaterialIndex
+        if not (collected.Contains index) then do collected.Add index
+    for slot in assignments.Slots do
+        if not (collected.Contains slot.MaterialIndex) then do collected.Add slot.MaterialIndex
+    collected.ToArray()
+
+let private slotPresent (renderer: EnvironmentRender.EnvironmentRender) (materialIndex: int) : bool =
+    let subs = EnvironmentAsset.submeshes renderer.Asset
+    let first = max 0 renderer.SubmeshIndex
+    let last = min (subs.Length - 1) (renderer.SubmeshIndex + renderer.SubmeshCount - 1)
+    let mutable found = false
+    let mutable i = first
+    while i <= last && not found do
+        if subs.[i].MaterialIndex = materialIndex then found <- true
+        i <- i + 1
+    found
+
+let private slotBlended (renderer: EnvironmentRender.EnvironmentRender) (materialIndex: int) : bool =
+    let subs = EnvironmentAsset.submeshes renderer.Asset
+    let first = max 0 renderer.SubmeshIndex
+    let last = min (subs.Length - 1) (renderer.SubmeshIndex + renderer.SubmeshCount - 1)
+    let mutable found = false
+    let mutable i = first
+    while i <= last && not found do
+        if subs.[i].MaterialIndex = materialIndex && subs.[i].Material.AlphaMode = Gltf.Blend then found <- true
+        i <- i + 1
+    found
+
+let private commitExpression (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (assignments: Surface.Assignments) (scope: int option) (composition: Surface.Composition) (next: Surface.Expression) : unit =
+    do setTargetAssignments shared &state target (withScope scope { composition with Surface = next } assignments)
+
+/// Decide how a stored surface draft applies to the node currently being drawn. A sibling node's
+/// draft is left untouched; only a draft for this exact node whose committed basis or history
+/// changed is cleared.
+let surfaceDraft (edit: EditorState.SurfaceEdit option) (key: EditorState.SurfaceEdit) (committedInside: Vector3) : struct (Vector3 * bool) =
+    let sameNode (current: EditorState.SurfaceEdit) =
+        current.Owner = key.Owner
+        && current.LayerId = key.LayerId
+        && current.PartEpoch = key.PartEpoch
+        && current.Scope = key.Scope
+        && current.NodePath = key.NodePath
+    match edit with
+    | Some current when sameNode current && current.Committed = key.Committed && current.History = key.History ->
+        struct (current.Inside, false)
+    | Some current when sameNode current -> struct (committedInside, true)
+    | _ -> struct (committedInside, false)
+
+let private surfaceNodeLabel (name: string) (nodePath: int list) : string =
+    sprintf "%s##surface%A" name nodePath
+
+let private scopeValue (scope: int option) : int voption =
+    match scope with
+    | None -> ValueNone
+    | Some material -> ValueSome material
+
+let rec private drawExpression
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (target: SurfaceTarget)
+    (assignments: Surface.Assignments)
+    (scope: int option)
+    (allowWrap: bool)
+    (canFade: bool)
+    (nodePath: int list)
+    (expression: Surface.Expression)
+    (composition: Surface.Composition) : unit =
+    match expression with
+    | Surface.Imported ->
+        do ImGui.treeNodeEx(surfaceNodeLabel "Imported" nodePath, ImGui.treeNodeLeaf ||| ImGui.treeNodeNoTreePushOnOpen) |> ignore
+        if not allowWrap then
+            do ImGui.beginDisabled(true)
+            do ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) |> ignore
+            do ImGui.endDisabled()
+            do ImGui.textUnformatted "  A second window fade is not supported"
+        elif not canFade then
+            do ImGui.beginDisabled(true)
+            do ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) |> ignore
+            do ImGui.endDisabled()
+            do ImGui.textUnformatted "  No blended glass submesh in this target"
+        elif ImGui.button("Wrap in window fade", ImGui.ImVec2(0.0f, 0.0f)) then
+            let wrapped = Surface.tryWrapFade (suggestedInside target) Surface.Imported
+            match wrapped with
+            | Ok wrapped -> do commitExpression shared &state target assignments scope composition wrapped
+            | Error reason ->
+                let owner = sprintf "%s '%s'" (if target.IsPart then "part" else "prop") target.Owner
+                do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone owner (Surface.issueLabel (scopeValue scope) Surface.Imported reason)
+    | Surface.WindowFade (input, inside) ->
+        let opened = ImGui.treeNodeEx(surfaceNodeLabel "Window fade" nodePath, ImGui.treeNodeDefaultOpen ||| ImGui.treeNodeOpenOnArrow)
+        if opened then
+            do drawExpression shared &state target assignments scope false canFade (nodePath @ [0]) input composition
+            let key : EditorState.SurfaceEdit =
+                { Owner = target.Ref
+                  LayerId = target.LayerId
+                  PartEpoch = target.PartEpoch
+                  Scope = scope
+                  NodePath = nodePath
+                  Committed = inside
+                  History = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+                  Inside = inside }
+            let struct (working, clearDraft) = surfaceDraft state.Editor.SurfaceEdit key inside
+            if clearDraft then
+                state.Editor <- { state.Editor with SurfaceEdit = None }
+            let mutable vx = working.X
+            let mutable vy = working.Y
+            let mutable vz = working.Z
+            let mutable edited = false
+            let mutable released = false
+            if ImGui.dragFloat("Inside X", &vx, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            if ImGui.dragFloat("Inside Y", &vy, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            if ImGui.dragFloat("Inside Z", &vz, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+            if ImGui.isItemDeactivatedAfterEdit() then released <- true
+            let draft = Vector3(vx, vy, vz)
+            if edited then
+                state.Editor <- { state.Editor with SurfaceEdit = Some { key with Inside = draft } }
+            if released then
+                let validation = Surface.validateInside draft
+                match validation with
+                | Ok () ->
+                    do commitExpression shared &state target assignments scope composition (Surface.WindowFade (input, draft))
+                    state.Editor <- { state.Editor with SurfaceEdit = None }
+                | Error reason ->
+                    let owner = sprintf "%s '%s'" (if target.IsPart then "part" else "prop") target.Owner
+                    do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone owner (Surface.issueLabel (scopeValue scope) (Surface.WindowFade (input, draft)) reason)
+                    state.Editor <- { state.Editor with SurfaceEdit = None }
             if ImGui.button("Flip inside", ImGui.ImVec2(0.0f, 0.0f)) then
-                do Selection.flipPaneInside shared &state layer.Id partState.Base.Name partState.SubmeshIndex partState.SubmeshCount
-        | ValueNone -> ()
+                do commitExpression shared &state target assignments scope composition (Surface.WindowFade (input, -inside))
+            if ImGui.button("Remove modifier", ImGui.ImVec2(0.0f, 0.0f)) then
+                do commitExpression shared &state target assignments scope composition input
+            do ImGui.treePop()
+
+let private drawSurfaceScope
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (target: SurfaceTarget)
+    (assignments: Surface.Assignments)
+    (scope: int option)
+    (label: string)
+    (canFade: bool)
+    (note: string option) : unit =
+    do ImGui.pushId label
+    let explicit = explicitAt scope assignments
+    let inherited = inheritedAt scope assignments
+    let authored =
+        match explicit with
+        | Some value -> value
+        | None -> inherited
+    let effective = SurfaceResolver.effectiveComposition scope target.Renderer authored
+    do ImGui.textUnformatted(sprintf "%s (%s)" label (if explicit.IsSome then "explicit" else "inherited"))
+    do ImGui.textUnformatted(sprintf "  Effective: %s" (compositionLabel effective))
+    if effective <> authored then
+        do ImGui.textUnformatted(sprintf "  Authored: %s" (compositionLabel authored))
+    if explicit.IsNone then
+        do ImGui.textUnformatted(sprintf "  Inherited from %s" (if scope.IsNone then "the imported default" else "Whole"))
+    match note with
+    | Some text -> do ImGui.textUnformatted(sprintf "  %s" text)
+    | None -> ()
+    match explicit with
+    | None ->
+        if ImGui.button("Override", ImGui.ImVec2(0.0f, 0.0f)) then
+            do setTargetAssignments shared &state target (withScope scope effective assignments)
+    | Some composition ->
+        if ImGui.button("PBR", ImGui.ImVec2(0.0f, 0.0f)) && composition.Lighting <> Surface.Pbr then
+            do setTargetAssignments shared &state target (withScope scope { composition with Lighting = Surface.Pbr } assignments)
+        if ImGui.button("Cel", ImGui.ImVec2(0.0f, 0.0f)) && composition.Lighting <> Surface.Cel then
+            do setTargetAssignments shared &state target (withScope scope { composition with Lighting = Surface.Cel } assignments)
+        do drawExpression shared &state target assignments scope true canFade [] composition.Surface composition
+        if ImGui.button("Clear override", ImGui.ImVec2(0.0f, 0.0f)) then
+            do setTargetAssignments shared &state target (clearScope scope assignments)
+    do ImGui.popId()
+
+let private drawSurfaces (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (ref: EntityRef) : unit =
+    let target = makeSurfaceTarget shared zone ref
+    match target with
+    | None -> ()
+    | Some target ->
+    match state.Editor.SurfaceEdit with
+    | Some edit when edit.Owner <> target.Ref || edit.LayerId <> target.LayerId || edit.PartEpoch <> target.PartEpoch || edit.History <> (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length) ->
+        state.Editor <- { state.Editor with SurfaceEdit = None }
+    | _ -> ()
+    do ImGui.textUnformatted "Surfaces"
+    let wholeCanFade = EnvironmentLayer.hasBlendedGlass target.Renderer
+    do drawSurfaceScope shared &state target target.Assignments None "Whole" wholeCanFade (if wholeCanFade then None else Some "no blended glass submesh (fade disabled)")
+    for index in targetSlots target.Renderer target.Assignments do
+        let present = slotPresent target.Renderer index
+        let canFade = present && slotBlended target.Renderer index
+        let note =
+            if not present then Some "slot not present in this target"
+            elif not canFade then Some "no blended glass submesh for this slot"
+            else None
+        do drawSurfaceScope shared &state target target.Assignments (Some index) (sprintf "Slot %d" index) canFade note
 
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) =
     if state.Editor.Selection.IsSome && (state.Editor.SkyPendingPanoramic || state.Editor.SkyPickError.IsSome) then
         state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None; SkyUiZone = None }
+    let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+    match state.Editor.SurfaceEdit with
+    | Some edit when state.Editor.Selection <> Some edit.Owner || edit.History <> history ->
+        state.Editor <- { state.Editor with SurfaceEdit = None }
+    | _ -> ()
     let visible = ImGui.beginWindow("Inspector", System.IntPtr.Zero, 0)
     if visible then
 
@@ -730,8 +1065,10 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
             do ImGui.textUnformatted scale
 
             if ref.Kind = EntityKind.Part then
-                do drawPaneFade shared &state zone ref
+                do drawSurfaces shared &state zone ref
                 do drawMotion shared &state zone ref
+            elif ref.Kind = EntityKind.Prop then
+                do drawSurfaces shared &state zone ref
 
             // Waypoint-only: its link in a chain, authored as a property of the selected waypoint.
             if ref.Kind = EntityKind.Waypoint then

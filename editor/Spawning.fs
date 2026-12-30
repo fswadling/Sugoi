@@ -278,6 +278,8 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         let original = Zone.captureProp zone source
         let binding = { AssetId = original.AssetId; SubmeshIndex = original.SubmeshIndex; SubmeshCount = original.SubmeshCount }
         let ref = Zone.spawnPropBinding zone state.Physics shared.Assets entity binding
+        if Surface.hasAssignments original.Surfaces then
+            do Zone.setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone ref original.Surfaces
         do commit &state (PropCreate (state.ActiveZone, ref, Zone.captureProp zone ref)) ref
     | EntityKind.Part ->
         let original = Zone.capturePart zone source
@@ -291,14 +293,33 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         let definition = layer.PartMotions.TryFind original.Base.Name
         let ref = Zone.spawnPartBinding zone state.Physics shared.Assets source.Epoch copyEntity binding
         let create = PartCreate (state.ActiveZone, ref, Zone.capturePart zone ref)
-        match definition with
-        | None -> do commit &state create ref
-        | Some definition ->
-            // Creation is already applied, so apply the definition directly before recording the
-            // reversing batch: the initial copy must carry it, undo removes both, redo restores both.
-            do Zone.setPartMotion zone layer.Id copyName (Some definition)
-            let motion = PartMotionSet (state.ActiveZone, layer.Id, copyName, None, Some definition)
-            do commit &state (Batch [ create; motion ]) ref
+        // Copy the original part's effective surface assignments under the new part key. An ambiguous
+        // original resolves to empty, so a copy cannot activate an assignment suppressed on its source.
+        let assignments = SurfaceResolver.partAssignments layer original.Base.Name original.SubmeshIndex original.SubmeshCount
+        let settingsCommand =
+            if not (Surface.hasAssignments assignments) then None else
+            let copied : Surface.PartSurface =
+                { Name = copyName
+                  SubmeshIndex = original.SubmeshIndex
+                  SubmeshCount = original.SubmeshCount
+                  Assignments = assignments }
+            let after = { layer.Settings with PartSurfaces = Surface.upsertPart layer.Settings.PartSurfaces copied }
+            do Zone.setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone state.Physics shared.Assets layer.Id after
+            Some (LayerSettingsSet (state.ActiveZone, layer.Id, layer.Settings, after))
+        let motionCommand =
+            match definition with
+            | None -> None
+            | Some definition ->
+                // Creation is already applied, so apply the definition directly before recording the
+                // reversing batch: the initial copy must carry it, undo removes both, redo restores both.
+                do Zone.setPartMotion zone layer.Id copyName (Some definition)
+                Some (PartMotionSet (state.ActiveZone, layer.Id, copyName, None, Some definition))
+        let commands = create :: (Option.toList settingsCommand @ Option.toList motionCommand)
+        let command =
+            match commands with
+            | [ single ] -> single
+            | list -> Batch list
+        do commit &state command ref
     | EntityKind.Waypoint ->
         // The captured value carries the original's link, so the copy links to the same
         // successor (FR-013). `spawnWaypoint` starts a chain of its own, so the link is

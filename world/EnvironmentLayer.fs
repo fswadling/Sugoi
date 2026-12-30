@@ -4,9 +4,89 @@ module EnvironmentLayer
 // lookup validation, and aggregate zone environment status. Compiled after `Entity` (which owns
 // the layer value types) and before `EnvironmentBatch`/`ZoneTemplate`/`Zone`.
 
+open System.Collections.Generic
 open System.Numerics
 open Entity
 open SlotMap
+
+/// The authored part identity key: exact name plus submesh range.
+[<Struct>]
+type PartKey =
+    { Name : string
+      SubmeshIndex : int
+      SubmeshCount : int }
+
+/// Occurrence count and first matching handle for one authored part key.
+[<Struct>]
+type PartMatch =
+    { Count : int
+      First : Handle }
+
+/// One layer's live part identities, built once per topology change.
+type PartIndex = Dictionary<PartKey, PartMatch>
+
+/// Resolution of one authored part key against a layer's live parts.
+type PartResolution =
+    | Missing
+    | Unique
+    | Ambiguous
+
+let partKey (name: string) (submeshIndex: int) (submeshCount: int) : PartKey =
+    { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount }
+
+/// Build the live part-identity lookup for a layer's current topology.
+let buildPartIndex (parts: SlotMap<Prop>) : PartIndex =
+    let index = Dictionary<PartKey, PartMatch>()
+    parts.IteriAlive (fun index' generation part ->
+        let state = part.State
+        let key = partKey state.Base.Name state.SubmeshIndex state.SubmeshCount
+        match index.TryGetValue key with
+        | true, match' -> index.[key] <- { match' with Count = match'.Count + 1 }
+        | false, _ -> index.[key] <- { Count = 1; First = { Index = index'; Generation = generation } })
+    index
+
+let partResolution (index: PartIndex) (name: string) (submeshIndex: int) (submeshCount: int) : PartResolution =
+    match index.TryGetValue(partKey name submeshIndex submeshCount) with
+    | true, match' -> if match'.Count = 1 then Unique else Ambiguous
+    | false, _ -> Missing
+
+/// Allocation-free classification for one-off lookups (editor selection).
+let partResolutionIn (parts: SlotMap<Prop>) (name: string) (submeshIndex: int) (submeshCount: int) : PartResolution =
+    let mutable count = 0
+    parts.IteriAlive (fun _ _ part ->
+        let state = part.State
+        if state.Base.Name = name && state.SubmeshIndex = submeshIndex && state.SubmeshCount = submeshCount then
+            count <- count + 1)
+    if count = 0 then Missing
+    elif count = 1 then Unique
+    else Ambiguous
+
+/// Authored surface assignments keyed by part identity.
+type AssignmentIndex = Dictionary<PartKey, Surface.Assignments>
+
+/// Combined live part identities and authored assignment lookup for one layer pass.
+type PartLookup =
+    { Parts : PartIndex
+      Assignments : AssignmentIndex }
+
+let buildAssignmentIndex (surfaces: Surface.PartSurface array) : AssignmentIndex =
+    let index = Dictionary<PartKey, Surface.Assignments>()
+    for entry in surfaces do
+        index.[partKey entry.Name entry.SubmeshIndex entry.SubmeshCount] <- entry.Assignments
+    index
+
+let buildPartLookup (layer: EnvironmentLayer) : PartLookup =
+    { Parts = buildPartIndex layer.Parts
+      Assignments = buildAssignmentIndex layer.Settings.PartSurfaces }
+
+/// Effective authored assignments for one part identity; missing or ambiguous keys inherit empty.
+let assignmentsAt (lookup: PartLookup) (name: string) (submeshIndex: int) (submeshCount: int) : Surface.Assignments =
+    match partResolution lookup.Parts name submeshIndex submeshCount with
+    | Unique ->
+        match lookup.Assignments.TryGetValue(partKey name submeshIndex submeshCount) with
+        | true, assignments -> assignments
+        | false, _ -> Surface.emptyAssignments
+    | Missing | Ambiguous -> Surface.emptyAssignments
 
 /// Validate a layer placement: finite transform and positive uniform scale (FR-003).
 let validatePlacement (t: Transform) : Result<unit, string> =
@@ -106,7 +186,7 @@ let validateParts (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Pro
     | None -> Ok ()
     | Some reason -> Error reason
 
-// ── selected window panes (spec 120) ──
+// ── authored part surfaces (spec 123) ──
 
 /// Fixed fade thresholds in metres (spec 120 FR-003/FR-004).
 [<Literal>]
@@ -114,68 +194,6 @@ let NearFadeDistance = 6.0f
 
 [<Literal>]
 let FarFadeDistance = 7.0f
-
-let private samePaneKey (name: string) (submeshIndex: int) (submeshCount: int) (pane: SelectedPane) : bool =
-    pane.SubmeshIndex = submeshIndex
-    && pane.SubmeshCount = submeshCount
-    && System.String.Equals(pane.Name, name, System.StringComparison.Ordinal)
-
-/// Find the selected-pane entry matching a part identity (name + submesh range).
-let findSelectedPane (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane voption =
-    let mutable found = ValueNone
-    let mutable i = 0
-    while i < panes.Length && found.IsNone do
-        if samePaneKey name submeshIndex submeshCount panes.[i] then found <- ValueSome panes.[i]
-        i <- i + 1
-    found
-
-/// Insert or replace one selected pane entry (cold authoring path).
-let upsertPane (panes: SelectedPane array) (pane: SelectedPane) : SelectedPane array =
-    let existing = findSelectedPane panes pane.Name pane.SubmeshIndex pane.SubmeshCount
-    match existing with
-    | ValueSome _ ->
-        Array.map (fun p -> if samePaneKey pane.Name pane.SubmeshIndex pane.SubmeshCount p then pane else p) panes
-    | ValueNone -> Array.append panes [| pane |]
-
-/// Remove one selected pane entry (cold authoring path).
-let removePane (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane array =
-    if findSelectedPane panes name submeshIndex submeshCount |> ValueOption.isNone then panes else
-    let kept = ResizeArray<SelectedPane>(panes.Length)
-    for p in panes do
-        if not (samePaneKey name submeshIndex submeshCount p) then kept.Add p
-    kept.ToArray()
-
-/// Negate the stored inside direction of one selected pane (cold authoring path).
-let flipPaneInside (panes: SelectedPane array) (name: string) (submeshIndex: int) (submeshCount: int) : SelectedPane array =
-    if findSelectedPane panes name submeshIndex submeshCount |> ValueOption.isNone then panes else
-    Array.map (fun p -> if samePaneKey name submeshIndex submeshCount p then { p with Inside = -p.Inside } else p) panes
-
-/// Validate authored selected panes: names, ranges, finite non-zero inside directions and unique keys.
-let validatePanes (panes: SelectedPane array) : Result<unit, string> =
-    let finite (v: Vector3) =
-        System.Single.IsFinite v.X && System.Single.IsFinite v.Y && System.Single.IsFinite v.Z
-    let mutable failure = None
-    let mutable i = 0
-    while failure.IsNone && i < panes.Length do
-        let p = panes.[i]
-        if System.String.IsNullOrWhiteSpace p.Name then
-            failure <- Some (sprintf "selected pane %d has an empty name" i)
-        elif p.SubmeshIndex < 0 then
-            failure <- Some (sprintf "selected pane '%s' has a negative submesh index %d" p.Name p.SubmeshIndex)
-        elif p.SubmeshCount <= 0 then
-            failure <- Some (sprintf "selected pane '%s' has a non-positive submesh count %d" p.Name p.SubmeshCount)
-        elif not (finite p.Inside) || p.Inside.LengthSquared() <= 1e-12f then
-            failure <- Some (sprintf "selected pane '%s' has an invalid inside direction" p.Name)
-        else
-            let mutable j = 0
-            while failure.IsNone && j < i do
-                if samePaneKey p.Name p.SubmeshIndex p.SubmeshCount panes.[j] then
-                    failure <- Some (sprintf "selected pane '%s' (submeshes %d..%d) is duplicated" p.Name p.SubmeshIndex (p.SubmeshIndex + p.SubmeshCount - 1))
-                j <- j + 1
-        i <- i + 1
-    match failure with
-    | None -> Ok ()
-    | Some reason -> Error reason
 
 /// Propose the initial pane-local interior direction from the pane's thinnest local bounds axis,
 /// oriented toward the owning layer's world-bounds centre when available (spec 120 FR-005).
@@ -197,43 +215,121 @@ let proposeInsideDirection (paneBoundsLocal: Gltf.Bounds) (paneWorld: Matrix4x4)
     | _ -> ()
     ValueSome (localAxis * sign)
 
+/// Whether a submesh range has a runtime-blended glass submesh, optionally restricted to one material index.
+let rangeHasBlended (subs: EnvironmentAsset.LoadedSubmesh array) (start: int) (count: int) (materialIndex: int option) : bool =
+    let first = max 0 start
+    let last = min (subs.Length - 1) (start + count - 1)
+    let mutable found = false
+    let mutable i = first
+    while i <= last && not found do
+        let sub = subs.[i]
+        let matchesMaterial =
+            match materialIndex with
+            | None -> true
+            | Some index -> sub.MaterialIndex = index
+        if matchesMaterial && sub.Material.AlphaMode = Gltf.Blend then found <- true
+        i <- i + 1
+    found
+
+/// Whether a submesh range carries a material index.
+let rangeHasMaterial (subs: EnvironmentAsset.LoadedSubmesh array) (start: int) (count: int) (materialIndex: int) : bool =
+    let first = max 0 start
+    let last = min (subs.Length - 1) (start + count - 1)
+    let mutable found = false
+    let mutable i = first
+    while i <= last && not found do
+        if subs.[i].MaterialIndex = materialIndex then found <- true
+        i <- i + 1
+    found
+
 /// Whether an active part renderer has at least one runtime-blended glass submesh.
 let hasBlendedGlass (r: EnvironmentRender.EnvironmentRender) : bool =
     match r.Asset.Residency with
-    | EnvironmentAsset.Resident _ ->
-        let subs = EnvironmentAsset.submeshes r.Asset
-        let first = max 0 r.SubmeshIndex
-        let last = min (subs.Length - 1) (r.SubmeshIndex + r.SubmeshCount - 1)
-        let mutable found = false
-        let mutable i = first
-        while i <= last && not found do
-            if subs.[i].Material.AlphaMode = Gltf.Blend then found <- true
-            i <- i + 1
-        found
+    | EnvironmentAsset.Resident _ -> rangeHasBlended (EnvironmentAsset.submeshes r.Asset) r.SubmeshIndex r.SubmeshCount None
     | _ -> false
 
-/// Selected panes that no longer resolve to a live part or to any blended glass submesh.
-let unresolvedPanes (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Prop>) (panes: SelectedPane array) : (SelectedPane * string) array =
-    if panes.Length = 0 then [||] else
+/// Where a surface diagnostic originated: the scenario and zone where the caller knows them.
+[<Struct>]
+type DiagnosticContext =
+    { Scenario : string option
+      Zone : string voption }
+
+let noDiagnosticContext : DiagnosticContext =
+    { Scenario = None; Zone = ValueNone }
+
+let diagnosticContext (zoneName: string voption) : DiagnosticContext =
+    { Scenario = None; Zone = zoneName }
+
+let scenarioDiagnosticContext (scenario: string option) (zoneName: string voption) : DiagnosticContext =
+    { Scenario = scenario; Zone = zoneName }
+
+/// Prefix identifying the reporting scenario (when the caller knows one) and zone.
+let diagnosticLocation (context: DiagnosticContext) : string =
+    match context.Scenario, context.Zone with
+    | Some scenario, ValueSome zone -> sprintf "scenario '%s' zone '%s' " scenario zone
+    | Some scenario, ValueNone -> sprintf "scenario '%s' " scenario
+    | None, ValueSome zone -> sprintf "zone '%s' " zone
+    | None, ValueNone -> ""
+
+/// Assignment-level diagnostics for one target range; callers add their owner context.
+let unresolvedAssignments (asset: EnvironmentAsset.EnvironmentAsset) (start: int) (count: int) (bounds: Gltf.Bounds) (assignments: Surface.Assignments) : string array =
+    if not (Surface.hasAssignments assignments) then [||] else
     let subs = EnvironmentAsset.submeshes asset
-    let issues = ResizeArray<SelectedPane * string>()
-    let slots = parts.Slots
-    for pane in panes do
-        let mutable matched = false
-        let mutable glass = false
-        let mutable i = 0
-        while i < slots.Length do
-            let slot = &slots.[i]
-            if slot.Alive then
-                let state = slot.Value.State
-                if samePaneKey state.Base.Name state.SubmeshIndex state.SubmeshCount pane then
-                    matched <- true
-                    if state.SubmeshIndex >= 0 && state.SubmeshIndex + state.SubmeshCount <= subs.Length then
-                        for k in state.SubmeshIndex .. state.SubmeshIndex + state.SubmeshCount - 1 do
-                            if subs.[k].Material.AlphaMode = Gltf.Blend then glass <- true
-            i <- i + 1
-        if not matched then issues.Add(pane, "has no matching part")
-        elif not glass then issues.Add(pane, "has no blended glass surface")
+    let issues = ResizeArray<string>()
+    let boundsValid = Gltf.boundsValid bounds
+    match assignments.Whole with
+    | Some composition when (Surface.windowInside composition).IsSome ->
+        if not boundsValid then
+            do issues.Add (Surface.issueLabel ValueNone composition.Surface "has invalid bounds")
+        if not (rangeHasBlended subs start count None) then
+            do issues.Add (Surface.issueLabel ValueNone composition.Surface "has no blended glass surface")
+    | _ -> ()
+    for slot in assignments.Slots do
+        let scope = ValueSome slot.MaterialIndex
+        if not (rangeHasMaterial subs start count slot.MaterialIndex) then
+            do issues.Add (Surface.issueLabel scope slot.Value.Surface (sprintf "slot material %d is not present" slot.MaterialIndex))
+        else
+            let inside = Surface.windowInside slot.Value
+            match inside with
+            | ValueSome _ when not (rangeHasBlended subs start count (Some slot.MaterialIndex)) ->
+                do issues.Add (Surface.issueLabel scope slot.Value.Surface (sprintf "slot material %d has no blended glass surface" slot.MaterialIndex))
+            | ValueSome _ when not boundsValid ->
+                do issues.Add (Surface.issueLabel scope slot.Value.Surface "has invalid bounds")
+            | _ -> ()
+    issues.ToArray()
+
+/// Whether a linked layer's source layout has not yet materialised, so its authored assignments
+/// cannot be validated against live parts yet.
+let partLayoutPending (layer: EnvironmentLayer) : bool =
+    layer.Link = Linked && layer.SourceRevision = 0UL
+
+/// Part surfaces that no longer resolve to a live part, or whose assignment is unresolved in its target.
+let unresolvedPartSurfaces (asset: EnvironmentAsset.EnvironmentAsset) (parts: SlotMap<Prop>) (surfaces: Surface.PartSurface array) : (Surface.PartSurface * string) array =
+    if surfaces.Length = 0 then [||] else
+    let issues = ResizeArray<Surface.PartSurface * string>()
+    let index = buildPartIndex parts
+    for entry in surfaces do
+        let resolution = partResolution index entry.Name entry.SubmeshIndex entry.SubmeshCount
+        let targetReason =
+            match resolution with
+            | Missing -> Some "has no matching part"
+            | Ambiguous ->
+                let match' = index.[partKey entry.Name entry.SubmeshIndex entry.SubmeshCount]
+                Some (sprintf "matches %d parts (ambiguous)" match'.Count)
+            | Unique -> None
+        match targetReason with
+        | Some reason ->
+            if not (Surface.hasAssignments entry.Assignments) then do issues.Add(entry, reason) else
+            match entry.Assignments.Whole with
+            | Some composition -> do issues.Add(entry, Surface.issueLabel ValueNone composition.Surface reason)
+            | None -> ()
+            for slot in entry.Assignments.Slots do
+                do issues.Add(entry, Surface.issueLabel (ValueSome slot.MaterialIndex) slot.Value.Surface reason)
+        | None ->
+            let handle = index.[partKey entry.Name entry.SubmeshIndex entry.SubmeshCount].First
+            let bounds = (parts.Get handle).Renderer.Bounds
+            for reason in unresolvedAssignments asset entry.SubmeshIndex entry.SubmeshCount bounds entry.Assignments do
+                do issues.Add(entry, reason)
     issues.ToArray()
 
 /// Stored part-motion definition names that no longer resolve to a live part.

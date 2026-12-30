@@ -41,7 +41,8 @@ type ActorRender =
       mutable NormalMatrix : Matrix4x4 // the posed model's normal matrix, likewise
       mutable LocomotionClip : string // the locomotion clip last switched to, so a repeat is a no-op
       mutable LastMissing : string        // the last clip name reported absent, so the report is once per event (spec 080, FR-013)
-      mutable Culled : bool }             // this frame's frustum decision (spec 113); CPU simulation still runs
+      mutable Culled : bool               // this frame's frustum decision (spec 113); CPU simulation still runs
+      Composition : Surface.Composition } // authored surface composition; actors default to imported cel
 
 // The animation slot capacity, re-exported for the editor's "at maximum" report
 // (FR-017): the Inspector opens `Entity`, which also declares a module `Actor`, so the
@@ -121,7 +122,8 @@ let create (device: Gpu.Device) (asset: ActorAsset.ActorAsset) : ActorRender =
       NormalMatrix = Gpu.normalMatrix upAxisFix
       LocomotionClip = ""
       LastMissing = ""
-      Culled = false }
+      Culled = false
+      Composition = Surface.actorDefault }
 
 // The actor's per-frame step, called once per frame in *both* modes: advance the held clips' clocks
 // while playing, blend the pose, and — while playing — step and apply the sway (spec 091).
@@ -301,11 +303,18 @@ let upload (r: ActorRender) (cmd: Gpu.CommandBuffer) : unit =
 // and no distance fade: the line is thickest when the actor is closest, as any world-space feature is.
 let outlineWidth = 0.001f
 
+/// The surface technique selected by the actor's composition on skinned geometry.
+let surfaceTechnique (r: ActorRender) : Surface.Technique =
+    Surface.technique Surface.Skinned r.Composition
+
 // Bind this instance's bone storage buffer (vertex storage slot 0) and draw. Runs inside the render
 // pass, so the binding array is preallocated per instance (`BoneStorageBuffers`) rather than rebuilt
-// each frame. Two passes share the posed mesh: the outline hull first, then the cel surface over it.
-let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipeline: Gpu.Pipeline) (outlinePipeline: Gpu.Pipeline) (viewProjection: Matrix4x4) (model: Matrix4x4) (light: Light) : unit =
+// each frame. Two passes share the posed mesh: the outline hull first, then the surface over it;
+// pipeline selection comes from the actor's composition and the explicit outline technique.
+let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (pipelines: Gpu.ActorPipelineSet) (viewProjection: Matrix4x4) (model: Matrix4x4) (light: Light) : unit =
     if not r.Culled then
+        let surfacePipeline = SurfaceBinding.actorPipeline pipelines (surfaceTechnique r)
+        let outlinePipeline = SurfaceBinding.actorPipeline pipelines Surface.ActorOutline
         do SDL.BindGPUVertexStorageBuffers(renderPass, 0u, r.BoneStorageBuffers, 1u)
 
         // Morphs: bind the asset's offset buffer at storage slot 1 (or the bone buffer when the
@@ -322,7 +331,7 @@ let draw (r: ActorRender) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) 
         do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
         do Mesh.drawOutline r.Asset.Mesh renderPass cmd outlinePipeline viewProjection posedModel r.NormalMatrix outlineWidth
         do SDL.PushGPUVertexUniformData(cmd, 1u, r.MorphWeightBytes, uint32 Gpu.MorphPayloadBytes)
-        do Mesh.draw r.Asset.Mesh renderPass cmd pipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
+        do Mesh.draw r.Asset.Mesh renderPass cmd surfacePipeline viewProjection posedModel r.NormalMatrix light (faceLightDir model)
 
 // Free this instance's GPU buffers (bone storage + upload transfer). Called when
 // an actor is removed from its zone. The shared `ActorAsset` (mesh + model) is

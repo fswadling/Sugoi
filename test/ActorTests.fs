@@ -1309,7 +1309,7 @@ let ``culled actors skip upload and draw while simulation continues and re-entry
     for _ in 1 .. 300 do
         ActorRender.simulate &culled dt true Matrix4x4.Identity Quaternion.Identity
         ActorRender.upload culled 0n
-        ActorRender.draw culled 0n 0n 0n 0n Matrix4x4.Identity Matrix4x4.Identity light
+        ActorRender.draw culled 0n 0n { Cel = 0n; Outline = 0n } Matrix4x4.Identity Matrix4x4.Identity light
         ActorRender.simulate &live dt true Matrix4x4.Identity Quaternion.Identity
     Assert.True(culled.Culled)
     // Simulation continues while rejected: animation clock and automatic morph correction match live.

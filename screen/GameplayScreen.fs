@@ -274,14 +274,13 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
     // one instanced draw per distinct submesh, then the animated actors.
     do EnvironmentBatch.render zone.Batch scenePass pass.Cmd shared.Gpu.StaticPipelines viewProjection light cameraPos
 
-    let celPipeline = shared.Gpu.CelPipeline
-    let outlinePipeline = shared.Gpu.OutlinePipeline
+    let actorPipelines = shared.Gpu.ActorPipelines
     for i in 0 .. actorSlots.Length - 1 do
         let slot = &actorSlots.[i]
         if slot.Alive && not slot.Value.Renderer.Culled then
             let a = &slot.Value
             let model = Entity.modelMatrix a.State.Base.Transform
-            do ActorRender.draw a.Renderer scenePass pass.Cmd celPipeline outlinePipeline viewProjection model light
+            do ActorRender.draw a.Renderer scenePass pass.Cmd actorPipelines viewProjection model light
 
     // Blended static geometry after all opaque geometry and actors: depth-tested against opaque
     // depth, no depth write, sorted back-to-front by EnvironmentBatch.

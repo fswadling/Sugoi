@@ -44,6 +44,35 @@ let MorphPayloadBytes = 528
 // resolved image and is not multisampled. Fixed — there is no authoring surface (FR-010).
 let SampleCount = SDL.GPUSampleCount.SampleCount4
 
+// ── static instance layout (spec 123) ──
+// One instance record: four model rows (64 bytes), three normal-matrix rows (48), then three
+// optional vec4 vectors at 112/128/144 (window local min + enabled flag, local max, local inside).
+[<Literal>]
+let InstancePitch = 160
+
+[<Literal>]
+let InstanceModelOffset = 0
+
+[<Literal>]
+let InstanceNormalOffset = 64
+
+[<Literal>]
+let InstanceVectorOffset = 112
+
+[<Literal>]
+let InstanceVectorStride = 16
+
+[<Literal>]
+let InstanceVectorCount = 3
+
+/// The optional per-instance vector layout a static pipeline declares in its vertex attributes.
+[<Struct>]
+type InstanceLayout =
+    { ExtraVectors : int }
+
+let private plainInstanceLayout : InstanceLayout = { ExtraVectors = 0 }
+let private windowInstanceLayout : InstanceLayout = { ExtraVectors = int InstanceVectorCount }
+
 // Map a resident texture format to the SDL_gpu format used for the GPU texture.
 let sdlTextureFormat (format: TextureFormat) : SDL.GPUTextureFormat =
     match format with
@@ -636,13 +665,18 @@ let private createActorPipeline (device: Device) (vertexShader: Shader) (swapcha
     pipeline
 
 // Build both actor pipelines from one compiled `mesh.vert`: the cel-shaded surface (double-sided,
+[<Struct>]
+type ActorPipelineSet =
+    { Cel : Pipeline
+      Outline : Pipeline }
+
 // no depth bias) and the outline hull (front faces culled, depth-biased back).
-let private createActorPipelines (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : struct (Pipeline * Pipeline) =
+let private createActorPipelines (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : ActorPipelineSet =
     let vertexShader = loadShader device SDL.GPUShaderStage.Vertex "shaders/mesh.vert.spv" 3u 2u 0u
     let cel = createActorPipeline device vertexShader swapchainFormat depthFormat "shaders/cel.frag.spv" 1u 1u SDL.GPUCullMode.None false
     let outline = createActorPipeline device vertexShader swapchainFormat depthFormat "shaders/outline.frag.spv" 0u 1u SDL.GPUCullMode.Front true
     do SDL.ReleaseGPUShader(device, vertexShader)
-    struct (cel, outline)
+    { Cel = cel; Outline = outline }
 
 [<Struct>]
 type CullPipelines =
@@ -652,13 +686,18 @@ type CullPipelines =
 
 [<Struct>]
 type StaticPipelineSet =
-    { Opaque : CullPipelines
-      Blend : CullPipelines }
+    { PbrOpaque : CullPipelines
+      PbrBlend : CullPipelines
+      PbrWindow : CullPipelines
+      CelOpaque : CullPipelines
+      CelBlend : CullPipelines
+      CelWindow : CullPipelines }
 
 // Depth-tested triangle pipeline for static position/normal/uv geometry (no
 // blend attributes, no bone storage buffer). Used by environments and props,
-// which must not pay the skinning cost of the actor mesh pipeline.
-let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fragmentShader: Shader) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) (cullMode: SDL.GPUCullMode) : Pipeline =
+// which must not pay the skinning cost of the actor mesh pipeline. Window variants
+// additionally declare the three optional vec4 instance vectors at locations 10-12.
+let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fragmentShader: Shader) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) (cullMode: SDL.GPUCullMode) (layout: InstanceLayout) : Pipeline =
 
     let mutable vbufDesc = SDL.GPUVertexBufferDescription()
     vbufDesc.Slot <- 0u
@@ -667,12 +706,10 @@ let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fr
     vbufDesc.InstanceStepRate <- 0u
 
     // Instance stream (slot 1): one 160-byte record per instance — four model rows,
-    // three normal-matrix rows, and three window-fade rows (spec 120), all Float4
-    // (see shaders/static.vert and render/InstanceBuffer.fs). InputRate.Instance
-    // advances one record per instance; SDL_gpu requires instance_step_rate to be 0.
+    // three normal-matrix rows, then three optional vec4 vectors.
     let mutable instanceDesc = SDL.GPUVertexBufferDescription()
     instanceDesc.Slot <- 1u
-    instanceDesc.Pitch <- 160u
+    instanceDesc.Pitch <- uint32 InstancePitch
     instanceDesc.InputRate <- SDL.GPUVertexInputRate.Instance
     instanceDesc.InstanceStepRate <- 0u
 
@@ -703,12 +740,17 @@ let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fr
         a
 
     let vbufDescs = [| vbufDesc; instanceDesc |]
-    let attrs =
-        [| attr0; attr1; attr2
-           instanceAttr 3u 0u; instanceAttr 4u 16u; instanceAttr 5u 32u
-           instanceAttr 6u 48u; instanceAttr 7u 64u; instanceAttr 8u 80u
-           instanceAttr 9u 96u; instanceAttr 10u 112u; instanceAttr 11u 128u
-           instanceAttr 12u 144u |]
+    let instanceAttrs =
+        [| instanceAttr 3u (uint32 InstanceModelOffset)
+           instanceAttr 4u (uint32 (InstanceModelOffset + 16))
+           instanceAttr 5u (uint32 (InstanceModelOffset + 32))
+           instanceAttr 6u (uint32 (InstanceModelOffset + 48))
+           instanceAttr 7u (uint32 InstanceNormalOffset)
+           instanceAttr 8u (uint32 (InstanceNormalOffset + 16))
+           instanceAttr 9u (uint32 (InstanceNormalOffset + 32)) |]
+    let extraAttrs =
+        Array.init layout.ExtraVectors (fun i -> instanceAttr (uint32 (10 + i)) (uint32 (InstanceVectorOffset + i * InstanceVectorStride)))
+    let attrs = Array.append (Array.append [| attr0; attr1; attr2 |] instanceAttrs) extraAttrs
 
     let mutable raster = SDL.GPURasterizerState()
     raster.FillMode <- SDL.GPUFillMode.Fill
@@ -732,34 +774,61 @@ let private createStaticPipelineWith (device: Device) (vertexShader: Shader) (fr
 
     let colorTargets = [| colorTarget |]
 
-    let pipeline =
-        createGraphicsPipeline device vertexShader fragmentShader SDL.GPUPrimitiveType.TriangleList vbufDescs attrs colorTargets raster ms (ValueSome depth) depthFormat
-    pipeline
+    createGraphicsPipeline device vertexShader fragmentShader SDL.GPUPrimitiveType.TriangleList vbufDescs attrs colorTargets raster ms (ValueSome depth) depthFormat
 
-let private createCullPipelines (device: Device) (vertexShader: Shader) (fragmentShader: Shader) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) : CullPipelines =
-    { DoubleSided = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.None
-      SingleSided = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Back
-      Mirrored = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Front }
+let private createCullPipelines (device: Device) (vertexShader: Shader) (fragmentShader: Shader) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) (layout: InstanceLayout) : CullPipelines =
+    { DoubleSided = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.None layout
+      SingleSided = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Back layout
+      Mirrored = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Front layout }
 
-// Build the six static pipeline variants from one shader pair: opaque and blended each get
-// no-cull (double-sided), back-cull (single-sided front) and front-cull (mirrored front).
+// Build the 18 static pipeline variants from shared shader stages: PBR/Cel ordinary have
+// opaque/mask and blend passes; PBR/Cel window have the blend pass only; each pass has the
+// three facing classes (no-cull, back-cull, mirrored front-cull).
 let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : StaticPipelineSet =
-    let vertexShader = loadShader device SDL.GPUShaderStage.Vertex "shaders/static.vert.spv" 1u 0u 0u
-    let fragmentShader = loadShader device SDL.GPUShaderStage.Fragment "shaders/static.frag.spv" 1u 0u 4u
-    let mutable blend = SDL.GPUColorTargetBlendState()
-    blend.EnableBlend <- true
-    blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
-    blend.DstColorBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
-    blend.ColorBlendOp <- SDL.GPUBlendOp.Add
-    blend.SrcAlphaBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
-    blend.DstAlphaBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
-    blend.AlphaBlendOp <- SDL.GPUBlendOp.Add
-    let pipelines =
-        { Opaque = createCullPipelines device vertexShader fragmentShader swapchainFormat depthFormat ValueNone true
-          Blend = createCullPipelines device vertexShader fragmentShader swapchainFormat depthFormat (ValueSome blend) false }
-    do SDL.ReleaseGPUShader(device, vertexShader)
-    do SDL.ReleaseGPUShader(device, fragmentShader)
-    pipelines
+    let mutable shaders : Shader list = []
+    let mutable created : Pipeline list = []
+    let load (stage: SDL.GPUShaderStage) (path: string) (uniformBuffers: uint32) (samplers: uint32) : Shader =
+        let shader = loadShader device stage path uniformBuffers 0u samplers
+        shaders <- shader :: shaders
+        if shader = IntPtr.Zero then failwithf "gpu: failed to load static shader '%s'" path
+        shader
+    let makeCull (vertexShader: Shader) (fragmentShader: Shader) (blend: SDL.GPUColorTargetBlendState voption) (depthWrite: bool) (layout: InstanceLayout) : CullPipelines =
+        let set = createCullPipelines device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite layout
+        created <- set.DoubleSided :: set.SingleSided :: set.Mirrored :: created
+        if set.DoubleSided = IntPtr.Zero || set.SingleSided = IntPtr.Zero || set.Mirrored = IntPtr.Zero then
+            failwith "gpu: failed to create a static pipeline"
+        set
+    try
+        let staticVert = load SDL.GPUShaderStage.Vertex "shaders/static.vert.spv" 1u 0u
+        let windowVert = load SDL.GPUShaderStage.Vertex "shaders/window.vert.spv" 1u 0u
+        let pbrFrag = load SDL.GPUShaderStage.Fragment "shaders/static.frag.spv" 1u 4u
+        let celFrag = load SDL.GPUShaderStage.Fragment "shaders/static-cel.frag.spv" 1u 1u
+        let windowPbrFrag = load SDL.GPUShaderStage.Fragment "shaders/window.frag.spv" 1u 4u
+        let windowCelFrag = load SDL.GPUShaderStage.Fragment "shaders/window-cel.frag.spv" 1u 1u
+        let mutable blend = SDL.GPUColorTargetBlendState()
+        blend.EnableBlend <- true
+        blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
+        blend.DstColorBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
+        blend.ColorBlendOp <- SDL.GPUBlendOp.Add
+        blend.SrcAlphaBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
+        blend.DstAlphaBlendFactor <- SDL.GPUBlendFactor.OneMinusSrcAlpha
+        blend.AlphaBlendOp <- SDL.GPUBlendOp.Add
+        let result =
+            { PbrOpaque = makeCull staticVert pbrFrag ValueNone true plainInstanceLayout
+              PbrBlend = makeCull staticVert pbrFrag (ValueSome blend) false plainInstanceLayout
+              PbrWindow = makeCull windowVert windowPbrFrag (ValueSome blend) false windowInstanceLayout
+              CelOpaque = makeCull staticVert celFrag ValueNone true plainInstanceLayout
+              CelBlend = makeCull staticVert celFrag (ValueSome blend) false plainInstanceLayout
+              CelWindow = makeCull windowVert windowCelFrag (ValueSome blend) false windowInstanceLayout }
+        for shader in shaders do
+            if shader <> IntPtr.Zero then do SDL.ReleaseGPUShader(device, shader)
+        result
+    with ex ->
+        for pipeline in created do
+            if pipeline <> IntPtr.Zero then do SDL.ReleaseGPUGraphicsPipeline(device, pipeline)
+        for shader in shaders do
+            if shader <> IntPtr.Zero then do SDL.ReleaseGPUShader(device, shader)
+        reraise ()
 
 // ── the skydome pipeline (spec 092) ──
 
@@ -827,8 +896,7 @@ type Gpu =
     { Device : Device
       SwapchainFormat : SDL.GPUTextureFormat
       DepthFormat : SDL.GPUTextureFormat
-      CelPipeline : Pipeline
-      OutlinePipeline : Pipeline
+      ActorPipelines : ActorPipelineSet
       StaticPipelines : StaticPipelineSet
       SkydomePipeline : Pipeline
       SkydomePanoramicPipeline : Pipeline
@@ -845,12 +913,11 @@ let create (device: Device) (swapchainFormat: SDL.GPUTextureFormat) : Gpu =
         failwithf "gpu: swapchain format %A does not support %A multisampling (spec 042)" swapchainFormat SampleCount
     if not (SDL.GPUTextureSupportsSampleCount(device, depthFormat, SampleCount)) then
         failwithf "gpu: depth format %A does not support %A multisampling (spec 042)" depthFormat SampleCount
-    let struct (celPipeline, outlinePipeline) = createActorPipelines device swapchainFormat depthFormat
+    let actorPipelines = createActorPipelines device swapchainFormat depthFormat
     { Device = device
       SwapchainFormat = swapchainFormat
       DepthFormat = depthFormat
-      CelPipeline = celPipeline
-      OutlinePipeline = outlinePipeline
+      ActorPipelines = actorPipelines
       StaticPipelines = createStaticPipelines device swapchainFormat depthFormat
       SkydomePipeline = createSkydomePipeline device swapchainFormat depthFormat
       SkydomePanoramicPipeline = createSkydomePanoramicPipeline device swapchainFormat depthFormat
@@ -918,16 +985,20 @@ let depthTargetInfo (g: Gpu) : SDL.GPUDepthStencilTargetInfo =
     t
 
 let destroy (g: Gpu) : unit =
-    if g.CelPipeline <> IntPtr.Zero then
-        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.CelPipeline)
-    if g.OutlinePipeline <> IntPtr.Zero then
-        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.OutlinePipeline)
+    if g.ActorPipelines.Cel <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.ActorPipelines.Cel)
+    if g.ActorPipelines.Outline <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.ActorPipelines.Outline)
     let releaseCull (set: CullPipelines) =
         if set.DoubleSided <> IntPtr.Zero then do SDL.ReleaseGPUGraphicsPipeline(g.Device, set.DoubleSided)
         if set.SingleSided <> IntPtr.Zero then do SDL.ReleaseGPUGraphicsPipeline(g.Device, set.SingleSided)
         if set.Mirrored <> IntPtr.Zero then do SDL.ReleaseGPUGraphicsPipeline(g.Device, set.Mirrored)
-    releaseCull g.StaticPipelines.Opaque
-    releaseCull g.StaticPipelines.Blend
+    releaseCull g.StaticPipelines.PbrOpaque
+    releaseCull g.StaticPipelines.PbrBlend
+    releaseCull g.StaticPipelines.PbrWindow
+    releaseCull g.StaticPipelines.CelOpaque
+    releaseCull g.StaticPipelines.CelBlend
+    releaseCull g.StaticPipelines.CelWindow
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then

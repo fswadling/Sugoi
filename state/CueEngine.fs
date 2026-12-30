@@ -693,7 +693,7 @@ let rec advance
             do noOp "ForkScenario" scenario "it is not registered"
             ValueSome Fin
         | Some contents ->
-        match ScenarioFork.materialise shared &state contents with
+        match ScenarioFork.materialiseWith (Some scenario) shared &state contents with
         | None -> ValueSome Fin // no capacity in a target zone: logged already, nothing forked (FR-010)
         | Some _ -> ValueSome (Fork contents.Cue)
 

@@ -58,26 +58,56 @@ heap-allocated per entity.
     `Dynamic` is a Jolt dynamic capsule; `Kinematic` is a kinematic capsule whose
     cue movement is shape-cast against geometry; `NoPhysics` has no body. New
     placements default to `Kinematic`, and a record without the field (an older
-    project) is `Dynamic`.
+    project) is `Dynamic`. Actors use the fixed skinned composition (`Imported` + `Cel`)
+    with the explicit outline technique, selected through the same surface technique
+    vocabulary while keeping their separate submission path.
   - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
     of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
-    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `Panes`), `Link` (`Linked` or `Editable`),
+    uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `PartSurfaces`), `Link` (`Linked` or `Editable`),
     `PartEpoch`, its own `Parts : SlotMap<Prop>` (the imported glTF parts), derived runtime `State`
     (`Unloaded | Loading | Active | Failed | Incompatible`), and runtime-only `Wanted` /
     `ProximityDwellSeconds`. `Streaming` is `Manual of Loaded : bool` (the editor toggle) or
     `Proximity of LayerProximity` (load/unload margins and dwell, evaluated per frame against the
     active zone's bound player and the layer's world AABB from the source's JSON scene bounds).
-    `Panes` lists the layer's selected architectural panes (`SelectedPane`: part name, submesh range,
-    pane-local inside direction) for the directional 6–7 m glass fade (`specs/120-fade-window-glass`);
-    only those `Gltf.Blend` submeshes fade, selections persist with settings, and unresolved entries
-    are reported rather than dropped. `PartMotions` maps exact part names to authored motion definitions
+    `PartSurfaces` holds layer-owned surface assignments (`Surface.PartSurface`: exact part name,
+    submesh range and whole/slot `Assignments`) for composable surfaces (`specs/123-compose-surface-shading`).
+    A composition pairs `Pbr | Cel` lighting with a recursive surface expression (`Imported` or
+    `WindowFade (input, inside)`); the directional 6–7 m fade is eligible only on `Gltf.Blend` submeshes,
+    independently of the lighting choice. Assignments are validated; unresolved targets and missing
+    material slots are kept and reported rather than dropped, including ordinary lighting overrides,
+    for both environment parts and standalone props. An assignment whose part key matches multiple live
+    parts is ambiguous: it never binds to any of them (all resolve to the imported default), reports an
+    ambiguity diagnostic and refuses new edits. Deleting or renaming one of two ambiguous twins keeps
+    the authored key on its original identity and refreshes the remaining target, which then resolves
+    uniquely; the Inspector exposes both missing and ambiguous entries for removal. Part identity and
+    assignment lookups (`EnvironmentLayer.buildPartLookup`) are built once per attach pass or
+    membership change and shared by resolution, diagnostics and the Inspector, so resolving n parts
+    stays linear. Explicit part deletion removes its owned entry
+    atomically and undo restores it; a source asset that temporarily loses a part keeps its entry
+    unresolved. Part material indices are the asset's glTF material indices — re-exporting an asset
+    can renumber them, so slot assignments must be reviewed after re-export. Eligibility checks only
+    newly introduced fades, so an unresolved existing slot cannot block unrelated edits or its own
+    removal. Derived resolved slices live on `EnvironmentRender.Slice` (placement-owned, refreshed by
+    `world/SurfaceResolver.fs`) and never mutate shared submeshes; entirely unassigned slices share
+    `Array.empty`. Surface diagnostics identify the scenario (known through scenario materialisation,
+    staging and project decode), zone, owner, assignment scope (`Whole` or `Slot N`), expression path
+    (`WindowFade > Imported`) and reason, so identically named owners in separate zones and scenarios
+    stay distinct. Unloaded layers keep authored settings
+    and resolve when they next attach; restoring
+    a deleted part on a non-active layer restores authored state only, and standalone prop state
+    (including surfaces) is preserved through staging by `Zone.spawnPropState`. Destroying a layer's
+    attachments resets the environment batch, so a replaced editable source cannot retain stale draw
+    groups even when a reused vertex-buffer handle collides with the previous revision.
+    `PartMotions` maps exact part names to authored motion definitions
     (`Slide` offset or `Swing` axis/degrees, `world/PartMotion.fs`) relative to each part's authored closed
     pose; definitions are validated (`0 < |degrees| < 180`), survive rename/duplicate/reset/link changes,
-    and are persisted in project format version 5 (`specs/122-part-motion`).
+    and are persisted with the project (`specs/122-part-motion`).
     A zone holds an ordered compact array of layers; inactive zones are not requested, streamed or pinned.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
-    params. Environment parts reuse the same shape and add a runtime-only `PartRuntimePose` overlay
-    (`HasPose`/`Pose`); `Entity.effectiveTransform` is the pose physics, rendering and picking use. While
+    params, and inline surface assignments (`Surfaces : Surface.Assignments`) for standalone props.
+    Environment parts reuse the same shape and add a runtime-only `PartRuntimePose` overlay
+    (`HasPose`/`Pose`); their snapshots keep `Surfaces` empty because the owning layer's
+    `PartSurfaces` is authoritative. `Entity.effectiveTransform` is the pose physics, rendering and picking use. While
     a part moves its Jolt body is a sensor; completion clears the sensor and restores the solid body in
     place, reusing its identity for translation/rotation (rebuilds are decided from the authored part and
     layer scales, never from decomposed world-transform equality).
@@ -239,9 +269,11 @@ redo of a change; the file is read once at startup and, **while editing**, polle
 (`specs/096-external-reload`) — an edit made outside the game, by the author or an agent, is picked up within a
 fraction of a second, the game's own writes are recognised and never reloaded, and a damaged or deleted file leaves
 the running library alone (play itself does no file I/O). A missing file is not an error; a damaged one at startup is
-reported and leaves an empty library. The format is version 5 (`specs/122-part-motion`, adding
-`LayerDto.PartMotions`); version 1 projects still migrate, while versions 2–4 are rejected, and the shipped
-`project.manifest` carries the Midori School definitions and approach/leave triggers. Runtime/player save state is
+reported and leaves an empty library. The format is version 6 (`specs/123-compose-surface-shading`):
+`LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry inline surface assignments, and
+`LayerDto.PartMotions` remains. Versions 1–5 are rejected (there is no legacy reader); the shipped
+`project.manifest` is format 6 and carries the Midori School definitions and approach/leave triggers.
+Runtime/player save state is
 out of scope, and only the scenario library is persisted — the cast and zone registry were retired (`specs/074`,
 `specs/079`).
 

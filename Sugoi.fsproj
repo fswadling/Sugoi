@@ -19,9 +19,15 @@
          global parameter. Pure and device-free (positions/rotations only), so it sits in `core` and is
          exercised on its own; the cue's camera flight is its first caller. -->
     <Compile Include="core/Maths.fs" />
+    <!-- Composable surfaces (spec 123): authored surface expressions, lighting choices, assignments and
+         compact technique tags. Pure values, no GPU handles; listed before render/Gpu.fs. -->
+    <Compile Include="core/Surface.fs" />
     <Compile Include="physics/Physics.fs" />
     <Compile Include="render/Gpu.fs" />
     <Compile Include="render/Texture.fs" />
+    <!-- Static material/light uniform packing and sampler binding (spec 123), after Texture and
+         before the geometry-only StaticMesh. -->
+    <Compile Include="render/SurfaceBinding.fs" />
     <Compile Include="render/Mesh.fs" />
     <Compile Include="render/StaticMesh.fs" />
     <Compile Include="render/InstanceBuffer.fs" />
@@ -91,6 +97,9 @@
          validation and aggregate zone environment status. Listed after Entity (the layer types)
          and before EnvironmentBatch/ZoneTemplate/Zone. -->
     <Compile Include="world/EnvironmentLayer.fs" />
+    <!-- Resolves authored surface assignments to per-submesh techniques and instance vectors
+         (spec 123); listed after the layer and before the batch that consumes its slices. -->
+    <Compile Include="world/SurfaceResolver.fs" />
     <Compile Include="world/EnvironmentBatch.fs" />
     <!-- The record of a registered zone (spec 034): listed before `Zone.fs`, because the loader there
          takes one as its argument. -->
@@ -222,7 +231,7 @@
   <!-- Compiled line shader SPIR-V, loaded from disk at startup. Copied to the
        output dir so the shaders/ path resolves regardless of working dir. -->
   <Target Name="CopyShaders" AfterTargets="Build">
-    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv" DestinationFolder="$(OutDir)shaders" />
+    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv" DestinationFolder="$(OutDir)shaders" />
   </Target>
 
   <ItemGroup>

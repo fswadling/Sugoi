@@ -15,6 +15,7 @@ module Project
 // mirrors (`Entity`, `ZoneTemplate`, `ScenarioZone`, `Cue`). Its two entry points take the library by value,
 // so the module needs nothing from the state layer.
 
+open System
 open System.IO
 open System.Numerics
 open Prime
@@ -67,7 +68,44 @@ type ActorPhysicsDto =
 type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option }
 
 [<SymbolicExpansion>]
-type PropDto = { Base : EntityDto; AssetId : string option; SubmeshIndex : int; SubmeshCount : int }
+type LightingDto =
+    | Pbr
+    | Cel
+
+[<SymbolicExpansion>]
+type ExpressionDto =
+    | Imported
+    | WindowFade of ExpressionDto * Vec3Dto
+
+[<SymbolicExpansion>]
+type CompositionDto =
+    { Lighting : LightingDto
+      Surface : ExpressionDto }
+
+[<SymbolicExpansion>]
+type SlotOverrideDto =
+    { MaterialIndex : int
+      Value : CompositionDto }
+
+[<SymbolicExpansion>]
+type AssignmentsDto =
+    { Whole : CompositionDto option
+      Slots : SlotOverrideDto array }
+
+[<SymbolicExpansion>]
+type PartSurfaceDto =
+    { Name : string
+      SubmeshIndex : int
+      SubmeshCount : int
+      Assignments : AssignmentsDto }
+
+[<SymbolicExpansion>]
+type PropDto =
+    { Base : EntityDto
+      AssetId : string option
+      SubmeshIndex : int
+      SubmeshCount : int
+      Surfaces : AssignmentsDto }
 
 [<SymbolicExpansion>]
 type TriggerCuesDto =
@@ -113,18 +151,11 @@ type LayerStreamingDto =
     | Proximity of Proximity : LayerProximityDto
 
 [<SymbolicExpansion>]
-type PaneSelectionDto =
-    { Name : string
-      SubmeshIndex : int
-      SubmeshCount : int
-      Inside : Vec3Dto }
-
-[<SymbolicExpansion>]
 type LayerSettingsDto =
     { Visible : bool
       Collision : bool
       Streaming : LayerStreamingDto
-      Panes : PaneSelectionDto array option }
+      PartSurfaces : PartSurfaceDto array }
 
 [<SymbolicExpansion>]
 type PartMotionDto =
@@ -172,9 +203,9 @@ type Project = { Version : int; Scenarios : EntryDto array }
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 122 part-authored motion).
+/// The current format version (FR-010; spec 123 composable surfaces).
 [<Literal>]
-let projectVersion = 5
+let projectVersion = 6
 
 // ── the boundary conversions ──
 
@@ -233,11 +264,72 @@ let private ofEntityDto (e: EntityDto) : Entity =
       Selectable = e.Selectable
       Draggable = e.Draggable }
 
+let private toLightingDto (lighting: Surface.Lighting) : LightingDto =
+    match lighting with
+    | Surface.Pbr -> LightingDto.Pbr
+    | Surface.Cel -> LightingDto.Cel
+
+let private ofLightingDto (lighting: LightingDto) : Surface.Lighting =
+    match lighting with
+    | LightingDto.Pbr -> Surface.Pbr
+    | LightingDto.Cel -> Surface.Cel
+
+let rec private toExpressionDto (expression: Surface.Expression) : ExpressionDto =
+    match expression with
+    | Surface.Imported -> ExpressionDto.Imported
+    | Surface.WindowFade (input, inside) -> ExpressionDto.WindowFade (toExpressionDto input, toVec3 inside)
+
+let rec private ofExpressionDto (expression: ExpressionDto) : Surface.Expression =
+    match expression with
+    | ExpressionDto.Imported -> Surface.Imported
+    | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto input, ofVec3 inside)
+
+let private toCompositionDto (composition: Surface.Composition) : CompositionDto =
+    { Lighting = toLightingDto composition.Lighting
+      Surface = toExpressionDto composition.Surface }
+
+let private ofCompositionDto (composition: CompositionDto) : Surface.Composition =
+    { Lighting = ofLightingDto composition.Lighting
+      Surface = ofExpressionDto composition.Surface }
+
+let private toAssignmentsDto (assignments: Surface.Assignments) : AssignmentsDto =
+    let sorted = Surface.sortedAssignments assignments
+    { Whole = Option.map toCompositionDto sorted.Whole
+      Slots = sorted.Slots |> Array.map (fun (slot: Surface.SlotOverride) -> { MaterialIndex = slot.MaterialIndex; Value = toCompositionDto slot.Value }) }
+
+let private ofAssignmentsDto (owner: string) (assignments: AssignmentsDto) : Surface.Assignments =
+    let value : Surface.Assignments =
+        { Whole = Option.map ofCompositionDto assignments.Whole
+          Slots = assignments.Slots |> Array.map (fun (slot: SlotOverrideDto) -> ({ MaterialIndex = slot.MaterialIndex; Value = ofCompositionDto slot.Value } : Surface.SlotOverride)) }
+    let validation = Surface.validateAssignments value
+    match validation with
+    | Ok () -> value
+    | Error reason -> invalidArg owner reason
+
 let private toPropDto (p: PropState) : PropDto =
-    { Base = toEntityDto p.Base; AssetId = p.AssetId; SubmeshIndex = p.SubmeshIndex; SubmeshCount = p.SubmeshCount }
+    { Base = toEntityDto p.Base
+      AssetId = p.AssetId
+      SubmeshIndex = p.SubmeshIndex
+      SubmeshCount = p.SubmeshCount
+      Surfaces = toAssignmentsDto p.Surfaces }
 
 let private ofPropDto (p: PropDto) : PropState =
-    { Base = ofEntityDto p.Base; AssetId = p.AssetId; SubmeshIndex = p.SubmeshIndex; SubmeshCount = p.SubmeshCount }
+    { Base = ofEntityDto p.Base
+      AssetId = p.AssetId
+      SubmeshIndex = p.SubmeshIndex
+      SubmeshCount = p.SubmeshCount
+      Surfaces = ofAssignmentsDto (sprintf "Prop '%s'.Surfaces" p.Base.Name) p.Surfaces }
+
+/// Layer part snapshots must not carry standalone surfaces; the layer owns their assignments.
+let private ofPartSnapshotDto (p: PropDto) : PropState =
+    let assignments = ofAssignmentsDto (sprintf "Layer part '%s'.Surfaces" p.Base.Name) p.Surfaces
+    if Surface.hasAssignments assignments then
+        invalidArg "Layer.Parts" (sprintf "part '%s' carries standalone surfaces; layer parts are owned by LayerSettings.PartSurfaces" p.Base.Name)
+    { Base = ofEntityDto p.Base
+      AssetId = p.AssetId
+      SubmeshIndex = p.SubmeshIndex
+      SubmeshCount = p.SubmeshCount
+      Surfaces = Surface.emptyAssignments }
 
 let private toTransformDto (t: Transform) : TransformDto =
     { Position = toVec3 t.Position; Rotation = toQuat t.Rotation; Scale = toVec3 t.Scale }
@@ -266,36 +358,35 @@ let private ofLayerStreamingDto (s: LayerStreamingDto) : LayerStreaming =
         | Ok () -> Entity.Proximity proximity
         | Error reason -> invalidArg "LayerSettings.Streaming" reason
 
-let private toPaneSelectionDto (p: SelectedPane) : PaneSelectionDto =
-    { Name = p.Name
-      SubmeshIndex = p.SubmeshIndex
-      SubmeshCount = p.SubmeshCount
-      Inside = toVec3 p.Inside }
+let private toPartSurfaceDto (part: Surface.PartSurface) : PartSurfaceDto =
+    { Name = part.Name
+      SubmeshIndex = part.SubmeshIndex
+      SubmeshCount = part.SubmeshCount
+      Assignments = toAssignmentsDto part.Assignments }
 
-let private ofPaneSelectionDto (p: PaneSelectionDto) : SelectedPane =
-    { Name = p.Name
-      SubmeshIndex = p.SubmeshIndex
-      SubmeshCount = p.SubmeshCount
-      Inside = ofVec3 p.Inside }
+let private ofPartSurfaceDto (part: PartSurfaceDto) : Surface.PartSurface =
+    let owner = sprintf "PartSurfaces['%s' submeshes %d..%d]" part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
+    { Name = part.Name
+      SubmeshIndex = part.SubmeshIndex
+      SubmeshCount = part.SubmeshCount
+      Assignments = ofAssignmentsDto owner part.Assignments }
 
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
     { Visible = s.Visible
       Collision = s.Collision
       Streaming = toLayerStreamingDto s.Streaming
-      Panes = if s.Panes.Length = 0 then None else Some (Array.map toPaneSelectionDto s.Panes) }
+      PartSurfaces = Array.map toPartSurfaceDto s.PartSurfaces }
 
-let private ofLayerSettingsDto (s: LayerSettingsDto) : LayerSettings =
-    let panes =
-        match s.Panes with
-        | Some panes -> Array.map ofPaneSelectionDto panes
-        | None -> [||]
-    match EnvironmentLayer.validatePanes panes with
-    | Error reason -> invalidArg "LayerSettings.Panes" reason
+let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : LayerSettings =
+    let surfaces = Array.map ofPartSurfaceDto s.PartSurfaces
+    let validation = Surface.validatePartSurfaces surfaces
+    match validation with
+    | Error reason -> invalidArg "LayerSettings.PartSurfaces" (sprintf "layer '%s': %s" layerName reason)
     | Ok () ->
         { Visible = s.Visible
           Collision = s.Collision
           Streaming = ofLayerStreamingDto s.Streaming
-          Panes = panes }
+          PartSurfaces = surfaces }
 
 let private toPartMotionDto (m: PartMotionDefinition) : PartMotionDto =
     match m with
@@ -330,9 +421,9 @@ let private ofLayerDto (l: LayerDto) : LayerTemplate =
     { Name = l.Name
       AssetId = l.AssetId
       Placement = ofTransformDto l.Placement
-      Settings = ofLayerSettingsDto l.Settings
+      Settings = ofLayerSettingsDto l.Name l.Settings
       Link = l.Link
-      Parts = Array.map ofPropDto l.Parts
+      Parts = Array.map ofPartSnapshotDto l.Parts
       PartMotions = motions }
 
 let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
@@ -342,7 +433,7 @@ let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
       Placement = placement.Transform
       Settings = defaultLayerSettings
       Link = Entity.Editable
-      Parts = Array.map ofPropDto t.Parts
+      Parts = Array.map ofPartSnapshotDto t.Parts
       PartMotions = Map.empty }
 
 let private toStagingDto (s: ZoneStaging) : StagingDto =
@@ -352,14 +443,10 @@ let private toStagingDto (s: ZoneStaging) : StagingDto =
       Skydome = toSkydomeDto s.Skydome
       Props = Array.map toPropDto s.Props }
 
-let private ofStagingDto (legacy: bool) (s: StagingDto) : ZoneStaging =
+let private ofStagingDto (s: StagingDto) : ZoneStaging =
     let layers =
         match s.Layers with
         | Some layers -> Array.map ofLayerDto layers
-        | None when legacy ->
-            match s.Environment with
-            | Some template -> [| ofLegacyTemplate template |]
-            | None -> [||]
         | None -> [||]
     { Layers = layers
       Light = ofLightDto s.Light
@@ -412,8 +499,8 @@ let private toZoneDto (z: ScenarioZone) : ZoneDto =
       Waypoints = Array.map toWaypointDto z.Waypoints
       Triggers = Array.map toTriggerDto z.Triggers }
 
-let private ofZoneDto (legacy: bool) (z: ZoneDto) : ScenarioZone =
-    { Staging = ofStagingDto legacy z.Staging
+let private ofZoneDto (z: ZoneDto) : ScenarioZone =
+    { Staging = ofStagingDto z.Staging
       Actors = Array.map ofActorDto z.Actors
       Waypoints = Array.map ofWaypointDto z.Waypoints
       Triggers = Array.map ofTriggerDto z.Triggers }
@@ -421,8 +508,8 @@ let private ofZoneDto (legacy: bool) (z: ZoneDto) : ScenarioZone =
 let private toContentsDto (c: ScenarioContents) : ContentsDto =
     { Zones = Map.map (fun _ z -> toZoneDto z) c.Zones; Cue = c.Cue }
 
-let private ofContentsDto (legacy: bool) (c: ContentsDto) : ScenarioContents =
-    { Zones = Map.map (fun _ z -> ofZoneDto legacy z) c.Zones; Cue = c.Cue }
+let private ofContentsDto (c: ContentsDto) : ScenarioContents =
+    { Zones = Map.map (fun _ z -> ofZoneDto z) c.Zones; Cue = c.Cue }
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
@@ -435,34 +522,223 @@ let private toProject (registry: Registry) : Project =
         |> Seq.toArray }
 
 let private ofProject (project: Project) : Registry =
-    if project.Version <> 1 && project.Version <> projectVersion then
-        failwithf "project: unsupported version %d (expected %d or 1)" project.Version projectVersion
+    if project.Version <> projectVersion then
+        failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
-    let legacy = project.Version = 1
     project.Scenarios
-    |> Seq.map (fun entry -> entry.Name, Option.map (ofContentsDto legacy) entry.Contents)
+    |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
     |> OMap.ofSeq1
 
 // ── the codec ──
 
-/// Pretty-printing always emits every record field, including `None`. Pane selections are optional
-/// and absent in most layers, so strip an empty `Panes` field to keep existing project text unchanged.
-let rec private stripEmptyPanes (symbol: Symbol) : Symbol =
+// Enclosing-name extraction for a decode failure: the scenario entry and zone map key, when the
+// failing text is a project file or a scenario contents fragment.
+let private matchingBracket (text: string) (start: int) : int =
+    let mutable depth = 0
+    let mutable i = start
+    let mutable result = text.Length - 1
+    let mutable finished = false
+    let mutable inString = false
+    while not finished && i < text.Length do
+        let c = text.[i]
+        if inString then
+            if c = '\\' then i <- i + 1
+            elif c = '"' then inString <- false
+        else
+            match c with
+            | '"' -> inString <- true
+            | '[' -> depth <- depth + 1
+            | ']' ->
+                depth <- depth - 1
+                if depth = 0 then
+                    result <- i
+                    finished <- true
+            | _ -> ()
+        i <- i + 1
+    result
+
+let private childNodes (text: string) (start: int) (finish: int) : (int * int) array =
+    let collected = ResizeArray<int * int>()
+    let mutable i = start + 1
+    while i < finish do
+        if text.[i] = '[' then
+            let close = matchingBracket text i
+            do collected.Add((i, close))
+            i <- close + 1
+        elif text.[i] = '"' then
+            let mutable j = i + 1
+            while j < finish && text.[j] <> '"' do
+                if text.[j] = '\\' then j <- j + 1
+                j <- j + 1
+            i <- j + 1
+        else i <- i + 1
+    collected.ToArray()
+
+let private nodeToken (text: string) (start: int) (finish: int) : string =
+    let mutable i = start + 1
+    while i < finish && Char.IsWhiteSpace text.[i] do i <- i + 1
+    let mutable j = i
+    while j < finish && not (Char.IsWhiteSpace text.[j]) && text.[j] <> '[' && text.[j] <> ']' && text.[j] <> '"' do j <- j + 1
+    if j > i then text.Substring(i, j - i) else ""
+
+let private fieldStringValue (text: string) (start: int) (finish: int) : string =
+    let mutable i = start + 1
+    while i < finish && not (Char.IsWhiteSpace text.[i]) && text.[i] <> '[' && text.[i] <> ']' do i <- i + 1
+    while i < finish && Char.IsWhiteSpace text.[i] do i <- i + 1
+    if i < finish && text.[i] = '"' then
+        let stop = text.IndexOf('"', i + 1)
+        if stop > i then text.Substring(i + 1, stop - i - 1) else ""
+    else
+        let mutable j = i
+        while j < finish && not (Char.IsWhiteSpace text.[j]) && text.[j] <> '[' && text.[j] <> ']' do j <- j + 1
+        if j > i then text.Substring(i, j - i) else ""
+
+let private enclosingStarts (text: string) (index: int) : int list =
+    let stack = ResizeArray<int>()
+    let mutable i = 0
+    let mutable inString = false
+    while i < index do
+        let c = text.[i]
+        if inString then
+            if c = '\\' then i <- i + 1
+            elif c = '"' then inString <- false
+        else
+            match c with
+            | '"' -> inString <- true
+            | '[' -> do stack.Add i
+            | ']' -> if stack.Count > 0 then stack.RemoveAt(stack.Count - 1)
+            | _ -> ()
+        i <- i + 1
+    List.ofSeq stack
+
+let private enclosingScenario (text: string) (index: int) : string option =
+    let scenarioNode =
+        enclosingStarts text index
+        |> List.tryFind (fun start -> nodeToken text start (matchingBracket text start) = "Scenarios")
+    match scenarioNode with
+    | None -> None
+    | Some start ->
+        let finish = matchingBracket text start
+        let contains (s: int, e: int) = s < index && index < e
+        let listNode = childNodes text start finish |> Array.tryFind contains
+        match listNode with
+        | None -> None
+        | Some (ls, le) ->
+            let entry = childNodes text ls le |> Array.tryFind contains
+            match entry with
+            | None -> None
+            | Some (es, ee) ->
+                childNodes text es ee
+                |> Array.tryPick (fun (fs, fe) ->
+                    if nodeToken text fs fe = "Name" then Some (fieldStringValue text fs fe) else None)
+
+let private enclosingZone (text: string) (index: int) : string option =
+    let zoneNode =
+        enclosingStarts text index
+        |> List.tryFind (fun start -> nodeToken text start (matchingBracket text start) = "Zones")
+    match zoneNode with
+    | None -> None
+    | Some start ->
+        let mutable found = None
+        let mutable current = Some (start, matchingBracket text start)
+        let mutable searching = true
+        while searching do
+            match current with
+            | None -> searching <- false
+            | Some (s, e) when s <> start && nodeToken text s e <> "" ->
+                found <- Some (nodeToken text s e)
+                searching <- false
+            | Some (s, e) ->
+                current <- childNodes text s e |> Array.tryFind (fun (cs, ce) -> cs < index && index < ce)
+        found
+
+/// Build a readable location for a decode failure from the offending conversion source and the
+/// enclosing S-expression field path (scenario/zone/owner when recognisable).
+let private decodeContext (text: string) (message: string) : string =
+    let marker = "Conversion source: "
+    let index = message.IndexOf(marker, StringComparison.Ordinal)
+    let source = if index < 0 then "" else message.Substring(index + marker.Length)
+    let stripWhitespace (value: string) = String(value |> Seq.filter (fun c -> not (Char.IsWhiteSpace c)) |> Seq.toArray)
+    let compact = stripWhitespace text
+    let compactSource = stripWhitespace source
+    if compactSource.Length = 0 then "" else
+    let compactIndex = compact.IndexOf(compactSource, StringComparison.Ordinal)
+    if compactIndex < 0 then "" else
+
+    // Map the compact index back to the original text.
+    let mutable originalIndex = 0
+    let mutable seen = 0
+    while originalIndex < text.Length && seen < compactIndex do
+        if not (Char.IsWhiteSpace text.[originalIndex]) then seen <- seen + 1
+        originalIndex <- originalIndex + 1
+
+    // Collect the enclosing field names from the bracket stack.
+    let stack = ResizeArray<string option>()
+    for i in 0 .. originalIndex - 1 do
+        match text.[i] with
+        | '[' ->
+            let mutable j = i + 1
+            while j < text.Length && Char.IsWhiteSpace text.[j] do j <- j + 1
+            let mutable k = j
+            while k < text.Length && not (Char.IsWhiteSpace text.[k]) && text.[k] <> '[' && text.[k] <> ']' do k <- k + 1
+            let token = if k > j then text.Substring(j, k - j) else ""
+            let entry = if token.Length = 0 || token.StartsWith "[" then None else Some token
+            do stack.Add entry
+        | ']' ->
+            if stack.Count > 0 then do stack.RemoveAt(stack.Count - 1)
+        | _ -> ()
+    let path =
+        [ for item in stack do
+            match item with
+            | Some name when name <> "Name" && name <> "Some" -> name
+            | _ -> () ]
+    let scope =
+        if path |> List.contains "Slots" then "slot" else if path |> List.contains "Whole" then "Whole" else "value"
+    let owner =
+        let mutable found = ""
+        let mutable i = text.LastIndexOf("[Name ", originalIndex, StringComparison.Ordinal)
+        if i >= 0 then
+            let start = i + "[Name ".Length
+            if start < text.Length && text.[start] = '"' then
+                let stop = text.IndexOf('"', start + 1)
+                if stop > start + 1 then found <- text.Substring(start + 1, stop - start - 1)
+            else
+                let mutable stop = start
+                while stop < text.Length && not (Char.IsWhiteSpace text.[stop]) && text.[stop] <> ']' do stop <- stop + 1
+                if stop > start then found <- text.Substring(start, stop - start)
+        found
+    let location =
+        match enclosingScenario text originalIndex, enclosingZone text originalIndex with
+        | Some scenario, Some zone -> sprintf "scenario '%s' zone '%s'; " scenario zone
+        | Some scenario, None -> sprintf "scenario '%s'; " scenario
+        | None, Some zone -> sprintf "zone '%s'; " zone
+        | None, None -> ""
+    sprintf "%s%s%s; enclosing fields: %s" location (if owner = "" then "" else sprintf "in '%s' " owner) scope (String.Join(" > ", path))
+
+let private withDecodeContext (text: string) (action: unit -> 'T) : 'T =
+    try action () with ex ->
+        let context = decodeContext text ex.Message
+        if context = "" then reraise () else
+        failwithf "%s (%s)" ex.Message context
+
+/// Pretty-printing always emits every record field, including `None`. Part motions are optional and
+/// absent in most layers, so strip an empty `PartMotions` field to keep project text compact.
+let rec private stripEmptyPartMotions (symbol: Symbol) : Symbol =
     match symbol with
     | Symbol.Symbols (items, origin) ->
         let filtered =
             items
-            |> List.map stripEmptyPanes
+            |> List.map stripEmptyPartMotions
             |> List.filter (fun item ->
                 match item with
-                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "Panes" || name = "PartMotions" -> false
+                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "PartMotions" -> false
                 | _ -> true)
         Symbol.Symbols(filtered, origin)
-    | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPanes inner, origin)
+    | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPartMotions inner, origin)
     | other -> other
 
 let private prettyPrintProject (value: 'a) : string =
-    let symbol = valueToSymbol value |> stripEmptyPanes
+    let symbol = valueToSymbol value |> stripEmptyPartMotions
     PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
 
 /// The library as s-syntax text (FR-002).
@@ -471,7 +747,7 @@ let encode (registry: Registry) : string =
 
 /// Text back to a library. Raises on malformed text or an unsupported version — both are the loader's to report.
 let decode (text: string) : Registry =
-    scvalue<Project> text |> ofProject
+    withDecodeContext text (fun () -> scvalue<Project> text |> ofProject)
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
@@ -479,7 +755,7 @@ let encodeContents (contents: ScenarioContents) : string =
 
 /// Bare scenario-contents fragment text back to contents, or the failure's message when it cannot be read.
 let tryDecodeContents (text: string) : Result<ScenarioContents, string> =
-    try Ok (scvalue<ContentsDto> text |> ofContentsDto false) with ex -> Error ex.Message
+    try Ok (withDecodeContext text (fun () -> scvalue<ContentsDto> text |> ofContentsDto)) with ex -> Error ex.Message
 
 /// One cue value as s-syntax (the MCP cue payload, spec 108).
 let encodeCue (cue: Cue.Cue) : string =

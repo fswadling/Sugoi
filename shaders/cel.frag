@@ -26,11 +26,11 @@ layout(set = 3, binding = 0) uniform CelUniform {
 } cel;
 
 // Fixed this phase (FR-012).
-const float RAMP_THRESHOLD = 0.5;
-const float RAMP_SOFTNESS  = 0.05;
-const float ALPHA_CUTOFF   = 0.5;
+const float ALPHA_CUTOFF = 0.5;
 // Half-width (in the azimuthal dot) of the face's lit/shade switch at the 90° crossing.
 const float FACE_FADE_SOFTNESS = 0.05;
+
+#include "common/cel.glsl"
 
 void main() {
     vec4 tex = texture(uAlbedoMap, vUV);
@@ -45,9 +45,7 @@ void main() {
     // A face mesh takes an idealized front light (constant banding); every other mesh takes
     // the scene sun. The band *colours* below come from the scene either way.
     vec3 L = normalize(isFace ? cel.uFace.xyz : cel.uLightDir.xyz);
-    float band = smoothstep(RAMP_THRESHOLD - RAMP_SOFTNESS,
-                            RAMP_THRESHOLD + RAMP_SOFTNESS,
-                            dot(N, L) * 0.5 + 0.5);
+    float band = celBand(N, L);
 
     // A face keeps its idealized band *direction*, but its band *amount* switches with the sun's
     // azimuth: the full front light while the face points more toward the sun than away from it, and
@@ -69,6 +67,6 @@ void main() {
         band *= smoothstep(-FACE_FADE_SOFTNESS, FACE_FADE_SOFTNESS, toward);
     }
 
-    vec3 color = albedo * (cel.uAmbient.rgb + cel.uLightColor.rgb * band);
+    vec3 color = celLight(albedo, cel.uAmbient.rgb, cel.uLightColor.rgb, band);
     outColor = vec4(pow(color, vec3(1.0 / 2.2)), 1.0);
 }

@@ -426,6 +426,18 @@ let private glassRig () : SharedState.SharedState * GameplayState.GameplayState 
     let layerId = installLinked zone state.Physics assets "glass" "glass"
     shared, state, zone, layerId
 
+let private ambiguousGlassRig () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * uint32 =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let asset =
+        residentAsset "glass" [| blendSub |] [| environmentPart "window" 0 1; environmentPart "window" 0 1 |]
+    let assets = managerWith [] [] [ "glass", asset ]
+    let shared = headlessSharedWith assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let layerId = installLinked zone state.Physics assets "glass" "glass"
+    shared, state, zone, layerId
+
 let private roomRig () : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * uint32 * EntityRef =
     let assets = managerWith [] [] [ "room", roomAsset () ]
     let shared = headlessSharedWith assets
@@ -950,127 +962,127 @@ let ``resetLayer preserves proximity mode and payload`` () =
     Assert.Equal(Proximity custom, redone.Settings.Streaming)
     Assert.Equal(reset.PartEpoch, redone.PartEpoch)
 
-// ── Selected window pane authoring (spec 120 US1/US2/US3) ──
+// ── Part surface assignment authoring (spec 123) ──
+
+let private fadeAssignments (inside: Vector3) : Surface.Assignments =
+    { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+      Slots = [||] }
+
+let private assignedWhole (layer: EnvironmentLayer) : Surface.PartSurface option =
+    layer.Settings.PartSurfaces
+    |> Array.tryFind (Surface.samePartKey "pane" 0 1)
 
 [<Fact>]
-let ``enabling a pane fade commits one step with a proposed inside and disabling removes it in one step`` () =
+let ``assigning a fading window part commits one step and clearing removes it in one step`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId = glassRig ()
     let mutable state = initial
     let depth = state.Editor.Undo.Applied.Length
+    let inside = Vector3(0.0f, 0.0f, -1.0f)
 
-    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments inside)
     let layer = (Zone.tryLayer zone layerId).Value
-    Assert.Equal(1, layer.Settings.Panes.Length)
-    let pane = layer.Settings.Panes.[0]
-    Assert.Equal("pane", pane.Name)
-    Assert.Equal(0, pane.SubmeshIndex)
-    Assert.Equal(1, pane.SubmeshCount)
-    assertVec3 0.0001f Vector3.UnitX pane.Inside
+    Assert.Equal(1, layer.Settings.PartSurfaces.Length)
+    let entry = layer.Settings.PartSurfaces.[0]
+    Assert.Equal("pane", entry.Name)
+    Assert.Equal(0, entry.SubmeshIndex)
+    Assert.Equal(1, entry.SubmeshCount)
+    let surface =
+        match entry.Assignments.Whole with
+        | Some composition -> Some composition.Surface
+        | None -> None
+    Assert.Equal(Some (Surface.WindowFade (Surface.Imported, inside)), surface)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     Assert.True(zone.Batch.Dirty)
 
-    // Re-enabling an already selected pane is a no-op.
-    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    // Re-assigning the same value is a no-op.
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments inside)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
 
     do Undo.undoHistory shared &state
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     do Undo.redoHistory shared &state
-    Assert.Equal<SelectedPane array>([| pane |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| entry |], (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
 
-    Selection.setPaneFade shared &state layerId "pane" 0 1 false
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
-    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
-    // Disabling an absent pane is a no-op.
-    Selection.setPaneFade shared &state layerId "pane" 0 1 false
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 Surface.emptyAssignments
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
     do Undo.undoHistory shared &state
-    Assert.Equal<SelectedPane array>([| pane |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal(1, (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces.Length)
 
 [<Fact>]
-let ``flip inside negates the pane direction in one step and undo redo restore it`` () =
+let ``flipPartInside negates the fade direction in one step and undo redo restore it`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId = glassRig ()
     let mutable state = initial
     let depth0 = state.Editor.Undo.Applied.Length
 
-    // Flipping an unselected pane is refused with a diagnostic and no step.
-    Selection.flipPaneInside shared &state layerId "pane" 0 1
+    Selection.flipPartInside shared &state layerId "pane" 0 1
     Assert.Equal(depth0, state.Editor.Undo.Applied.Length)
-    Assert.Contains("not enabled", Diagnostics.lastMessage ())
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Contains("no surface assignments", Diagnostics.lastMessage ())
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
 
-    Selection.setPaneFade shared &state layerId "pane" 0 1 true
-    let before = (Zone.tryLayer zone layerId).Value.Settings.Panes.[0]
+    let inside = Vector3(0.0f, 0.0f, -1.0f)
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments inside)
+    let before = (assignedWhole (Zone.tryLayer zone layerId).Value).Value
     let depth = state.Editor.Undo.Applied.Length
-    Selection.flipPaneInside shared &state layerId "pane" 0 1
-    let flipped = (Zone.tryLayer zone layerId).Value.Settings.Panes.[0]
-    assertVec3 0.0001f (-before.Inside) flipped.Inside
+    Selection.flipPartInside shared &state layerId "pane" 0 1
+    let flipped = (assignedWhole (Zone.tryLayer zone layerId).Value).Value
+    let flippedInside =
+        match flipped.Assignments.Whole with
+        | Some { Surface = Surface.WindowFade (_, direction) } -> direction
+        | _ -> failwith "expected a window fade"
+    assertVec3 0.0001f (-inside) flippedInside
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     do Undo.undoHistory shared &state
-    Assert.Equal<SelectedPane array>([| before |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| before |], (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     do Undo.redoHistory shared &state
-    Assert.Equal<SelectedPane array>([| flipped |], (Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| flipped |], (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
 
 [<Fact>]
-let ``pane authoring works on editable layers as well as linked layers`` () =
+let ``part assignment authoring works on editable layers as well as linked layers`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId = glassRig ()
     let mutable state = initial
     Selection.makeLayerEditable shared &state layerId
     let depth = state.Editor.Undo.Applied.Length
-    Selection.setPaneFade shared &state layerId "pane" 0 1 true
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments Vector3.UnitX)
     Assert.Equal(Editable, (Zone.tryLayer zone layerId).Value.Link)
-    Assert.Equal(1, (Zone.tryLayer zone layerId).Value.Settings.Panes.Length)
+    Assert.Equal(1, (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces.Length)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-    Selection.flipPaneInside shared &state layerId "pane" 0 1
+    Selection.flipPartInside shared &state layerId "pane" 0 1
     Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
-    Selection.setPaneFade shared &state layerId "pane" 0 1 false
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 Surface.emptyAssignments
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     Assert.Equal(depth + 3, state.Editor.Undo.Applied.Length)
 
 [<Fact>]
-let ``ineligible pane parts and invalid pane settings are refused with diagnostics and no step`` () =
+let ``ineligible and invalid part assignments are refused with diagnostics and no step`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId, _ = roomRig ()
     let mutable state = initial
     let depth = state.Editor.Undo.Applied.Length
 
     // The opaque room wall has no blended glass submesh.
-    Selection.setPaneFade shared &state layerId "wall" 0 1 true
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    Selection.setPartAssignments shared &state layerId "wall" 0 1 (fadeAssignments Vector3.UnitZ)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     Assert.Contains("blended glass", Diagnostics.lastMessage ())
 
-    // A part that is not present in the layer cannot be selected.
-    Selection.setPaneFade shared &state layerId "missing" 0 1 true
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    // A part that is not present in the layer cannot receive a new assignment.
+    Selection.setPartAssignments shared &state layerId "missing" 0 1 (fadeAssignments Vector3.UnitZ)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     Assert.Contains("not present", Diagnostics.lastMessage ())
 
-    // Invalid layer settings are refused without recording a step.
-    let invalidPanes = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Inside = Vector3.Zero } |]
-    Selection.setLayerSettings shared &state layerId { defaultLayerSettings with Panes = invalidPanes }
-    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.Panes)
+    // Invalid assignment values are refused without recording a step.
+    let invalidAssignments : Surface.Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.Zero) }
+          Slots = [||] }
+    Selection.setPartAssignments shared &state layerId "wall" 0 1 invalidAssignments
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
-    Assert.False(String.IsNullOrEmpty(Diagnostics.lastMessage ()))
-
-    // A part with invalid bounds cannot propose an inside direction.
-    do Diagnostics.clear ()
-    let baseSub = triangleSubmesh ()
-    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
-    let invalidPart = { environmentPart "pane" 0 1 with Bounds = { Min = Vector3.One; Max = Vector3.Zero } }
-    let assets = managerWith [] [] [ "bad", residentAsset "bad" [| blendSub |] [| invalidPart |] ]
-    let shared2 = headlessSharedWith assets
-    let zone2 = Zone.create ()
-    let mutable state2 = gameplayState zone2
-    let layerId2 = installLinked zone2 state2.Physics assets "bad" "bad"
-    let depth2 = state2.Editor.Undo.Applied.Length
-    Selection.setPaneFade shared2 &state2 layerId2 "pane" 0 1 true
-    Assert.Empty((Zone.tryLayer zone2 layerId2).Value.Settings.Panes)
-    Assert.Equal(depth2, state2.Editor.Undo.Applied.Length)
-    Assert.Contains("invalid bounds", Diagnostics.lastMessage ())
+    Assert.False(String.IsNullOrEmpty(Diagnostics.lastMessage ()), "expected a diagnostic")
 
 // ── Part motion authoring, rename and duplicate (spec 122) ──
 
@@ -1207,3 +1219,213 @@ let ``reset to source and link changes preserve authored definitions`` () =
     ignore (Zone.resetLayerToSource zone state.Physics shared.Assets layer.Id)
     Assert.True((Zone.tryLayer zone layer.Id).Value.PartMotions.ContainsKey "left")
     Assert.Equal(Some slideDef, (Zone.tryLayer zone layer.Id).Value.PartMotions.TryFind "left")
+
+[<Fact>]
+let ``prop surface assignments commit one PropSurfacesSet step and update the resolved slice`` () =
+    do Diagnostics.clear ()
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let asset = residentAsset "glassprop" [| blendSub |] [||]
+    let assets = managerWith [] [ "glassprop", asset ] []
+    let shared = headlessSharedWith assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let ref = Zone.spawnProp zone state.Physics assets (entity "glass prop") "glassprop"
+    let inside = Vector3.UnitZ
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.setPropAssignments shared &state ref (fadeAssignments inside)
+    let prop = zone.Props.Get(handleOf ref)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    match prop.State.Surfaces.Whole with
+    | Some { Surface = Surface.WindowFade (Surface.Imported, direction) } -> assertVec3 0.0001f inside direction
+    | _ -> Assert.Fail "expected the whole prop assignment to be a window fade"
+    Assert.Equal(Surface.StaticWindowPbr, prop.Renderer.Slice.[0].Technique)
+    Assert.True zone.Batch.Dirty
+
+    // Re-assigning the same value is a no-op.
+    Selection.setPropAssignments shared &state ref (fadeAssignments inside)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+
+    do Undo.undoHistory shared &state
+    let undone = zone.Props.Get(handleOf ref)
+    Assert.Equal(Surface.emptyAssignments, undone.State.Surfaces)
+    Assert.Empty(undone.Renderer.Slice)
+    Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt undone.Renderer 0).Technique)
+    do Undo.redoHistory shared &state
+    Assert.True((zone.Props.Get(handleOf ref)).State.Surfaces.Whole.IsSome)
+
+[<Fact>]
+let ``ambiguous part identities refuse assignments and resolve to the imported default`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = ambiguousGlassRig ()
+    let mutable state = initial
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.setPartAssignments shared &state layerId "window" 0 1 (fadeAssignments Vector3.UnitZ)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("ambiguous", Diagnostics.lastMessage ())
+
+    // An assignment authored directly still never binds to either neighbouring part.
+    let surface : Surface.PartSurface =
+        { Name = "window"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = fadeAssignments Vector3.UnitZ }
+    do Diagnostics.clear ()
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    Assert.Contains("ambiguous", Diagnostics.lastMessage ())
+    let layer = (Zone.tryLayer zone layerId).Value
+    for index in 0u .. 1u do
+        let part = layer.Parts.Get { Index = index; Generation = 0u }
+        Assert.Empty(part.Renderer.Slice)
+        Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt part.Renderer 0).Technique)
+    let issues = EnvironmentLayer.unresolvedPartSurfaces shared.Assets.Environments.["glass"] layer.Parts layer.Settings.PartSurfaces
+    Assert.Equal(1, issues.Length)
+    Assert.Contains("ambiguous", snd issues.[0])
+    Assert.Contains("Whole > WindowFade > Imported", snd issues.[0])
+
+    // Deleting one twin preserves the authored key and promotes the remaining part to unique.
+    let first = partRef layer.PartEpoch 0u 0u
+    let second = partRef layer.PartEpoch 1u 0u
+    do Zone.removePart zone state.Physics first
+    let afterDelete = (Zone.tryLayer zone layerId).Value
+    Assert.Equal<Surface.PartSurface array>([| surface |], afterDelete.Settings.PartSurfaces)
+    Assert.Equal(Surface.StaticWindowPbr, (afterDelete.Parts.Get(handleOf second)).Renderer.Slice.[0].Technique)
+
+[<Fact>]
+let ``renaming an ambiguous part refreshes both renamed and remaining renderers and undo restores`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = ambiguousGlassRig ()
+    let mutable state = initial
+    let layer = (Zone.tryLayer zone layerId).Value
+    let first = partRef layer.PartEpoch 0u 0u
+    let second = partRef layer.PartEpoch 1u 0u
+    let surface : Surface.PartSurface =
+        { Name = "window"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = fadeAssignments Vector3.UnitZ }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    let cmd = Rename (GameplayState.startZone, first, "window", "renamed")
+    do Command.apply zone state.Physics shared.Assets cmd
+    let renamed = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt (renamed.Parts.Get(handleOf first)).Renderer 0).Technique)
+    Assert.Equal(Surface.StaticWindowPbr, (renamed.Parts.Get(handleOf second)).Renderer.Slice.[0].Technique)
+    match Surface.findPart renamed.Settings.PartSurfaces "window" 0 1 with
+    | ValueSome _ -> ()
+    | ValueNone -> Assert.Fail "expected the authored key to remain on the original name"
+    do Command.undo zone state.Physics shared.Assets cmd
+    let reverted = (Zone.tryLayer zone layerId).Value
+    Assert.Empty((reverted.Parts.Get(handleOf first)).Renderer.Slice)
+    Assert.Empty((reverted.Parts.Get(handleOf second)).Renderer.Slice)
+
+[<Fact>]
+let ``explicit part deletion removes its owned surface entry and undo restores it`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    let layer = (Zone.tryLayer zone layerId).Value
+    let ref = partRef layer.PartEpoch 0u 0u
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments Vector3.UnitZ)
+    let withSurface = (Zone.tryLayer zone layerId).Value
+    let before = (assignedWhole withSurface).Value
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.deleteRef shared &state ref
+    Assert.False(Zone.isAlive zone ref)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.True(Zone.isAlive zone ref)
+    Assert.Equal<Surface.PartSurface array>([| before |], restored.Settings.PartSurfaces)
+
+[<Fact>]
+let ``undoing part deletion after source eviction restores authored state without resources`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    Selection.makeLayerEditable shared &state layerId
+    let layer = (Zone.tryLayer zone layerId).Value
+    let ref = partRef layer.PartEpoch 0u 0u
+    Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments Vector3.UnitZ)
+    let withSurface = (Zone.tryLayer zone layerId).Value
+    let before = (assignedWhole withSurface).Value
+    Selection.deleteRef shared &state ref
+    Assert.False(Zone.isAlive zone ref)
+
+    // Unload the layer and evict its source before undoing the deletion.
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { withSurface.Settings with Streaming = Manual false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+    let original = shared.Assets.Environments.["glass"].Residency
+    shared.Assets.Environments.["glass"].Residency <- EnvironmentAsset.NotLoaded
+
+    do Undo.undoHistory shared &state
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.True(Zone.isAlive zone ref)
+    Assert.True((restored.Parts.Get(handleOf ref)).Physics.IsNone)
+    Assert.Equal<Surface.PartSurface array>([| before |], restored.Settings.PartSurfaces)
+
+    // The source returns: re-enable attaches the restored part and resolves its slice.
+    shared.Assets.Environments.["glass"].Residency <- original
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { restored.Settings with Streaming = Manual true }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    let active = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Active, active.State)
+    Assert.True((active.Parts.Get(handleOf ref)).Physics.IsSome)
+    Assert.Equal(Surface.StaticWindowPbr, (active.Parts.Get(handleOf ref)).Renderer.Slice.[0].Technique)
+
+[<Fact>]
+let ``unresolved part assignments can be removed from the layer and undo restores them`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, layerId = glassRig ()
+    let mutable state = initial
+    let entry : Surface.PartSurface =
+        { Name = "ghost"; SubmeshIndex = 5; SubmeshCount = 2; Assignments = fadeAssignments Vector3.UnitZ }
+    let settings = { (Zone.tryLayer zone layerId).Value.Settings with PartSurfaces = [| entry |] }
+    do Selection.setLayerSettings shared &state layerId settings
+    let depth = state.Editor.Undo.Applied.Length
+    Selection.removePartAssignments shared &state layerId "ghost" 5 2
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    do Undo.undoHistory shared &state
+    Assert.Equal<Surface.PartSurface array>([| entry |], (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+
+[<Fact>]
+let ``surface draft resolution ignores a sibling node and clears only a stale same-node draft`` () =
+    let owner = partRef 1u 0u 0u
+    let key : EditorState.SurfaceEdit =
+        { Owner = owner
+          LayerId = 1u
+          PartEpoch = 1u
+          Scope = Some 0
+          NodePath = [ 0 ]
+          Committed = Vector3.UnitZ
+          History = (1, 0)
+          Inside = Vector3.UnitZ }
+    let sibling = { key with Scope = Some 1; Inside = Vector3.UnitX }
+    let struct (siblingWorking, clearSibling) = Inspector.surfaceDraft (Some sibling) key Vector3.UnitZ
+    Assert.Equal(Vector3.UnitZ, siblingWorking)
+    Assert.False(clearSibling)
+    let stale = { key with Committed = Vector3.UnitX; Inside = Vector3.UnitY }
+    let struct (staleWorking, clearStale) = Inspector.surfaceDraft (Some stale) key Vector3.UnitZ
+    Assert.Equal(Vector3.UnitZ, staleWorking)
+    Assert.True(clearStale)
+    let active = { key with Inside = Vector3.UnitY }
+    let struct (activeWorking, clearActive) = Inspector.surfaceDraft (Some active) key Vector3.UnitZ
+    Assert.Equal(Vector3.UnitY, activeWorking)
+    Assert.False(clearActive)
+
+[<Fact>]
+let ``two layers sharing a glass asset keep independent opposite fade directions`` () =
+    do Diagnostics.clear ()
+    let shared, initial, zone, firstId = glassRig ()
+    let mutable state = initial
+    let secondId = installLinked zone state.Physics shared.Assets "glass" "second"
+    Selection.setPartAssignments shared &state firstId "pane" 0 1 (fadeAssignments Vector3.UnitZ)
+    Selection.setPartAssignments shared &state secondId "pane" 0 1 (fadeAssignments Vector3.UnitX)
+    let insideOf (layerId: uint32) : Vector3 =
+        let layer = (Zone.tryLayer zone layerId).Value
+        match assignedWhole layer with
+        | Some { Assignments = { Whole = Some { Surface = Surface.WindowFade (Surface.Imported, inside) } } } -> inside
+        | _ -> failwith "expected a window fade assignment"
+    assertVec3 0.0001f Vector3.UnitZ (insideOf firstId)
+    assertVec3 0.0001f Vector3.UnitX (insideOf secondId)
+    Selection.flipPartInside shared &state firstId "pane" 0 1
+    assertVec3 0.0001f -Vector3.UnitZ (insideOf firstId)
+    assertVec3 0.0001f Vector3.UnitX (insideOf secondId)

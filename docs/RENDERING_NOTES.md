@@ -447,34 +447,16 @@ single-sided panel from behind contributes zero visible samples while a double-s
 and matched frame-time comparisons; a material flag or audit triangle count alone is not evidence of
 savings.
 
-## 19. Distance-based window glass fade (spec 120)
+## 19. Distance-based window glass fade (spec 120; pane path retired by spec 123)
 
-`LayerSettings.Panes : SelectedPane array` opts placed parts into the directional window fade. Each
-`SelectedPane` carries `(Name, SubmeshIndex, SubmeshCount)` identifying a layer part plus a pane-local
-`Inside` direction; entries are validated on decode, editor edits and `Zone.setLayerSettings`, and
-unresolved keys are reported through `Diagnostics` on activation/source changes/pane edits and kept.
-Only submeshes whose runtime material is `Gltf.Blend` fade; frames, opaque/mask submeshes, props and
-unselected glass are untouched.
-
-The unified static instance record grows from 112 to 160 bytes: after the model (64 bytes) and normal
-(48 bytes) rows, locations 10–12 are Float4 `(Min.xyz, Enabled ? 1 : 0)`, `(Max.xyz, 0)` and
-`(Inside.xyz, 0)` (offsets 112, 128, 144; pipeline `Pitch = 160`). The PerDraw vertex uniform grows to
-80 bytes with `cameraPos` after the 64-byte `viewProj`; both `render` and `renderTransparent` push it.
-`EnvironmentBatch` fills enabled params only for a matched selected part's blend submeshes during the
-content-dirty fill and stores them on `TransparentInstance.Fade` so transparent reordering preserves
-them.
-
-`static.vert` transforms the pane bounds/inside, tests the camera against the authored inside plane,
-computes the shortest distance to the oriented bounds box (clamped along the transformed local axes),
-then evaluates a smoothstep from 6 m (near authored appearance) to 7 m (opaque); inside or at the plane
-`vFade = 0`. `static.frag` mixes the blend alpha toward 1.0 with `vFade` while keeping mask cutoff and
-opaque alpha unchanged. The fade is evaluated entirely in the shader from the camera uniform: a fixed
-camera with an unchanged scene rebuilds/uploads nothing, camera motion changes no fade parameters and
-performs no fade-driven instance writes/uploads or managed allocations (existing spec 116 transparent
-ordering/re-staging remains unchanged), and only a content or pane-selection change marks the batch
-dirty and rewrites staging. `EnvironmentLayer.paneFadeFactor`/`effectiveOpacity` are the pure CPU
-reference used by headless tests. `shaders/static.vert.spv` and `shaders/static.frag.spv` are rebuilt
-with `glslc`.
+Spec 120 introduced `LayerSettings.Panes : SelectedPane array` and pane-specific scans in
+`EnvironmentBatch` plus fade packing in `static.vert`/`static.frag`. That pane-specific authoring,
+lookup, packing and shader path is **retired** by spec 123 (§21): there is no `Panes` or `SelectedPane`
+field, old project formats are rejected, and the batch no longer searches for panes. The fade *rule*
+itself is preserved as the `WindowFade` surface modifier: directional inside plane, closest point on the
+oriented part bounds, smoothstep from 6 m to 7 m, blended-alpha-only eligibility and optional finish.
+`EnvironmentLayer.paneFadeFactor`/`effectiveOpacity` remain the pure CPU reference used by headless
+tests.
 
 ## 20. Part-authored motion (spec 122)
 
@@ -503,6 +485,74 @@ incremental batch path was added. A live Release measurement of Midori School
 vsync cap (avg 16.85 ms/frame, last 16.76–16.94 ms) with update 0.25–0.40 ms,
 record 1.8–4.2 ms and phases 2.5–5.1 ms; the full-batch refresh stays within the
 frame budget, so incremental batch work remains deferred.
+
+## 21. Composable surfaces and lighting (spec 123)
+
+Surfaces are authored as a recursive expression (`Imported` or `WindowFade (input, inside)`) plus an
+independent lighting choice (`Pbr` or `Cel`), attached to a standalone prop or a layer part as whole or
+per-material-slot assignments (`core/Surface.fs`). Resolved per-submesh techniques replace pane scans:
+`world/SurfaceResolver.fs` computes one placement-owned `EnvironmentRender.Slice` per renderer, and
+`EnvironmentBatch` keys its draw registry by `(vertex buffer, technique, mirrored)` and groups only
+adjacent equal slots in the stable back-to-front transparent order. A/B/A transparent runs stay three
+runs; each item carries generic `SurfaceInstanceData` (`Data0..Data2`), and the bind path still binds
+the run's material resources even when the pipeline did not change. `world/SurfaceResolver.fs` is the
+only place that defines what those vectors mean (the window modifier writes local bounds and inside
+direction); the batcher only passes them through. Clearing layer attachments resets the batch registry
+and lookup, so replacing an editable layer's source cannot retain stale draw groups when a new mesh
+reuses a previous vertex-buffer handle. Ambiguous authored part keys never bind to a part.
+`EnvironmentLayer.buildPartLookup` builds the live part-identity and assignment lookups once per
+layer attach pass or membership change, so resolving every part stays linear and no per-part
+whole-layer scan occurs. `SurfaceBinding` owns static/actor technique →
+pipeline selection and the 128/144-byte fragment upload plus per-technique sampler count;
+`StaticMesh.drawInstanced` binds geometry and draws. Actors keep their separate skinned submission
+but select `ActorCel`/`ActorOutline` from their fixed imported-cel composition through the same
+technique vocabulary and `SurfaceBinding.actorPipeline`.
+
+Shared GLSL lives in `shaders/common/`: `cel.glsl` (one body ramp and light-colour rule, shared by
+actor `cel.frag` with its face adjustment and static cel), `static-material.glsl` (sampling, alpha
+mode/cutoff and albedo helpers), `pbr.glsl` (GGX and ambient/emission), and `window.glsl` (the oriented
+vertex fade and the fragment alpha/finish mix). Entry points are `static.vert`, `static.frag`,
+`static-cel.frag`, `window.vert`, `window.frag`, `window-cel.frag` and `cel.frag`. Ordinary
+fragment uniforms are 128 bytes with 4 samplers (PBR) or 1 sampler (cel); window variants append the
+finish vector at byte 128 (144 bytes total, negative roughness means no finish) and declare the fade
+varying at location 3. `cel.frag` keeps its 80-byte actor uniform and separate `outline.frag`.
+
+`Gpu.StaticPipelineSet` owns **18** static pipelines: six program/blend combinations × three cull modes
+(none, back, front):
+
+| Technique | Vertex | Fragment | Fragment uniform | Samplers | Cull variants |
+|---|---|---|---|---|---|
+| PBR opaque/mask | static.vert | static.frag | 128 B | 4 | 3 |
+| PBR blend | static.vert | static.frag | 128 B | 4 | 3 |
+| PBR window | window.vert | window.frag | 144 B | 4 | 3 |
+| Cel opaque/mask | static.vert | static-cel.frag | 128 B | 1 | 3 |
+| Cel blend | static.vert | static-cel.frag | 128 B | 1 | 3 |
+| Cel window | window.vert | window-cel.frag | 144 B | 1 | 3 |
+
+The static instance record stays 160 bytes: six transform rows at locations 3–9, then locations 10–12
+at offsets 112/128/144 for the three generic vectors. `Gpu.InstanceLayout { ExtraVectors }` describes
+how many vectors a pipeline declares: ordinary static pipelines declare none; window pipelines
+declare three. The window resolver fills `(local bounds min xyz, enabled flag w)`,
+`(local bounds max xyz, 0)` and `(local inside xyz, 0)`; ordinary techniques write zeros. Invalid
+bounds keep the window technique but clear the flag so fade stays off. The vertex uniform remains 80
+bytes (`viewProj` + `cameraPos`). A fixed view rebuilds/uploads nothing; camera-only motion changes no
+fade vectors and triggers no instance uploads or managed allocations.
+
+Rebuild all affected SPIR-V entry points with the shared-include path (a missing include fails the
+compile):
+
+```bash
+export DOTNET_ROLL_FORWARD=Major
+for shader in static.vert window.vert static.frag static-cel.frag window.frag window-cel.frag cel.frag
+do
+  glslc -Ishaders "shaders/$shader" -o "shaders/$shader.spv"
+done
+```
+
+`Sugoi.fsproj` `CopyShaders` copies all of these outputs, including `static-cel.frag.spv`,
+`window.vert.spv`, `window.frag.spv` and `window-cel.frag.spv`. Change a file under `shaders/common/`
+and every entry point that includes it must be recompiled. Shader failure unwinds partial pipeline
+creation and shutdown releases each of the 18 pipelines and their modules once.
 
 ## Known follow-ups
 

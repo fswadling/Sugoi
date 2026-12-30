@@ -7,6 +7,8 @@
 
   <ItemGroup>
     <Compile Include="TestSupport.fs" />
+    <!-- Composable surfaces (spec 123): expression shape, validation, precedence and editing. -->
+    <Compile Include="SurfaceTests.fs" />
     <Compile Include="SlotMapTests.fs" />
     <Compile Include="LruTests.fs" />
     <Compile Include="DiagnosticsTests.fs" />

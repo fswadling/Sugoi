@@ -124,14 +124,16 @@ Sugoi/
 │   ├── Iqm.fs                  #   IQM binary parser (actors)
 │   ├── Gltf.fs                 #   scoped glTF parser (environments/props)
 │   ├── Input.fs                #   keyboard/mouse snapshot
-│   └── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
+│   ├── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
+│   └── Surface.fs              #   composable surfaces: expression validation, assignments and technique tags (spec 123)
 ├── physics/                    # Jolt Physics (NuGet `JoltPhysicsSharp`)
 │   └── Physics.fs              #   Jolt-backed world + a thin F# adapter
 ├── render/                     # generic GPU / visual modules
 │   ├── Gpu.fs                  #   SDL_gpu device/swapchain/pass wrapper + per-load upload timing (spec 105)
 │   ├── Texture.fs              #   texture / material loading + explicit native preload (spec 105)
+│   ├── SurfaceBinding.fs       #   fragment uniforms, sampler binding and technique pipeline selection (spec 123)
 │   ├── Mesh.fs                 #   GPU buffers + draw
-│   ├── StaticMesh.fs           #   unskinned geometry buffers + draw
+│   ├── StaticMesh.fs           #   unskinned geometry buffers + instanced draw only (spec 123)
 │   ├── InstanceBuffer.fs       #   instance-data buffer for batched draws
 │   ├── ImGui.fs                #   cimgui `ig*` binding
 │   ├── ImGuiSdl3.fs            #   SDL3 + SDL_gpu backend shim
@@ -157,7 +159,8 @@ Sugoi/
 ├── world/                      # the game domain: entities, zones, assets, and their renderers
 │   ├── Entity.fs               #   entity kinds, EntityRef, transform, base, layer types (`EnvironmentLayer`), part-motion definitions and runtime pose (specs 114/122)
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
-│   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, unresolved panes/motions, zone status (specs 114/120/122)
+│   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
+│   ├── SurfaceResolver.fs      #   placement-owned generic surface slices, technique selection and edit eligibility (spec 123)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
 │   │                           #     active-motion array, effective-pose body sync, owns its batch; the authored contents a delete carries, `ZoneContents` (specs 048/114/122)
@@ -174,12 +177,12 @@ Sugoi/
 │   ├── Assets.fs               #   asset manager + manifests
 │   ├── ActorRender.fs          #   skinned actor rendering
 │   ├── EnvironmentRender.fs    #   static environment + prop rendering
-│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, multi-layer placement/culling with per-layer snapshots (specs 113/114)
+│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, technique-keyed runs, multi-layer placement/culling with per-layer snapshots (specs 113/114/123)
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`, version 5 with layers, part-motion definitions and v1 migration; v2–v4 rejected) at the launch working directory (specs 095/114/122); its reference `Store` owns the watch state (spec 105)
+│   └── Project.fs              #   the project file: the scenario library as s-syntax (`project.manifest`, version 6 with layers, part-motion definitions and inline surface assignments; older versions rejected) at the launch working directory (specs 095/114/122/123); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
@@ -199,11 +202,11 @@ Sugoi/
 ├── editor/                     # editor (consumes everything below)
 │   ├── Editor.fs               #   orchestration: docking, shortcuts
 │   ├── Spawning.fs             #   single entity-creation surface (undo-paired)
-│   ├── Selection.fs            #   selection edits (delete / duplicate)
+│   ├── Selection.fs            #   selection edits (delete / duplicate) and surface assignment commits (spec 123)
 │   ├── Raycast.fs              #   screen-ray picking math
 │   ├── Viewport.fs             #   3D viewport + gizmos
 │   ├── Outliner.fs
-│   ├── Inspector.fs            #   single editing surface for the selection
+│   ├── Inspector.fs            #   single editing surface for the selection, including the recursive surface editor (spec 123)
 │   ├── AssetBrowser.fs
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)
@@ -216,7 +219,7 @@ Sugoi/
 ├── native/                     # native libs (ImGui + cimgui + backends)
 ├── test/                       # one <Module>Tests.fs per module (flat)
 ├── assets/                     # data: glTF, IQM, textures, manifests
-├── shaders/                    # data: SPIR-V / GLSL
+├── shaders/                    # data: SPIR-V / GLSL entry points; common/ holds shared GLSL includes (spec 123)
 ├── docs/
 └── specs/
 ```

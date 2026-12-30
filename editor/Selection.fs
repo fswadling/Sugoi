@@ -44,7 +44,18 @@ let deleteRef (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         match ref.Kind with
         | EntityKind.Actor -> ActorDelete (state.ActiveZone, ref, Zone.captureActor zone ref)
         | EntityKind.Prop -> PropDelete (state.ActiveZone, ref, Zone.captureProp zone ref)
-        | EntityKind.Part -> PartDelete (state.ActiveZone, ref, Zone.capturePart zone ref)
+        | EntityKind.Part ->
+            let layer = Zone.tryLayerForPart zone ref
+            match layer with
+            | ValueNone -> invalidOp "deleteRef: the part's layer is not live"
+            | ValueSome layer ->
+                let part = Zone.capturePart zone ref
+                let found = Surface.findPart layer.Settings.PartSurfaces part.Base.Name part.SubmeshIndex part.SubmeshCount
+                let surface =
+                    match found with
+                    | ValueSome entry -> Some entry
+                    | ValueNone -> None
+                PartDelete (state.ActiveZone, ref, part, surface)
         | EntityKind.Waypoint -> WaypointDelete (state.ActiveZone, ref, Zone.captureWaypoint zone ref)
         | EntityKind.Trigger -> TriggerDelete (state.ActiveZone, ref, Zone.captureTrigger zone ref)
         | EntityKind.Environment -> invalidOp "deleteRef: the environment is not an addressable entity"
@@ -107,7 +118,7 @@ let renameRef (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         match Zone.tryLayerForPart zone ref with
         | ValueNone -> Error "rename refused: the part's layer is not loaded"
         | ValueSome layer when not (Zone.partNameAvailable layer name) ->
-            Error (sprintf "rename refused: '%s' is already used by a live part or motion definition in layer '%s'" name layer.Name)
+            Error (sprintf "rename refused: '%s' is already used by a live part, motion definition or surface assignment in layer '%s'" name layer.Name)
         | ValueSome _ ->
             let cmd = Rename (state.ActiveZone, ref, e.Name, name)
             do Undo.commit shared &state cmd
@@ -313,88 +324,135 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
+    let surfaces = Surface.validatePartSurfaces settings.PartSurfaces
     let validation =
-        match EnvironmentLayer.validatePanes settings.Panes with
+        match surfaces with
         | Error reason -> Error reason
         | Ok () ->
-            match settings.Streaming with
+            let streaming = settings.Streaming
+            match streaming with
             | Proximity proximity -> EnvironmentLayer.validateProximity proximity
             | _ -> Ok ()
     match validation with
-    | Error reason -> do Diagnostics.reportf "layer '%s': %s" layer.Name reason
+    | Error reason -> do Diagnostics.reportf "zone '%s' layer '%s': %s" state.ActiveZone layer.Name reason
     | Ok () when settings = layer.Settings -> ()
     | Ok () -> do Undo.commit shared &state (LayerSettingsSet (state.ActiveZone, layerId, layer.Settings, settings))
 
-let private findPanePart (layer: EnvironmentLayer) (name: string) (submeshIndex: int) (submeshCount: int) : (PropState * Transform * EnvironmentRender.EnvironmentRender) option =
-    let slots = layer.Parts.Slots
-    let mutable found = None
-    let mutable i = 0
-    while found.IsNone && i < slots.Length do
-        let slot = &slots.[i]
-        if slot.Alive then
-            let part = slot.Value.State
-            if part.SubmeshIndex = submeshIndex
-               && part.SubmeshCount = submeshCount
-               && System.String.Equals(part.Base.Name, name, System.StringComparison.Ordinal) then
-                found <- Some (part, Entity.effectiveTransform slot.Value, slot.Value.Renderer)
-        i <- i + 1
-    found
+let private findPartTarget (layer: EnvironmentLayer) (name: string) (submeshIndex: int) (submeshCount: int) : Result<PropState * EnvironmentRender.EnvironmentRender, string> =
+    let resolution = EnvironmentLayer.partResolutionIn layer.Parts name submeshIndex submeshCount
+    let range = sprintf "%d..%d" submeshIndex (submeshIndex + submeshCount - 1)
+    match resolution with
+    | EnvironmentLayer.Missing -> Error (sprintf "part '%s' (submeshes %s) is not present" name range)
+    | EnvironmentLayer.Ambiguous -> Error (sprintf "part '%s' (submeshes %s) matches multiple parts (ambiguous)" name range)
+    | EnvironmentLayer.Unique ->
+        let slots = layer.Parts.Slots
+        let mutable found = None
+        let mutable i = 0
+        while found.IsNone && i < slots.Length do
+            let slot = &slots.[i]
+            if slot.Alive then
+                let state = slot.Value.State
+                if state.SubmeshIndex = submeshIndex
+                   && state.SubmeshCount = submeshCount
+                   && System.String.Equals(state.Base.Name, name, System.StringComparison.Ordinal) then
+                    found <- Some (state, slot.Value.Renderer)
+            i <- i + 1
+        match found with
+        | Some target -> Ok target
+        | None -> Error (sprintf "part '%s' (submeshes %s) is not present" name range)
 
-/// Enable or disable one placed pane as a fade pane (one LayerSettingsSet step; linked/editable alike).
-let setPaneFade (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (enabled: bool) : unit =
+let private applyPartAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (layer: EnvironmentLayer) (partName: string) (submeshIndex: int) (submeshCount: int) (assignments: Surface.Assignments) : unit =
+    let entry : Surface.PartSurface =
+        { Name = partName
+          SubmeshIndex = submeshIndex
+          SubmeshCount = submeshCount
+          Assignments = assignments }
+    let surfaces =
+        if Surface.hasAssignments assignments then Surface.upsertPart layer.Settings.PartSurfaces entry
+        else Surface.removePart layer.Settings.PartSurfaces partName submeshIndex submeshCount
+    if surfaces = layer.Settings.PartSurfaces then () else
+    do setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = surfaces }
+
+let private commitPartAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (layer: EnvironmentLayer) (partName: string) (submeshIndex: int) (submeshCount: int) (assignments: Surface.Assignments) : unit =
+    let validation = Surface.validateAssignments assignments
+    match validation with
+    | Error reason -> do Diagnostics.reportf "zone '%s' layer '%s' part '%s' (submeshes %d..%d): %s" state.ActiveZone layer.Name partName submeshIndex (submeshIndex + submeshCount - 1) reason
+    | Ok () when not (Surface.hasAssignments assignments) ->
+        do applyPartAssignments shared &state layerId layer partName submeshIndex submeshCount assignments
+    | Ok () ->
+    let target = findPartTarget layer partName submeshIndex submeshCount
+    match target with
+    | Error reason -> do Diagnostics.reportf "zone '%s' layer '%s': %s" state.ActiveZone layer.Name reason
+    | Ok (_, renderer) ->
+    let previous =
+        let found = Surface.findPart layer.Settings.PartSurfaces partName submeshIndex submeshCount
+        match found with
+        | ValueSome entry -> entry.Assignments
+        | ValueNone -> Surface.emptyAssignments
+    let eligibility = SurfaceResolver.validateEligibility renderer previous assignments
+    match eligibility with
+    | Error reason -> do Diagnostics.reportf "zone '%s' layer '%s' part '%s' (submeshes %d..%d): %s" state.ActiveZone layer.Name partName submeshIndex (submeshIndex + submeshCount - 1) reason
+    | Ok () -> do applyPartAssignments shared &state layerId layer partName submeshIndex submeshCount assignments
+
+/// Replace one layer part's surface assignments (one LayerSettingsSet step; linked/editable alike).
+let setPartAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (assignments: Surface.Assignments) : unit =
     let zone = GameplayState.activeZone state
-    match Zone.tryLayer zone layerId with
+    let layer = Zone.tryLayer zone layerId
+    match layer with
+    | ValueNone -> ()
+    | ValueSome layer -> do commitPartAssignments shared &state layerId layer partName submeshIndex submeshCount assignments
+
+/// Replace one standalone prop's surface assignments (one PropSurfacesSet step).
+let setPropAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (assignments: Surface.Assignments) : unit =
+    if ref.Kind <> EntityKind.Prop then () else
+    let zone = GameplayState.activeZone state
+    if not (zone.Props.IsAlive(handleOf ref)) then () else
+    let prop = zone.Props.Get(handleOf ref)
+    let validation = Surface.validateAssignments assignments
+    match validation with
+    | Error reason -> do Diagnostics.reportf "zone '%s' prop '%s': %s" state.ActiveZone prop.State.Base.Name reason
+    | Ok () ->
+    let eligibility = SurfaceResolver.validateEligibility prop.Renderer prop.State.Surfaces assignments
+    match eligibility with
+    | Error reason -> do Diagnostics.reportf "zone '%s' prop '%s': %s" state.ActiveZone prop.State.Base.Name reason
+    | Ok () ->
+    if prop.State.Surfaces = assignments then () else
+    do Undo.commit shared &state (PropSurfacesSet (state.ActiveZone, ref, prop.State.Surfaces, assignments))
+
+/// Remove one authored layer-part surface entry without requiring a live part (unresolved cleanup).
+let removePartAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) : unit =
+    let zone = GameplayState.activeZone state
+    let layer = Zone.tryLayer zone layerId
+    match layer with
     | ValueNone -> ()
     | ValueSome layer ->
-    let range = submeshIndex + submeshCount - 1
-    if enabled then
-        match findPanePart layer partName submeshIndex submeshCount with
-        | None ->
-            do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) is not present" layer.Name partName submeshIndex range
-        | Some (part, partTransform, renderer) ->
-        if not (EnvironmentLayer.hasBlendedGlass renderer) then
-            do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has no blended glass surface" layer.Name partName submeshIndex range
-        else
-        match EnvironmentLayer.findSelectedPane layer.Settings.Panes part.Base.Name part.SubmeshIndex part.SubmeshCount with
-        | ValueSome _ -> ()
-        | ValueNone ->
-            let paneWorld = Entity.modelMatrix partTransform * renderer.OrientationMatrix * EnvironmentLayer.placementMatrix layer
-            let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
-            let roomBounds =
-                if shared.Assets.Environments.TryGetValue(layer.AssetId, &asset) then EnvironmentLayer.worldBounds layer asset
-                else ValueNone
-            match roomBounds with
-            | ValueNone ->
-                do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has no layer bounds; using the pane's positive axis" layer.Name partName submeshIndex range
-            | ValueSome _ -> ()
-            match EnvironmentLayer.proposeInsideDirection renderer.Bounds paneWorld roomBounds with
-            | ValueNone ->
-                do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) has invalid bounds" layer.Name partName submeshIndex range
-            | ValueSome inside ->
-                let pane : SelectedPane =
-                    { Name = part.Base.Name
-                      SubmeshIndex = part.SubmeshIndex
-                      SubmeshCount = part.SubmeshCount
-                      Inside = inside }
-                let panes = EnvironmentLayer.upsertPane layer.Settings.Panes pane
-                do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
-    else
-        let panes = EnvironmentLayer.removePane layer.Settings.Panes partName submeshIndex submeshCount
-        if panes <> layer.Settings.Panes then
-            do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
+        let surfaces = Surface.removePart layer.Settings.PartSurfaces partName submeshIndex submeshCount
+        if surfaces = layer.Settings.PartSurfaces then () else
+        do setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = surfaces }
 
-/// Flip one selected pane's inside direction (one LayerSettingsSet step).
-let flipPaneInside (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) : unit =
+/// Negate every window inside direction on one layer part (one LayerSettingsSet step).
+let flipPartInside (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) : unit =
     let zone = GameplayState.activeZone state
-    match Zone.tryLayer zone layerId with
+    let layer = Zone.tryLayer zone layerId
+    match layer with
     | ValueNone -> ()
     | ValueSome layer ->
-    match EnvironmentLayer.findSelectedPane layer.Settings.Panes partName submeshIndex submeshCount with
+    let found = Surface.findPart layer.Settings.PartSurfaces partName submeshIndex submeshCount
+    match found with
     | ValueNone ->
-        do Diagnostics.reportf "layer '%s': selected pane '%s' (submeshes %d..%d) is not enabled" layer.Name partName submeshIndex (submeshIndex + submeshCount - 1)
-    | ValueSome pane ->
-        let panes = EnvironmentLayer.upsertPane layer.Settings.Panes { pane with Inside = -pane.Inside }
-        do setLayerSettings shared &state layerId { layer.Settings with Panes = panes }
+        do Diagnostics.reportf "zone '%s' layer '%s': part '%s' (submeshes %d..%d) has no surface assignments" state.ActiveZone layer.Name partName submeshIndex (submeshIndex + submeshCount - 1)
+    | ValueSome entry ->
+        do commitPartAssignments shared &state layerId layer partName submeshIndex submeshCount (Surface.flipAssignments entry.Assignments)
+
+/// Negate every window inside direction on one standalone prop (one PropSurfacesSet step).
+let flipPropInside (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) : unit =
+    if ref.Kind <> EntityKind.Prop then () else
+    let zone = GameplayState.activeZone state
+    if not (zone.Props.IsAlive(handleOf ref)) then () else
+    let before = (Zone.captureProp zone ref).Surfaces
+    let after = Surface.flipAssignments before
+    if after = before then () else
+    do Undo.commit shared &state (PropSurfacesSet (state.ActiveZone, ref, before, after))
 
 let makeLayerEditable (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     let zone = GameplayState.activeZone state

@@ -66,7 +66,8 @@ let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents
 /// Non-idempotent for entities (FR-005): a second fork adds a second copy, and a duplicate entity name is a
 /// legitimate scene. Zones are never duplicated — a zone's name is its identity (FR-003). Nothing here changes the
 /// active zone, the camera or the selection (FR-007).
-let materialise
+let materialiseWith
+    (scenario: string option)
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (contents: ScenarioContents) : Command list option =
@@ -82,12 +83,12 @@ let materialise
     for KeyValue (name, scenarioZone) in contents.Zones do
         // ── ensure the zone: create-and-stage when absent, restage when present and different ──
         if not (state.Zones.ContainsKey name) then
-            do GameplayState.presentZone shared &state name scenarioZone.Staging
+            do GameplayState.presentZoneIn scenario shared &state name scenarioZone.Staging
             commands.Add(ZonePresent (name, scenarioZone.Staging))
         else
             let previous = ScenarioZone.captureStaging state.Zones.[name]
             if previous <> scenarioZone.Staging then
-                do GameplayState.stageZone shared &state name scenarioZone.Staging
+                do GameplayState.stageZoneIn scenario shared &state name scenarioZone.Staging
                 commands.Add(ZoneStage (name, previous, scenarioZone.Staging))
 
         let zone = state.Zones.[name]
@@ -116,3 +117,9 @@ let materialise
             commands.Add(TriggerCreate(name, ref, Zone.captureTrigger zone ref))
 
     Some(List.ofSeq commands)
+
+let materialise
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (contents: ScenarioContents) : Command list option =
+    materialiseWith None shared &state contents

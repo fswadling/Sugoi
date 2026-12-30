@@ -18,45 +18,6 @@ open ScenarioZone
 open TestSupport
 open TextureCompression
 
-// Pre-feature DTOs without the new sky fields, proving a legacy project decodes by the
-// `Enabled` flag (spec 112 FR-001). Kept in a nested module so its labels do not collide.
-module LegacySkyDtos =
-    [<SymbolicExpansion>]
-    type SkydomeDto = { Enabled : bool; Zenith : Project.Vec3Dto; Horizon : Project.Vec3Dto }
-
-    [<SymbolicExpansion>]
-    type TemplateDto =
-        { AssetId : string
-          Base : Project.EntityDto
-          Orientation : Project.QuatDto
-          Light : Project.LightDto
-          Skydome : SkydomeDto
-          Parts : Project.PropDto array
-          Props : Project.PropDto array }
-
-    [<SymbolicExpansion>]
-    type StagingDto =
-        { Environment : TemplateDto option
-          Light : Project.LightDto
-          Skydome : SkydomeDto
-          Props : Project.PropDto array }
-
-    [<SymbolicExpansion>]
-    type ZoneDto =
-        { Staging : StagingDto
-          Actors : Project.ActorDto array
-          Waypoints : Project.WaypointDto array
-          Triggers : Project.TriggerDto array }
-
-    [<SymbolicExpansion>]
-    type ContentsDto = { Zones : Map<string, ZoneDto>; Cue : Cue.Cue }
-
-    [<SymbolicExpansion>]
-    type EntryDto = { Name : string; Contents : ContentsDto option }
-
-    [<SymbolicExpansion>]
-    type ProjectDto = { Version : int; Scenarios : EntryDto array }
-
 // ── helpers ──
 
 let private loaderWith (items: (ResidentKey * Assets.TextureEntry) list) : Assets.Loader =
@@ -301,11 +262,19 @@ let private scenarioZoneWith (staging: ZoneTemplate.ZoneStaging) : ScenarioZone 
 let private envLessStaging (sky: Skydome.Settings) : ZoneTemplate.ZoneStaging =
     { Layers = [||]; Light = Texture.defaultLight; Skydome = sky; Props = [||] }
 
-let private legacyZone (enabled: bool) : LegacySkyDtos.ZoneDto =
+let private modeLessZone (enabled: bool) : Project.ZoneDto =
     { Staging =
-        { Environment = None
+        { Layers = Some [||]
+          Environment = None
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = { X = 1.0f; Y = 0.5f; Z = 0.25f }; Ambient = 0.2f }
-          Skydome = { Enabled = enabled; Zenith = { X = 0.1f; Y = 0.2f; Z = 0.3f }; Horizon = { X = 0.4f; Y = 0.5f; Z = 0.6f } }
+          Skydome =
+            { Enabled = enabled
+              Zenith = { X = 0.1f; Y = 0.2f; Z = 0.3f }
+              Horizon = { X = 0.4f; Y = 0.5f; Z = 0.6f }
+              Mode = None
+              Panorama = None
+              Rotation = None
+              Brightness = None }
           Props = [||] }
       Actors = [||]
       Waypoints = [||]
@@ -317,12 +286,12 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
     finally Diagnostics.clear ()
 
 [<Fact>]
-let ``legacy project skies without a mode map enabled to procedural and disabled to disabled`` () =
-    let legacy : LegacySkyDtos.ProjectDto =
-        { Version = 1
+let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
+    let legacy : Project.Project =
+        { Version = 6
           Scenarios =
             [| { Name = "Legacy"
-                 Contents = Some { Zones = Map.ofList [ "on", legacyZone true; "off", legacyZone false ]; Cue = Fin } } |] }
+                 Contents = Some { Zones = Map.ofList [ "on", modeLessZone true; "off", modeLessZone false ]; Cue = Fin } } |] }
     let text = PrettyPrinter.prettyPrintValue legacy PrettyPrinter.defaultPrinter
     let reloaded = Project.decode text
     let zones = (Option.get (tryContents "Legacy" reloaded)).Zones

@@ -93,6 +93,31 @@ type PartMotionEdit =
     { Ref : EntityRef
       Definition : PartMotionDefinition option }
 
+/// The Inspector's in-progress surface direction edit (spec 123): the selected assignment/node,
+/// the committed direction and history depth it was opened against, and the direction its numeric
+/// controls currently show, retained while a drag is live and committed once on release.
+type SurfaceEdit =
+    { Owner : EntityRef
+      LayerId : uint32
+      PartEpoch : uint32
+      Scope : int option
+      NodePath : int list
+      Committed : Vector3
+      History : int * int
+      Inside : Vector3 }
+
+/// Cached unresolved authored part-surface entries for the selected layer, keyed on the layer's
+/// identity/state/revision, its parts count and the current history depth.
+type LayerSurfaceDiagnostics =
+    { LayerId : uint32
+      PartEpoch : uint32
+      SourceRevision : uint64
+      State : LayerState
+      PartCount : uint32
+      History : int * int
+      Surfaces : Surface.PartSurface array
+      Entries : Surface.PartSurface array }
+
 /// One trigger event cue's transient inline-editor state (spec 121): the selected node, text
 /// editing fields and reused text buffers. Retained per event so co-visible cue trees cannot
 /// share a selection or buffer; cleared when the selected trigger changes.
@@ -208,6 +233,10 @@ type EditorState =
       LayerEdit : LayerEdit option
       // The Inspector's in-progress motion-definition edit (spec 122); transient UI scaffolding.
       PartMotionEdit : PartMotionEdit option
+      // The Inspector's in-progress surface direction edit (spec 123); transient UI scaffolding.
+      SurfaceEdit : SurfaceEdit option
+      // Cached unresolved layer part-surface entries for the Layer Inspector (spec 123); transient.
+      LayerSurfaceDiagnostics : LayerSurfaceDiagnostics option
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
       // so it is typed into a reused buffer, as the add-zone field is.
       AdventNameBuffer : byte[]
@@ -288,6 +317,8 @@ let create () : EditorState =
       LayerNameEditing = false
       LayerEdit = None
       PartMotionEdit = None
+      SurfaceEdit = None
+      LayerSurfaceDiagnostics = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize
       TriggerCueRef = None

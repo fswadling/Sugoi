@@ -201,6 +201,51 @@ let ``duplicate names in separate editable layers resolve and edit only their ow
     Assert.Equal("second wall copy", (Zone.tryEntityAt zone copy).Value.Name)
 
 [<Fact>]
+let ``duplicating an ambiguous part does not copy its suppressed surface assignment`` () =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let asset =
+        residentAsset "glass" [| blendSub |] [| environmentPart "window" 0 1; environmentPart "window" 0 1 |]
+    let assets = managerWith [] [] [ "glass", asset ]
+    let shared = sharedState assets
+    let zone = Zone.create ()
+    let mutable state = gameplayState zone
+    let layerId = installLinked zone state.Physics assets "glass" "glass"
+    do Zone.setLayerLink zone state.Physics layerId Editable
+    let assignments : Surface.Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) }
+          Slots = [||] }
+    let surface : Surface.PartSurface =
+        { Name = "window"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = assignments }
+    do Zone.setLayerSettings zone state.Physics assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    let layer = (Zone.tryLayer zone layerId).Value
+    let source = partRef layer.PartEpoch 0u 0u
+    for index in 0u .. 1u do
+        let part = layer.Parts.Get { Index = index; Generation = 0u }
+        Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt part.Renderer 0).Technique)
+
+    Spawning.duplicate shared &state source (entity "window-copy")
+    let copy = state.Editor.Selection.Value
+    let duplicated = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(3u, duplicated.Parts.Count)
+    Assert.Equal<Surface.PartSurface array>([| surface |], duplicated.Settings.PartSurfaces)
+    let copied = duplicated.Parts.Get(handleOf copy)
+    Assert.Empty(copied.Renderer.Slice)
+    Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt copied.Renderer 0).Technique)
+
+    do Undo.undoHistory shared &state
+    Assert.False(Zone.isAlive zone copy)
+    let undone = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(2u, undone.Parts.Count)
+    Assert.Equal<Surface.PartSurface array>([| surface |], undone.Settings.PartSurfaces)
+
+    do Undo.redoHistory shared &state
+    Assert.True(Zone.isAlive zone copy)
+    let redone = (Zone.tryLayer zone layerId).Value
+    Assert.Equal<Surface.PartSurface array>([| surface |], redone.Settings.PartSurfaces)
+    Assert.Equal(Surface.StaticPbr, (SurfaceResolver.entryAt (redone.Parts.Get(handleOf copy)).Renderer 0).Technique)
+
+[<Fact>]
 let ``seventeen editable layers keep surviving edits and selection after removing the middle and adding a replacement`` () =
     let assets = headlessAssets ()
     let mutable state = gameplayState (Zone.create ())

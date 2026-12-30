@@ -1303,7 +1303,7 @@ let ``delete and undo restore an environment part exactly`` () =
     let recorded = Zone.capturePart zone ref
     Assert.Equal(live, recorded)
 
-    let cmd = PartDelete (GameplayState.startZone, ref, recorded)
+    let cmd = PartDelete (GameplayState.startZone, ref, recorded, None)
 
     do apply zone world assets cmd
     Assert.False(Zone.isAlive zone ref)
@@ -1396,7 +1396,7 @@ let ``an editable layer template captures moves, renames, deletions and duplicat
     let south = partRef layer.PartEpoch 2u 0u
     do Zone.setTransform zone world north { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) }
     do Zone.setName zone east "east wing"
-    do apply zone world assets (PartDelete (GameplayState.startZone, south, Zone.capturePart zone south))
+    do apply zone world assets (PartDelete (GameplayState.startZone, south, Zone.capturePart zone south, None))
     let source = (layer.Parts.Get(handleOf north)).State
     let binding : AssetBinding = { AssetId = source.AssetId; SubmeshIndex = source.SubmeshIndex; SubmeshCount = source.SubmeshCount }
     let copied = { entity "north copy" with Transform = { transformIdentity with Position = Vector3(9.0f, 0.0f, 0.0f) } }
@@ -1819,16 +1819,18 @@ let ``buildResetLayer preserves a proximity mode and payload while normalizing r
         Assert.Equal(0.0f, next.ProximityDwellSeconds)
         Assert.Equal(Proximity proximity, next.Settings.Streaming)
 
-// ── Selected window panes: validation, unresolved diagnostics and integrity (spec 120 US3) ──
+// ── Part surface assignments: validation, unresolved diagnostics and integrity (spec 123 US3) ──
 
-let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+let private surfaceSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : Surface.PartSurface =
     { Name = name
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
-      Inside = inside }
+      Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+          Slots = [||] } }
 
 [<Fact>]
-let ``setLayerSettings rejects invalid panes without partially updating settings or collision bodies`` () =
+let ``setLayerSettings rejects invalid part surfaces without partially updating settings or collision bodies`` () =
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets ()
@@ -1836,12 +1838,12 @@ let ``setLayerSettings rejects invalid panes without partially updating settings
     let before = (Zone.tryLayer zone layerId).Value
     let bodyBefore = (before.Parts.Get { Index = 0u; Generation = 0u }).Physics.Value.Body
     let invalid =
-        [ [| paneSelection "" 0 1 Vector3.UnitZ |]
-          [| paneSelection "wall" 0 1 Vector3.Zero |]
-          [| paneSelection "wall" 0 1 Vector3.UnitZ; paneSelection "wall" 0 1 Vector3.UnitZ |] ]
-    for panes in invalid do
+        [ [| surfaceSelection "" 0 1 Vector3.UnitZ |]
+          [| surfaceSelection "wall" 0 1 Vector3.Zero |]
+          [| surfaceSelection "wall" 0 1 Vector3.UnitZ; surfaceSelection "wall" 0 1 Vector3.UnitZ |] ]
+    for surfaces in invalid do
         Assert.Throws<InvalidOperationException>(fun () ->
-            Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with Panes = panes }) |> ignore
+            Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with PartSurfaces = surfaces }) |> ignore
         let after = (Zone.tryLayer zone layerId).Value
         Assert.Equal(before.Settings, after.Settings)
         Assert.Equal(before.Placement, after.Placement)
@@ -1851,29 +1853,29 @@ let ``setLayerSettings rejects invalid panes without partially updating settings
         Assert.Equal(1, zone.BodyToEntity.Count)
 
 [<Fact>]
-let ``unresolved pane selections are reported on activation and pane edits and are retained`` () =
+let ``unresolved part surfaces are reported on activation and surface edits and are retained`` () =
     do Diagnostics.clear ()
     let zone = Zone.create ()
     let world = Physics.create ()
     let assets = roomAssets () // wall part, opaque submesh
-    let ghost = paneSelection "ghost" 0 1 Vector3.UnitZ
-    let wall = paneSelection "wall" 0 1 Vector3.UnitZ
+    let ghost = surfaceSelection "ghost" 0 1 Vector3.UnitZ
+    let wall = surfaceSelection "wall" 0 1 Vector3.UnitZ
     let layer = Zone.createLayer zone "room" "room"
-    let layer = { layer with Settings = { defaultLayerSettings with Panes = [| ghost; wall |] } }
+    let layer = { layer with Settings = { defaultLayerSettings with PartSurfaces = [| ghost; wall |] } }
     do Zone.installLayer zone world assets layer
     let stored = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, stored.State)
-    Assert.Equal<SelectedPane array>([| ghost; wall |], stored.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| ghost; wall |], stored.Settings.PartSurfaces)
     let messages = [ for report in Diagnostics.recent () -> report.Message ]
     Assert.True(messages |> List.exists (fun message -> message.Contains "ghost" && message.Contains "no matching part" && message.Contains "room"))
     Assert.True(messages |> List.exists (fun message -> message.Contains "wall" && message.Contains "blended glass"))
 
-    // Changing panes reports unresolved entries again and retains them.
+    // Changing surfaces reports unresolved entries again and retains them.
     do Diagnostics.clear ()
-    let edited = { defaultLayerSettings with Panes = [| ghost |] }
+    let edited = { defaultLayerSettings with PartSurfaces = [| ghost |] }
     do Zone.setLayerSettings zone world assets layer.Id edited
     let current = (Zone.tryLayer zone layer.Id).Value
-    Assert.Equal<SelectedPane array>([| ghost |], current.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| ghost |], current.Settings.PartSurfaces)
     Assert.True((Diagnostics.lastMessage ()).Contains "ghost")
     Assert.Equal(LayerState.Active, current.State)
 
@@ -2216,3 +2218,148 @@ let ``a closing leaf overlapping an actor resolves stably and the actor can move
     Assert.True(finiteQ movedRotation)
     Assert.True(Vector3.Distance(position, moved) > 0.25f, sprintf "expected the capsule to move clear, stayed at %A" moved)
     do Physics.releaseBody state.Physics capsule
+
+// ── Surface assignment lifecycle (spec 123) ──
+
+let private glassAssets () : Assets.AssetManager =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    managerWith [] [] [ "glass", residentAsset "glass" [| blendSub |] [| environmentPart "pane" 0 1 |] ]
+
+[<Fact>]
+let ``part surface assignments survive hide unload return and re-resolve the slice`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = glassAssets ()
+    let layerId = installLinked zone world assets "glass" "glass"
+    let surface = surfaceSelection "pane" 0 1 Vector3.UnitZ
+    let settings = { defaultLayerSettings with PartSurfaces = [| surface |] }
+    do Zone.setLayerSettings zone world assets layerId settings
+    let layer = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Surface.StaticWindowPbr, (layer.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
+
+    do Zone.setLayerSettings zone world assets layerId { settings with Visible = false }
+    Assert.Equal<Surface.PartSurface array>([| surface |], (Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+    do Zone.setLayerSettings zone world assets layerId settings
+
+    do Zone.setLayerSettings zone world assets layerId { settings with Streaming = Manual false }
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let unloaded = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Unloaded, unloaded.State)
+    Assert.Equal<Surface.PartSurface array>([| surface |], unloaded.Settings.PartSurfaces)
+
+    do Zone.setLayerSettings zone world assets layerId settings
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let reloaded = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Active, reloaded.State)
+    Assert.Equal<Surface.PartSurface array>([| surface |], reloaded.Settings.PartSurfaces)
+    Assert.Equal(Surface.StaticWindowPbr, (reloaded.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
+
+[<Fact>]
+let ``clearing and undoing surface assignments on an unloaded layer resolves only after reload`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = glassAssets ()
+    let layerId = installLinked zone world assets "glass" "glass"
+    let surface = surfaceSelection "pane" 0 1 Vector3.UnitZ
+    let initial = (Zone.tryLayer zone layerId).Value.Settings
+    let withSurface = { initial with PartSurfaces = [| surface |] }
+    do Zone.setLayerSettings zone world assets layerId withSurface
+    let unloadedSettings = { withSurface with Streaming = Manual false }
+    do Zone.setLayerSettings zone world assets layerId unloadedSettings
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+
+    // Clearing the assignment while unloaded must not resolve against torn-down renderers.
+    let cleared = { unloadedSettings with PartSurfaces = [||] }
+    do Zone.setLayerSettings zone world assets layerId cleared
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+
+    // Undo while unloaded restores the authored assignment and resolves on the next attach.
+    let undoClear = LayerSettingsSet (GameplayState.startZone, layerId, unloadedSettings, cleared)
+    do Command.undo zone world assets undoClear
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Unloaded, restored.State)
+    Assert.Equal<Surface.PartSurface array>([| surface |], restored.Settings.PartSurfaces)
+    do Zone.setLayerSettings zone world assets layerId withSurface
+    do Zone.reconcileLayers GameplayState.startZone zone world assets
+    let reloaded = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(LayerState.Active, reloaded.State)
+    Assert.Equal(Surface.StaticWindowPbr, (reloaded.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
+
+[<Fact>]
+let ``standalone prop surface assignments report unresolved material slots`` () =
+    do Diagnostics.clear ()
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = propAssets ()
+    let assignments : Surface.Assignments =
+        { Whole = None
+          Slots = [| { Surface.MaterialIndex = 4; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+    let state : PropState =
+        { Base = entity "styled crate"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 0
+          Surfaces = assignments }
+    do ignore (Zone.spawnPropState zone world assets state)
+    Assert.Contains("slot material 4 is not present", Diagnostics.lastMessage ())
+    do Diagnostics.clear ()
+    let ref = Zone.spawnProp zone world assets (entity "plain crate") "crate"
+    do Zone.setPropSurfaces zone ref assignments
+    Assert.Contains("slot material 4 is not present", Diagnostics.lastMessage ())
+
+[<Fact>]
+let ``partNameAvailable rejects a name already owned by a surface assignment`` () =
+    let zone = Zone.create ()
+    let layer = Zone.createLayer zone "glass" "glass"
+    let surface = surfaceSelection "pane" 0 1 Vector3.UnitZ
+    let withSurface = { layer with Settings = { defaultLayerSettings with PartSurfaces = [| surface |] } }
+    Assert.False(Zone.partNameAvailable withSurface "pane")
+    Assert.True(Zone.partNameAvailable withSurface "other")
+
+[<Fact>]
+let ``explicit part deletion removes its surface assignment and undo restores both`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = glassAssets ()
+    let layerId = installLinked zone world assets "glass" "glass"
+    let surface = surfaceSelection "pane" 0 1 Vector3.UnitZ
+    do Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    let layer = (Zone.tryLayer zone layerId).Value
+    let ref = partRef layer.PartEpoch 0u 0u
+    let found = Surface.findPart layer.Settings.PartSurfaces "pane" 0 1
+    let entry =
+        match found with
+        | ValueSome entry -> entry
+        | ValueNone -> failwith "expected the authored surface entry"
+    let cmd = PartDelete (GameplayState.startZone, ref, Zone.capturePart zone ref, Some entry)
+    do Command.apply zone world assets cmd
+    Assert.False(Zone.isAlive zone ref)
+    Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)
+    do Command.undo zone world assets cmd
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.True(Zone.isAlive zone ref)
+    Assert.Equal<Surface.PartSurface array>([| entry |], restored.Settings.PartSurfaces)
+    Assert.Equal(Surface.StaticWindowPbr, (restored.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
+
+[<Fact>]
+let ``renaming an editable part moves its surface assignment key atomically`` () =
+    let zone = Zone.create ()
+    let world = Physics.create ()
+    let assets = glassAssets ()
+    let layerId = installLinked zone world assets "glass" "glass"
+    let inside = Vector3.UnitZ
+    let surface = surfaceSelection "pane" 0 1 inside
+    do Zone.setLayerSettings zone world assets layerId { defaultLayerSettings with PartSurfaces = [| surface |] }
+    let layer = (Zone.tryLayer zone layerId).Value
+    let ref = partRef layer.PartEpoch 0u 0u
+    do Zone.setName zone ref "renamed"
+    let updated = (Zone.tryLayer zone layerId).Value
+    Assert.True((Surface.findPart updated.Settings.PartSurfaces "pane" 0 1).IsNone)
+    let renamed = Surface.findPart updated.Settings.PartSurfaces "renamed" 0 1
+    match renamed with
+    | ValueSome entry ->
+        Assert.Equal(Some ({ Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } : Surface.Composition), entry.Assignments.Whole)
+    | ValueNone -> Assert.Fail "expected the surface assignment key to move with the rename"
+    Assert.Equal("renamed", (Zone.tryEntityAt zone ref).Value.Name)

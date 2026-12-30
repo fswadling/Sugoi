@@ -155,7 +155,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
         { Base = { entity "Crate" with Transform = { transformIdentity with Position = Vector3(1.0f, 0.5f, 0.0f) } }
           AssetId = Some "crate"
           SubmeshIndex = 0
-          SubmeshCount = 1 }
+          SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
     let layer : ZoneTemplate.LayerTemplate =
         { Name = "room"
           AssetId = "room"

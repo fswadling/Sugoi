@@ -18,7 +18,8 @@ type EnvironmentRender =
       OrientationMatrix : Matrix4x4
       SubmeshIndex : int
       SubmeshCount : int
-      Bounds : Gltf.Bounds }   // local-space box of the rendered submesh range (spec 113)
+      Bounds : Gltf.Bounds   // local-space box of the rendered submesh range (spec 113)
+      Slice : Surface.ResolvedEntry array }   // resolved per-submesh technique and instance vectors (spec 123)
 
 // ── lifecycle ──
 
@@ -27,4 +28,5 @@ let create (asset: EnvironmentAsset.EnvironmentAsset) (orientation: Quaternion) 
       OrientationMatrix = Matrix4x4.CreateFromQuaternion(orientation)
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
-      Bounds = bounds }
+      Bounds = bounds
+      Slice = Array.empty }

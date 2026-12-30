@@ -502,9 +502,11 @@ let private countLivePartsNamed (layer: EnvironmentLayer) (name: string) : int =
         if String.Equals(part.State.Base.Name, name, StringComparison.Ordinal) then count <- count + 1)
     count
 
-/// Whether a name is free for a new/renamed part: no live part and no retained definition key.
+/// Whether a name is free for a new/renamed part: no live part, retained motion definition or
+/// authored surface assignment key.
 let partNameAvailable (layer: EnvironmentLayer) (name: string) : bool =
-    not (layer.PartMotions.ContainsKey name) && countLivePartsNamed layer name = 0
+    let hasSurface = layer.Settings.PartSurfaces |> Array.exists (fun entry -> String.Equals(entry.Name, name, StringComparison.Ordinal))
+    not (layer.PartMotions.ContainsKey name) && countLivePartsNamed layer name = 0 && not hasSurface
 
 /// Whether a part's exact name resolves to exactly one live part in its layer.
 let hasUniqueLivePartName (zone: Zone) (ref: EntityRef) : bool =
@@ -595,7 +597,6 @@ let private propCollider (assets: Assets.AssetManager) (layer: EnvironmentLayer 
     | Some part ->
     Some (meshCollider submeshes part.SubmeshIndex part.SubmeshCount)
 
-
 let private actorCollider (assets: Assets.AssetManager) (assetId: string) : CapsuleCollider =
     capsuleCollider assets.Actors.[assetId].Bounds
 
@@ -658,14 +659,12 @@ let private attachPropPhysics (world: Physics.World) (zone: Zone) (assets: Asset
     | Some collider ->
     Some { Collider = collider; Body = meshBody world collider transform }
 
-
 let private destroyBody (world: Physics.World) (zone: Zone) (attachment: PhysicsAttachment<'T> option) : unit =
     match attachment with
     | None -> ()
     | Some ph ->
     do Physics.destroyBody world ph.Body
     do zone.BodyToEntity.Remove(ph.Body) |> ignore
-
 
 let private mapBody (zone: Zone) (attachment: PhysicsAttachment<'T> option) (ref: EntityRef) : unit =
     match attachment with
@@ -839,6 +838,32 @@ let setTransform (zone: Zone) (world: Physics.World) (ref: EntityRef) (transform
 
     | EntityKind.Environment -> ()
 
+// Re-resolve the slices of live parts matching any key after an identity or membership change.
+let private refreshLayerPartsForKeys (zone: Zone) (layerIndex: int) (keys: EnvironmentLayer.PartKey array) : unit =
+    let layer = zone.Layers.[layerIndex]
+    if layer.State = Active then
+        let lookup = EnvironmentLayer.buildPartLookup layer
+        let matchesKey (state: PropState) =
+            let mutable found = false
+            let mutable i = 0
+            while not found && i < keys.Length do
+                let key = keys.[i]
+                if String.Equals(state.Base.Name, key.Name, StringComparison.Ordinal)
+                   && state.SubmeshIndex = key.SubmeshIndex
+                   && state.SubmeshCount = key.SubmeshCount then
+                    found <- true
+                i <- i + 1
+            found
+        let slots = layer.Parts.Slots
+        for i in 0 .. slots.Length - 1 do
+            let slot = &slots.[i]
+            if slot.Alive then
+                let p = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                if matchesKey p.State then
+                    let renderer = p.Renderer
+                    p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith lookup p.State renderer }
+        do EnvironmentBatch.markDirty zone.Batch
+
 // Change an existing entity's name at the ref (Actor/Prop/Part/Waypoint/Trigger). No-op
 // for other kinds or a stale/absent ref. A name is a label rather than an identity — refs
 // address entities — so the same name may be given to more than one.
@@ -872,13 +897,26 @@ let setName (zone: Zone) (ref: EntityRef) (name: string) : unit =
             if layer.Parts.IsAlive(handleOf ref) then
                 let p = &layer.Parts.Get(handleOf ref)
                 let oldName = p.State.Base.Name
-                p <- { p with State.Base.Name = name }
                 if oldName <> name then
-                    match layer.PartMotions.TryFind oldName with
-                    | Some definition ->
-                        let next = layer.PartMotions |> Map.remove oldName |> Map.add name definition
-                        zone.Layers.[index] <- { layer with PartMotions = next }
-                    | None -> ()
+                    let submeshIndex = p.State.SubmeshIndex
+                    let submeshCount = p.State.SubmeshCount
+                    let resolution = EnvironmentLayer.partResolutionIn layer.Parts oldName submeshIndex submeshCount
+                    let surfaces =
+                        match resolution with
+                        | EnvironmentLayer.Unique ->
+                            let renamed = Surface.renamePart layer.Settings.PartSurfaces oldName submeshIndex submeshCount name
+                            match renamed with
+                            | Error reason -> invalidOp (sprintf "part rename: %s" reason)
+                            | Ok surfaces -> surfaces
+                        | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> layer.Settings.PartSurfaces
+                    p <- { p with State.Base.Name = name }
+                    let existingMotion = layer.PartMotions.TryFind oldName
+                    let moved =
+                        match existingMotion with
+                        | Some definition -> layer.PartMotions |> Map.remove oldName |> Map.add name definition
+                        | None -> layer.PartMotions
+                    zone.Layers.[index] <- { layer with Settings = { layer.Settings with PartSurfaces = surfaces }; PartMotions = moved }
+                    do refreshLayerPartsForKeys zone index [| EnvironmentLayer.partKey oldName submeshIndex submeshCount; EnvironmentLayer.partKey name submeshIndex submeshCount |]
 
     | EntityKind.Environment -> ()
 
@@ -965,10 +1003,18 @@ let occupyActor (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager
                                           Renderer = renderer })
     do mapBody zone attachment ref
 
-let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
+let private reportUnresolvedPropSurfaces (context: EnvironmentLayer.DiagnosticContext) (state: PropState) (renderer: EnvironmentRender.EnvironmentRender) : unit =
+    let issues = EnvironmentLayer.unresolvedAssignments renderer.Asset renderer.SubmeshIndex renderer.SubmeshCount renderer.Bounds state.Surfaces
+    let location = EnvironmentLayer.diagnosticLocation context
+    for reason in issues do
+        do Diagnostics.reportf "%sprop '%s': %s" location state.Base.Name reason
+
+/// Restore a standalone prop in a zone; `context` supplies the diagnostic location where known.
+let occupyPropWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
     do ensureSlotFree zone.Props ref
     let binding = bindingOf state
-    let renderer = propRenderer assets ValueNone binding
+    let created = propRenderer assets ValueNone binding
+    let renderer = { created with Slice = SurfaceResolver.propSlice state created }
     let attachment = attachPropPhysics world zone assets ValueNone binding state.Base.Transform
     do zone.Props.Occupy(handleOf ref, { State = state
                                          Physics = attachment
@@ -976,27 +1022,41 @@ let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
                                          Runtime = noPartRuntimePose })
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
+    do reportUnresolvedPropSurfaces context state renderer
+
+let occupyProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
+    occupyPropWith EnvironmentLayer.noDiagnosticContext zone world assets ref state
 
 // A part restore only runs while its owning layer still exists (LIFO makes an epoch mismatch a
-// broken invariant, not a no-op). Resources are rebuilt from the layer's placement/collision.
+// broken invariant, not a no-op). An active layer rebuilds resources from its placement/collision;
+// an unloaded, loading, failed or incompatible layer restores authored state only and attaches
+// resources when it next becomes active.
 let occupyPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (ref: EntityRef) (state: PropState) : unit =
     match tryLayerIndexForPart zone ref with
     | ValueNone -> failwithf "occupyPart: part ref %A does not belong to a live layer" ref
     | ValueSome i ->
     let layer = zone.Layers.[i]
     do ensureSlotFree layer.Parts ref
-    let binding = bindingOf state
-    let renderer = propRenderer assets (ValueSome layer) binding
-    let worldTransform = Entity.composeTransform layer.Placement state.Base.Transform
-    let attachment =
-        if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
-        else None
-    do layer.Parts.Occupy(handleOf ref, { State = state
-                                          Physics = attachment
-                                          Renderer = renderer
-                                          Runtime = noPartRuntimePose })
-    do mapBody zone attachment ref
-    do EnvironmentBatch.markDirty zone.Batch
+    if layer.State = Active && Assets.isEnvironmentResident assets layer.AssetId then
+        let binding = bindingOf state
+        let created = propRenderer assets (ValueSome layer) binding
+        let renderer = { created with Slice = SurfaceResolver.partSlice layer state created }
+        let worldTransform = Entity.composeTransform layer.Placement state.Base.Transform
+        let attachment =
+            if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
+            else None
+        do layer.Parts.Occupy(handleOf ref, { State = state
+                                              Physics = attachment
+                                              Renderer = renderer
+                                              Runtime = noPartRuntimePose })
+        do mapBody zone attachment ref
+        do EnvironmentBatch.markDirty zone.Batch
+        do refreshLayerPartsForKeys zone i [| EnvironmentLayer.partKey state.Base.Name state.SubmeshIndex state.SubmeshCount |]
+    else
+        do layer.Parts.Occupy(handleOf ref, { State = state
+                                              Physics = None
+                                              Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
+                                              Runtime = noPartRuntimePose })
 
 // Toggle an actor's collider overlay. A direct write rather than a command: the overlay
 // is an editor visualisation preference, not a scene edit, so toggling it is not an undo
@@ -1039,7 +1099,33 @@ let removeProp (zone: Zone) (world: Physics.World) (ref: EntityRef) : unit =
 let removePart (zone: Zone) (world: Physics.World) (ref: EntityRef) : unit =
     ignore (dropPartMotionsForRef zone ref)
     match partsFor zone ref with
-    | Some parts -> do removeMeshEntity zone world parts ref
+    | Some parts ->
+        let key =
+            if parts.IsAlive(handleOf ref) then
+                let state = (parts.Get(handleOf ref)).State
+                let resolution = EnvironmentLayer.partResolutionIn parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+                Some (state.Base.Name, state.SubmeshIndex, state.SubmeshCount, resolution)
+            else None
+        do removeMeshEntity zone world parts ref
+        match key with
+        | None -> ()
+        | Some (name, submeshIndex, submeshCount, resolution) ->
+            let layerIndex = tryLayerIndexForPart zone ref
+            match layerIndex with
+            | ValueNone -> ()
+            | ValueSome li ->
+                let layer = zone.Layers.[li]
+                // Deleting a uniquely-owned target removes its entry; deleting one of two ambiguous
+                // twins keeps the authored key so the remaining target can resolve to it.
+                let surfaces =
+                    match resolution with
+                    | EnvironmentLayer.Unique -> Surface.removePart layer.Settings.PartSurfaces name submeshIndex submeshCount
+                    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> layer.Settings.PartSurfaces
+                if surfaces <> layer.Settings.PartSurfaces then
+                    zone.Layers.[li] <- { layer with Settings = { layer.Settings with PartSurfaces = surfaces } }
+                    do EnvironmentBatch.markDirty zone.Batch
+                if resolution = EnvironmentLayer.Ambiguous then
+                    do refreshLayerPartsForKeys zone li [| EnvironmentLayer.partKey name submeshIndex submeshCount |]
     | None -> ()
 
 let removeWaypoint (zone: Zone) (ref: EntityRef) : unit =
@@ -1119,22 +1205,38 @@ let tryActorByName (zone: Zone) (name: string) : EntityRef option =
 // Build a mesh-backed prop value from an entity + binding, with no resources yet
 // (used while building an environment's parts map; activation attaches them).
 let private meshProp (entity: Entity) (binding: AssetBinding) : Prop =
-    let state = { Base = entity; AssetId = binding.AssetId; SubmeshIndex = binding.SubmeshIndex; SubmeshCount = binding.SubmeshCount }
+    let state = { Base = entity; AssetId = binding.AssetId; SubmeshIndex = binding.SubmeshIndex; SubmeshCount = binding.SubmeshCount; Surfaces = Surface.emptyAssignments }
     { State = state
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
       Runtime = noPartRuntimePose }
 
-// Spawn a placed prop from a full binding (a prop asset, whole model).
-let spawnPropBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (entity: Entity) (binding: AssetBinding) : EntityRef =
-    let renderer = propRenderer assets ValueNone binding
-    let attachment = attachPropPhysics world zone assets ValueNone binding entity.Transform
-    let prop = { meshProp entity binding with Physics = attachment; Renderer = renderer }
+// Spawn a placed prop from a complete authored state, preserving authored fields such as surfaces.
+let spawnPropStateWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (state: PropState) : EntityRef =
+    let binding = bindingOf state
+    let created = propRenderer assets ValueNone binding
+    let renderer = { created with Slice = SurfaceResolver.propSlice state created }
+    let attachment = attachPropPhysics world zone assets ValueNone binding state.Base.Transform
+    let prop = { State = state; Physics = attachment; Renderer = renderer; Runtime = noPartRuntimePose }
     let handle = zone.Props.Add(prop)
     let ref = propRef handle.Index handle.Generation
     do mapBody zone attachment ref
     do EnvironmentBatch.markDirty zone.Batch
+    do reportUnresolvedPropSurfaces context state renderer
     ref
+
+let spawnPropState (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (state: PropState) : EntityRef =
+    spawnPropStateWith EnvironmentLayer.noDiagnosticContext zone world assets state
+
+// Spawn a placed prop from a full binding (a prop asset, whole model).
+let spawnPropBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (entity: Entity) (binding: AssetBinding) : EntityRef =
+    let state =
+        { Base = entity
+          AssetId = binding.AssetId
+          SubmeshIndex = binding.SubmeshIndex
+          SubmeshCount = binding.SubmeshCount
+          Surfaces = Surface.emptyAssignments }
+    spawnPropState zone world assets state
 
 // Spawn a placed prop asset (whole model).
 let spawnProp (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (entity: Entity) (assetId: string) : EntityRef =
@@ -1262,7 +1364,8 @@ let private assetPartStates (asset: EnvironmentAsset.EnvironmentAsset) : PropSta
         { Base = baseEntity (if part.Name = "" then part.HierarchyPath else part.Name) transform
           AssetId = None
           SubmeshIndex = part.SubmeshIndex
-          SubmeshCount = part.SubmeshCount })
+          SubmeshCount = part.SubmeshCount
+          Surfaces = Surface.emptyAssignments })
 
 let private clearPartAttachments (parts: SlotMap<Prop>) : unit =
     let slots = parts.Slots
@@ -1272,12 +1375,13 @@ let private clearPartAttachments (parts: SlotMap<Prop>) : unit =
             let p = slot.Value
             slot.Value <- { p with Physics = None; Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>; Runtime = noPartRuntimePose }
 
-let private attachPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) (handle: Handle) : unit =
+let private attachPart (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) (lookup: EnvironmentLayer.PartLookup) (handle: Handle) : unit =
     let layer = zone.Layers.[layerIndex]
     let p = &layer.Parts.Get(handle)
     let local = effectiveTransform p
     let binding = bindingOf p.State
-    let renderer = propRenderer assets (ValueSome layer) binding
+    let created = propRenderer assets (ValueSome layer) binding
+    let renderer = { created with Slice = SurfaceResolver.partSliceWith lookup p.State created }
     let worldTransform = Entity.composeTransform layer.Placement local
     let attachment =
         if layer.Settings.Collision then attachPropPhysics world zone assets (ValueSome layer) binding worldTransform
@@ -1292,11 +1396,12 @@ let private attachPart (zone: Zone) (world: Physics.World) (assets: Assets.Asset
 
 let private attachLayerParts (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) : unit =
     let layer = zone.Layers.[layerIndex]
+    let lookup = EnvironmentLayer.buildPartLookup layer
     let slots = layer.Parts.Slots
     for i in 0 .. slots.Length - 1 do
         let slot = &slots.[i]
         if slot.Alive then
-            do attachPart zone world assets layerIndex { Index = uint32 i; Generation = slot.Generation }
+            do attachPart zone world assets layerIndex lookup { Index = uint32 i; Generation = slot.Generation }
     do EnvironmentBatch.markDirty zone.Batch
 
 let private destroyLayerParts (zone: Zone) (world: Physics.World) (layer: EnvironmentLayer) : unit =
@@ -1306,6 +1411,7 @@ let private destroyLayerParts (zone: Zone) (world: Physics.World) (layer: Enviro
         if slot.Alive then do destroyBody world zone slot.Value.Physics
     do clearPartAttachments layer.Parts
     ignore (dropLayerMotions zone layer.PartEpoch)
+    do EnvironmentBatch.reset zone.Batch
 
 let private setLayerCollision (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerIndex: int) (enabled: bool) : unit =
     let layer = zone.Layers.[layerIndex]
@@ -1352,38 +1458,33 @@ let createLayer (zone: Zone) (assetId: string) (name: string) : EnvironmentLayer
       Wanted = EnvironmentLayer.initialWanted defaultLayerSettings
       ProximityDwellSeconds = 0.0f }
 
-let private reportLayerFailure (zoneName: string voption) (oldState: LayerState) (layer: EnvironmentLayer) : unit =
-    match zoneName, layer.State with
-    | ValueSome name, Failed reason when oldState <> Failed reason ->
-        do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): %s" name layer.Name layer.AssetId reason
-    | ValueSome name, Incompatible reason when oldState <> Incompatible reason ->
-        do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): %s" name layer.Name layer.AssetId reason
+let private reportLayerFailure (context: EnvironmentLayer.DiagnosticContext) (oldState: LayerState) (layer: EnvironmentLayer) : unit =
+    let location = EnvironmentLayer.diagnosticLocation context
+    match layer.State with
+    | Failed reason when oldState <> Failed reason ->
+        do Diagnostics.reportf "%slayer '%s' (source '%s'): %s" location layer.Name layer.AssetId reason
+    | Incompatible reason when oldState <> Incompatible reason ->
+        do Diagnostics.reportf "%slayer '%s' (source '%s'): %s" location layer.Name layer.AssetId reason
     | _ -> ()
 
-let private reportUnresolvedPanes (zoneName: string voption) (layer: EnvironmentLayer) (assets: Assets.AssetManager) : unit =
-    if layer.Settings.Panes.Length = 0 || layer.State <> Active then () else
+let private reportUnresolvedPartSurfaces (context: EnvironmentLayer.DiagnosticContext) (layer: EnvironmentLayer) (assets: Assets.AssetManager) : unit =
+    if layer.Settings.PartSurfaces.Length = 0 || layer.State <> Active then () else
     let mutable asset = Unchecked.defaultof<EnvironmentAsset.EnvironmentAsset>
     if assets.Environments.TryGetValue(layer.AssetId, &asset) && EnvironmentAsset.isResident asset then
-        let issues = EnvironmentLayer.unresolvedPanes asset layer.Parts layer.Settings.Panes
-        for (pane, reason) in issues do
-            let range = sprintf "%d..%d" pane.SubmeshIndex (pane.SubmeshIndex + pane.SubmeshCount - 1)
-            match zoneName with
-            | ValueSome zname ->
-                do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" zname layer.Name layer.AssetId pane.Name range reason
-            | ValueNone ->
-                do Diagnostics.reportf "layer '%s' (source '%s'): selected pane '%s' (submeshes %s) %s" layer.Name layer.AssetId pane.Name range reason
+        let issues = EnvironmentLayer.unresolvedPartSurfaces asset layer.Parts layer.Settings.PartSurfaces
+        let location = EnvironmentLayer.diagnosticLocation context
+        for (surface, reason) in issues do
+            let range = sprintf "%d..%d" surface.SubmeshIndex (surface.SubmeshIndex + surface.SubmeshCount - 1)
+            do Diagnostics.reportf "%slayer '%s' (source '%s'): part surface '%s' (submeshes %s) %s" location layer.Name layer.AssetId surface.Name range reason
 
-let private reportUnresolvedMotions (zoneName: string voption) (layer: EnvironmentLayer) : unit =
+let private reportUnresolvedMotions (context: EnvironmentLayer.DiagnosticContext) (layer: EnvironmentLayer) : unit =
     if layer.PartMotions.IsEmpty || layer.State <> Active then () else
     let issues = EnvironmentLayer.unresolvedMotions layer.Parts layer.PartMotions
+    let location = EnvironmentLayer.diagnosticLocation context
     for name in issues do
-        match zoneName with
-        | ValueSome zname ->
-            do Diagnostics.reportf "zone '%s' layer '%s' (source '%s'): motion definition '%s' has no matching part" zname layer.Name layer.AssetId name
-        | ValueNone ->
-            do Diagnostics.reportf "layer '%s' (source '%s'): motion definition '%s' has no matching part" layer.Name layer.AssetId name
+        do Diagnostics.reportf "%slayer '%s' (source '%s'): motion definition '%s' has no matching part" location layer.Name layer.AssetId name
 
-let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
+let private reconcileLayerAt (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (index: int) : unit =
     if not zone.Active then () else
     let mutable layer = zone.Layers.[index]
     let oldState = layer.State
@@ -1392,7 +1493,6 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
         // no request and no diagnostic; parts and SourceRevision are retained for re-enable.
         if layer.State = Active then
             do destroyLayerParts zone world layer
-            do EnvironmentBatch.reset zone.Batch
         if layer.State <> Unloaded then
             layer <- { layer with State = Unloaded }
             zone.Layers.[index] <- layer
@@ -1424,20 +1524,19 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
             if layer.State = Active then do destroyLayerParts zone world layer
             layer <- { layer with State = Incompatible reason; SourceRevision = revision }
             zone.Layers.[index] <- layer
-            do reportLayerFailure zoneName oldState layer
+            do reportLayerFailure context oldState layer
         | Ok () ->
             if layer.Link = Editable && sourceChanged && layer.State = Active then
                 do destroyLayerParts zone world layer
             layer <- { layer with State = Active; SourceRevision = revision }
             zone.Layers.[index] <- layer
             do attachLayerParts zone world assets index
-            do reportUnresolvedPanes zoneName layer assets
-            do reportUnresolvedMotions zoneName layer
+            do reportUnresolvedPartSurfaces context layer assets
+            do reportUnresolvedMotions context layer
     else
         // source not resident: tear down any active resources so no stale geometry survives
         if layer.State = Active then
             do destroyLayerParts zone world layer
-            do EnvironmentBatch.reset zone.Batch
         let failedReason : string option =
             if not known then Some (sprintf "unknown environment asset '%s'" layer.AssetId) else
             match asset.Residency with
@@ -1447,7 +1546,7 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
         | Some reason ->
             layer <- { layer with State = Failed reason }
             zone.Layers.[index] <- layer
-            do reportLayerFailure zoneName oldState layer
+            do reportLayerFailure context oldState layer
         | None ->
             match asset.Residency with
             | EnvironmentAsset.Loading ->
@@ -1459,11 +1558,15 @@ let private reconcileLayerAt (zoneName: string voption) (zone: Zone) (world: Phy
                 zone.Layers.[index] <- layer
 
 /// Reconcile every layer of a zone with current asset residency/loading state.
-let reconcileLayers (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) : unit =
+let reconcileLayersIn (scenario: string option) (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) : unit =
+    let context = EnvironmentLayer.scenarioDiagnosticContext scenario (ValueSome zoneName)
     for i in 0 .. zone.LayerCount - 1 do
-        do reconcileLayerAt (ValueSome zoneName) zone world assets i
+        do reconcileLayerAt context zone world assets i
 
-let private installLayerWith (zoneName: string voption) (index: int) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
+let reconcileLayers (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) : unit =
+    reconcileLayersIn None zoneName zone world assets
+
+let private installLayerWith (context: EnvironmentLayer.DiagnosticContext) (index: int) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
     // install the layer in order, starting from Unloaded so reconcile attaches/validates it now
     let recorded =
         { layer with
@@ -1481,18 +1584,22 @@ let private installLayerWith (zoneName: string voption) (index: int) (zone: Zone
     do bumpLayersRevision zone
     do EnvironmentBatch.reset zone.Batch
     if zone.Active && assets.Environments.ContainsKey recorded.AssetId && recorded.Wanted then do Assets.requestEnvironment assets recorded.AssetId
-    do reconcileLayerAt zoneName zone world assets at
+    do reconcileLayerAt context zone world assets at
 
 /// Add a layer to the zone, request its source and reconcile it immediately when possible.
 let installLayer (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
-    installLayerWith ValueNone zone.LayerCount zone world assets layer
+    installLayerWith EnvironmentLayer.noDiagnosticContext zone.LayerCount zone world assets layer
+
+let installLayerNamedIn (scenario: string option) (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
+    let context = EnvironmentLayer.scenarioDiagnosticContext scenario (ValueSome zoneName)
+    installLayerWith context zone.LayerCount zone world assets layer
 
 let installLayerNamed (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
-    installLayerWith (ValueSome zoneName) zone.LayerCount zone world assets layer
+    installLayerNamedIn None zoneName zone world assets layer
 
 /// Insert a layer at `index` (clamped to the current order) when restoring a removed layer.
 let installLayerNamedAt (zoneName: string) (index: int) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layer: EnvironmentLayer) : unit =
-    installLayerWith (ValueSome zoneName) index zone world assets layer
+    installLayerWith (EnvironmentLayer.diagnosticContext (ValueSome zoneName)) index zone world assets layer
 
 /// Remove a layer by id, destroying its part bodies and returning the layer (attachments cleared).
 let removeLayer (zone: Zone) (world: Physics.World) (layerId: uint32) : EnvironmentLayer option =
@@ -1501,7 +1608,6 @@ let removeLayer (zone: Zone) (world: Physics.World) (layerId: uint32) : Environm
     | Some index ->
     let layer = zone.Layers.[index]
     do destroyLayerParts zone world layer
-    do EnvironmentBatch.reset zone.Batch
     for i in index .. zone.LayerCount - 2 do
         zone.Layers.[i] <- zone.Layers.[i + 1]
     zone.LayerCount <- zone.LayerCount - 1
@@ -1511,12 +1617,11 @@ let removeLayer (zone: Zone) (world: Physics.World) (layerId: uint32) : Environm
     Some layer
 
 /// Replace a recorded layer value in place by id (LayerReset apply/undo), rebuilding resources.
-let private replaceLayerWith (zoneName: string voption) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
+let private replaceLayerWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
     match tryLayerIndex zone replacement.Id with
     | None -> invalidOp (sprintf "replaceLayer: no layer with id %d" replacement.Id)
     | Some index ->
     do destroyLayerParts zone world zone.Layers.[index]
-    do EnvironmentBatch.reset zone.Batch
     let incoming =
         { replacement with
             State = if replacement.State = Active then Unloaded else replacement.State
@@ -1526,13 +1631,13 @@ let private replaceLayerWith (zoneName: string voption) (zone: Zone) (world: Phy
     zone.Layers.[index] <- incoming
     do bumpLayersRevision zone
     if zone.Active && assets.Environments.ContainsKey incoming.AssetId && incoming.Wanted then do Assets.requestEnvironment assets incoming.AssetId
-    do reconcileLayerAt zoneName zone world assets index
+    do reconcileLayerAt context zone world assets index
 
 let replaceLayer (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
-    replaceLayerWith ValueNone zone world assets replacement
+    replaceLayerWith EnvironmentLayer.noDiagnosticContext zone world assets replacement
 
 let replaceLayerNamed (zoneName: string) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (replacement: EnvironmentLayer) : unit =
-    replaceLayerWith (ValueSome zoneName) zone world assets replacement
+    replaceLayerWith (EnvironmentLayer.diagnosticContext (ValueSome zoneName)) zone world assets replacement
 
 let renameLayer (zone: Zone) (layerId: uint32) (name: string) : unit =
     match tryLayerIndex zone layerId with
@@ -1577,11 +1682,13 @@ let setLayerPlacement (zone: Zone) (world: Physics.World) (assets: Assets.AssetM
                 | None -> ()
         do EnvironmentBatch.markDirty zone.Batch
 
-let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerId: uint32) (settings: LayerSettings) : unit =
-    match EnvironmentLayer.validatePanes settings.Panes with
-    | Error reason -> invalidOp (sprintf "layer panes: %s" reason)
+let setLayerSettingsWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerId: uint32) (settings: LayerSettings) : unit =
+    let validation = Surface.validatePartSurfaces settings.PartSurfaces
+    match validation with
+    | Error reason -> invalidOp (sprintf "layer part surfaces: %s" reason)
     | Ok () ->
-    match tryLayerIndex zone layerId with
+    let layerIndex = tryLayerIndex zone layerId
+    match layerIndex with
     | None -> ()
     | Some index ->
     let old = zone.Layers.[index]
@@ -1600,10 +1707,52 @@ let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
         do bumpLayersRevision zone
     if old.Settings.Collision <> settings.Collision && old.State = Active then
         do setLayerCollision zone world assets index settings.Collision
-    if old.Settings.Visible <> settings.Visible || old.Settings.Panes <> settings.Panes then
+    let surfacesChanged = old.Settings.PartSurfaces <> settings.PartSurfaces
+    if old.Settings.Visible <> settings.Visible || surfacesChanged then
         do EnvironmentBatch.markDirty zone.Batch
-    if old.Settings.Panes <> settings.Panes then
-        do reportUnresolvedPanes ValueNone updated assets
+    if surfacesChanged then
+        // Active parts re-resolve only when their assignment entry changed; unloaded layers keep
+        // authored settings and resolve when they next attach.
+        if updated.State = Active then
+            let oldAssignments = EnvironmentLayer.buildAssignmentIndex old.Settings.PartSurfaces
+            let lookup = EnvironmentLayer.buildPartLookup updated
+            let stored (index: EnvironmentLayer.AssignmentIndex) (key: EnvironmentLayer.PartKey) =
+                match index.TryGetValue key with
+                | true, assignments -> assignments
+                | false, _ -> Surface.emptyAssignments
+            let slots = updated.Parts.Slots
+            for i in 0 .. slots.Length - 1 do
+                let slot = &slots.[i]
+                if slot.Alive then
+                    let p = &updated.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                    let state = p.State
+                    let key = EnvironmentLayer.partKey state.Base.Name state.SubmeshIndex state.SubmeshCount
+                    if stored oldAssignments key <> stored lookup.Assignments key then
+                        let renderer = p.Renderer
+                        p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWith lookup state renderer }
+        do reportUnresolvedPartSurfaces context updated assets
+
+let setLayerSettings (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager) (layerId: uint32) (settings: LayerSettings) : unit =
+    setLayerSettingsWith EnvironmentLayer.noDiagnosticContext zone world assets layerId settings
+
+/// Replace one standalone prop's authored surface assignments and re-resolve its slice.
+let setPropSurfacesWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (ref: EntityRef) (surfaces: Surface.Assignments) : unit =
+    let validation = Surface.validateAssignments surfaces
+    match validation with
+    | Error reason -> invalidOp (sprintf "prop surfaces: %s" reason)
+    | Ok () ->
+    if not (zone.Props.IsAlive(handleOf ref)) then () else
+    let p = &zone.Props.Get(handleOf ref)
+    let current = p
+    if current.State.Surfaces <> surfaces then
+        let state = { current.State with Surfaces = surfaces }
+        let renderer = { current.Renderer with Slice = SurfaceResolver.propSlice state current.Renderer }
+        p <- { current with State = state; Renderer = renderer }
+        do EnvironmentBatch.markDirty zone.Batch
+        do reportUnresolvedPropSurfaces context state renderer
+
+let setPropSurfaces (zone: Zone) (ref: EntityRef) (surfaces: Surface.Assignments) : unit =
+    setPropSurfacesWith EnvironmentLayer.noDiagnosticContext zone ref surfaces
 
 /// One layer's streaming decision. Fresh evaluation closes the load margin immediately (no stale wanted
 /// bit or accumulated dwell); normal evaluation applies the hysteresis/dwell step.
@@ -1711,7 +1860,9 @@ let spawnPartBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
     if layer.Link <> Editable then invalidOp "spawnPartBinding: layer is linked; make it editable first" else
     let handle = layer.Parts.Add(meshProp entity binding)
     let ref = partRef layer.PartEpoch handle.Index handle.Generation
-    do attachPart zone world assets layerIndex handle
+    let lookup = EnvironmentLayer.buildPartLookup layer
+    do attachPart zone world assets layerIndex lookup handle
+    do refreshLayerPartsForKeys zone layerIndex [| EnvironmentLayer.partKey entity.Name binding.SubmeshIndex binding.SubmeshCount |]
     do EnvironmentBatch.markDirty zone.Batch
     ref
 
@@ -1764,7 +1915,7 @@ let captureZone (zone: Zone) : ZoneContents =
 /// the one path that builds live entities. The zone must be **active**: `occupy*` creates a body and the body joins
 /// the simulation as it is created, so only the active zone's bodies may be built — the caller makes the zone active
 /// first (`Undo.undo`).
-let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (contents: ZoneContents) : unit =
+let private occupyZoneWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (contents: ZoneContents) : unit =
     for layer in contents.Layers do
         let recorded =
             { layer with
@@ -1779,9 +1930,9 @@ let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Phy
         do bumpLayersRevision zone
         do EnvironmentBatch.reset zone.Batch
         if zone.Active && assets.Environments.ContainsKey recorded.AssetId && recorded.Wanted then do Assets.requestEnvironment assets recorded.AssetId
-        do reconcileLayerAt zoneName zone physics assets (zone.LayerCount - 1)
+        do reconcileLayerAt context zone physics assets (zone.LayerCount - 1)
     for ref, actor in contents.Actors do occupyActor zone physics assets ref actor
-    for ref, prop in contents.Props do occupyProp zone physics assets ref prop
+    for ref, prop in contents.Props do occupyPropWith context zone physics assets ref prop
     for ref, waypoint in contents.Waypoints do occupyWaypoint zone ref waypoint
     for ref, trigger in contents.Triggers do occupyTrigger zone ref trigger
     zone.Light <- contents.Light
@@ -1792,10 +1943,10 @@ let private occupyZoneWith (zoneName: string voption) (zone: Zone) (physics: Phy
     do EnvironmentBatch.markDirty zone.Batch
 
 let occupyZone (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (contents: ZoneContents) : unit =
-    occupyZoneWith ValueNone zone physics assets contents
+    occupyZoneWith EnvironmentLayer.noDiagnosticContext zone physics assets contents
 
 let occupyZoneNamed (zoneName: string) (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (contents: ZoneContents) : unit =
-    occupyZoneWith (ValueSome zoneName) zone physics assets contents
+    occupyZoneWith (EnvironmentLayer.diagnosticContext (ValueSome zoneName)) zone physics assets contents
 
 /// The contents of a fresh, empty zone — what a reset installs as the new `start` place (spec 084).
 let emptyContents : ZoneContents =

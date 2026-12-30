@@ -71,7 +71,7 @@ let ``presentZone makes an absent place present with its template and leaves the
     let activeBefore = state.ActiveZone
     let cameraBefore = state.Camera
 
-    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1 }
+    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
     let layerTemplate : ZoneTemplate.LayerTemplate =
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
           Settings = defaultLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
@@ -98,6 +98,35 @@ let ``presentZone makes an absent place present with its template and leaves the
     let mutable raised = false
     try GameplayState.presentZone shared &state atriumPlace ZoneTemplate.empty with _ -> raised <- true
     Assert.True raised
+
+[<Fact>]
+let ``identical unresolved props in separate zones report distinct diagnostics with zone and scope context`` () =
+    do Diagnostics.clear ()
+    let shared = sharedState (propAssets ())
+    let mutable state = newState ()
+    let assignments : Surface.Assignments =
+        { Whole = None
+          Slots = [| { Surface.MaterialIndex = 4; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+    let prop : PropState =
+        { Base = entity "styled crate"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 0
+          Surfaces = assignments }
+    let staging : ZoneTemplate.ZoneStaging =
+        { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
+
+    GameplayState.presentZone shared &state classroomPlace staging
+    do GameplayState.stageZone shared &state mainPlace staging
+
+    let reports = Diagnostics.recent () |> List.filter (fun report -> report.Message.Contains "styled crate")
+    Assert.Equal(2, reports.Length)
+    for report in reports do
+        Assert.Equal(1, report.Count)
+        Assert.Contains("Slot 4 > Imported", report.Message)
+        Assert.Contains("slot material 4 is not present", report.Message)
+    Assert.True(reports |> List.exists (fun report -> report.Message.Contains (sprintf "zone '%s'" mainPlace)))
+    Assert.True(reports |> List.exists (fun report -> report.Message.Contains (sprintf "zone '%s'" classroomPlace)))
 
 [<Fact>]
 let ``switchZone is a no-op for the active place and raises for an absent one`` () =
@@ -1688,6 +1717,23 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
     Assert.Equal(staging, ScenarioZone.captureStaging zone)
 
 [<Fact>]
+let ``staging preserves standalone prop surface assignments`` () =
+    let shared = sharedState (propAssets ())
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let ref = Zone.spawnProp zone state.Physics shared.Assets (entity "styled crate") "crate"
+    let assignments : Surface.Assignments =
+        { Whole = Some { Lighting = Surface.Cel; Surface = Surface.Imported }
+          Slots = [||] }
+    do Zone.setPropSurfaces zone ref assignments
+    let staging = ScenarioZone.captureStaging zone
+    Assert.Equal<Surface.Assignments array>([| assignments |], staging.Props |> Array.map (fun prop -> prop.Surfaces))
+    GameplayState.stageZone shared &state mainPlace staging
+    let props = Zone.captureProps (GameplayState.activeZone state)
+    Assert.Equal(1, props.Length)
+    Assert.Equal(assignments, (snd props.[0]).Surfaces)
+
+[<Fact>]
 let ``adding and replacing zones request and pin only loaded layers`` () =
     let twin =
         { residentAsset "twin" [| triangleSubmesh () |] [| environmentPart "wall" 0 1 |] with
@@ -2375,11 +2421,13 @@ let private glassRoomAsset () : EnvironmentAsset =
     let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
     residentAsset "glass" [| blendSub |] [| environmentPart "pane" 0 1 |]
 
-let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
+let private paneSelection (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : Surface.PartSurface =
     { Name = name
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
-      Inside = inside }
+      Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+          Slots = [||] } }
 
 [<Fact>]
 let ``pane selections survive link changes reset to source and layer removal undo while unresolved entries report and remain`` () =
@@ -2390,13 +2438,13 @@ let ``pane selections survive link changes reset to source and layer removal und
     let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
     let ghost = paneSelection "ghost" 5 1 (Vector3.UnitZ)
     let panes = [| pane; ghost |]
-    let settings = { defaultLayerSettings with Panes = panes }
+    let settings = { defaultLayerSettings with PartSurfaces = panes }
     let layer = { Zone.createLayer zone "glass" "glass" with Settings = settings }
     GameplayState.addLayer shared &state mainPlace layer
 
     let installed = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, installed.State)
-    Assert.Equal<SelectedPane array>(panes, installed.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(panes, installed.Settings.PartSurfaces)
     let messages = [ for report in Diagnostics.recent () -> report.Message ]
     Assert.True(messages |> List.exists (fun message -> message.Contains "ghost" && message.Contains "no matching part"))
     Assert.False(messages |> List.exists (fun message -> message.Contains "'pane'"))
@@ -2404,10 +2452,10 @@ let ``pane selections survive link changes reset to source and layer removal und
     // Making the layer editable and undoing the link change preserve the selections.
     Selection.makeLayerEditable shared &state layer.Id
     Assert.Equal(Editable, (Zone.tryLayer zone layer.Id).Value.Link)
-    Assert.Equal<SelectedPane array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.PartSurfaces)
     do Undo.undoHistory shared &state
     Assert.Equal(Linked, (Zone.tryLayer zone layer.Id).Value.Link)
-    Assert.Equal<SelectedPane array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(panes, (Zone.tryLayer zone layer.Id).Value.Settings.PartSurfaces)
 
     // Reset to source keeps the selections and reports the unresolved entry again.
     Selection.makeLayerEditable shared &state layer.Id
@@ -2416,7 +2464,7 @@ let ``pane selections survive link changes reset to source and layer removal und
     do Zone.reconcileLayers mainPlace zone state.Physics shared.Assets
     let reset = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, reset.State)
-    Assert.Equal<SelectedPane array>(panes, reset.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(panes, reset.Settings.PartSurfaces)
     Assert.Contains("ghost", Diagnostics.lastMessage ())
 
     // Removing the layer and undoing restores its selections.
@@ -2424,7 +2472,7 @@ let ``pane selections survive link changes reset to source and layer removal und
     Assert.Equal(0, zone.LayerCount)
     do Undo.undoHistory shared &state
     let restored = (Zone.tryLayer zone layer.Id).Value
-    Assert.Equal<SelectedPane array>(panes, restored.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>(panes, restored.Settings.PartSurfaces)
 
 [<Fact>]
 let ``selecting panes leaves collision bodies placement parts and proximity streaming sequence unchanged`` () =
@@ -2450,9 +2498,9 @@ let ``selecting panes leaves collision bodies placement parts and proximity stre
     Assert.True partPhysicsBefore.IsSome
 
     let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
-    Selection.setLayerSettings shared &state layer.Id { before.Settings with Panes = [| pane |] }
+    Selection.setLayerSettings shared &state layer.Id { before.Settings with PartSurfaces = [| pane |] }
     let after = (Zone.tryLayer zone layer.Id).Value
-    Assert.Equal<SelectedPane array>([| pane |], after.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| pane |], after.Settings.PartSurfaces)
     Assert.Equal(LayerState.Active, after.State)
     Assert.True after.Wanted
     Assert.Equal(before.Placement, after.Placement)
@@ -2471,14 +2519,14 @@ let ``selecting panes leaves collision bodies placement parts and proximity stre
     let unloaded = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Unloaded, unloaded.State)
     Assert.Equal(0, zone.BodyToEntity.Count)
-    Assert.Equal<SelectedPane array>([| pane |], unloaded.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| pane |], unloaded.Settings.PartSurfaces)
     movePlayer zone state.Physics player (Vector3(2.5f, 0.5f, 0.5f))
     do GameplayState.updateLayerStreaming shared &state 0.1f
     do GameplayState.reconcileZoneLayers shared &state mainPlace
     let reloaded = (Zone.tryLayer zone layer.Id).Value
     Assert.Equal(LayerState.Active, reloaded.State)
     Assert.Equal(1, zone.BodyToEntity.Count)
-    Assert.Equal<SelectedPane array>([| pane |], reloaded.Settings.Panes)
+    Assert.Equal<Surface.PartSurface array>([| pane |], reloaded.Settings.PartSurfaces)
     Assert.Equal(placement, reloaded.Placement)
 
 [<Fact>]
@@ -2489,12 +2537,12 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
     let pane = paneSelection "pane" 0 1 (Vector3(0.0f, 0.0f, -1.0f))
     let layer =
         { Zone.createLayer zone "glass" "glass" with
-            Settings = { defaultLayerSettings with Panes = [| pane |] } }
+            Settings = { defaultLayerSettings with PartSurfaces = [| pane |] } }
     GameplayState.addLayer shared &state mainPlace layer
     Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
     zone.Batch.OpaqueUploadDirty <- false
     zone.Batch.TransparentUploadDirty <- false
-    let fadeBefore = zone.Batch.TransparentItems.[0].Fade
+    let fadeBefore = zone.Batch.TransparentItems.[0].Data
     let mutable frame = 0
     TestSupport.assertAllocatesNothing 50 600 (fun () ->
         let camera = Vector3(float32 (frame % 10) * 0.1f, 0.0f, float32 (frame % 5) * 0.2f)
@@ -2502,7 +2550,7 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
         if Zone.gatherStatic 0n zone ValueNone camera then failwith "a camera-only move gathered")
     Assert.False zone.Batch.OpaqueUploadDirty
     Assert.False zone.Batch.TransparentUploadDirty
-    Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Fade)
+    Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Data)
 
 // ── Trigger occupancy across zone switch and restore (spec 121 US1) ──
 

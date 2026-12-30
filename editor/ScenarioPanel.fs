@@ -35,7 +35,7 @@ let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
     match tryContents name state.Scenarios with
     | None -> () // the control is disabled when unregistered (FR-008); the write path does nothing
     | Some contents ->
-    match ScenarioFork.materialise shared &state contents with
+    match ScenarioFork.materialiseWith (Some name) shared &state contents with
     | None -> () // a target zone lacks room: the materialiser logged it and changed nothing (FR-010)
     | Some commands ->
 

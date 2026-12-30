@@ -388,8 +388,9 @@ let private validateStaging (name: string) (staging: ZoneStaging) : bool =
 // Apply a zone's staging (spec 079/114): free its placed props, replace its layer set with the recipe's
 // layers, set its light/sky and placed props. `Physics.createBody` joins the simulation as it runs,
 // so a zone that is not the active one has what it built detached at once.
-let private applyStaging (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+let private applyStaging (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     if not (validateStaging name staging) then () else
+    let context = EnvironmentLayer.scenarioDiagnosticContext scenario (ValueSome name)
 
     let zone = state.Zones.[name]
     let physics = state.Physics
@@ -420,26 +421,22 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
                 PartMotions = template.PartMotions
                 Wanted = EnvironmentLayer.initialWanted template.Settings
                 ProximityDwellSeconds = 0.0f }
-        do Zone.installLayerNamed name zone physics shared.Assets layer
+        do Zone.installLayerNamedIn scenario name zone physics shared.Assets layer
 
     if active then
         zone.Active <- true
         do updateZoneStreamingFresh shared zone
         do refreshPinned shared &state
         do requestZoneLayers shared zone
-        do Zone.reconcileLayers name zone physics shared.Assets
+        do Zone.reconcileLayersIn scenario name zone physics shared.Assets
 
     zone.Light <- staging.Light
     zone.Skydome <- staging.Skydome
     do Zone.reconcileSky name zone shared.Assets
 
     for prop in staging.Props do
-        let assetId =
-            match prop.AssetId with
-            | Some assetId -> assetId
-            | None -> failwith "applyStaging: a recorded prop must name an asset"
-        let binding = { AssetId = Some assetId; SubmeshIndex = prop.SubmeshIndex; SubmeshCount = prop.SubmeshCount }
-        do ignore (Zone.spawnPropBinding zone physics shared.Assets prop.Base binding)
+        if prop.AssetId.IsNone then failwith "applyStaging: a recorded prop must name an asset"
+        do ignore (Zone.spawnPropStateWith context zone physics shared.Assets prop)
 
     do releaseUnreferenced shared state oldSources
     if not active then Zone.deactivatePhysics zone physics
@@ -448,13 +445,16 @@ let private applyStaging (shared: SharedState.SharedState) (state: byref<Gamepla
 // Make an absent zone present, staged from `staging`, and leave the active zone, the camera and the selection
 // untouched (spec 062, 079): a cue *prepares* a zone here, and `switchZone` is what enters it. A zone already
 // present is a bug — the cue, or a fork, guards it — so this raises.
-let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+let presentZoneIn (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     if state.Zones.ContainsKey name then invalidOp (sprintf "presentZone: '%s' is already present" name) else
     if not (validateStaging name staging) then () else
     let zone = Zone.create ()
     zone.Active <- false
     state.Zones.[name] <- zone
-    do applyStaging shared &state name staging
+    do applyStaging scenario shared &state name staging
+
+let presentZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+    presentZoneIn None shared &state name staging
 
 // Make a present place absent and release everything it owns, including its environment from the GPU
 // unless another present place still uses that environment (spec 061 FR-010). The active place cannot be
@@ -475,9 +475,12 @@ let deleteZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (
 
 // Replace a present zone's staging (spec 079). The one restager — a fork into an existing zone and the
 // `ZoneStage` command both come through here. `Zone.Player` is not staging and is left alone.
-let stageZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+let stageZoneIn (scenario: string option) (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
     if not (state.Zones.ContainsKey name) then invalidOp (sprintf "stageZone: '%s' is not present" name) else
-    do applyStaging shared &state name staging
+    do applyStaging scenario shared &state name staging
+
+let stageZone (shared: SharedState.SharedState) (state: byref<GameplayState>) (name: string) (staging: ZoneStaging) : unit =
+    stageZoneIn None shared &state name staging
 
 // Replace the whole present world with `zones` (each name paired with its authored contents), making `active` the
 // active place (spec 084). Every present zone is retired — its bodies destroyed, its renderers and batch freed, and

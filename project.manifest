@@ -1,4 +1,4 @@
-[[Version 5]
+[[Version 6]
  [Scenarios
   [[[Name "Midori School"]
     [Contents
@@ -21,895 +21,2045 @@
                   [[Visible True]
                    [Collision True]
                    [Streaming [Manual True]]
-                   [Panes
-                    [Some
-                     [[[Name "door02_win4_1.001"]
-                       [SubmeshIndex 204]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win4.001"]
-                       [SubmeshIndex 206]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win3_1.001"]
-                       [SubmeshIndex 208]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win3.001"]
-                       [SubmeshIndex 210]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win2_3.001"]
-                       [SubmeshIndex 212]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win2_2.001"]
-                       [SubmeshIndex 214]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win2_1.001"]
-                       [SubmeshIndex 216]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win2.001"]
-                       [SubmeshIndex 216]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win1_3.001"]
-                       [SubmeshIndex 218]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win1_2.001"]
-                       [SubmeshIndex 220]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win1_1.001"]
-                       [SubmeshIndex 222]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_win1.001"]
-                       [SubmeshIndex 222]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door2_2.001"]
-                       [SubmeshIndex 227]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door2_1.001"]
-                       [SubmeshIndex 229]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door2.001"]
-                       [SubmeshIndex 229]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door1_2.001"]
-                       [SubmeshIndex 231]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door1_1.001"]
-                       [SubmeshIndex 233]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door02_door1.001"]
-                       [SubmeshIndex 233]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win6_1.001"]
-                       [SubmeshIndex 237]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win6.001"]
-                       [SubmeshIndex 239]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win5_1.001"]
-                       [SubmeshIndex 241]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win5.001"]
-                       [SubmeshIndex 243]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win4_1.001"]
-                       [SubmeshIndex 245]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win4.001"]
-                       [SubmeshIndex 247]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win3_1.001"]
-                       [SubmeshIndex 249]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win3.001"]
-                       [SubmeshIndex 251]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win2_1.001"]
-                       [SubmeshIndex 253]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win2.001"]
-                       [SubmeshIndex 255]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win1_1.001"]
-                       [SubmeshIndex 257]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win1.001"]
-                       [SubmeshIndex 259]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_2_1.001"]
-                       [SubmeshIndex 263]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_2.001"]
-                       [SubmeshIndex 265]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_1_1.001"]
-                       [SubmeshIndex 267]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_1.001"]
-                       [SubmeshIndex 269]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win4_1.003"]
-                       [SubmeshIndex 273]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win4.003"]
-                       [SubmeshIndex 275]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win3_1.003"]
-                       [SubmeshIndex 277]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win3.003"]
-                       [SubmeshIndex 279]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win2_1.003"]
-                       [SubmeshIndex 281]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win2.003"]
-                       [SubmeshIndex 283]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win1_1.003"]
-                       [SubmeshIndex 285]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_win1.003"]
-                       [SubmeshIndex 287]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_door2.001"]
-                       [SubmeshIndex 291]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_door1.001"]
-                       [SubmeshIndex 293]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_door.001"]
-                       [SubmeshIndex 295]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door01_2_door.001"]
-                       [SubmeshIndex 300]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "door01_1_door.001"]
-                       [SubmeshIndex 303]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "door2.005"]
-                       [SubmeshIndex 306]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door1.005"]
-                       [SubmeshIndex 308]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "window01_8_3.001"]
-                       [SubmeshIndex 310]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_8_2.001"]
-                       [SubmeshIndex 310]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_8_1.001"]
-                       [SubmeshIndex 310]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_8.001"]
-                       [SubmeshIndex 310]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7_3.001"]
-                       [SubmeshIndex 312]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7_2.001"]
-                       [SubmeshIndex 312]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7_1.001"]
-                       [SubmeshIndex 312]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7.001"]
-                       [SubmeshIndex 312]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6_3.001"]
-                       [SubmeshIndex 314]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6_2.001"]
-                       [SubmeshIndex 314]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6_1.001"]
-                       [SubmeshIndex 314]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6.001"]
-                       [SubmeshIndex 314]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5_3.001"]
-                       [SubmeshIndex 316]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5_2.001"]
-                       [SubmeshIndex 316]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5_1.001"]
-                       [SubmeshIndex 316]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5.001"]
-                       [SubmeshIndex 316]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4_3.001"]
-                       [SubmeshIndex 318]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4_2.001"]
-                       [SubmeshIndex 318]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4_1.001"]
-                       [SubmeshIndex 318]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4.003"]
-                       [SubmeshIndex 318]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3_3.001"]
-                       [SubmeshIndex 321]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3_2.001"]
-                       [SubmeshIndex 321]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3_1.001"]
-                       [SubmeshIndex 321]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3.003"]
-                       [SubmeshIndex 321]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_3.001"]
-                       [SubmeshIndex 323]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_2.001"]
-                       [SubmeshIndex 323]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_1.001"]
-                       [SubmeshIndex 323]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2.003"]
-                       [SubmeshIndex 323]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_3.001"]
-                       [SubmeshIndex 325]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_2.001"]
-                       [SubmeshIndex 325]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_1.001"]
-                       [SubmeshIndex 325]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1.002"]
-                       [SubmeshIndex 325]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_8_1.003"]
-                       [SubmeshIndex 327]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_8.003"]
-                       [SubmeshIndex 327]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7_1.003"]
-                       [SubmeshIndex 329]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_7.003"]
-                       [SubmeshIndex 329]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6_1.003"]
-                       [SubmeshIndex 331]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_6.003"]
-                       [SubmeshIndex 331]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5_1.003"]
-                       [SubmeshIndex 333]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_5.003"]
-                       [SubmeshIndex 333]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4_1.003"]
-                       [SubmeshIndex 335]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_4.005"]
-                       [SubmeshIndex 335]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3_1.003"]
-                       [SubmeshIndex 337]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_3.005"]
-                       [SubmeshIndex 337]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_1.003"]
-                       [SubmeshIndex 339]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2.006"]
-                       [SubmeshIndex 339]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_7.001"]
-                       [SubmeshIndex 342]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_6.001"]
-                       [SubmeshIndex 342]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win8_1.001"]
-                       [SubmeshIndex 344]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win8.001"]
-                       [SubmeshIndex 344]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win7_1.001"]
-                       [SubmeshIndex 346]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win7.001"]
-                       [SubmeshIndex 346]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win6_1.001"]
-                       [SubmeshIndex 348]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win6.001"]
-                       [SubmeshIndex 348]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win5_1.001"]
-                       [SubmeshIndex 350]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win5.001"]
-                       [SubmeshIndex 350]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win4_1.002"]
-                       [SubmeshIndex 352]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win4.002"]
-                       [SubmeshIndex 352]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win3_1.002"]
-                       [SubmeshIndex 354]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win3.002"]
-                       [SubmeshIndex 354]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win2_1.002"]
-                       [SubmeshIndex 356]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win2.002"]
-                       [SubmeshIndex 356]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win1_1.002"]
-                       [SubmeshIndex 358]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win1.002"]
-                       [SubmeshIndex 358]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win4_1.001"]
-                       [SubmeshIndex 361]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win4.001"]
-                       [SubmeshIndex 361]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win3_1.001"]
-                       [SubmeshIndex 363]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win3.001"]
-                       [SubmeshIndex 363]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win2_1.001"]
-                       [SubmeshIndex 365]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win2.001"]
-                       [SubmeshIndex 365]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win1_1.001"]
-                       [SubmeshIndex 367]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_win1.001"]
-                       [SubmeshIndex 367]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2.009"]
-                       [SubmeshIndex 370]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1.009"]
-                       [SubmeshIndex 370]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win2_7.001"]
-                       [SubmeshIndex 372]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win2_6.001"]
-                       [SubmeshIndex 372]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win2_1.001"]
-                       [SubmeshIndex 372]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win2.001"]
-                       [SubmeshIndex 372]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win1_7.001"]
-                       [SubmeshIndex 374]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win1_6.001"]
-                       [SubmeshIndex 374]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win1_1.001"]
-                       [SubmeshIndex 374]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "win1.001"]
-                       [SubmeshIndex 374]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "frame_9.001"]
-                       [SubmeshIndex 377]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "frame_4.001"]
-                       [SubmeshIndex 377]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "frame_3.001"]
-                       [SubmeshIndex 377]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "frame_10.001"]
-                       [SubmeshIndex 377]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_win4_2.001"]
-                       [SubmeshIndex 588]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_win3_2.001"]
-                       [SubmeshIndex 590]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_win2_2.001"]
-                       [SubmeshIndex 592]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2_win1_2.001"]
-                       [SubmeshIndex 594]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win2_5.002"]
-                       [SubmeshIndex 596]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win2_2.002"]
-                       [SubmeshIndex 596]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win1_5.002"]
-                       [SubmeshIndex 598]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_1_win1_2.002"]
-                       [SubmeshIndex 598]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "door01_door_4.001"]
-                       [SubmeshIndex 600]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "window01_C_win2.001"]
-                       [SubmeshIndex 481]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_C_win1.001"]
-                       [SubmeshIndex 483]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_C_close.003"]
-                       [SubmeshIndex 486]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_C_close.006"]
-                       [SubmeshIndex 486]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_C_close.007"]
-                       [SubmeshIndex 486]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_C_close.008"]
-                       [SubmeshIndex 486]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.002"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.005"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.007"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.010"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.011"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.013"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.014"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_B_close.015"]
-                       [SubmeshIndex 488]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "door04_frame.001"]
-                       [SubmeshIndex 533]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door04_door2.001"]
-                       [SubmeshIndex 535]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name "door04_door1.001"]
-                       [SubmeshIndex 537]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]]]]]]
+                   [PartSurfaces
+                    [[[Name "door02_win4_1.001"]
+                      [SubmeshIndex 204]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win4.001"]
+                      [SubmeshIndex 206]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win3_1.001"]
+                      [SubmeshIndex 208]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win3.001"]
+                      [SubmeshIndex 210]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win2_3.001"]
+                      [SubmeshIndex 212]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win2_2.001"]
+                      [SubmeshIndex 214]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win2_1.001"]
+                      [SubmeshIndex 216]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win2.001"]
+                      [SubmeshIndex 216]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win1_3.001"]
+                      [SubmeshIndex 218]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win1_2.001"]
+                      [SubmeshIndex 220]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win1_1.001"]
+                      [SubmeshIndex 222]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win1.001"]
+                      [SubmeshIndex 222]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door2_2.001"]
+                      [SubmeshIndex 227]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door2_1.001"]
+                      [SubmeshIndex 229]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door2.001"]
+                      [SubmeshIndex 229]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door1_2.001"]
+                      [SubmeshIndex 231]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door1_1.001"]
+                      [SubmeshIndex 233]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_door1.001"]
+                      [SubmeshIndex 233]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win6_1.001"]
+                      [SubmeshIndex 237]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win6.001"]
+                      [SubmeshIndex 239]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win5_1.001"]
+                      [SubmeshIndex 241]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win5.001"]
+                      [SubmeshIndex 243]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win4_1.001"]
+                      [SubmeshIndex 245]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win4.001"]
+                      [SubmeshIndex 247]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win3_1.001"]
+                      [SubmeshIndex 249]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win3.001"]
+                      [SubmeshIndex 251]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win2_1.001"]
+                      [SubmeshIndex 253]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win2.001"]
+                      [SubmeshIndex 255]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win1_1.001"]
+                      [SubmeshIndex 257]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win1.001"]
+                      [SubmeshIndex 259]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_2_1.001"]
+                      [SubmeshIndex 263]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_2.001"]
+                      [SubmeshIndex 265]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_1_1.001"]
+                      [SubmeshIndex 267]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_1.001"]
+                      [SubmeshIndex 269]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win4_1.003"]
+                      [SubmeshIndex 273]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win4.003"]
+                      [SubmeshIndex 275]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win3_1.003"]
+                      [SubmeshIndex 277]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win3.003"]
+                      [SubmeshIndex 279]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win2_1.003"]
+                      [SubmeshIndex 281]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win2.003"]
+                      [SubmeshIndex 283]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win1_1.003"]
+                      [SubmeshIndex 285]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_win1.003"]
+                      [SubmeshIndex 287]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_door2.001"]
+                      [SubmeshIndex 291]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_door1.001"]
+                      [SubmeshIndex 293]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_door.001"]
+                      [SubmeshIndex 295]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_2_door.001"]
+                      [SubmeshIndex 300]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_1_door.001"]
+                      [SubmeshIndex 303]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door2.005"]
+                      [SubmeshIndex 306]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door1.005"]
+                      [SubmeshIndex 308]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8_3.001"]
+                      [SubmeshIndex 310]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8_2.001"]
+                      [SubmeshIndex 310]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8_1.001"]
+                      [SubmeshIndex 310]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8.001"]
+                      [SubmeshIndex 310]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7_3.001"]
+                      [SubmeshIndex 312]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7_2.001"]
+                      [SubmeshIndex 312]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7_1.001"]
+                      [SubmeshIndex 312]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7.001"]
+                      [SubmeshIndex 312]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6_3.001"]
+                      [SubmeshIndex 314]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6_2.001"]
+                      [SubmeshIndex 314]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6_1.001"]
+                      [SubmeshIndex 314]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6.001"]
+                      [SubmeshIndex 314]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5_3.001"]
+                      [SubmeshIndex 316]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5_2.001"]
+                      [SubmeshIndex 316]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5_1.001"]
+                      [SubmeshIndex 316]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5.001"]
+                      [SubmeshIndex 316]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4_3.001"]
+                      [SubmeshIndex 318]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4_2.001"]
+                      [SubmeshIndex 318]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4_1.001"]
+                      [SubmeshIndex 318]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4.003"]
+                      [SubmeshIndex 318]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3_3.001"]
+                      [SubmeshIndex 321]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3_2.001"]
+                      [SubmeshIndex 321]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3_1.001"]
+                      [SubmeshIndex 321]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3.003"]
+                      [SubmeshIndex 321]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_3.001"]
+                      [SubmeshIndex 323]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_2.001"]
+                      [SubmeshIndex 323]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_1.001"]
+                      [SubmeshIndex 323]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2.003"]
+                      [SubmeshIndex 323]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_3.001"]
+                      [SubmeshIndex 325]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_2.001"]
+                      [SubmeshIndex 325]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_1.001"]
+                      [SubmeshIndex 325]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1.002"]
+                      [SubmeshIndex 325]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8_1.003"]
+                      [SubmeshIndex 327]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_8.003"]
+                      [SubmeshIndex 327]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7_1.003"]
+                      [SubmeshIndex 329]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_7.003"]
+                      [SubmeshIndex 329]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6_1.003"]
+                      [SubmeshIndex 331]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_6.003"]
+                      [SubmeshIndex 331]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5_1.003"]
+                      [SubmeshIndex 333]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_5.003"]
+                      [SubmeshIndex 333]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4_1.003"]
+                      [SubmeshIndex 335]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_4.005"]
+                      [SubmeshIndex 335]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3_1.003"]
+                      [SubmeshIndex 337]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_3.005"]
+                      [SubmeshIndex 337]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_1.003"]
+                      [SubmeshIndex 339]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2.006"]
+                      [SubmeshIndex 339]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_7.001"]
+                      [SubmeshIndex 342]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_6.001"]
+                      [SubmeshIndex 342]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win8_1.001"]
+                      [SubmeshIndex 344]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win8.001"]
+                      [SubmeshIndex 344]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win7_1.001"]
+                      [SubmeshIndex 346]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win7.001"]
+                      [SubmeshIndex 346]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win6_1.001"]
+                      [SubmeshIndex 348]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win6.001"]
+                      [SubmeshIndex 348]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win5_1.001"]
+                      [SubmeshIndex 350]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win5.001"]
+                      [SubmeshIndex 350]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win4_1.002"]
+                      [SubmeshIndex 352]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win4.002"]
+                      [SubmeshIndex 352]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win3_1.002"]
+                      [SubmeshIndex 354]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win3.002"]
+                      [SubmeshIndex 354]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win2_1.002"]
+                      [SubmeshIndex 356]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win2.002"]
+                      [SubmeshIndex 356]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win1_1.002"]
+                      [SubmeshIndex 358]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win1.002"]
+                      [SubmeshIndex 358]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win4_1.001"]
+                      [SubmeshIndex 361]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win4.001"]
+                      [SubmeshIndex 361]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win3_1.001"]
+                      [SubmeshIndex 363]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win3.001"]
+                      [SubmeshIndex 363]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win2_1.001"]
+                      [SubmeshIndex 365]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win2.001"]
+                      [SubmeshIndex 365]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win1_1.001"]
+                      [SubmeshIndex 367]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_win1.001"]
+                      [SubmeshIndex 367]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2.009"]
+                      [SubmeshIndex 370]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1.009"]
+                      [SubmeshIndex 370]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win2_7.001"]
+                      [SubmeshIndex 372]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win2_6.001"]
+                      [SubmeshIndex 372]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win2_1.001"]
+                      [SubmeshIndex 372]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win2.001"]
+                      [SubmeshIndex 372]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win1_7.001"]
+                      [SubmeshIndex 374]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win1_6.001"]
+                      [SubmeshIndex 374]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win1_1.001"]
+                      [SubmeshIndex 374]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "win1.001"]
+                      [SubmeshIndex 374]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "frame_9.001"]
+                      [SubmeshIndex 377]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "frame_4.001"]
+                      [SubmeshIndex 377]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "frame_3.001"]
+                      [SubmeshIndex 377]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "frame_10.001"]
+                      [SubmeshIndex 377]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_win4_2.001"]
+                      [SubmeshIndex 588]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_win3_2.001"]
+                      [SubmeshIndex 590]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_win2_2.001"]
+                      [SubmeshIndex 592]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2_win1_2.001"]
+                      [SubmeshIndex 594]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win2_5.002"]
+                      [SubmeshIndex 596]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win2_2.002"]
+                      [SubmeshIndex 596]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win1_5.002"]
+                      [SubmeshIndex 598]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_1_win1_2.002"]
+                      [SubmeshIndex 598]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door01_door_4.001"]
+                      [SubmeshIndex 600]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_win2.001"]
+                      [SubmeshIndex 481]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_win1.001"]
+                      [SubmeshIndex 483]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_close.003"]
+                      [SubmeshIndex 486]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_close.006"]
+                      [SubmeshIndex 486]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_close.007"]
+                      [SubmeshIndex 486]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_C_close.008"]
+                      [SubmeshIndex 486]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.002"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.005"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.007"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.010"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.011"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.013"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.014"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_B_close.015"]
+                      [SubmeshIndex 488]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door04_frame.001"]
+                      [SubmeshIndex 533]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door04_door2.001"]
+                      [SubmeshIndex 535]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "door04_door1.001"]
+                      [SubmeshIndex 537]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]
                  [PartMotions
-                 [Some
-                  [["Main entrance left" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["Main entrance right" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["Rear entrance left" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["Rear entrance right" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["fence01_gate4_door1.001" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["fence01_gate4_door2.001" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["fence01_gate4_door1_1.001" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["fence01_gate4_door2_1.001" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["door01_1.001"
-                    [Slide
-                     [[X 0.92] [Y 0] [Z 0]]]]
-                   ["door01_1_1.001"
-                    [Slide
-                     [[X 0.92] [Y 0] [Z 0]]]]
-                   ["door01_1_door.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]
-                   ["door01_2.001"
-                    [Slide
-                     [[X -0.92] [Y 0] [Z 0]]]]
-                   ["door01_2_1.001"
-                    [Slide
-                     [[X -0.92] [Y 0] [Z 0]]]]
-                   ["door01_2_door.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     -90]]
-                   ["door01_door.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]
-                   ["door01_door1.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]
-                   ["door01_door2.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     -90]]
-                   ["door01_door_4.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]
-                   ["door02_door1.001"
-                    [Slide
-                     [[X -0.92] [Y 0] [Z 0]]]]
-                   ["door02_door1_1.001"
-                    [Slide
-                     [[X -0.92] [Y 0] [Z 0]]]]
-                   ["door02_door1_2.001"
-                    [Slide
-                     [[X -0.92] [Y 0] [Z 0]]]]
-                   ["door02_door2.001"
-                    [Slide
-                     [[X 0.92] [Y 0] [Z 0]]]]
-                   ["door02_door2_1.001"
-                    [Slide
-                     [[X 0.92] [Y 0] [Z 0]]]]
-                   ["door02_door2_2.001"
-                    [Slide
-                     [[X 0.92] [Y 0] [Z 0]]]]
-                   ["door04_door1.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]
-                   ["door04_door2.001"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     -90]]
-                   ["door1.005"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     -90]]
-                   ["door2.005"
-                    [Swing
-                     [[X 0] [Y 1] [Z 0]]
-                     90]]]]]]
+                  [Some
+                   [["Main entrance left"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["Main entrance right"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["Rear entrance left"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["Rear entrance right"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door01_1.001"
+                     [Slide
+                      [[X 0.92] [Y 0] [Z 0]]]]
+                    ["door01_1_1.001"
+                     [Slide
+                      [[X 0.92] [Y 0] [Z 0]]]]
+                    ["door01_1_door.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door01_2.001"
+                     [Slide
+                      [[X -0.92] [Y 0] [Z 0]]]]
+                    ["door01_2_1.001"
+                     [Slide
+                      [[X -0.92] [Y 0] [Z 0]]]]
+                    ["door01_2_door.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door01_door.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door01_door1.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door01_door2.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door01_door_4.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door02_door1.001"
+                     [Slide
+                      [[X -0.92] [Y 0] [Z 0]]]]
+                    ["door02_door1_1.001"
+                     [Slide
+                      [[X -0.92] [Y 0] [Z 0]]]]
+                    ["door02_door1_2.001"
+                     [Slide
+                      [[X -0.92] [Y 0] [Z 0]]]]
+                    ["door02_door2.001"
+                     [Slide
+                      [[X 0.92] [Y 0] [Z 0]]]]
+                    ["door02_door2_1.001"
+                     [Slide
+                      [[X 0.92] [Y 0] [Z 0]]]]
+                    ["door02_door2_2.001"
+                     [Slide
+                      [[X 0.92] [Y 0] [Z 0]]]]
+                    ["door04_door1.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door04_door2.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door1.005"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door2.005"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["fence01_gate4_door1.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["fence01_gate4_door1_1.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["fence01_gate4_door2.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["fence01_gate4_door2_1.001"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]]]]]
                 [[Name "Art Room"]
                  [AssetId artroom]
                  [Placement
@@ -925,13 +2075,19 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
-                   [Panes
-                    [Some
-                     [[[Name door03_1_door]
-                       [SubmeshIndex 8]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]]]]]]
+                   [PartSurfaces
+                    [[[Name door03_1_door]
+                      [SubmeshIndex 8]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name Classroom]
@@ -949,168 +2105,391 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
-                   [Panes
-                    [Some
-                     [[[Name window01_1_6]
-                       [SubmeshIndex 5]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name "window01_2.001"]
-                       [SubmeshIndex 7]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_3]
-                       [SubmeshIndex 9]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_4]
-                       [SubmeshIndex 11]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_5]
-                       [SubmeshIndex 13]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_6]
-                       [SubmeshIndex 15]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_7]
-                       [SubmeshIndex 17]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_8]
-                       [SubmeshIndex 19]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_1_7]
-                       [SubmeshIndex 5]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_2_1]
-                       [SubmeshIndex 7]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_3_1]
-                       [SubmeshIndex 9]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_4_1]
-                       [SubmeshIndex 11]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_5_1]
-                       [SubmeshIndex 13]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_6_1]
-                       [SubmeshIndex 15]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_7_1]
-                       [SubmeshIndex 17]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name window01_8_1]
-                       [SubmeshIndex 19]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name door01_1]
-                       [SubmeshIndex 21]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_2]
-                       [SubmeshIndex 23]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win1]
-                       [SubmeshIndex 26]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win2]
-                       [SubmeshIndex 28]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win3]
-                       [SubmeshIndex 30]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win4]
-                       [SubmeshIndex 32]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win5]
-                       [SubmeshIndex 34]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win6]
-                       [SubmeshIndex 36]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_1_1]
-                       [SubmeshIndex 38]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_2_1]
-                       [SubmeshIndex 40]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win1_1]
-                       [SubmeshIndex 43]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win2_1]
-                       [SubmeshIndex 45]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win3_1]
-                       [SubmeshIndex 47]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win4_1]
-                       [SubmeshIndex 49]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win5_1]
-                       [SubmeshIndex 51]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]
-                      [[Name door01_win6_1]
-                       [SubmeshIndex 53]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]]]]]]
+                   [PartSurfaces
+                    [[[Name window01_1_6]
+                      [SubmeshIndex 5]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name "window01_2.001"]
+                      [SubmeshIndex 7]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_3]
+                      [SubmeshIndex 9]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_4]
+                      [SubmeshIndex 11]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_5]
+                      [SubmeshIndex 13]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_6]
+                      [SubmeshIndex 15]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_7]
+                      [SubmeshIndex 17]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_8]
+                      [SubmeshIndex 19]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_1_7]
+                      [SubmeshIndex 5]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_2_1]
+                      [SubmeshIndex 7]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_3_1]
+                      [SubmeshIndex 9]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_4_1]
+                      [SubmeshIndex 11]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_5_1]
+                      [SubmeshIndex 13]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_6_1]
+                      [SubmeshIndex 15]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_7_1]
+                      [SubmeshIndex 17]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name window01_8_1]
+                      [SubmeshIndex 19]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_1]
+                      [SubmeshIndex 21]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_2]
+                      [SubmeshIndex 23]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win1]
+                      [SubmeshIndex 26]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win2]
+                      [SubmeshIndex 28]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win3]
+                      [SubmeshIndex 30]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win4]
+                      [SubmeshIndex 32]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win5]
+                      [SubmeshIndex 34]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win6]
+                      [SubmeshIndex 36]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_1_1]
+                      [SubmeshIndex 38]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_2_1]
+                      [SubmeshIndex 40]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win1_1]
+                      [SubmeshIndex 43]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win2_1]
+                      [SubmeshIndex 45]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win3_1]
+                      [SubmeshIndex 47]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win4_1]
+                      [SubmeshIndex 49]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win5_1]
+                      [SubmeshIndex 51]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door01_win6_1]
+                      [SubmeshIndex 53]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name Gymnasium]
@@ -1127,15 +2506,36 @@
                    [Collision True]
                    [Streaming
                     [Proximity
-                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]]]
+                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]
+                   [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]
-                 [PartMotions [Some [["door02_door1.004" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["door02_door2.004" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["door02_door1.002" [Swing [[X 0] [Y 1] [Z 0]] -90]]
-                   ["door02_door2.002" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["door01_L_door.003" [Swing [[X 0] [Y 1] [Z 0]] 90]]
-                   ["door01_L_door.002" [Swing [[X 0] [Y 1] [Z 0]] 90]]]]]]
+                 [PartMotions
+                  [Some
+                   [["door01_L_door.002"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door01_L_door.003"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door02_door1.002"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door02_door1.004"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      -90]]
+                    ["door02_door2.002"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]
+                    ["door02_door2.004"
+                     [Swing
+                      [[X 0] [Y 1] [Z 0]]
+                      90]]]]]]
                 [[Name Infirmary]
                  [AssetId infirmary]
                  [Placement
@@ -1150,7 +2550,8 @@
                    [Collision True]
                    [Streaming
                     [Proximity
-                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]]]
+                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
+                   [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "School Restrooms"]
@@ -1167,7 +2568,8 @@
                    [Collision True]
                    [Streaming
                     [Proximity
-                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1]]]]]]
+                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1]]]]
+                   [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "School Library"]
@@ -1185,18 +2587,31 @@
                    [Streaming
                     [Proximity
                      [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 1.5]]]]
-                   [Panes
-                    [Some
-                     [[[Name door]
-                       [SubmeshIndex 113]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y 1] [Z 0]]]]
-                      [[Name door_1]
-                       [SubmeshIndex 113]
-                       [SubmeshCount 2]
-                       [Inside
-                        [[X 0] [Y -1] [Z 0]]]]]]]]]
+                   [PartSurfaces
+                    [[[Name door]
+                      [SubmeshIndex 113]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y 1] [Z 0]]]]]]]
+                        [Slots []]]]]
+                     [[Name door_1]
+                      [SubmeshIndex 113]
+                      [SubmeshCount 2]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Lighting Pbr]
+                           [Surface
+                            [WindowFade
+                             Imported
+                             [[X 0] [Y -1] [Z 0]]]]]]]
+                        [Slots []]]]]]]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "Midori Pool"]
@@ -1213,7 +2628,8 @@
                    [Collision True]
                    [Streaming
                     [Proximity
-                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]]]
+                     [[LoadDistance 4] [UnloadDistance 8] [DwellSeconds 2]]]]
+                   [PartSurfaces []]]]
                  [Link Linked]
                  [Parts []]]]]]
              [Environment None]
@@ -1487,8 +2903,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start "Midori School" "Main entrance left" 0.5] [OpenPart start "Midori School" "Main entrance right" 0.5]]]
-                [Exit [Parallel [ClosePart start "Midori School" "Main entrance left" 0.5] [ClosePart start "Midori School" "Main entrance right" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "Main entrance left" 0.5] [OpenPart start "Midori School" "Main entrance right" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "Main entrance left" 0.5] [ClosePart start "Midori School" "Main entrance right" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Rear entrance"]
@@ -1506,8 +2924,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start "Midori School" "Rear entrance left" 0.5] [OpenPart start "Midori School" "Rear entrance right" 0.5]]]
-                [Exit [Parallel [ClosePart start "Midori School" "Rear entrance left" 0.5] [ClosePart start "Midori School" "Rear entrance right" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "Rear entrance left" 0.5] [OpenPart start "Midori School" "Rear entrance right" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "Rear entrance left" 0.5] [ClosePart start "Midori School" "Rear entrance right" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Pool entry gate"]
@@ -1525,8 +2945,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start "Midori School" "fence01_gate4_door1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
-                [Exit [Parallel [ClosePart start "Midori School" "fence01_gate4_door1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "fence01_gate4_door1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "fence01_gate4_door1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2.001" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Pool deck gate"]
@@ -1544,8 +2966,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
-                [Exit [Parallel [ClosePart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [OpenPart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start "Midori School" "fence01_gate4_door1_1.001" 0.5] [ClosePart start "Midori School" "fence01_gate4_door2_1.001" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Gym court"]
@@ -1563,8 +2987,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start Gymnasium "door02_door1.004" 0.5] [OpenPart start Gymnasium "door02_door2.004" 0.5]]]
-                [Exit [Parallel [ClosePart start Gymnasium "door02_door1.004" 0.5] [ClosePart start Gymnasium "door02_door2.004" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start Gymnasium "door02_door1.004" 0.5] [OpenPart start Gymnasium "door02_door2.004" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start Gymnasium "door02_door1.004" 0.5] [ClosePart start Gymnasium "door02_door2.004" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Gym storeroom"]
@@ -1582,8 +3008,10 @@
               [Height 4.5]
               [Prompt ""]
               [Cues
-               [[Enter [Parallel [OpenPart start Gymnasium "door02_door1.002" 0.5] [OpenPart start Gymnasium "door02_door2.002" 0.5]]]
-                [Exit [Parallel [ClosePart start Gymnasium "door02_door1.002" 0.5] [ClosePart start Gymnasium "door02_door2.002" 0.5]]]
+               [[Enter
+                 [Parallel [OpenPart start Gymnasium "door02_door1.002" 0.5] [OpenPart start Gymnasium "door02_door2.002" 0.5]]]
+                [Exit
+                 [Parallel [ClosePart start Gymnasium "door02_door1.002" 0.5] [ClosePart start Gymnasium "door02_door2.002" 0.5]]]
                 [Interact Fin]]]]
              [[Base
                [[Name "Gym changing room 1"]

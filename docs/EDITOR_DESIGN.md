@@ -479,6 +479,72 @@ and the default selection keeps all usable manual controls. Trial imports use se
 output directories and manifest paths; playback and preview show the combined automatic
 and manual weights through the same renderer path.
 
+## Composable surfaces (spec 123)
+
+The Inspector edits one surface target at a time: a standalone prop (`PropState.Surfaces`)
+or an environment layer part (`LayerSettings.PartSurfaces`, keyed by exact part name and
+submesh range, linked and editable layers alike). Each target has a **Whole** scope and
+one scope per distinct material slot present in the target (plus any authored slot
+still stored). A scope is **explicit** when an assignment is stored there and
+**inherited** otherwise; a missing whole value inherits `Pbr + Imported`, and a missing
+slot inherits the whole composition. **Override** copies the effective composition into
+the scope, **Clear override** returns it to inheritance, and stored values equal to the
+parent are preserved rather than collapsed.
+
+The expression editor is a recursive, expandable tree: a composition is `Pbr` or `Cel`
+lighting plus an expression, starting at an `Imported` leaf or an expandable
+`WindowFade (input, inside)` node; **Wrap in window fade** wraps the current node,
+**Remove modifier** promotes its input, and **Flip inside** negates the direction. The
+inside-direction drag keeps a draft on `EditorState.SurfaceEdit` keyed by owner,
+layer, part epoch, scope and node path, so a selection, layer reload or history change
+drops it, while a sibling expression leaves another node's draft untouched; discrete
+edits commit immediately, and a drag commits once on release. Window fade is disabled
+with a local explanation when the target has no blended glass submesh, when the
+selected slot is not present, or when wrapping would nest a second fade. Invalid or
+no-op edits are reported to `Diagnostics` and produce no history entry. Existing unresolved slots never block removing another slot or editing unrelated lighting;
+only a newly introduced ineligible fade is refused. A scope shows the resolved **Effective**
+composition (a fade is omitted on opaque or missing material slots) and, when it differs from the
+authored expression, the **Authored** line too. Ambiguous part keys (same name and submesh range)
+refuse surface edits with a diagnostic and resolve to the imported default.
+
+Every committed edit is one undo step: `LayerSettingsSet` for a layer part (copied
+`PartSurfaces` array, including linked layers) or `PropSurfacesSet` for a standalone
+prop. Undo/redo restores the whole assignments value, and duplicate copies the
+assignment under the new part key. Explicit part deletion removes its owned entry and
+captures it with `PartDelete`, so undo restores both; a source asset that temporarily
+loses a part keeps the entry unresolved. Unresolved entries — missing or ambiguous — stay authored, are
+exposed in the Inspector for removal and are reported by activation/source refresh, including
+missing material slots carrying ordinary lighting overrides. A linked layer whose source layout has
+not materialised yet (`SourceRevision = 0`) shows a pending-validation message instead of offering
+removal. Renaming, duplicating or deleting one of two ambiguous twins keeps the authored key until
+the remaining target resolves uniquely; a duplicate copies only the source's effective assignments.
+
+An inline format-6 example (whole PBR with a window fade on a layer part):
+
+```text
+[LayerSettings
+ [[Visible True]
+  [Collision True]
+  [Streaming [Manual True]]
+  [PartSurfaces
+   [[[Name "window01_1"]
+     [SubmeshIndex 2]
+     [SubmeshCount 1]
+     [Assignments
+      [[Whole
+        [Some
+         [[Lighting Pbr]
+          [Surface
+           [WindowFade Imported [[X 0] [Y 0] [Z -1]]]]]]]
+       [Slots []]]]]]]]
+```
+
+Slot overrides are stored by the asset's numeric glTF material index
+(`Slots = [[[MaterialIndex 3] [Value [[Lighting Cel] [Surface Imported]]]]]`).
+Re-exporting an asset can renumber material indices, so after a re-export review every
+slot row in the Inspector (a slot no longer present is labelled `slot not present in
+this target`) and remove or re-author stale slot assignments.
+
 ## Phasing (mapped to `docs/ROADMAP.md`)
 
 - **Phase 2b** — workspace shell (docking, viewport, Outliner, Inspector, Asset

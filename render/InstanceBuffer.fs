@@ -16,7 +16,7 @@ open SDL3
 open Gpu
 
 // ── layout ──
-let stride = 160
+let stride = Gpu.InstancePitch
 
 // Frames a superseded buffer must outlive before it can be released
 // (SDL_gpu keeps MAX_FRAMES_IN_FLIGHT = 3 frames in flight).

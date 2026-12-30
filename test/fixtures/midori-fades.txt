@@ -1,0 +1,197 @@
+# scenario	zone	layer	part	submeshIndex	submeshCount	inside(x,y,z)
+Midori School	start	Art Room	door03_1_door	8	2	0,1,0
+Midori School	start	Classroom	door01_1	21	2	0,-1,0
+Midori School	start	Classroom	door01_1_1	38	2	0,-1,0
+Midori School	start	Classroom	door01_2	23	2	0,-1,0
+Midori School	start	Classroom	door01_2_1	40	2	0,-1,0
+Midori School	start	Classroom	door01_win1	26	2	0,-1,0
+Midori School	start	Classroom	door01_win1_1	43	2	0,-1,0
+Midori School	start	Classroom	door01_win2	28	2	0,-1,0
+Midori School	start	Classroom	door01_win2_1	45	2	0,-1,0
+Midori School	start	Classroom	door01_win3	30	2	0,-1,0
+Midori School	start	Classroom	door01_win3_1	47	2	0,-1,0
+Midori School	start	Classroom	door01_win4	32	2	0,-1,0
+Midori School	start	Classroom	door01_win4_1	49	2	0,-1,0
+Midori School	start	Classroom	door01_win5	34	2	0,-1,0
+Midori School	start	Classroom	door01_win5_1	51	2	0,-1,0
+Midori School	start	Classroom	door01_win6	36	2	0,-1,0
+Midori School	start	Classroom	door01_win6_1	53	2	0,-1,0
+Midori School	start	Classroom	window01_1_6	5	2	0,1,0
+Midori School	start	Classroom	window01_1_7	5	2	0,1,0
+Midori School	start	Classroom	window01_2.001	7	2	0,1,0
+Midori School	start	Classroom	window01_2_1	7	2	0,1,0
+Midori School	start	Classroom	window01_3	9	2	0,1,0
+Midori School	start	Classroom	window01_3_1	9	2	0,1,0
+Midori School	start	Classroom	window01_4	11	2	0,1,0
+Midori School	start	Classroom	window01_4_1	11	2	0,1,0
+Midori School	start	Classroom	window01_5	13	2	0,1,0
+Midori School	start	Classroom	window01_5_1	13	2	0,1,0
+Midori School	start	Classroom	window01_6	15	2	0,1,0
+Midori School	start	Classroom	window01_6_1	15	2	0,1,0
+Midori School	start	Classroom	window01_7	17	2	0,1,0
+Midori School	start	Classroom	window01_7_1	17	2	0,1,0
+Midori School	start	Classroom	window01_8	19	2	0,1,0
+Midori School	start	Classroom	window01_8_1	19	2	0,1,0
+Midori School	start	Midori School	door01_1.001	269	2	0,-1,0
+Midori School	start	Midori School	door01_1_1.001	267	2	0,-1,0
+Midori School	start	Midori School	door01_1_door.001	303	2	0,1,0
+Midori School	start	Midori School	door01_2.001	265	2	0,-1,0
+Midori School	start	Midori School	door01_2_1.001	263	2	0,-1,0
+Midori School	start	Midori School	door01_2_door.001	300	2	0,1,0
+Midori School	start	Midori School	door01_door.001	295	2	0,-1,0
+Midori School	start	Midori School	door01_door1.001	293	2	0,-1,0
+Midori School	start	Midori School	door01_door2.001	291	2	0,-1,0
+Midori School	start	Midori School	door01_door_4.001	600	2	0,-1,0
+Midori School	start	Midori School	door01_win1.001	259	2	0,-1,0
+Midori School	start	Midori School	door01_win1.003	287	2	0,-1,0
+Midori School	start	Midori School	door01_win1_1.001	257	2	0,-1,0
+Midori School	start	Midori School	door01_win1_1.003	285	2	0,-1,0
+Midori School	start	Midori School	door01_win2.001	255	2	0,-1,0
+Midori School	start	Midori School	door01_win2.003	283	2	0,-1,0
+Midori School	start	Midori School	door01_win2_1.001	253	2	0,-1,0
+Midori School	start	Midori School	door01_win2_1.003	281	2	0,-1,0
+Midori School	start	Midori School	door01_win3.001	251	2	0,-1,0
+Midori School	start	Midori School	door01_win3.003	279	2	0,-1,0
+Midori School	start	Midori School	door01_win3_1.001	249	2	0,-1,0
+Midori School	start	Midori School	door01_win3_1.003	277	2	0,-1,0
+Midori School	start	Midori School	door01_win4.001	247	2	0,-1,0
+Midori School	start	Midori School	door01_win4.003	275	2	0,-1,0
+Midori School	start	Midori School	door01_win4_1.001	245	2	0,-1,0
+Midori School	start	Midori School	door01_win4_1.003	273	2	0,-1,0
+Midori School	start	Midori School	door01_win5.001	243	2	0,-1,0
+Midori School	start	Midori School	door01_win5_1.001	241	2	0,-1,0
+Midori School	start	Midori School	door01_win6.001	239	2	0,-1,0
+Midori School	start	Midori School	door01_win6_1.001	237	2	0,-1,0
+Midori School	start	Midori School	door02_door1.001	233	2	0,-1,0
+Midori School	start	Midori School	door02_door1_1.001	233	2	0,-1,0
+Midori School	start	Midori School	door02_door1_2.001	231	2	0,-1,0
+Midori School	start	Midori School	door02_door2.001	229	2	0,-1,0
+Midori School	start	Midori School	door02_door2_1.001	229	2	0,-1,0
+Midori School	start	Midori School	door02_door2_2.001	227	2	0,-1,0
+Midori School	start	Midori School	door02_win1.001	222	2	0,-1,0
+Midori School	start	Midori School	door02_win1_1.001	222	2	0,-1,0
+Midori School	start	Midori School	door02_win1_2.001	220	2	0,-1,0
+Midori School	start	Midori School	door02_win1_3.001	218	2	0,-1,0
+Midori School	start	Midori School	door02_win2.001	216	2	0,-1,0
+Midori School	start	Midori School	door02_win2_1.001	216	2	0,-1,0
+Midori School	start	Midori School	door02_win2_2.001	214	2	0,-1,0
+Midori School	start	Midori School	door02_win2_3.001	212	2	0,-1,0
+Midori School	start	Midori School	door02_win3.001	210	2	0,-1,0
+Midori School	start	Midori School	door02_win3_1.001	208	2	0,-1,0
+Midori School	start	Midori School	door02_win4.001	206	2	0,-1,0
+Midori School	start	Midori School	door02_win4_1.001	204	2	0,-1,0
+Midori School	start	Midori School	door04_door1.001	537	2	0,-1,0
+Midori School	start	Midori School	door04_door2.001	535	2	0,-1,0
+Midori School	start	Midori School	door04_frame.001	533	2	0,-1,0
+Midori School	start	Midori School	door1.005	308	2	0,-1,0
+Midori School	start	Midori School	door2.005	306	2	0,-1,0
+Midori School	start	Midori School	frame_10.001	377	2	0,1,0
+Midori School	start	Midori School	frame_3.001	377	2	0,1,0
+Midori School	start	Midori School	frame_4.001	377	2	0,1,0
+Midori School	start	Midori School	frame_9.001	377	2	0,1,0
+Midori School	start	Midori School	win1.001	374	2	0,1,0
+Midori School	start	Midori School	win1_1.001	374	2	0,1,0
+Midori School	start	Midori School	win1_6.001	374	2	0,1,0
+Midori School	start	Midori School	win1_7.001	374	2	0,1,0
+Midori School	start	Midori School	win2.001	372	2	0,1,0
+Midori School	start	Midori School	win2_1.001	372	2	0,1,0
+Midori School	start	Midori School	win2_6.001	372	2	0,1,0
+Midori School	start	Midori School	win2_7.001	372	2	0,1,0
+Midori School	start	Midori School	window01_1.002	325	2	0,1,0
+Midori School	start	Midori School	window01_1.009	370	2	0,1,0
+Midori School	start	Midori School	window01_1_1.001	325	2	0,1,0
+Midori School	start	Midori School	window01_1_2.001	325	2	0,1,0
+Midori School	start	Midori School	window01_1_3.001	325	2	0,1,0
+Midori School	start	Midori School	window01_1_6.001	342	2	0,1,0
+Midori School	start	Midori School	window01_1_7.001	342	2	0,1,0
+Midori School	start	Midori School	window01_1_win1.002	358	2	0,1,0
+Midori School	start	Midori School	window01_1_win1_1.002	358	2	0,1,0
+Midori School	start	Midori School	window01_1_win1_2.002	598	2	0,1,0
+Midori School	start	Midori School	window01_1_win1_5.002	598	2	0,1,0
+Midori School	start	Midori School	window01_1_win2.002	356	2	0,1,0
+Midori School	start	Midori School	window01_1_win2_1.002	356	2	0,1,0
+Midori School	start	Midori School	window01_1_win2_2.002	596	2	0,1,0
+Midori School	start	Midori School	window01_1_win2_5.002	596	2	0,1,0
+Midori School	start	Midori School	window01_1_win3.002	354	2	0,1,0
+Midori School	start	Midori School	window01_1_win3_1.002	354	2	0,1,0
+Midori School	start	Midori School	window01_1_win4.002	352	2	0,1,0
+Midori School	start	Midori School	window01_1_win4_1.002	352	2	0,1,0
+Midori School	start	Midori School	window01_1_win5.001	350	2	0,1,0
+Midori School	start	Midori School	window01_1_win5_1.001	350	2	0,1,0
+Midori School	start	Midori School	window01_1_win6.001	348	2	0,1,0
+Midori School	start	Midori School	window01_1_win6_1.001	348	2	0,1,0
+Midori School	start	Midori School	window01_1_win7.001	346	2	0,1,0
+Midori School	start	Midori School	window01_1_win7_1.001	346	2	0,1,0
+Midori School	start	Midori School	window01_1_win8.001	344	2	0,1,0
+Midori School	start	Midori School	window01_1_win8_1.001	344	2	0,1,0
+Midori School	start	Midori School	window01_2.003	323	2	0,1,0
+Midori School	start	Midori School	window01_2.006	339	2	0,1,0
+Midori School	start	Midori School	window01_2.009	370	2	0,1,0
+Midori School	start	Midori School	window01_2_1.001	323	2	0,1,0
+Midori School	start	Midori School	window01_2_1.003	339	2	0,1,0
+Midori School	start	Midori School	window01_2_2.001	323	2	0,1,0
+Midori School	start	Midori School	window01_2_3.001	323	2	0,1,0
+Midori School	start	Midori School	window01_2_win1_2.001	594	2	0,1,0
+Midori School	start	Midori School	window01_2_win2_2.001	592	2	0,1,0
+Midori School	start	Midori School	window01_2_win3_2.001	590	2	0,1,0
+Midori School	start	Midori School	window01_2_win4_2.001	588	2	0,1,0
+Midori School	start	Midori School	window01_3.003	321	2	0,1,0
+Midori School	start	Midori School	window01_3.005	337	2	0,1,0
+Midori School	start	Midori School	window01_3_1.001	321	2	0,1,0
+Midori School	start	Midori School	window01_3_1.003	337	2	0,1,0
+Midori School	start	Midori School	window01_3_2.001	321	2	0,1,0
+Midori School	start	Midori School	window01_3_3.001	321	2	0,1,0
+Midori School	start	Midori School	window01_4.003	318	2	0,1,0
+Midori School	start	Midori School	window01_4.005	335	2	0,1,0
+Midori School	start	Midori School	window01_4_1.001	318	2	0,1,0
+Midori School	start	Midori School	window01_4_1.003	335	2	0,1,0
+Midori School	start	Midori School	window01_4_2.001	318	2	0,1,0
+Midori School	start	Midori School	window01_4_3.001	318	2	0,1,0
+Midori School	start	Midori School	window01_5.001	316	2	0,1,0
+Midori School	start	Midori School	window01_5.003	333	2	0,1,0
+Midori School	start	Midori School	window01_5_1.001	316	2	0,1,0
+Midori School	start	Midori School	window01_5_1.003	333	2	0,1,0
+Midori School	start	Midori School	window01_5_2.001	316	2	0,1,0
+Midori School	start	Midori School	window01_5_3.001	316	2	0,1,0
+Midori School	start	Midori School	window01_6.001	314	2	0,1,0
+Midori School	start	Midori School	window01_6.003	331	2	0,1,0
+Midori School	start	Midori School	window01_6_1.001	314	2	0,1,0
+Midori School	start	Midori School	window01_6_1.003	331	2	0,1,0
+Midori School	start	Midori School	window01_6_2.001	314	2	0,1,0
+Midori School	start	Midori School	window01_6_3.001	314	2	0,1,0
+Midori School	start	Midori School	window01_7.001	312	2	0,1,0
+Midori School	start	Midori School	window01_7.003	329	2	0,1,0
+Midori School	start	Midori School	window01_7_1.001	312	2	0,1,0
+Midori School	start	Midori School	window01_7_1.003	329	2	0,1,0
+Midori School	start	Midori School	window01_7_2.001	312	2	0,1,0
+Midori School	start	Midori School	window01_7_3.001	312	2	0,1,0
+Midori School	start	Midori School	window01_8.001	310	2	0,1,0
+Midori School	start	Midori School	window01_8.003	327	2	0,1,0
+Midori School	start	Midori School	window01_8_1.001	310	2	0,1,0
+Midori School	start	Midori School	window01_8_1.003	327	2	0,1,0
+Midori School	start	Midori School	window01_8_2.001	310	2	0,1,0
+Midori School	start	Midori School	window01_8_3.001	310	2	0,1,0
+Midori School	start	Midori School	window01_B_close.002	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.005	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.007	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.010	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.011	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.013	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.014	488	2	0,1,0
+Midori School	start	Midori School	window01_B_close.015	488	2	0,1,0
+Midori School	start	Midori School	window01_C_close.003	486	2	0,1,0
+Midori School	start	Midori School	window01_C_close.006	486	2	0,1,0
+Midori School	start	Midori School	window01_C_close.007	486	2	0,1,0
+Midori School	start	Midori School	window01_C_close.008	486	2	0,1,0
+Midori School	start	Midori School	window01_C_win1.001	483	2	0,1,0
+Midori School	start	Midori School	window01_C_win2.001	481	2	0,1,0
+Midori School	start	Midori School	window01_win1.001	367	2	0,1,0
+Midori School	start	Midori School	window01_win1_1.001	367	2	0,1,0
+Midori School	start	Midori School	window01_win2.001	365	2	0,1,0
+Midori School	start	Midori School	window01_win2_1.001	365	2	0,1,0
+Midori School	start	Midori School	window01_win3.001	363	2	0,1,0
+Midori School	start	Midori School	window01_win3_1.001	363	2	0,1,0
+Midori School	start	Midori School	window01_win4.001	361	2	0,1,0
+Midori School	start	Midori School	window01_win4_1.001	361	2	0,1,0
+Midori School	start	School Library	door	113	2	0,1,0
+Midori School	start	School Library	door_1	113	2	0,-1,0

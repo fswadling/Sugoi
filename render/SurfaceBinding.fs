@@ -1,0 +1,81 @@
+module SurfaceBinding
+
+// Static surface bindings (spec 123): pack the material/light uniforms for one resolved technique
+// and bind its samplers. Geometry binding and the indexed draw stay in StaticMesh; the pipeline is
+// selected by the batch. Static PBR/cel push 128 bytes (eight vec4s); window variants append the
+// optional finish vector at 128 and push 144 bytes.
+
+open System.Numerics
+open SDL3
+open Gpu
+open Texture
+open Surface
+
+// ── fragment uniform packing ──
+
+// Reusable fragment-uniform staging for one draw; a single render thread writes and pushes it.
+let private staging = Array.zeroCreate<byte> 144
+
+let private alphaModeCode (mode: Gltf.AlphaMode) : float32 =
+    match mode with
+    | Gltf.Opaque -> 0.0f
+    | Gltf.Mask -> 1.0f
+    | Gltf.Blend -> 2.0f
+
+let private samplersFor (technique: Technique) : uint32 =
+    match technique with
+    | StaticCel | StaticWindowCel | ActorCel | ActorOutline -> 1u
+    | StaticPbr | StaticWindowPbr -> 4u
+
+/// Pack and push the static fragment uniform block for a technique; window variants append finish.
+let push (cmd: CommandBuffer) (technique: Technique) (material: Material) (light: Light) (cameraPos: Vector3) : unit =
+    let bytes = staging
+    do writeVector4 bytes 0 material.BaseColor
+    do writeVector4 bytes 16 (Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, alphaModeCode material.AlphaMode))
+    do writeVector4 bytes 32 (Vector4(material.Emissive, 0.0f))
+    let hasAlbedo = if material.HasAlbedo then 1.0f else 0.0f
+    let normalMode = if material.HasNormal then (if material.NormalTwoComponent then 2.0f else 1.0f) else 0.0f
+    let hasMR = if material.HasMetallicRoughness then 1.0f else 0.0f
+    let hasEmissive = if material.HasEmissive then 1.0f else 0.0f
+    do writeVector4 bytes 48 (Vector4(hasAlbedo, normalMode, hasMR, hasEmissive))
+    do writeVector4 bytes 64 (Vector4(light.Direction, 0.0f))
+    do writeVector4 bytes 80 (Vector4(light.Color, 0.0f))
+    do writeVector4 bytes 96 (Vector4(light.Ambient, 0.0f))
+    do writeVector4 bytes 112 (Vector4(cameraPos, 0.0f))
+    let window = Surface.isWindow technique
+    if window then
+        do writeVector4 bytes 128 (defaultArg material.PaneFinish (Vector4(0.0f, 0.0f, 0.0f, -1.0f)))
+    let length = if window then 144 else 128
+    do SDL.PushGPUFragmentUniformData(cmd, 0u, bytes, uint32 length)
+
+// ── sampler binding ──
+
+/// Bind the technique's samplers: albedo only for cel, all four for PBR.
+let bind (renderPass: RenderPass) (technique: Technique) (material: Material) : unit =
+    let count = samplersFor technique
+    do SDL.BindGPUFragmentSamplers(renderPass, 0u, material.Bindings, count)
+
+// ── pipeline selection ──
+
+/// Select the static pipeline for a resolved technique, material alpha mode and facing class.
+let staticPipeline (pipelines: StaticPipelineSet) (technique: Technique) (material: Material) (mirrored: bool) : Pipeline =
+    let set =
+        match technique with
+        | StaticPbr ->
+            if material.AlphaMode = Gltf.Blend then pipelines.PbrBlend else pipelines.PbrOpaque
+        | StaticCel ->
+            if material.AlphaMode = Gltf.Blend then pipelines.CelBlend else pipelines.CelOpaque
+        | StaticWindowPbr -> pipelines.PbrWindow
+        | StaticWindowCel -> pipelines.CelWindow
+        | ActorCel | ActorOutline ->
+            invalidOp (sprintf "surface binding: technique %A is not a static technique" technique)
+    if material.DoubleSided then set.DoubleSided
+    elif mirrored then set.Mirrored
+    else set.SingleSided
+
+/// Select the separate skinned-actor pipeline for a resolved actor technique.
+let actorPipeline (pipelines: ActorPipelineSet) (technique: Technique) : Pipeline =
+    match technique with
+    | ActorCel -> pipelines.Cel
+    | ActorOutline -> pipelines.Outline
+    | _ -> invalidOp (sprintf "surface binding: technique %A is not an actor technique" technique)

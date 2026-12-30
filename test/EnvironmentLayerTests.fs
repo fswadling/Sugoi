@@ -34,7 +34,8 @@ let private withPart (name: string) (submeshIndex: int) (submeshCount: int) : Sl
             { Base = entity name
               AssetId = None
               SubmeshIndex = submeshIndex
-              SubmeshCount = submeshCount }
+              SubmeshCount = submeshCount
+              Surfaces = Surface.emptyAssignments }
           Physics = None
           Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
           Runtime = noPartRuntimePose }
@@ -362,31 +363,38 @@ let ``zoneStatus skips non-wanted proximity layers and reports failures only whe
     | other -> Assert.Fail(sprintf "expected EnvironmentFailed, got %A" other)
     Assert.Equal(2, countOf [ active; parked; parkedFailed; proximityLayer defaultLayerProximity true Active ])
 
-// ── selected panes and fade math (spec 120) ──
+// ── part surface validation and fade math (specs 120/123) ──
 
 let private flatPaneBounds : Gltf.Bounds =
     { Min = Vector3(-0.5f, -0.5f, 0.0f); Max = Vector3(0.5f, 0.5f, 0.0f) }
 
 let private insideNegZ = Vector3(0.0f, 0.0f, -1.0f)
 
-let private paneAt (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : SelectedPane =
-    { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Inside = inside }
+let private partSurfaceAt (name: string) (submeshIndex: int) (submeshCount: int) (inside: Vector3) : Surface.PartSurface =
+    { Name = name
+      SubmeshIndex = submeshIndex
+      SubmeshCount = submeshCount
+      Assignments =
+        { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+          Slots = [||] } }
 
 [<Fact>]
-let ``validatePanes accepts valid entries and refuses malformed ones`` () =
-    Assert.Equal(Ok (), EnvironmentLayer.validatePanes [| paneAt "window" 0 1 insideNegZ |])
-    Assert.Equal(Ok (), EnvironmentLayer.validatePanes [||])
+let ``validatePartSurfaces accepts valid entries and refuses malformed ones`` () =
+    Assert.Equal(Ok (), Surface.validatePartSurfaces [| partSurfaceAt "window" 0 1 insideNegZ |])
+    Assert.Equal(Ok (), Surface.validatePartSurfaces [||])
     let invalid =
-        [ "empty name", paneAt "" 0 1 insideNegZ
-          "negative index", paneAt "window" -1 1 insideNegZ
-          "zero count", paneAt "window" 0 0 insideNegZ
-          "zero inside", paneAt "window" 0 1 Vector3.Zero
-          "nan inside", paneAt "window" 0 1 (Vector3(Single.NaN, 0.0f, -1.0f)) ]
-    for (label, pane) in invalid do
-        match EnvironmentLayer.validatePanes [| pane |] with
+        [ "empty name", partSurfaceAt "" 0 1 insideNegZ
+          "negative index", partSurfaceAt "window" -1 1 insideNegZ
+          "zero count", partSurfaceAt "window" 0 0 insideNegZ
+          "zero inside", partSurfaceAt "window" 0 1 Vector3.Zero
+          "nan inside", partSurfaceAt "window" 0 1 (Vector3(Single.NaN, 0.0f, -1.0f)) ]
+    for (label, surface) in invalid do
+        let validation = Surface.validatePartSurfaces [| surface |]
+        match validation with
         | Ok () -> Assert.Fail(sprintf "expected %s to be refused" label)
         | Error _ -> ()
-    match EnvironmentLayer.validatePanes [| paneAt "window" 0 1 insideNegZ; paneAt "window" 0 1 insideNegZ |] with
+    let duplicate = Surface.validatePartSurfaces [| partSurfaceAt "window" 0 1 insideNegZ; partSurfaceAt "window" 0 1 insideNegZ |]
+    match duplicate with
     | Ok () -> Assert.Fail "expected duplicate keys to be refused"
     | Error reason -> Assert.Contains("duplicated", reason)
 
@@ -479,17 +487,144 @@ let ``proposeInsideDirection chooses the thin axis toward room bounds and flips 
     Assert.Equal(ValueNone, EnvironmentLayer.proposeInsideDirection inverted world ValueNone)
 
 [<Fact>]
-let ``unresolvedPanes reports missing and non-glass panes and keeps valid ones`` () =
+let ``unresolvedPartSurfaces reports missing and non-glass parts and keeps valid ones`` () =
     let blendSub =
         { triangleSubmesh () with
             Material = { opaqueMaterial () with AlphaMode = Gltf.Blend } }
     let asset = residentAsset "room" [| blendSub |] [| environmentPart "pane" 0 1 |]
     let parts = withPart "pane" 0 1
-    Assert.Empty(EnvironmentLayer.unresolvedPanes asset parts [| paneAt "pane" 0 1 insideNegZ |])
-    let missing = EnvironmentLayer.unresolvedPanes asset parts [| paneAt "other" 0 1 insideNegZ |]
+    Assert.Empty(EnvironmentLayer.unresolvedPartSurfaces asset parts [| partSurfaceAt "pane" 0 1 insideNegZ |])
+    let missing = EnvironmentLayer.unresolvedPartSurfaces asset parts [| partSurfaceAt "other" 0 1 insideNegZ |]
     Assert.Equal(1, missing.Length)
     Assert.Contains("matching", snd missing.[0])
+    Assert.Contains("Whole > WindowFade > Imported", snd missing.[0])
     let opaqueAsset = residentAsset "opaque" [| triangleSubmesh () |] [| environmentPart "frame" 0 1 |]
-    let noGlass = EnvironmentLayer.unresolvedPanes opaqueAsset (withPart "frame" 0 1) [| paneAt "frame" 0 1 insideNegZ |]
+    let noGlass = EnvironmentLayer.unresolvedPartSurfaces opaqueAsset (withPart "frame" 0 1) [| partSurfaceAt "frame" 0 1 insideNegZ |]
     Assert.Equal(1, noGlass.Length)
     Assert.Contains("glass", snd noGlass.[0])
+
+[<Fact>]
+let ``linked layers defer surface validation until their source layout materialises`` () =
+    let pending = layerWith "glass" "glass" transformIdentity defaultLayerSettings Unloaded
+    Assert.True(EnvironmentLayer.partLayoutPending pending)
+    Assert.False(EnvironmentLayer.partLayoutPending { pending with SourceRevision = 1UL })
+    Assert.False(EnvironmentLayer.partLayoutPending { pending with Link = Editable })
+
+// ── surface resolution and eligibility (spec 123) ──
+
+let private modeSub (materialIndex: int) (mode: Gltf.AlphaMode) : EnvironmentAsset.LoadedSubmesh =
+    let baseSub = triangleSubmesh ()
+    { baseSub with
+        MaterialIndex = materialIndex
+        Material = { baseSub.Material with AlphaMode = mode } }
+
+let private rendererFor (asset: EnvironmentAsset.EnvironmentAsset) (submeshCount: int) : EnvironmentRender.EnvironmentRender =
+    EnvironmentRender.create asset Quaternion.Identity 0 submeshCount (EnvironmentAsset.bounds asset)
+
+let private fadeWhole (inside: Vector3) : Surface.Assignments =
+    { Whole = Some { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) }
+      Slots = [||] }
+
+let private fadeSlot (slot: int) (inside: Vector3) : Surface.Assignments =
+    { Whole = None
+      Slots = [| { Surface.MaterialIndex = slot; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } } |] }
+
+[<Fact>]
+let ``fade eligibility requires a blended submesh in the target or slot`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |] [| environmentPart "mix" 0 2 |]
+    let renderer = rendererFor asset 2
+    let inside = Vector3.UnitZ
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeWhole inside))
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeSlot 3 inside))
+    let opaqueSlot = SurfaceResolver.validateEligibility renderer Surface.emptyAssignments (fadeSlot 4 inside)
+    match opaqueSlot with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected the opaque slot fade to be rejected"
+
+    let opaque = residentAsset "opaque" [| modeSub 0 Gltf.Opaque |] [| environmentPart "wall" 0 1 |]
+    let opaqueRenderer = rendererFor opaque 1
+    let opaqueTarget = SurfaceResolver.validateEligibility opaqueRenderer Surface.emptyAssignments (fadeWhole inside)
+    match opaqueTarget with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected a fade on an opaque target to be rejected"
+
+[<Fact>]
+let ``resolution drops the fade on non-blended submeshes and suppresses it on invalid bounds`` () =
+    let subs = [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
+    let inside = Vector3.UnitZ
+    let mixed = SurfaceResolver.resolveSlice (fadeWhole inside) bounds subs 0 2
+    Assert.Equal(Surface.StaticWindowPbr, mixed.[0].Technique)
+    Assert.Equal(1.0f, mixed.[0].InstanceData.Data0.W)
+    Assert.Equal(Vector4(inside, 0.0f), mixed.[0].InstanceData.Data2)
+    Assert.Equal(Surface.StaticPbr, mixed.[1].Technique)
+    Assert.Equal(Surface.emptyResolved, mixed.[1])
+
+    let invalidBounds : Gltf.Bounds = { Min = Vector3.One; Max = Vector3.Zero }
+    let invalid = SurfaceResolver.resolveSlice (fadeWhole inside) invalidBounds [| modeSub 3 Gltf.Blend |] 0 1
+    Assert.Equal(Surface.StaticWindowPbr, invalid.[0].Technique)
+    Assert.Equal(0.0f, invalid.[0].InstanceData.Data0.W)
+
+    let celFade : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, inside) }
+    let celMixed = SurfaceResolver.resolveSlice { Whole = Some celFade; Slots = [||] } bounds subs 0 2
+    Assert.Equal(Surface.StaticWindowCel, celMixed.[0].Technique)
+    Assert.Equal(Surface.StaticCel, celMixed.[1].Technique)
+    let unassigned = SurfaceResolver.resolveSlice Surface.emptyAssignments bounds subs 0 2
+    Assert.Empty(unassigned)
+
+[<Fact>]
+let ``a slot assignment applies to every primitive sharing its source material`` () =
+    let subs = [| modeSub 3 Gltf.Blend; modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
+    let inside = Vector3.UnitZ
+    let celFade : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, inside) }
+    let resolved = SurfaceResolver.resolveSlice (fadeSlot 3 inside) bounds subs 0 3
+    Assert.Equal(Surface.StaticWindowPbr, resolved.[0].Technique)
+    Assert.Equal(Surface.StaticWindowPbr, resolved.[1].Technique)
+    Assert.Equal(Vector4(inside, 0.0f), resolved.[1].InstanceData.Data2)
+    Assert.Equal(Surface.StaticPbr, resolved.[2].Technique)
+    Assert.Equal(Surface.emptyResolved, resolved.[2])
+    let celResolved = SurfaceResolver.resolveSlice { Whole = None; Slots = [| { Surface.MaterialIndex = 3; Value = celFade } |] } bounds subs 0 3
+    Assert.Equal(Surface.StaticWindowCel, celResolved.[0].Technique)
+    Assert.Equal(Surface.StaticWindowCel, celResolved.[1].Technique)
+    Assert.Equal(Surface.StaticPbr, celResolved.[2].Technique)
+
+[<Fact>]
+let ``effectiveComposition omits a fade on opaque or missing material slots`` () =
+    let subs = [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
+    let asset = residentAsset "mix" subs [| environmentPart "door" 0 2 |]
+    let renderer = rendererFor asset 2
+    let fade : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) }
+    let plain : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
+    Assert.Equal(fade, SurfaceResolver.effectiveComposition (Some 3) renderer fade)
+    Assert.Equal(plain, SurfaceResolver.effectiveComposition (Some 4) renderer fade)
+    Assert.Equal(plain, SurfaceResolver.effectiveComposition (Some 5) renderer fade)
+    Assert.Equal(fade, SurfaceResolver.effectiveComposition None renderer fade)
+
+[<Fact>]
+let ``existing unresolved slot fades do not block unrelated edits or removal`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend |] [| environmentPart "mix" 0 1 |]
+    let renderer = rendererFor asset 1
+    let inside = Vector3.UnitZ
+    let slot3 : Surface.SlotOverride = { MaterialIndex = 3; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } }
+    let slot5 : Surface.SlotOverride = { MaterialIndex = 5; Value = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, inside) } }
+    let previous : Surface.Assignments = { Whole = None; Slots = [| slot3; slot5 |] }
+    let afterRemoving3 : Surface.Assignments = { Whole = None; Slots = [| slot5 |] }
+    let afterRemoving5 : Surface.Assignments = { Whole = None; Slots = [| slot3 |] }
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer previous afterRemoving3)
+    Assert.Equal(Ok (), SurfaceResolver.validateEligibility renderer previous afterRemoving5)
+    let introduced : Surface.Assignments = { Whole = None; Slots = [| slot5 |] }
+    let introducing5 = SurfaceResolver.validateEligibility renderer Surface.emptyAssignments introduced
+    match introducing5 with
+    | Error reason -> Assert.Contains("blended glass", reason)
+    | Ok () -> Assert.Fail "expected a newly introduced missing-slot fade to be refused"
+
+[<Fact>]
+let ``unresolvedPartSurfaces reports missing material slots carrying ordinary overrides too`` () =
+    let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend |] [| environmentPart "pane" 0 1 |]
+    let assignments : Surface.Assignments =
+        { Whole = None
+          Slots = [| { Surface.MaterialIndex = 5; Value = { Lighting = Surface.Cel; Surface = Surface.Imported } } |] }
+    let surface : Surface.PartSurface =
+        { Name = "pane"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = assignments }
+    let unresolved = EnvironmentLayer.unresolvedPartSurfaces asset (withPart "pane" 0 1) [| surface |]
+    Assert.Equal(1, unresolved.Length)
+    Assert.Contains("not present", snd unresolved.[0])

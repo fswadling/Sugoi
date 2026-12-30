@@ -254,13 +254,15 @@ module ActorEntity =
     let releaseRenderer (a: Actor) : unit = ActorRender.release a.Renderer
 
 // A placed prop asset (`AssetId = Some id`, whole model) or an environment part
-// (`AssetId = None`, the part's submesh range in the zone's environment).
+// (`AssetId = None`, the part's submesh range in the zone's environment). `Surfaces` is owned by
+// standalone props and is always empty on part snapshots; a layer owns its parts' assignments.
 [<Struct>]
 type PropState =
     { Base : Entity
       AssetId : string option
       SubmeshIndex : int
-      SubmeshCount : int }
+      SubmeshCount : int
+      Surfaces : Surface.Assignments }
 
 // A prop is its authored state plus the resources derived from it, the same split an
 // actor has: a command carries the state, a restore rebuilds the rest.
@@ -288,26 +290,17 @@ type LayerStreaming =
     | Manual of Loaded : bool
     | Proximity of LayerProximity
 
-/// One placed architectural pane selected for the distance fade (spec 120): identifies the placed
-/// part by its authored name and submesh range; `Inside` is the pane-local direction toward the room.
-[<Struct>]
-type SelectedPane =
-    { Name : string
-      SubmeshIndex : int
-      SubmeshCount : int
-      Inside : Vector3 }
-
 /// One environment layer's independent settings (spec 114 FR-004; streaming mode spec 118;
-/// selected window panes spec 120).
+/// composable surfaces spec 123).
 [<Struct>]
 type LayerSettings =
     { Visible : bool           // render, viewport selection and rendering/culling part statistics
       Collision : bool         // physics bodies exist for the layer's active parts
       Streaming : LayerStreaming   // authored residency intent: manual or proximity
-      Panes : SelectedPane array } // authored window panes participating in the distance fade
+      PartSurfaces : Surface.PartSurface array } // authored assignments for this layer's parts
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Streaming = Manual true; Panes = [||] }
+    { Visible = true; Collision = true; Streaming = Manual true; PartSurfaces = [||] }
 
 let defaultLayerProximity : LayerProximity =
     { LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }
