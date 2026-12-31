@@ -175,21 +175,34 @@ let decode (path: string) : DecodedImage =
     do SDL.DestroySurface(surface)
     { Width = s.Width; Height = s.Height; Pixels = packed; DecodeNs = Stopwatch.GetTimestamp() - t0 }
 
-// Prepare a texture from its source file without touching a device: hash the source for its content
-// revision, use the derived-data cache when compressed, decode only on a miss, then run the
-// pixel-level core primitive and store any compressed result. The path-level orchestration lives
-// here because SDL_image decoding is this module's responsibility.
-let prepareWith (cacheDir: string option) (path: string) (interpretation: TextureInterpretation) : PreparedTexture =
-    let revision = revisionOfFile path
-    let key : ResidentKey = { Path = path; Revision = revision; Interpretation = interpretation }
+/// Decode captured image bytes without re-reading the original path. The source path's extension is
+/// preserved so format detection (notably TGA) behaves as it did when loading the file directly.
+let decodeBytes (sourcePath: string) (bytes: byte array) : DecodedImage =
+    let extension = Path.GetExtension sourcePath
+    let temporary = Path.Combine(Path.GetTempPath(), Path.ChangeExtension(Path.GetRandomFileName(), extension))
+    try
+        do File.WriteAllBytes(temporary, bytes)
+        decode temporary
+    finally
+        try File.Delete temporary with _ -> ()
+
+/// Prepare from captured source bytes: fingerprint and decode the same byte array.
+let prepareBytesWith (cacheDir: string option) (sourcePath: string) (bytes: byte array) (interpretation: TextureInterpretation) : PreparedTexture =
+    let revision = revisionOfBytes bytes
+    let key : ResidentKey = { Path = sourcePath; Revision = revision; Interpretation = interpretation }
     let cacheRoot = match cacheDir with Some directory -> directory | None -> defaultCacheDir ()
     match tryReadCache cacheRoot key with
     | Some prepared -> prepared
     | None ->
-    let image = decode path
+    let image = decodeBytes sourcePath bytes
     let prepared = preparePixels key image.Width image.Height image.Pixels
     do storeCache cacheRoot prepared
     prepared
+
+// Prepare a texture from its source file without touching a device: capture the bytes once, hash
+// them for the content revision and decode those same bytes.
+let prepareWith (cacheDir: string option) (path: string) (interpretation: TextureInterpretation) : PreparedTexture =
+    prepareBytesWith cacheDir path (File.ReadAllBytes path) interpretation
 
 let prepare (path: string) (interpretation: TextureInterpretation) : PreparedTexture =
     prepareWith None path interpretation
@@ -215,18 +228,26 @@ let createFromPrepared (batch: Gpu.UploadBatch) (device: Gpu.Device) (prepared: 
     let handle = SDL.CreateGPUTexture(device, &info)
     if handle = IntPtr.Zero then failwithf "texture: failed to create GPU texture (%A %dx%d)" prepared.Format prepared.Width prepared.Height
     let sampler = createSampler device SDL.GPUSamplerAddressMode.Repeat
+    if sampler = IntPtr.Zero then
+        SDL.ReleaseGPUTexture(device, handle)
+        failwithf "texture: failed to create GPU sampler (%A %dx%d)" prepared.Format prepared.Width prepared.Height
     match stats with
     | Some stats ->
         stats.CreateNs <- stats.CreateNs + (Stopwatch.GetTimestamp() - c0)
         stats.Creates <- stats.Creates + 1
     | None -> ()
-    match prepared.Payload with
-    | CompressedLevels levels ->
-        for level in 0 .. levels.Length - 1 do
-            let data = levels.[level]
-            do Gpu.recordCompressedLevel batch handle level (uint32 data.Width) (uint32 data.Height) data.Data
-    | RawPixels pixels ->
-        do Gpu.recordTexture batch handle pixels (uint32 prepared.Width) (uint32 prepared.Height) (uint32 prepared.MipLevels)
+    try
+        match prepared.Payload with
+        | CompressedLevels levels ->
+            for level in 0 .. levels.Length - 1 do
+                let data = levels.[level]
+                do Gpu.recordCompressedLevel batch handle level (uint32 data.Width) (uint32 data.Height) data.Data
+        | RawPixels pixels ->
+            do Gpu.recordTexture batch handle pixels (uint32 prepared.Width) (uint32 prepared.Height) (uint32 prepared.MipLevels)
+    with _ ->
+        do SDL.ReleaseGPUSampler(device, sampler)
+        do SDL.ReleaseGPUTexture(device, handle)
+        reraise ()
     { Device = device
       Handle = handle
       Sampler = sampler

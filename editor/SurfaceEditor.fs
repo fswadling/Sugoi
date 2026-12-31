@@ -51,10 +51,49 @@ let drawComposition
 
     match composition.Surface with
     | Surface.Imported ->
+        if ImGui.button("Use texture##surface", ImGui.ImVec2(0.0f, 0.0f)) then
+            match TextureLibrary.names state.Textures with
+            | first :: _ -> do applyComposition shared &state name { composition with Surface = Surface.Texture (first, 1.0f) }
+            | [] -> state.Editor <- { state.Editor with PendingFocus = Some "Textures" }
+        do ImGui.sameLine(0.0f, 8.0f)
         if ImGui.button("Add window fade", ImGui.ImVec2(0.0f, 0.0f)) then
             match Surface.tryWrapFade Surface.canonicalInside Surface.Imported with
             | Ok wrapped -> do applyComposition shared &state name { composition with Surface = wrapped }
             | Error reason -> do Diagnostics.reportf "shader '%s': %s" name reason
+    | Surface.Texture (resource, tileMetres) ->
+        do ImGui.textUnformatted (sprintf "Shared resource '%s' (map edits affect all definitions); tile metres apply only to '%s'." resource name)
+        let names = TextureLibrary.names state.Textures
+        let mutable picked = resource
+        if ImGui.beginCombo("Texture resource##surface", resource, 0) then
+            for candidate in names do
+                if ImGui.selectable candidate (candidate = resource) then picked <- candidate
+            do ImGui.endCombo()
+        if picked <> resource then
+            do applyComposition shared &state name { composition with Surface = Surface.Texture (picked, tileMetres) }
+        let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+        let key : EditorState.TileEdit = { Name = name; Committed = tileMetres; History = history; Value = tileMetres }
+        let working, clearTile =
+            match state.Editor.TextureTileEdit with
+            | Some current when current.Name = name && current.Committed = tileMetres && current.History = history -> current.Value, false
+            | Some current when current.Name = name -> tileMetres, true
+            | _ -> tileMetres, false
+        if clearTile then state.Editor <- { state.Editor with TextureTileEdit = None }
+        let mutable value = working
+        let edited = ImGui.dragFloat("Tile metres##surface", &value, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
+        let released = ImGui.isItemDeactivatedAfterEdit()
+        let nextComposition = { composition with Surface = Surface.Texture (resource, value) }
+        if released then
+            state.Editor <- { state.Editor with TextureTileEdit = None }
+            do previewComposition &state name None
+            do applyComposition shared &state name nextComposition
+        elif edited then
+            state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = value } }
+            do previewComposition &state name (Some nextComposition)
+        if ImGui.button("Open in Textures##surface", ImGui.ImVec2(0.0f, 0.0f)) then
+            state.Editor <- EditorState.openTexture resource state.Editor
+        do ImGui.sameLine(0.0f, 8.0f)
+        if ImGui.button("Restore imported##surface", ImGui.ImVec2(0.0f, 0.0f)) then
+            do applyComposition shared &state name { composition with Surface = Surface.Imported }
     | Surface.WindowFade (input, inside) ->
         do ImGui.textUnformatted "Window fade (shared default inside)"
         let key : EditorState.ShaderEdit =

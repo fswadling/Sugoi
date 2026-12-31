@@ -35,6 +35,8 @@ let private loaderWith (items: (ResidentKey * TextureEntry) list) : Loader =
       White = Unchecked.defaultof<Texture.Texture>
       DefaultMaterial = Unchecked.defaultof<Texture.Material>
       Textures = textures
+      ProjectTextures = Dictionary()
+      ProjectTextureBytes = 0L
       ResidentTextureBytes = items |> List.sumBy (fun (_, entry) -> entry.Meta.Bytes)
       Version = 0 }
 

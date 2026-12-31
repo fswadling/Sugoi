@@ -73,9 +73,19 @@ type LightingDto =
     | Cel
 
 [<SymbolicExpansion>]
+type TextureResourceDto =
+    { Name : string
+      Albedo : string
+      Normal : string option
+      Roughness : string option
+      Metallic : string option
+      Emissive : string option }
+
+[<SymbolicExpansion>]
 type ExpressionDto =
     | Imported
     | WindowFade of ExpressionDto * Vec3Dto
+    | Texture of string * float32
 
 [<SymbolicExpansion>]
 type CompositionDto =
@@ -216,7 +226,7 @@ type EntryDto = { Name : string; Contents : ContentsDto option }
 
 /// The file root: the format version, the shared shader library, the default actor shader and the scenario library.
 [<SymbolicExpansion>]
-type Project = { Version : int; Shaders : ShaderDefinitionDto array; DefaultActorShader : string option; Scenarios : EntryDto array }
+type Project = { Version : int; Textures : TextureResourceDto array option; Shaders : ShaderDefinitionDto array; DefaultActorShader : string option; Scenarios : EntryDto array }
 
 // ── the file ──
 
@@ -226,7 +236,7 @@ let projectPath = "project.manifest"
 
 /// The current format version (FR-010; spec 125 actor shader integration).
 [<Literal>]
-let projectVersion = 8
+let projectVersion = 9
 
 // ── the boundary conversions ──
 
@@ -299,11 +309,19 @@ let rec private toExpressionDto (expression: Surface.Expression) : ExpressionDto
     match expression with
     | Surface.Imported -> ExpressionDto.Imported
     | Surface.WindowFade (input, inside) -> ExpressionDto.WindowFade (toExpressionDto input, toVec3 inside)
+    | Surface.Texture (resource, tileMetres) -> ExpressionDto.Texture (resource, tileMetres)
 
 let rec private ofExpressionDto (expression: ExpressionDto) : Surface.Expression =
     match expression with
     | ExpressionDto.Imported -> Surface.Imported
     | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto input, ofVec3 inside)
+    | ExpressionDto.Texture (resource, tileMetres) -> Surface.Texture (resource, tileMetres)
+
+let private toTextureResourceDto (resource: TextureLibrary.TextureResource) : TextureResourceDto =
+    { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
+
+let private ofTextureResourceDto (resource: TextureResourceDto) : TextureLibrary.TextureResource =
+    { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
 
 let private toCompositionDto (composition: Surface.Composition) : CompositionDto =
     { Lighting = toLightingDto composition.Lighting
@@ -596,8 +614,12 @@ let private ofContentsDto (c: ContentsDto) : ScenarioContents =
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
-let private toProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Project =
+let private toProject (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Project =
+    let textureDtos =
+        if Map.isEmpty textures then None
+        else Some (textures |> TextureLibrary.definitions |> List.map toTextureResourceDto |> List.toArray)
     { Version = projectVersion
+      Textures = textureDtos
       Shaders = library |> ShaderLibrary.definitions |> List.map toShaderDefinitionDto |> List.toArray
       DefaultActorShader = defaultActorShader
       Scenarios =
@@ -638,15 +660,16 @@ let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (conte
     | Some reason -> Error reason
     | None -> Ok ()
 
-/// Whole-project validation for format 8: default actor shader, actor references, mandatory layer/prop
-/// selections, definition references, override compatibility and parameter values.
-let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
+/// Whole-project validation for format 9: texture references, default actor shader, actor references,
+/// mandatory layer/prop selections, definition references, override compatibility and parameter values.
+let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
     let mutable failure = None
     let check (context: string) (result: Result<unit, string>) =
         if failure.IsNone then
             match result with
             | Ok () -> ()
             | Error reason -> failure <- Some reason
+    check "project shader texture references" <| ShaderLibrary.validateTextureReferences textures library
     check "project default actor shader" <|
         match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
         | Ok () -> Ok ()
@@ -677,10 +700,22 @@ let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: 
     | Some reason -> Error reason
     | None -> Ok ()
 
-let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * string option * Registry =
+let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
+    validateProjectWith TextureLibrary.empty library defaultActorShader registry
+
+let private ofProject (project: Project) : TextureLibrary.TextureLibrary * ShaderLibrary.ShaderLibrary * string option * Registry =
     if project.Version <> projectVersion then
         failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
+    let texturesResult =
+        project.Textures
+        |> Option.defaultValue [||]
+        |> Array.toList
+        |> List.map ofTextureResourceDto
+        |> TextureLibrary.ofList
+    match texturesResult with
+    | Error reason -> failwithf "project: %s" reason
+    | Ok textures ->
     let library = project.Shaders |> Array.toList |> List.map ofShaderDefinitionDto |> ShaderLibrary.ofList
     match library with
     | Error reason -> failwithf "project: %s" reason
@@ -690,9 +725,9 @@ let private ofProject (project: Project) : ShaderLibrary.ShaderLibrary * string 
         |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
         |> OMap.ofSeq1
     let defaultActorShader = Option.map (fun (name: string) -> name.Trim()) project.DefaultActorShader
-    match validateProject library defaultActorShader registry with
+    match validateProjectWith textures library defaultActorShader registry with
     | Error reason -> failwithf "project: %s" reason
-    | Ok () -> library, defaultActorShader, registry
+    | Ok () -> textures, library, defaultActorShader, registry
 
 // ── the codec ──
 
@@ -906,22 +941,27 @@ let private prettyPrintProject (value: 'a) : string =
     let symbol = valueToSymbol value |> stripEmptyPartMotions
     PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
 
-/// One decoded project document: the shared shader library, default actor shader and scenario library.
+/// One decoded project document: the shared texture and shader libraries, default actor shader and scenario library.
 [<Struct>]
 type Snapshot =
-    { Shaders : ShaderLibrary.ShaderLibrary
+    { Textures : TextureLibrary.TextureLibrary
+      Shaders : ShaderLibrary.ShaderLibrary
       DefaultActorShader : string option
       Scenarios : Registry }
 
-/// The project as s-syntax text (FR-002).
+/// The project as s-syntax text (FR-002), including texture resources.
+let encodeWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
+    prettyPrintProject (toProject textures library defaultActorShader registry)
+
+/// The project as s-syntax text with an empty texture library.
 let encode (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
-    prettyPrintProject (toProject library defaultActorShader registry)
+    encodeWith TextureLibrary.empty library defaultActorShader registry
 
 /// Text back to a project. Raises on malformed text or an unsupported version — both are the loader's to report.
 let decode (text: string) : Snapshot =
     withDecodeContext text (fun () ->
-        let library, defaultActorShader, registry = scvalue<Project> text |> ofProject
-        { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry })
+        let textures, library, defaultActorShader, registry = scvalue<Project> text |> ofProject
+        { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry })
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
@@ -964,7 +1004,7 @@ let private writeAtomic (path: string) (text: string) : bool =
         false
 
 let private emptySnapshot () : Snapshot =
-    { Shaders = ShaderLibrary.empty; DefaultActorShader = None; Scenarios = ScenarioRegistry.create () }
+    { Textures = TextureLibrary.empty; Shaders = ShaderLibrary.empty; DefaultActorShader = None; Scenarios = ScenarioRegistry.create () }
 
 /// Decode with the **startup** policy: a good file's project, or a reported empty project for a damaged one (FR-009).
 let private decodeStartup (path: string) (text: string) : Snapshot =
@@ -983,8 +1023,11 @@ let loadFrom (path: string) : Snapshot =
     | Some text -> decodeStartup path text
 
 /// Write the project atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
+let saveToWith (path: string) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    ignore (writeAtomic path (encodeWith textures library defaultActorShader registry))
+
 let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
-    ignore (writeAtomic path (encode library defaultActorShader registry))
+    saveToWith path TextureLibrary.empty library defaultActorShader registry
 
 // ── the store and the watch (spec 096, spec 105) ──
 
@@ -1021,7 +1064,8 @@ let createStore () : Store =
       RetryBlocked = false }
 
 let private sameSnapshot (a: Snapshot) (b: Snapshot) : bool =
-    obj.ReferenceEquals(a.Shaders, b.Shaders)
+    obj.ReferenceEquals(a.Textures, b.Textures)
+    && obj.ReferenceEquals(a.Shaders, b.Shaders)
     && a.DefaultActorShader = b.DefaultActorShader
     && obj.ReferenceEquals(a.Scenarios, b.Scenarios)
 
@@ -1052,11 +1096,11 @@ let load (store: Store) : Snapshot =
 /// instance, so the comparison is two reference checks and an unchanged project writes nothing (FR-015).
 /// `LastWritten` and the file's text advance only when the write succeeded, so a failed write is never
 /// mistaken for the file's content (FR-006).
-let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
-    let snapshot = { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
+let persistWith (store: Store) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    let snapshot = { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if sameSnapshot snapshot store.LastWritten && not store.WriteFailed then () else
 
-    let text = encode library defaultActorShader registry
+    let text = encodeWith textures library defaultActorShader registry
     store.LastAttempted <- snapshot
     if writeAtomic projectPath text then
         do store.LastText <- text
@@ -1067,14 +1111,17 @@ let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorS
     else
         store.WriteFailed <- true
 
+let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    persistWith store TextureLibrary.empty library defaultActorShader registry
+
 /// Persist from the frame loop (FR-003): a new edit attempts immediately, and a failed attempt is
 /// retried at most once per `retrySeconds`, so a persistent failure neither loses the edit nor writes
 /// and reports every frame.
-let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
-    let snapshot = { Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
+let persistFrameWith (store: Store) (dt: float) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    let snapshot = { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if not (sameSnapshot snapshot store.LastAttempted) then
         store.RetryBlocked <- false
-        do persist store library defaultActorShader registry
+        do persistWith store textures library defaultActorShader registry
     elif store.WriteFailed && not store.RetryBlocked then
         store.RetryAccumulator <- store.RetryAccumulator + dt
         if store.RetryAccumulator >= retrySeconds then
@@ -1083,7 +1130,10 @@ let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrar
             // a later deliberate edit is handled by the branch above.
             match readText projectPath with
             | Some text when text <> store.LastText -> store.RetryBlocked <- true
-            | _ -> do persist store library defaultActorShader registry
+            | _ -> do persistWith store textures library defaultActorShader registry
+
+let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+    persistFrameWith store dt TextureLibrary.empty library defaultActorShader registry
 
 /// Whether the poll may run: only while the author is **editing**, and only when live reload is **on**. A pure
 /// predicate, so the gate the frame applies is itself testable (FR-008).
@@ -1094,7 +1144,7 @@ let pollEnabled (editing: bool) (liveReload: bool) : bool = editing && liveReloa
 /// advanced, so a rejected reload leaves the open project, tracker and external file untouched. `None` means
 /// nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent, undecodable or
 /// rejected; the last two are reported and retried next interval, leaving the running project alone.
-let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
+let pollExternalWithTextures (store: Store) (dt: float) (validate: TextureLibrary.TextureLibrary -> ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
     store.Accumulator <- store.Accumulator + dt
     if store.Accumulator < pollSeconds then None else
 
@@ -1106,7 +1156,7 @@ let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderL
 
     match tryDecode text with
     | Ok snapshot ->
-        match validate snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios with
+        match validate snapshot.Textures snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios with
         | Error reason ->
             store.RetryBlocked <- true
             do Diagnostics.reportf "project: '%s' changed but was rejected (%s); keeping the running project" projectPath reason
@@ -1123,6 +1173,9 @@ let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderL
         store.RetryBlocked <- true
         do Diagnostics.reportf "project: '%s' changed but could not be read (%s); keeping the running project" projectPath message
         None
+
+let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
+    pollExternalWithTextures store dt (fun _ library defaultActorShader registry -> validate library defaultActorShader registry)
 
 /// Reload without extra live-reference validation (used by tests and contexts with no live scene).
 let pollExternal (store: Store) (dt: float) : Snapshot option =

@@ -181,6 +181,8 @@ let manager
               White = Unchecked.defaultof<Texture.Texture>
               DefaultMaterial = Unchecked.defaultof<Texture.Material>
               Textures = Dictionary()
+              ProjectTextures = Dictionary()
+              ProjectTextureBytes = 0L
               ResidentTextureBytes = 0L
               Version = 0 }
       Cache = Lru.create ()
@@ -265,7 +267,8 @@ let incompatibleFadeDefinition (name: string) : ShaderLibrary.ShaderDefinition =
       ActorSettings = None }
 
 let snapshotWith (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (scenarios: ScenarioRegistry.Registry) : Project.Snapshot =
-    { Shaders = library
+    { Textures = TextureLibrary.empty
+      Shaders = library
       DefaultActorShader = defaultActorShader
       Scenarios = scenarios }
 
@@ -640,6 +643,31 @@ let assertVec3 (tolerance: float32) (expected: Vector3) (actual: Vector3) : unit
 /// Run `body` with a fresh temp directory as the process's current directory, deleting it recursively
 /// afterwards. The suite serialises collections (`xunit.runner.json`), so the process-global directory
 /// change is safe. The directory is passed to `body` as well as being the current directory.
+/// Locate a checked-in repository fixture by walking up from the test output directory.
+let repoFixturePath (relative: string) : string =
+    let rec up (dir: DirectoryInfo) (depth: int) : string option =
+        if depth > 8 then None
+        else
+        let candidate = Path.Combine(dir.FullName, relative)
+        if File.Exists candidate then Some candidate
+        elif dir.Parent = null then None
+        else up dir.Parent (depth + 1)
+    match up (DirectoryInfo(AppContext.BaseDirectory)) 0 with
+    | Some path -> path
+    | None -> failwithf "%s not found relative to the test output directory" relative
+
+/// Copy the project-texture fixture images into a disposable project root under `textures/`, plus
+/// the out-of-directory rejection image under `actors/`.
+let copyProjectTextureFixtures (root: string) : unit =
+    let source = Path.GetDirectoryName(repoFixturePath "test/fixtures/textures/checker.png")
+    let textures = Path.Combine(root, "textures")
+    Directory.CreateDirectory textures |> ignore
+    for file in Directory.GetFiles source do
+        File.Copy(file, Path.Combine(textures, Path.GetFileName file))
+    let actors = Path.Combine(root, "actors")
+    Directory.CreateDirectory actors |> ignore
+    File.Copy(repoFixturePath "test/fixtures/actors/outside.png", Path.Combine(actors, "outside.png"))
+
 let withTempDir (body: string -> unit) : unit =
     let dir = Path.Combine(Path.GetTempPath(), sprintf "sugoi-test-%s" (Guid.NewGuid().ToString "N"))
     do Directory.CreateDirectory dir |> ignore

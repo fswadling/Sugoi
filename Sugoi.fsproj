@@ -22,6 +22,7 @@
     <!-- Composable surfaces (spec 123): authored surface expressions, lighting choices, assignments and
          compact technique tags. Pure values, no GPU handles; listed before render/Gpu.fs. -->
     <Compile Include="core/Surface.fs" />
+    <Compile Include="core/TextureLibrary.fs" />
     <!-- Project shader library (spec 124): definitions, reference/override resolution and required programs. -->
     <Compile Include="core/ShaderLibrary.fs" />
     <Compile Include="physics/Physics.fs" />
@@ -81,6 +82,7 @@
          worker pool. CPU-only; depends on `Gltf` and `Texture`, and is depended on by `Assets`. -->
     <Compile Include="world/AssetLoad.fs" />
     <Compile Include="world/Assets.fs" />
+    <Compile Include="world/ProjectTextures.fs" />
     <!-- The dialogue view (spec 074): it resolves a speaker name to an actor asset (by name, through the
          asset manager's index) and draws that asset's declared portrait. Needs Assets, Ui and Dialogue,
          so it sits after them. -->
@@ -169,6 +171,7 @@
     <Compile Include="editor/Inspector.fs" />
     <!-- Project shader library panel (spec 124). -->
     <Compile Include="editor/ShaderPanel.fs" />
+    <Compile Include="editor/TexturePanel.fs" />
     <Compile Include="editor/AssetBrowser.fs" />
     <!-- The named adventure flags' panel (spec 055): a tab beside the Inspector on the right. It writes
          through `History.commit`, so a toggle is one `Advent` step on the one history. -->
@@ -242,7 +245,7 @@
   <!-- Compiled line shader SPIR-V, loaded from disk at startup. Copied to the
        output dir so the shaders/ path resolves regardless of working dir. -->
   <Target Name="CopyShaders" AfterTargets="Build">
-    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv" DestinationFolder="$(OutDir)shaders" />
+    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv;shaders/texture.vert.spv;shaders/texture-pbr.frag.spv;shaders/texture-cel.frag.spv" DestinationFolder="$(OutDir)shaders" />
   </Target>
 
   <ItemGroup>

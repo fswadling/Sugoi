@@ -1059,6 +1059,13 @@ let private drawSurfaceScope
         match Surface.windowInside resolved.Effective with
         | ValueSome inside -> do ImGui.textUnformatted(sprintf "  Inside: %.3f, %.3f, %.3f" inside.X inside.Y inside.Z)
         | ValueNone -> do ImGui.textUnformatted "  Inside: (none)"
+        match resolved.Effective.Surface with
+        | Surface.Texture (resource, tileMetres) ->
+            do ImGui.textUnformatted(sprintf "  Texture: %s (%.2f m)" resource tileMetres)
+            do ImGui.textUnformatted "  Shared resource; this placement selection is local."
+            if ImGui.smallButton("Open in Textures##inspector") then
+                state.Editor <- EditorState.openTexture resource state.Editor
+        | Surface.Imported | Surface.WindowFade _ -> ()
     let currentName =
         match explicit with
         | Some assignment -> assignment.Shader |> Option.defaultValue "(inherit)"

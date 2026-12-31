@@ -652,8 +652,13 @@ let createShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok next ->
-        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-        true
+        match ShaderLibrary.validateTextureReferences state.Textures next with
+        | Error reason ->
+            do Diagnostics.reportf "shader library: %s" reason
+            false
+        | Ok () ->
+            do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+            true
 
 /// Edit a definition's composition, refusing as a whole when live or registered uses would be invalidated.
 let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
@@ -663,6 +668,11 @@ let editShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamepla
         false
     | Ok next when obj.ReferenceEquals(next, state.Shaders) -> true
     | Ok next ->
+    match ShaderLibrary.validateTextureReferences state.Textures next with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok () ->
     let validation = ShaderUses.validateLibraryChange state.Shaders next (zoneRegions state) state.Scenarios shared.Assets state.DefaultActorShader
     match validation with
     | Error reason ->
@@ -679,8 +689,13 @@ let duplicateShaderDefinition (shared: SharedState.SharedState) (state: byref<Ga
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok next ->
-        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-        true
+        match ShaderLibrary.validateTextureReferences state.Textures next with
+        | Error reason ->
+            do Diagnostics.reportf "shader library: %s" reason
+            false
+        | Ok () ->
+            do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+            true
 
 /// Rename a definition and rewrite every live and registered reference in one undo step.
 let renameShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (newName: string) : bool =
@@ -717,6 +732,122 @@ let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         | Ok next ->
             do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
             true
+
+// ── project texture library (spec 126) ──
+
+let private validateAssignedMaps (store: ProjectTextures.Store) (previous: TextureLibrary.TextureResource option) (proposed: TextureLibrary.TextureResource) : Result<unit, string> =
+    let roles = [ TextureLibrary.Albedo; TextureLibrary.Normal; TextureLibrary.Roughness; TextureLibrary.Metallic; TextureLibrary.Emissive ]
+    roles
+    |> List.tryPick (fun role ->
+        let next = TextureLibrary.mapPath role proposed
+        let before = match previous with Some r -> TextureLibrary.mapPath role r | None -> None
+        if next = before then None else
+        match next with
+        | None -> None
+        | Some path ->
+            if ProjectTextures.hasImage store path then None
+            else Some (sprintf "texture '%s' %s '%s': %s" proposed.Name (TextureLibrary.roleLabel role) path (defaultArg (ProjectTextures.sourceError store path) "image is unavailable")))
+    |> function
+        | Some reason -> Error reason
+        | None -> Ok ()
+
+let private changedRoles (previous: TextureLibrary.TextureResource option) (proposed: TextureLibrary.TextureResource) : TextureLibrary.TextureRole list =
+    [ TextureLibrary.Albedo; TextureLibrary.Normal; TextureLibrary.Roughness; TextureLibrary.Metallic; TextureLibrary.Emissive ]
+    |> List.filter (fun role ->
+        let next = TextureLibrary.mapPath role proposed
+        let before = match previous with Some r -> TextureLibrary.mapPath role r | None -> None
+        next <> before)
+
+let private applyTextureCandidate (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (previous: TextureLibrary.TextureLibrary) (next: TextureLibrary.TextureLibrary) (proposed: TextureLibrary.TextureResource option) : bool =
+    let resourceName = proposed |> Option.map (fun r -> r.Name) |> Option.defaultValue ""
+    let changed = match proposed with Some resource -> changedRoles (TextureLibrary.tryFind resource.Name previous) resource | None -> []
+    match ProjectTextures.reconcileForEdit shared.Assets state.TextureStore next resourceName changed with
+    | Ok () ->
+        do Undo.commit shared &state (SetTextureLibrary (previous, next))
+        true
+    | Error reasons ->
+        for reason in reasons do Diagnostics.reportf "texture library: %s" reason
+        false
+
+let createTextureResource (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (albedo: string) (normal: string option) (roughness: string option) (metallic: string option) (emissive: string option) : bool =
+    match TextureLibrary.tryCreate name albedo normal roughness metallic emissive state.Textures with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok next ->
+    match TextureLibrary.tryFind name next with
+    | None -> false
+    | Some proposed ->
+    match validateAssignedMaps state.TextureStore None proposed with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok () -> applyTextureCandidate shared &state state.Textures next (Some proposed)
+
+let editTextureResource (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (albedo: string) (normal: string option) (roughness: string option) (metallic: string option) (emissive: string option) : bool =
+    let previous = TextureLibrary.tryFind name state.Textures
+    match TextureLibrary.tryEdit name albedo normal roughness metallic emissive state.Textures with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok next when obj.ReferenceEquals(next, state.Textures) -> true
+    | Ok next ->
+    match TextureLibrary.tryFind name next with
+    | None -> false
+    | Some proposed ->
+    match validateAssignedMaps state.TextureStore previous proposed with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok () -> applyTextureCandidate shared &state state.Textures next (Some proposed)
+
+let setTextureMap (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (role: TextureLibrary.TextureRole) (path: string option) : bool =
+    let previous = TextureLibrary.tryFind name state.Textures
+    match TextureLibrary.trySetMap name role path state.Textures with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok next when obj.ReferenceEquals(next, state.Textures) -> true
+    | Ok next ->
+    match TextureLibrary.tryFind name next with
+    | None -> false
+    | Some proposed ->
+    match validateAssignedMaps state.TextureStore previous proposed with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok () -> applyTextureCandidate shared &state state.Textures next (Some proposed)
+
+let clearTextureMap (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (role: TextureLibrary.TextureRole) : bool =
+    setTextureMap shared &state name role None
+
+let renameTextureResource (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (newName: string) : bool =
+    match TextureLibrary.tryRename name newName state.Textures with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok nextTextures ->
+    let nextShaders = ShaderLibrary.rewriteTextureName name newName state.Shaders
+    match ShaderLibrary.validateTextureReferences nextTextures nextShaders with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok () ->
+        do Undo.commit shared &state (TextureRename (TextureLibrary.trimName name, TextureLibrary.trimName newName, state.Textures, nextTextures, state.Shaders, nextShaders))
+        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore nextTextures)
+        true
+
+let deleteTextureResource (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
+    let uses = ShaderLibrary.definitionsUsingTexture name state.Shaders
+    if not uses.IsEmpty then
+        do Diagnostics.reportf "texture library: cannot delete '%s': it is used by %s" (TextureLibrary.trimName name) (String.concat ", " uses)
+        false
+    else
+        match TextureLibrary.tryRemove name state.Textures with
+        | Error reason ->
+            do Diagnostics.reportf "texture library: %s" reason
+            false
+        | Ok next -> applyTextureCandidate shared &state state.Textures next None
 
 /// Inline warning/refusal shown before a composition switch that would remove actor settings.
 let compositionConversionNotice (state: GameplayState.GameplayState) (name: string) (candidate: Surface.Composition) : string option =

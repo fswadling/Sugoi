@@ -129,6 +129,8 @@ type Command =
     | SetScenario of Previous : ScenarioRegistry.Registry * Next : ScenarioRegistry.Registry
     // The project shader library was edited (spec 124): a create, edit, duplicate, delete or undo/redo
     // persists immediately; a rename also rewrites every live and registered reference atomically.
+    | SetTextureLibrary of Previous : TextureLibrary.TextureLibrary * Next : TextureLibrary.TextureLibrary
+    | TextureRename of OldName : string * NewName : string * PreviousTextures : TextureLibrary.TextureLibrary * NextTextures : TextureLibrary.TextureLibrary * PreviousShaders : ShaderLibrary.ShaderLibrary * NextShaders : ShaderLibrary.ShaderLibrary
     | SetShaderLibrary of Previous : ShaderLibrary.ShaderLibrary * Next : ShaderLibrary.ShaderLibrary
     | SetDefaultActorShader of Previous : string option * Next : string option
     | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry * PreviousDefault : string option * NextDefault : string option
@@ -187,6 +189,8 @@ let placeOf (cmd: Command) : string option =
     | SetCue _
     | Advent _
     | SetScenario _
+    | SetTextureLibrary _
+    | TextureRename _
     | SetShaderLibrary _
     | SetDefaultActorShader _
     | ShaderRename _

@@ -732,3 +732,57 @@ let ``deferred eligibility excludes independently selected children and accepts 
         { Name = "door"; SubmeshIndex = 0; SubmeshCount = 2; Assignments = overrideOnly }
     let acceptedLayer = { layer with Settings = { layer.Settings with PartSurfaces = [| overrideSurface |] } }
     Assert.Empty(SurfaceResolver.unresolvedPartSurfaces testLibrary acceptedLayer asset parts)
+
+[<Fact>]
+let ``texture surfaces resolve on opaque geometry and reject blended geometry`` () =
+    let library =
+        match ShaderLibrary.tryAddDefinition { ShaderLibrary.Name = "Textured"; Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.5f) }; ActorSettings = None } ShaderLibrary.empty with
+        | Ok value -> value
+        | Error reason -> failwith reason
+    let assignments : Surface.Assignments = { Whole = Some (shader "Textured"); Slots = [||] }
+    let subs = [| modeSub 0 Gltf.Opaque |]
+    let resolved = SurfaceResolver.resolvePropSlice library assignments bounds subs 0 1
+    Assert.Equal(Surface.StaticTexturePbr, resolved.[0].Technique)
+    Assert.Equal("Meadow", resolved.[0].Resource)
+    Assert.Equal(1.5f, resolved.[0].InstanceData.Data0.X)
+    let blendedSub = modeSub 0 Gltf.Blend
+    let blendedResolved = SurfaceResolver.resolvePropSlice library assignments bounds [| blendedSub |] 0 1
+    Assert.Equal(Surface.StaticDiagnostic, blendedResolved.[0].Technique)
+    let opaqueAsset = residentAsset "texture-opaque" subs [||]
+    let opaqueRenderer = rendererFor opaqueAsset 1
+    Assert.Equal(Ok (), SurfaceResolver.validateAssignmentsFor library None true opaqueRenderer Surface.emptyAssignments assignments)
+    let blendedAsset = residentAsset "texture-blend" [| blendedSub |] [||]
+    let blendedRenderer = rendererFor blendedAsset 1
+    match SurfaceResolver.validateAssignmentsFor library None true blendedRenderer Surface.emptyAssignments assignments with
+    | Error reason -> Assert.Contains("opaque static geometry", reason)
+    | Ok () -> Assert.Fail "expected a texture surface on blended geometry to be rejected"
+
+[<Fact>]
+let ``texture layer resolution retains resource and tile across visibility and streaming settings`` () =
+    let definition (name: string) (lighting: Surface.Lighting) (tile: float32) : ShaderLibrary.ShaderDefinition =
+        { ShaderLibrary.Name = name
+          Composition = { Lighting = lighting; Surface = Surface.Texture ("Meadow", tile) }
+          ActorSettings = None }
+    let library =
+        ShaderLibrary.empty
+        |> ShaderLibrary.tryAddDefinition (definition "TexturedPbr" Surface.Pbr 1.5f)
+        |> Result.bind (ShaderLibrary.tryAddDefinition (definition "TexturedCel" Surface.Cel 2.25f))
+        |> function Ok value -> value | Error reason -> failwith reason
+    let subs = [| modeSub 0 Gltf.Opaque |]
+    let pbrSettings = { TestSupport.testLayerSettings with Shader = shader "TexturedPbr" }
+    let parked = { pbrSettings with Visible = false; Streaming = Manual false }
+    let pbrAssignments : Surface.Assignments = { Whole = Some (shader "TexturedPbr"); Slots = [||] }
+    let pbrResolved = SurfaceResolver.resolvePartSlice library parked.Shader None pbrAssignments bounds subs 0 1
+    Assert.Equal(Surface.StaticTexturePbr, pbrResolved.[0].Technique)
+    Assert.Equal("Meadow", pbrResolved.[0].Resource)
+    Assert.Equal(1.5f, pbrResolved.[0].InstanceData.Data0.X)
+    let celAssignments : Surface.Assignments = { Whole = Some (shader "TexturedCel"); Slots = [||] }
+    let celResolved = SurfaceResolver.resolvePartSlice library (shader "TexturedCel") None celAssignments bounds subs 0 1
+    Assert.Equal(Surface.StaticTextureCel, celResolved.[0].Technique)
+    Assert.Equal("Meadow", celResolved.[0].Resource)
+    Assert.Equal(2.25f, celResolved.[0].InstanceData.Data0.X)
+    Assert.Equal(Ok (), SurfaceResolver.validateLayerEligibilityWith library parked.Shader [ (subs, 0, 1, Surface.emptyAssignments) ])
+    let blended = [| modeSub 0 Gltf.Blend |]
+    match SurfaceResolver.validateLayerEligibilityWith library parked.Shader [ (blended, 0, 1, Surface.emptyAssignments) ] with
+    | Error reason -> Assert.Contains("opaque static geometry", reason)
+    | Ok () -> Assert.Fail "expected a texture layer on blended geometry to be rejected"

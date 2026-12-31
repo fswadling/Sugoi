@@ -21,10 +21,12 @@ let roleRank (role: MaterialRole) : int =
     match role with
     | MaterialRole.Albedo -> 0
     | MaterialRole.Emissive -> 1
-    | MaterialRole.MetallicRoughness -> 2
-    | MaterialRole.Normal -> 3
-    | MaterialRole.Portrait -> 4
-    | MaterialRole.Sky -> 5
+    | MaterialRole.Roughness -> 2
+    | MaterialRole.Metallic -> 3
+    | MaterialRole.MetallicRoughness -> 4
+    | MaterialRole.Normal -> 5
+    | MaterialRole.Portrait -> 6
+    | MaterialRole.Sky -> 7
 
 let canonicalRoles (roles: MaterialRole list) : MaterialRole list =
     roles |> List.distinct |> List.sortBy roleRank
@@ -33,6 +35,8 @@ let roleName (role: MaterialRole) : string =
     match role with
     | MaterialRole.Albedo -> "albedo"
     | MaterialRole.Emissive -> "emissive"
+    | MaterialRole.Roughness -> "roughness"
+    | MaterialRole.Metallic -> "metallic"
     | MaterialRole.MetallicRoughness -> "metallic-roughness"
     | MaterialRole.Normal -> "normal"
     | MaterialRole.Portrait -> "portrait"

@@ -56,6 +56,47 @@ let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 /// second notion of "in progress".
 let canFile (cue: Cue) : bool = not (CueTree.executing cue)
 
+let rec private resourceOf (expression: Surface.Expression) : string option =
+    match expression with
+    | Surface.Texture (resource, _) -> Some resource
+    | Surface.WindowFade (inner, _) -> resourceOf inner
+    | Surface.Imported -> None
+
+let private useContext (item: ShaderUses.ShaderUse) : string =
+    let parts = ResizeArray<string>()
+    match item.Scenario with
+    | Some scenario -> parts.Add(sprintf "scenario '%s'" scenario)
+    | None -> ()
+    match item.Zone with
+    | Some zone -> parts.Add(sprintf "zone '%s'" zone)
+    | None -> ()
+    parts.Add item.Owner
+    match item.Scope with
+    | ValueSome index -> parts.Add(sprintf "slot %d" index)
+    | ValueNone -> ()
+    String.concat " " parts
+
+/// Validate that every texture referenced by `uses` exists and has no unavailable representation.
+let private textureUseFailure (shaders: ShaderLibrary.ShaderLibrary) (textures: TextureLibrary.TextureLibrary) (store: ProjectTextures.Store) (uses: ShaderUses.ShaderUse seq) : string option =
+    uses
+    |> Seq.tryPick (fun item ->
+        match ShaderLibrary.tryFind item.Definition shaders with
+        | None -> None
+        | Some definition ->
+            match resourceOf definition.Composition.Surface with
+            | None -> None
+            | Some resource ->
+                let context = useContext item
+                match TextureLibrary.tryFind resource textures with
+                | None -> Some (sprintf "texture use %s: unknown texture resource '%s'" context resource)
+                | Some _ ->
+                    match ProjectTextures.status resource store with
+                    | Some (ProjectTextures.Ready _) -> None
+                    | Some (ProjectTextures.Unavailable failures) ->
+                        let (role, path, reason) = List.head failures
+                        Some (sprintf "texture use %s: texture '%s' %s '%s': %s" context resource (TextureLibrary.roleLabel role) path reason)
+                    | None -> Some (sprintf "texture use %s: texture '%s' is not ready" context resource))
+
 /// Validate mandatory shader selections and references, then capture the live scene for registration.
 /// Temporarily unavailable geometry with valid references remains registrable.
 let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioContents, string> =
@@ -64,7 +105,38 @@ let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioCo
     let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
     match ShaderUses.validateLive shaders regions true with
     | Error reason -> Error reason
-    | Ok () -> Ok (capture zones state.Cue)
+    | Ok () ->
+    match ShaderUses.validateLiveEligibility shaders regions with
+    | Error reason -> Error reason
+    | Ok () ->
+    match ShaderLibrary.validateTextureReferences state.Textures shaders with
+    | Error reason -> Error reason
+    | Ok () ->
+    let liveUses =
+        seq {
+            for KeyValue (zoneName, zone) in state.Zones do
+                yield! ShaderUses.usesInZone (Some zoneName) zone
+        }
+    match textureUseFailure shaders state.Textures state.TextureStore liveUses with
+    | Some reason -> Error reason
+    | None -> Ok (capture zones state.Cue)
+
+/// Validate proposed scenario contents with the same shader, geometry eligibility and texture
+/// availability rules as registering the live scene, scoped to that scenario.
+let validateScenarioContents (shared: SharedState.SharedState) (state: GameplayState.GameplayState) (name: string) (contents: ScenarioContents) : Result<unit, string> =
+    let registry = ScenarioRegistry.setContents name (Some contents) (ScenarioRegistry.create ())
+    match ShaderUses.validateRegistry state.Shaders registry with
+    | Error reason -> Error reason
+    | Ok () ->
+    match ShaderUses.validateRegistryEligibility state.Shaders registry shared.Assets with
+    | Error reason -> Error reason
+    | Ok () ->
+    match ShaderLibrary.validateTextureReferences state.Textures state.Shaders with
+    | Error reason -> Error reason
+    | Ok () ->
+    match textureUseFailure state.Shaders state.Textures state.TextureStore (ShaderUses.allUses [] registry None) with
+    | Some reason -> Error reason
+    | None -> Ok ()
 
 // ── the panel ──
 

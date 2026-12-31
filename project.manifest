@@ -1,4 +1,12 @@
-[[Version 8]
+[[Version 9]
+ [Textures
+  [Some
+   [[[Name grass]
+     [Albedo "textures/leafy_grass/albedo.jpg"]
+     [Normal [Some "textures/leafy_grass/nor_gl.jpg"]]
+     [Roughness [Some "textures/leafy_grass/rough.jpg"]]
+     [Metallic None]
+     [Emissive None]]]]]
  [Shaders
   [[[Name ActorStandard]
     [Composition
@@ -7,6 +15,10 @@
      [Some
       [[FaceLighting [Some True]]
        [Outlines [Some True]]]]]]
+   [[Name Grass]
+    [Composition
+     [[Lighting Pbr]
+      [Surface [Texture grass 1]]]]]
    [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]

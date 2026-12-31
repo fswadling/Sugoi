@@ -17,7 +17,7 @@ open Command
 
 // The docked panels in focus order. The viewport is a passthru node, not an
 // ImGui window, so it is intentionally absent from this list.
-let private panelNames = [| "Outliner"; "Inspector"; "Shaders"; "Asset Browser"; "Advent"; "Miscellaneous"; "Songs"; "Scenario"; "Dialogue"; "Cue"; "Sounds" |]
+let private panelNames = [| "Outliner"; "Inspector"; "Shaders"; "Textures"; "Asset Browser"; "Advent"; "Miscellaneous"; "Songs"; "Scenario"; "Dialogue"; "Cue"; "Sounds" |]
 
 // Compute the index the focus should move to (forward/backward, wrapping).
 let private nextPanelIndex (forward: bool) : int =
@@ -481,6 +481,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
     // Inspector first makes it the leftmost tab, and the focus queued above selects it.
     do Inspector.draw shared &state
     do ShaderPanel.draw shared &state
+    do TexturePanel.draw shared &state
     do Outliner.draw shared &state
     do AssetBrowser.draw shared &state
     // The cue panel (spec 047): the screen's cue, read-only where it is executing and editable ahead of it.

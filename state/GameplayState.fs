@@ -40,6 +40,10 @@ type GameplayState =
       // The project shader library (spec 124): definitions shared by every scenario and zone.
       // Authoritative here; every live zone carries the same reference for slice resolution.
       mutable Shaders : ShaderLibrary.ShaderLibrary
+      // The project texture library (spec 126): named resources shared by shader definitions.
+      mutable Textures : TextureLibrary.TextureLibrary
+      // Runtime startup source snapshot, GPU representations and resource bindings.
+      mutable TextureStore : ProjectTextures.Store
       // The project's default actor shader name (spec 125); None means no default is designated.
       mutable DefaultActorShader : string option
       // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
@@ -98,6 +102,8 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Zones = zones
       Scenarios = ScenarioRegistry.create ()
       Shaders = ShaderLibrary.empty
+      Textures = TextureLibrary.empty
+      TextureStore = ProjectTextures.emptyStore ()
       DefaultActorShader = None
       Project = Project.createStore ()
       Physics = Physics.create ()
@@ -383,6 +389,9 @@ let setShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<Gamepl
             do Zone.refreshSurfacesChanged zone previous library
             do Zone.refreshActorsChanged zone previous library
 
+let setTextureLibrary (library: TextureLibrary.TextureLibrary) (state: byref<GameplayState>) : unit =
+    state.Textures <- library
+
 /// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
 let previewShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<GameplayState>) : unit =
     for KeyValue (_, zone) in state.Zones do
@@ -401,6 +410,7 @@ let hasShaderPreviews (state: GameplayState) : bool =
     state.Editor.SurfaceEdit.IsSome
     || state.Editor.ShaderEdit.IsSome
     || state.Editor.LayerShaderEdit.IsSome
+    || state.Editor.TextureTileEdit.IsSome
 
 /// Cancel an in-progress shader gesture: restore the committed project library and every live
 /// zone's authored resolved surfaces, then clear all shader drafts.
@@ -413,13 +423,30 @@ let cancelShaderPreviews (state: byref<GameplayState>) : unit =
         { state.Editor with
             SurfaceEdit = None
             ShaderEdit = None
-            LayerShaderEdit = None }
+            LayerShaderEdit = None
+            TextureTileEdit = None }
 
-/// Validate an incoming external project snapshot with the same policy as a shared library edit:
-/// affected references/overrides plus known-target fade eligibility for live and registered resident
-/// targets, deferring unavailable geometry.
-let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+/// Validate an incoming external project snapshot: texture references/availability, default actor
+/// shader, registry and shared-edit eligibility.
+let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
     let regions = seq { for KeyValue (name, zone) in state.Zones do yield name, zone }
+    match ShaderLibrary.validateTextureReferences textures library with
+    | Error reason -> Error reason
+    | Ok () ->
+    let availability =
+        TextureLibrary.definitions textures
+        |> List.tryPick (fun resource ->
+            [ TextureLibrary.Albedo; TextureLibrary.Normal; TextureLibrary.Roughness; TextureLibrary.Metallic; TextureLibrary.Emissive ]
+            |> List.tryPick (fun role ->
+                match TextureLibrary.mapPath role resource with
+                | None -> None
+                | Some path ->
+                    match ProjectTextures.sourceError state.TextureStore path with
+                    | None -> None
+                    | Some reason -> Some (sprintf "texture '%s' %s '%s': %s" resource.Name (TextureLibrary.roleLabel role) path reason)))
+    match availability with
+    | Some reason -> Error reason
+    | None ->
     match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
     | Error reason -> Error reason
     | Ok () ->
@@ -428,14 +455,26 @@ let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorS
     | Ok () ->
     match ShaderUses.validateRegistryEligibility library registry assets with
     | Error reason -> Error reason
-    | Ok () -> ShaderUses.validateLibraryChange state.Shaders library regions registry assets defaultActorShader
+    | Ok () ->
+    match ShaderUses.validateLibraryChange state.Shaders library regions registry assets defaultActorShader with
+    | Error reason -> Error reason
+    | Ok () ->
+    match ProjectTextures.reconcileTransactional assets state.TextureStore textures with
+    | Error errors -> Error (List.head errors)
+    | Ok () -> Ok ()
+
+let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+    validateExternalReloadWith state.Textures library defaultActorShader registry assets state
 
 /// Accept a validated external reload: replace library/default/scenarios, refresh affected live uses
 /// and clear history/drafts. Static surfaces refresh only for composition changes or an active static
 /// preview/draft that must be cancelled.
-let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
     let hadStaticPreview = hasShaderPreviews state
     do ImGui.cancelActiveInteraction()
+    state.Textures <- textures
+    if not (Map.isEmpty textures) || not (Map.isEmpty state.TextureStore.Statuses) then
+        ignore (ProjectTextures.reconcile assets state.TextureStore textures)
     do setShaderLibrary library &state
     state.DefaultActorShader <- defaultActorShader
     if hadStaticPreview then
@@ -448,6 +487,34 @@ let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorSha
             SurfaceEdit = None
             ShaderEdit = None
             LayerShaderEdit = None
+            TextureTileEdit = None
+            ShaderUsageCache = None
+            LayerEdit = None
+            PartMotionEdit = None
+            Drag = None
+            NudgeBefore = None
+            LayerNameEditing = false
+            LayerNameEditLayer = None
+            SkyGesture = None
+            SkyUiZone = None
+            SkyPickError = None
+            SkyPendingPanoramic = false }
+
+let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+    let hadStaticPreview = hasShaderPreviews state
+    do ImGui.cancelActiveInteraction()
+    do setShaderLibrary library &state
+    state.DefaultActorShader <- defaultActorShader
+    if hadStaticPreview then
+        for KeyValue (_, zone) in state.Zones do do Zone.refreshSurfaces zone
+    state.Scenarios <- registry
+    state.Editor <-
+        { state.Editor with
+            Undo = UndoStack.create ()
+            SurfaceEdit = None
+            ShaderEdit = None
+            LayerShaderEdit = None
+            TextureTileEdit = None
             ShaderUsageCache = None
             LayerEdit = None
             PartMotionEdit = None

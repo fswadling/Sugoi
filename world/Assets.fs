@@ -69,6 +69,10 @@ type Loader =
       White : Texture.Texture
       DefaultMaterial : Texture.Material
       Textures : Dictionary<ResidentKey, TextureEntry>
+      // Project texture representations (spec 126), kept separate from the asset texture table and
+      // its accounting/report. Released by Assets.release.
+      ProjectTextures : Dictionary<ResidentKey, TextureEntry>
+      mutable ProjectTextureBytes : int64
       // Exact sum of every resident entry's `Meta.Bytes` (actors, props and environments; each
       // distinct representation once). Separate from `AssetManager.ResidentBytes`, which is the
       // environment budget and deliberately excludes eagerly loaded actor/prop textures.
@@ -203,6 +207,43 @@ let private scanDir (root: string) (dir: string) : Manifest array =
 let private skyImageExtensions =
     set [ ".png"; ".jpg"; ".jpeg"; ".bmp"; ".tga"; ".webp" ]
 
+let private isLink (info: FileSystemInfo) : bool =
+    not (isNull (info.LinkTarget))
+
+/// Discover images recursively under `<root>/textures`, excluding symbolic links, as sorted
+/// assets-root-relative paths with `/`.
+let discoverProjectTextures (root: string) : string array =
+    let dir = Path.Combine(root, "textures")
+    if not (Directory.Exists dir) then Array.empty else
+    let found = ResizeArray<string>()
+    let reportEnumerationFailure (directory: string) (ex: Exception) : unit =
+        do Diagnostics.reportf "texture library: could not list '%s': %s" (Path.GetRelativePath(root, directory).Replace('\\', '/')) ex.Message
+    let rec walk (directory: string) : unit =
+        let mutable reported = false
+        let reportOnce (ex: Exception) : unit =
+            if not reported then
+                reported <- true
+                do reportEnumerationFailure directory ex
+        let files =
+            try Directory.GetFiles directory
+            with ex ->
+                do reportOnce ex
+                Array.empty
+        for file in files do
+            let info = FileInfo file
+            if not (isLink info) && skyImageExtensions.Contains(Path.GetExtension(file).ToLowerInvariant()) then
+                found.Add(Path.GetRelativePath(root, file).Replace('\\', '/'))
+        let subdirectories =
+            try Directory.GetDirectories directory
+            with ex ->
+                do reportOnce ex
+                Array.empty
+        for sub in subdirectories do
+            let info = DirectoryInfo sub
+            if not (isLink info) then walk sub
+    if not (isLink (DirectoryInfo dir)) then walk dir
+    found |> Seq.sortWith (fun a b -> String.CompareOrdinal(a, b)) |> Seq.toArray
+
 /// Discover panorama candidates under `<root>/skies` recursively, as sorted assets-root-relative paths
 /// with `/` separators (spec 112). A missing folder is the expected first use and yields an empty array.
 let discoverSkies (root: string) : string array =
@@ -244,6 +285,8 @@ let private createLoader (device: Gpu.Device) : Loader =
       White = white
       DefaultMaterial = Texture.defaultMaterial white (Vector4(0.9f, 0.9f, 0.9f, 1.0f))
       Textures = Dictionary<ResidentKey, TextureEntry>()
+      ProjectTextures = Dictionary<ResidentKey, TextureEntry>()
+      ProjectTextureBytes = 0L
       ResidentTextureBytes = 0L
       Version = 0 }
 
@@ -395,6 +438,56 @@ let private loadTexture (loader: Loader) (path: TextureKey) (role: MaterialRole)
         // The batch owns staging buffers; release them if the load failed.
         do Gpu.abortUpload batch
         reraise ()
+
+// Acquire a prepared project texture in the separate project table (render thread).
+let acquireProjectRepresentation (manager: AssetManager) (prepared: PreparedTexture) (role: MaterialRole) : Result<Texture.Texture * ResidentKey, string> =
+    try
+        let loader = manager.Loader.Value
+        match loader.ProjectTextures.TryGetValue prepared.Key with
+        | true, entry ->
+            entry.Refs <- entry.Refs + 1
+            entry.Meta.Roles <- role :: entry.Meta.Roles
+            loader.Version <- loader.Version + 1
+            Ok (entry.Texture, prepared.Key)
+        | false, _ ->
+            let batch = Gpu.beginUpload loader.Device None
+            let mutable created = None
+            try
+                let texture = Texture.createFromPrepared batch loader.Device prepared None
+                created <- Some texture
+                let meta : TextureMeta =
+                    { Width = prepared.Width; Height = prepared.Height; MipLevels = prepared.MipLevels
+                      Format = prepared.Format; Revision = prepared.Key.Revision; Bytes = prepared.Bytes
+                      Bypass = prepared.Bypass; Roles = [ role ] }
+                do Gpu.finishUpload batch
+                loader.ProjectTextures.[prepared.Key] <- { Texture = texture; Meta = meta; Refs = 1 }
+                loader.ProjectTextureBytes <- loader.ProjectTextureBytes + texture.Bytes
+                loader.Version <- loader.Version + 1
+                Ok (texture, prepared.Key)
+            with ex ->
+                do Gpu.abortUpload batch
+                match created with
+                | Some texture -> Texture.release texture
+                | None -> ()
+                Error ex.Message
+    with ex -> Error ex.Message
+
+let releaseProjectRepresentation (manager: AssetManager) (key: ResidentKey) (role: MaterialRole) : unit =
+    if manager.Loader.IsValueCreated then
+        let loader = manager.Loader.Value
+        match loader.ProjectTextures.TryGetValue key with
+        | false, _ -> ()
+        | true, entry ->
+            entry.Refs <- entry.Refs - 1
+            if entry.Refs <= 0 then
+                loader.ProjectTextures.Remove key |> ignore
+                loader.ProjectTextureBytes <- loader.ProjectTextureBytes - entry.Meta.Bytes
+                do Texture.release entry.Texture
+            else
+                match List.tryFindIndex (fun r -> r = role) entry.Meta.Roles with
+                | Some index -> entry.Meta.Roles <- List.removeAt index entry.Meta.Roles
+                | None -> ()
+            loader.Version <- loader.Version + 1
 
 // Build a runtime PBR material from a parsed glTF material, resolving its texture URIs against
 // the glTF file's directory. Returns the material, the resident keys it acquired (in order) and
@@ -1276,6 +1369,9 @@ let release (manager: AssetManager) : unit =
     if manager.Loader.IsValueCreated then
         for KeyValue (_, entry) in manager.Loader.Value.Textures do Texture.release entry.Texture
         do manager.Loader.Value.Textures.Clear()
+        for KeyValue (_, entry) in manager.Loader.Value.ProjectTextures do Texture.release entry.Texture
+        do manager.Loader.Value.ProjectTextures.Clear()
+        manager.Loader.Value.ProjectTextureBytes <- 0L
         manager.Loader.Value.ResidentTextureBytes <- 0L
         do Texture.release manager.Loader.Value.White
     for KeyValue (_, actor) in manager.Actors do

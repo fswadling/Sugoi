@@ -11,6 +11,9 @@
     <Compile Include="ShaderLibraryTests.fs" />
     <!-- The Shaders panel's commit paths (spec 124): library edits, reference rewriting and previews. -->
     <Compile Include="ShaderPanelTests.fs" />
+    <Compile Include="TextureLibraryTests.fs" />
+    <Compile Include="ProjectTextureStoreTests.fs" />
+    <Compile Include="TexturePanelTests.fs" />
     <!-- Composable surfaces (spec 123): expression shape, validation, precedence and editing. -->
     <Compile Include="SurfaceTests.fs" />
     <Compile Include="SlotMapTests.fs" />

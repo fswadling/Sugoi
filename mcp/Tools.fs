@@ -1401,11 +1401,10 @@ let private setScenarioContents (shared: SharedState.SharedState) (state: byref<
     | Error message -> fail (sprintf "invalid scenario contents: %s" message)
     | Ok contents when containsExecutingCue contents -> fail "scenario contents cannot contain a run-state cue"
     | Ok contents ->
-    let nextRegistry = ScenarioRegistry.setContents name (Some contents) state.Scenarios
-    match ShaderUses.validateRegistry state.Shaders nextRegistry with
+    match ScenarioPanel.validateScenarioContents shared state name contents with
     | Error reason -> fail (sprintf "invalid scenario contents: %s" reason)
     | Ok () ->
-    do ScenarioPanel.commit shared &state nextRegistry
+    do ScenarioPanel.commit shared &state (ScenarioRegistry.setContents name (Some contents) state.Scenarios)
     okOutcome [ "changed", jbool true; "persisted", jbool true; "name", jstr name; "zoneCount", jint contents.Zones.Count ]
 
 // ── assets and diagnostics ──
@@ -1550,7 +1549,7 @@ let resources : ResourceDef list =
 let private readResourceImpl (shared: SharedState.SharedState) (state: GameplayState.GameplayState) (uri: string) : Outcome =
     match uri with
     | "sugoi://state" -> okOutcome [ "state", stateJson shared state ]
-    | "sugoi://project" -> { Json = Project.encode state.Shaders state.DefaultActorShader state.Scenarios; IsError = false }
+    | "sugoi://project" -> { Json = Project.encodeWith state.Textures state.Shaders state.DefaultActorShader state.Scenarios; IsError = false }
     | "sugoi://assets" -> okOutcome [ "assets", assetsJson shared.Assets ]
     | "sugoi://diagnostics" -> getDiagnostics (JsonDocument.Parse("{}").RootElement)
     | "sugoi://cue-reference" -> { Json = cueReference; IsError = false }

@@ -7,6 +7,7 @@ module Surface
 
 open System
 open System.Numerics
+open Prime
 
 type Lighting =
     | Pbr
@@ -15,6 +16,7 @@ type Lighting =
 type Expression =
     | Imported
     | WindowFade of Input : Expression * Inside : Vector3
+    | Texture of Resource : string * TileMetres : float32
 
 type Composition =
     { Lighting : Lighting
@@ -31,6 +33,11 @@ let defaultActorSettings : ActorSettings =
 
 let isActorEligible (composition: Composition) : bool =
     composition.Lighting = Cel && composition.Surface = Imported
+
+let isTextureEligible (composition: Composition) : bool =
+    match composition.Surface with
+    | Texture _ -> true
+    | Imported | WindowFade _ -> false
 
 /// Local parameter overrides for a shader assignment. `None` means inherit; `Some v` is a local
 /// explicit override even when it equals the inherited value. Only inside direction exists here.
@@ -74,6 +81,8 @@ type Technique =
     | StaticCel
     | StaticWindowPbr
     | StaticWindowCel
+    | StaticTexturePbr
+    | StaticTextureCel
     | StaticDiagnostic
     | ActorCel
     | ActorOutline
@@ -91,6 +100,7 @@ type SurfaceInstanceData =
 [<Struct>]
 type ResolvedEntry =
     { Technique : Technique
+      Resource : string
       InstanceData : SurfaceInstanceData }
 
 /// The starting composition offered when creating an ordinary definition (an explicit author choice,
@@ -120,7 +130,32 @@ let emptyInstanceData : SurfaceInstanceData =
 
 let emptyResolved : ResolvedEntry =
     { Technique = StaticDiagnostic
+      Resource = ""
       InstanceData = emptyInstanceData }
+
+/// Prime's pretty printer emits atoms it considers safe without quoting, but its reader treats some
+/// of those differently and it does not escape embedded quotes. Check the actual manifest codec's
+/// print/parse round trip rather than enumerate syntax hazards.
+let roundTripsSyntax (text: string) : bool =
+    try
+        let printed = scstring text
+        let parsed = scvalue<Symbol> printed
+        symbolToValue<string> parsed = text
+    with _ -> false
+
+/// Names must be nonblank, trimmed, control-free, ImGui-label-safe and survive the project
+/// manifest's S-syntax codec unchanged. Shared by the texture and shader libraries.
+let validateSymbolicName (label: string) (name: string) : Result<unit, string> =
+    if String.IsNullOrWhiteSpace name then Error (sprintf "%s must be nonblank" label) else
+    if not (String.Equals(name, name.Trim(), StringComparison.Ordinal)) then
+        Error (sprintf "%s '%s' must be trimmed" label name)
+    elif name |> Seq.exists Char.IsControl then
+        Error (sprintf "%s '%s' must not contain control characters" label name)
+    elif name.Contains "##" then
+        Error (sprintf "%s '%s' must not contain '##' because editor labels reserve it" label name)
+    elif not (roundTripsSyntax name) then
+        Error (sprintf "%s '%s' cannot round-trip through project S-syntax" label name)
+    else Ok ()
 
 /// Canonical inside direction for a newly created window fade definition (spec 124).
 let canonicalInside : Vector3 = Vector3(0.0f, 0.0f, -1.0f)
@@ -135,6 +170,7 @@ let rec expressionPath (expression: Expression) : string =
     match expression with
     | Imported -> "Imported"
     | WindowFade (input, _) -> "WindowFade > " + expressionPath input
+    | Texture (resource, _) -> sprintf "Texture %s" resource
 
 /// Human-readable assignment scope: Whole or one material slot.
 let scopeLabel (materialIndex: int voption) : string =
@@ -162,11 +198,20 @@ let validateInside (inside: Vector3) : Result<unit, string> =
     else
         Ok ()
 
+let validateTileMetres (tileMetres: float32) : Result<unit, string> =
+    if Single.IsFinite tileMetres && tileMetres > 0.0f then Ok ()
+    else Error "tile size must be a finite positive number of metres"
+
 let validateExpression (expression: Expression) : Result<unit, string> =
     match expression with
     | Imported -> Ok ()
     | WindowFade (Imported, inside) -> validateInside inside
     | WindowFade (WindowFade _, _) -> Error "at most one window fade is supported"
+    | WindowFade (Texture _, _) -> Error "a window fade cannot wrap a texture surface"
+    | Texture (resource, tileMetres) ->
+        match validateSymbolicName "texture resource name" resource with
+        | Error reason -> Error reason
+        | Ok () -> validateTileMetres tileMetres
 
 let validateComposition (composition: Composition) : Result<unit, string> =
     validateExpression composition.Surface
@@ -254,9 +299,12 @@ let technique (geometry: Geometry) (composition: Composition) : Technique =
     | Static, Imported, Cel -> StaticCel
     | Static, WindowFade _, Pbr -> StaticWindowPbr
     | Static, WindowFade _, Cel -> StaticWindowCel
+    | Static, Texture _, Pbr -> StaticTexturePbr
+    | Static, Texture _, Cel -> StaticTextureCel
     | Skinned, Imported, Cel -> ActorCel
     | Skinned, Imported, Pbr -> invalidOp "skinned surfaces use cel lighting"
     | Skinned, WindowFade _, _ -> invalidOp "window fade is not supported on skinned surfaces"
+    | Skinned, Texture _, _ -> invalidOp "texture surfaces require static geometry"
 
 let staticTechnique (composition: Composition) : Technique =
     technique Static composition
@@ -264,12 +312,12 @@ let staticTechnique (composition: Composition) : Technique =
 let isWindow (technique: Technique) : bool =
     match technique with
     | StaticWindowPbr | StaticWindowCel -> true
-    | _ -> false
+    | StaticPbr | StaticCel | StaticTexturePbr | StaticTextureCel | StaticDiagnostic | ActorCel | ActorOutline -> false
 
 let windowInside (composition: Composition) : Vector3 voption =
     match composition.Surface with
     | WindowFade (_, inside) -> ValueSome inside
-    | Imported -> ValueNone
+    | Imported | Texture _ -> ValueNone
 
 // ── immutable editing ──
 
@@ -328,6 +376,7 @@ let withLighting (lighting: Lighting) (composition: Composition) : Composition =
 let tryWrapFade (inside: Vector3) (expression: Expression) : Result<Expression, string> =
     match expression with
     | WindowFade _ -> Error "a surface expression accepts at most one window fade"
+    | Texture _ -> Error "a window fade cannot wrap a texture surface"
     | Imported ->
         let direction = validateInside inside
         match direction with
@@ -338,10 +387,12 @@ let removeWrapper (expression: Expression) : Expression =
     match expression with
     | WindowFade (inner, _) -> inner
     | Imported -> Imported
+    | Texture _ -> expression
 
 let rec flipExpression (expression: Expression) : Expression =
     match expression with
     | Imported -> Imported
+    | Texture _ -> expression
     | WindowFade (inner, inside) -> WindowFade (flipExpression inner, -inside)
 
 let flipComposition (composition: Composition) : Composition =

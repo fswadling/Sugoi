@@ -18,6 +18,8 @@ open System.Text
 type MaterialRole =
     | Albedo
     | Emissive
+    | Roughness
+    | Metallic
     | MetallicRoughness
     | Normal
     | Portrait
@@ -90,7 +92,7 @@ type CleanupReport =
 let interpretationOf (role: MaterialRole) : TextureInterpretation =
     match role with
     | MaterialRole.Albedo | MaterialRole.Emissive | MaterialRole.Sky -> TextureInterpretation.Display
-    | MaterialRole.MetallicRoughness -> TextureInterpretation.Numeric
+    | MaterialRole.Roughness | MaterialRole.Metallic | MaterialRole.MetallicRoughness -> TextureInterpretation.Numeric
     | MaterialRole.Normal -> TextureInterpretation.Normal
     | MaterialRole.Portrait -> TextureInterpretation.Excluded
 

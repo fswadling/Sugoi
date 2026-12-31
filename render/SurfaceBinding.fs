@@ -22,10 +22,12 @@ let private alphaModeCode (mode: Gltf.AlphaMode) : float32 =
     | Gltf.Mask -> 1.0f
     | Gltf.Blend -> 2.0f
 
-let private samplersFor (technique: Technique) : uint32 =
+let samplerCount (technique: Technique) : uint32 =
     match technique with
     | StaticCel | StaticWindowCel | StaticDiagnostic | ActorCel | ActorOutline -> 1u
     | StaticPbr | StaticWindowPbr -> 4u
+    | StaticTextureCel -> 3u
+    | StaticTexturePbr -> 5u
 
 /// Fixed conspicuous diagnostic material for the engine-owned missing-shader presentation.
 let diagnosticMaterial (material: Material) : Material =
@@ -67,11 +69,30 @@ let push (cmd: CommandBuffer) (technique: Technique) (material: Material) (light
 
 // ── sampler binding ──
 
+/// The first vec4 of the texture-surface material uniform.
+let textureMode (normalMode: float32) (hasEmissive: bool) (hasRoughness: bool) (hasMetallic: bool) : Vector4 =
+    Vector4(normalMode, (if hasEmissive then 1.0f else 0.0f), (if hasRoughness then 1.0f else 0.0f), (if hasMetallic then 1.0f else 0.0f))
+
+let pushTexture (cmd: CommandBuffer) (normalMode: float32) (hasEmissive: bool) (hasRoughness: bool) (hasMetallic: bool) (light: Light) (cameraPos: Vector3) : unit =
+    let bytes = staging
+    do writeVector4 bytes 0 (textureMode normalMode hasEmissive hasRoughness hasMetallic)
+    do writeVector4 bytes 16 Vector4.Zero
+    do writeVector4 bytes 32 Vector4.Zero
+    do writeVector4 bytes 48 Vector4.Zero
+    do writeVector4 bytes 64 (Vector4(light.Direction, 0.0f))
+    do writeVector4 bytes 80 (Vector4(light.Color, 0.0f))
+    do writeVector4 bytes 96 (Vector4(light.Ambient, 0.0f))
+    do writeVector4 bytes 112 (Vector4(cameraPos, 0.0f))
+    do SDL.PushGPUFragmentUniformData(cmd, 0u, bytes, 128u)
+
 /// Bind the technique's samplers: albedo only for cel, all four for PBR.
 let bind (renderPass: RenderPass) (technique: Technique) (material: Material) : unit =
-    let count = samplersFor technique
+    let count = samplerCount technique
     if technique = StaticDiagnostic && material.Bindings.Length = 0 then () else
     do SDL.BindGPUFragmentSamplers(renderPass, 0u, material.Bindings, count)
+
+let bindTexture (renderPass: RenderPass) (technique: Technique) (bindings: SDL.GPUTextureSamplerBinding array) : unit =
+    do SDL.BindGPUFragmentSamplers(renderPass, 0u, bindings, samplerCount technique)
 
 // ── pipeline selection ──
 
@@ -85,6 +106,8 @@ let staticPipeline (pipelines: StaticPipelineSet) (technique: Technique) (materi
             if material.AlphaMode = Gltf.Blend then pipelines.CelBlend else pipelines.CelOpaque
         | StaticWindowPbr -> pipelines.PbrWindow
         | StaticWindowCel -> pipelines.CelWindow
+        | StaticTexturePbr -> pipelines.TexturePbrOpaque
+        | StaticTextureCel -> pipelines.TextureCelOpaque
         | StaticDiagnostic -> pipelines.CelOpaque
         | ActorCel | ActorOutline ->
             invalidOp (sprintf "surface binding: technique %A is not a static technique" technique)

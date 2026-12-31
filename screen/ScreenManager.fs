@@ -21,6 +21,7 @@ type ScreenManager =
 /// Transfer a loaded project snapshot into gameplay state: the library, default actor shader
 /// and registered scenarios arrive together so startup cannot lose the default.
 let applyLoadedProject (snapshot: Project.Snapshot) (gameplay: byref<GameplayState.GameplayState>) : unit =
+    gameplay.Textures <- snapshot.Textures
     gameplay.Shaders <- snapshot.Shaders
     gameplay.DefaultActorShader <- snapshot.DefaultActorShader
     gameplay.Scenarios <- snapshot.Scenarios
@@ -33,6 +34,7 @@ let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.D
     // the whole suite touch the filesystem.
     let mutable gameplay = GameplayState.create debugDraw gizmoDraw ui skydome
     let snapshot = Project.load gameplay.Project
+    gameplay.TextureStore <- ProjectTextures.openProject shared.Assets snapshot.Textures
     do applyLoadedProject snapshot &gameplay
     { Active = ScreenKind.MainMenu
       Transition = ScreenTransition.None

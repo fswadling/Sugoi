@@ -113,6 +113,13 @@ type ShaderEdit =
       History : int * int
       Inside : Vector3 }
 
+/// The Shaders panel's in-progress repeat-size gesture (spec 126).
+type TileEdit =
+    { Name : string
+      Committed : float32
+      History : int * int
+      Value : float32 }
+
 /// The Layer Inspector's in-progress shader direction edit (spec 124).
 type LayerShaderEdit =
     { LayerId : uint32
@@ -271,6 +278,12 @@ type EditorState =
       ShaderUsageCache : ShaderUsageCache option
       ShaderNameBuffer : byte[]
       ShaderRenameBuffer : byte[]
+      // Textures panel selection, buffers and the live repeat-size gesture (spec 126).
+      SelectedTexture : string option
+      TextureTileEdit : TileEdit option
+      TextureNameBuffer : byte[]
+      TextureRenameBuffer : byte[]
+      TextureNewAlbedo : string option
       // Cached unresolved layer part-surface entries for the Layer Inspector (spec 123); transient.
       LayerSurfaceDiagnostics : LayerSurfaceDiagnostics option
       // The Advent panel's name field (spec 082): a milestone is named rather than chosen from a closed vocabulary,
@@ -304,6 +317,10 @@ type EditorState =
       CueRows : CueView.Cache
       // The cue editor's live numeric drag values, keyed by widget id (spec 122).
       CueNumbers : CueView.NumberCache }
+
+/// Queue the Textures panel to focus the named resource without changing scene selection or history.
+let openTexture (name: string) (editor: EditorState) : EditorState =
+    { editor with PendingFocus = Some "Textures"; SelectedTexture = Some name }
 
 let create () : EditorState =
     { Selection = None
@@ -360,6 +377,11 @@ let create () : EditorState =
       ShaderUsageCache = None
       ShaderNameBuffer = Array.zeroCreate entityNameBufferSize
       ShaderRenameBuffer = Array.zeroCreate entityNameBufferSize
+      SelectedTexture = None
+      TextureTileEdit = None
+      TextureNameBuffer = Array.zeroCreate entityNameBufferSize
+      TextureRenameBuffer = Array.zeroCreate entityNameBufferSize
+      TextureNewAlbedo = None
       LayerSurfaceDiagnostics = None
       AdventNameBuffer = Array.zeroCreate entityNameBufferSize
       ScenarioNameBuffer = Array.zeroCreate entityNameBufferSize

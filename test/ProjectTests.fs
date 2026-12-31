@@ -18,6 +18,7 @@ open Entity
 open ScenarioZone
 open ScenarioRegistry
 open ZoneTemplate
+open TextureCompression
 open TestSupport
 
 // ── spec 124 shader library fixtures ──
@@ -182,7 +183,8 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 8
+        { Version = 9
+          Textures = None
           Shaders = [| { Name = "Cel"; Composition = { Lighting = Project.Cel; Surface = Project.Imported }; ActorSettings = Some { FaceLighting = None; Outlines = None } } |]
           DefaultActorShader = None
           Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
@@ -715,7 +717,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 8]", upgraded)
+    Assert.Contains("[Version 9]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -765,7 +767,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 8]", upgraded)
+    Assert.Contains("[Version 9]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -1239,7 +1241,8 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
         { Name = name; Composition = composition; ActorSettings = settings }
     let imported : Project.CompositionDto = { Lighting = Project.Cel; Surface = Project.Imported }
     let omitted : Project.Project =
-        { Version = 8
+        { Version = 9
+          Textures = None
           Shaders = [| definitionDto "Cel" imported None |]
           DefaultActorShader = None
           Scenarios = [||] }
@@ -1248,7 +1251,8 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.Equal(Some Surface.defaultActorSettings, (ShaderLibrary.tryFind "Cel" omittedReloaded.Shaders).Value.ActorSettings)
     let partialSettings : Project.ActorSettingsDto = { FaceLighting = None; Outlines = Some false }
     let partial : Project.Project =
-        { Version = 8
+        { Version = 9
+          Textures = None
           Shaders = [| definitionDto "Cel" imported (Some partialSettings) |]
           DefaultActorShader = None
           Scenarios = [||] }
@@ -1260,11 +1264,11 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.DoesNotContain("ActorSettings None", pbrText)
     let enabled : Project.ActorSettingsDto = { FaceLighting = Some true; Outlines = Some true }
     let pbrDto = definitionDto "Pbr" { Lighting = Project.Pbr; Surface = Project.Imported } (Some enabled)
-    let badPbr : Project.Project = { Version = 8; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badPbr : Project.Project = { Version = 9; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
     let pbrFailure = decodeFailure (PrettyPrinter.prettyPrintValue badPbr PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", pbrFailure)
     let fadeDto = definitionDto "Fade" { Lighting = Project.Cel; Surface = Project.WindowFade (Project.Imported, { X = 0.0f; Y = 0.0f; Z = -1.0f }) } (Some enabled)
-    let badFade : Project.Project = { Version = 8; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badFade : Project.Project = { Version = 9; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
     let fadeFailure = decodeFailure (PrettyPrinter.prettyPrintValue badFade PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", fadeFailure)
 
@@ -1272,12 +1276,13 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
 let ``format 7 and invalid defaults or saved actor references are rejected whole`` () =
     let old : Project.Project =
         { Version = 7
+          Textures = None
           Shaders = [||]
           DefaultActorShader = None
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 8", oldFailure)
+    Assert.Contains("expected 9", oldFailure)
     let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
     Assert.Contains("default actor shader", missingDefault)
     let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))
@@ -1340,3 +1345,161 @@ let ``store snapshot includes the default and startup transfer survives idle fra
             do Project.persistFrame idleStore 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(Some "StandardCel", state.DefaultActorShader)
         Assert.Equal(before, File.ReadAllText "startup.manifest"))
+
+[<Fact>]
+let ``four idle frames after a texture edit add no manifest writes or history`` () =
+    withTempDir (fun _ ->
+        let library =
+            match TextureLibrary.tryCreate "Meadow" "textures/checker.png" None None None None TextureLibrary.empty with
+            | Ok value -> value
+            | Error reason -> failwith reason
+        let mutable state = headlessState ()
+        state.Textures <- library
+        let projectStore = Project.createStore ()
+        do Project.persistFrameWith projectStore 0.0 state.Textures state.Shaders state.DefaultActorShader state.Scenarios
+        let text = File.ReadAllText Project.projectPath
+        let depth = state.Editor.Undo.Applied.Length
+        for _ in 1 .. 4 do
+            do Project.persistFrameWith projectStore 0.0 state.Textures state.Shaders state.DefaultActorShader state.Scenarios
+        Assert.Equal(text, File.ReadAllText Project.projectPath)
+        Assert.Equal(depth, state.Editor.Undo.Applied.Length))
+
+// ── external texture manifest reload (spec 126 FR-011, FR-015) ──
+
+let private textureLibraryOf (resources: (string * string) list) : TextureLibrary.TextureLibrary =
+    resources
+    |> List.fold (fun library (name, path) ->
+        match TextureLibrary.tryCreate name path None None None None library with
+        | Ok value -> value
+        | Error reason -> failwith reason) TextureLibrary.empty
+
+let private texturedShaders () : ShaderLibrary.ShaderLibrary =
+    let definition : ShaderLibrary.ShaderDefinition =
+        { Name = "Textured"
+          Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
+          ActorSettings = None }
+    match ShaderLibrary.tryAddDefinition definition testLibrary with
+    | Ok value -> value
+    | Error reason -> failwith reason
+
+let private seedProjectTextureHandles (store: ProjectTextures.Store) : unit =
+    let interpretations = [ Display; Normal; Numeric ]
+    let mutable next = 1
+    for path in ProjectTextures.imagePaths store do
+        let source = store.Images.[path]
+        for interpretation in interpretations do
+            let key = struct (path, interpretation)
+            let residentKey : ResidentKey = { Path = path; Revision = source.Revision; Interpretation = interpretation }
+            let handle = nativeint next
+            next <- next + 1
+            let texture : Texture.Texture =
+                { Device = IntPtr.Zero
+                  Handle = handle
+                  Sampler = nativeint next
+                  Format = Rgba8Linear
+                  Bytes = 4L }
+            next <- next + 1
+            store.Handles.[key] <- { Texture = texture; Key = residentKey; Role = MaterialRole.Albedo }
+
+let private textureProjectFixture (dir: string) : Assets.AssetManager * ProjectTextures.Store =
+    copyProjectTextureFixtures dir
+    do Texture.initNative ()
+    let assets = { managerWith [] [] [ "room", roomAsset () ] with Root = dir }
+    let store = ProjectTextures.openProject assets TextureLibrary.empty
+    seedProjectTextureHandles store
+    assets, store
+
+let private pollTextureReload
+    (assets: Assets.AssetManager)
+    (state: GameplayState.GameplayState)
+    (textures: TextureLibrary.TextureLibrary)
+    (library: ShaderLibrary.ShaderLibrary)
+    (defaultActorShader: string option)
+    (registry: Registry)
+    : Result<unit, string> =
+    GameplayState.validateExternalReloadWith textures library defaultActorShader registry assets state
+
+[<Fact>]
+let ``an external texture manifest candidate is accepted and installed`` () =
+    withTempDir (fun dir ->
+        let assets, store = textureProjectFixture dir
+        let textures = textureLibraryOf [ "Meadow", "textures/checker.png" ]
+        let shaders = texturedShaders ()
+        let projectStore = Project.createStore ()
+        let mutable state = headlessState ()
+        state.TextureStore <- store
+        do Project.persistWith projectStore TextureLibrary.empty state.Shaders state.DefaultActorShader state.Scenarios
+        let candidateText = Project.encodeWith textures shaders None (create ())
+        do File.WriteAllText(Project.projectPath, candidateText)
+        let poll () =
+            Project.pollExternalWithTextures projectStore 1.0 (fun textures library defaultActorShader registry -> pollTextureReload assets state textures library defaultActorShader registry)
+        match poll () with
+        | None -> Assert.Fail "expected a valid external texture manifest candidate to be accepted"
+        | Some snapshot ->
+            GameplayState.acceptExternalReloadWith assets snapshot.Textures snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios &state
+            Assert.Equal<TextureLibrary.TextureLibrary>(textures, state.Textures)
+            Assert.True((ShaderLibrary.tryFind "Textured" state.Shaders).IsSome)
+            match ProjectTextures.status "Meadow" store with
+            | Some (ProjectTextures.Ready binding) -> Assert.Equal(5, binding.Bindings.Length)
+            | other -> Assert.Fail(sprintf "expected a Ready texture binding, got %A" other)
+            Assert.Equal(candidateText, File.ReadAllText Project.projectPath))
+
+[<Fact>]
+let ``rejected external texture manifests preserve state bindings history and file bytes`` () =
+    withTempDir (fun dir ->
+        let assets, store = textureProjectFixture dir
+        let acceptedTextures = textureLibraryOf [ "Meadow", "textures/checker.png" ]
+        let acceptedShaders = texturedShaders ()
+        let projectStore = Project.createStore ()
+        let mutable state = headlessState ()
+        state.TextureStore <- store
+        state.Textures <- acceptedTextures
+        state.Shaders <- acceptedShaders
+        state.Zones.[GameplayState.startZone].Library <- acceptedShaders
+        ignore (ProjectTextures.reconcile assets store acceptedTextures)
+        do Project.persistWith projectStore acceptedTextures acceptedShaders None state.Scenarios
+        state.Editor <- { state.Editor with Undo = Command.UndoStack.push state.Editor.Undo (Command.SetShaderLibrary (state.Shaders, state.Shaders)) }
+        let bindingsBefore = ProjectTextures.bindingView store
+        let statusesBefore = store.Statuses
+        let historyBefore = state.Editor.Undo.Applied.Length
+        let poll () =
+            Project.pollExternalWithTextures projectStore 1.0 (fun textures library defaultActorShader registry -> pollTextureReload assets state textures library defaultActorShader registry)
+        let validText = Project.encodeWith acceptedTextures acceptedShaders None (create ())
+        let candidates =
+            [ "missing", Project.encodeWith (textureLibraryOf [ "Meadow", "textures/checker.png"; "Broken", "textures/missing.png" ]) acceptedShaders None (create ())
+              "corrupt", Project.encodeWith (textureLibraryOf [ "Meadow", "textures/checker.png"; "Broken", "textures/corrupt.png" ]) acceptedShaders None (create ())
+              "out-of-directory", validText.Replace("textures/checker.png", "actors/outside.png") ]
+        for (label, text) in candidates do
+            do File.WriteAllText(Project.projectPath, text)
+            Assert.True((poll ()).IsNone, sprintf "expected the %s external texture manifest to be rejected" label)
+            Assert.Equal(text, File.ReadAllText Project.projectPath)
+            Assert.Equal<TextureLibrary.TextureLibrary>(acceptedTextures, state.Textures)
+            Assert.Equal(historyBefore, state.Editor.Undo.Applied.Length)
+            Assert.True(obj.ReferenceEquals(bindingsBefore, ProjectTextures.bindingView store))
+            Assert.True(obj.ReferenceEquals(statusesBefore, store.Statuses))
+            Assert.True((ProjectTextures.status "Meadow" store).IsSome)
+            Assert.True((ProjectTextures.status "Broken" store).IsNone))
+
+[<Fact>]
+let ``a local texture edit persisted before the poll wins the external reload race`` () =
+    withTempDir (fun dir ->
+        let assets, store = textureProjectFixture dir
+        let projectStore = Project.createStore ()
+        let mutable state = headlessState ()
+        state.TextureStore <- store
+        do Project.persistWith projectStore TextureLibrary.empty state.Shaders state.DefaultActorShader state.Scenarios
+        let externalTextures = textureLibraryOf [ "Meadow", "textures/checker.png" ]
+        let externalText = Project.encodeWith externalTextures (texturedShaders ()) None (create ())
+        do File.WriteAllText(Project.projectPath, externalText)
+        let localTextures = textureLibraryOf [ "Local", "textures/replacement.png" ]
+        ignore (ProjectTextures.reconcile assets store localTextures)
+        state.Textures <- localTextures
+        let localText = Project.encodeWith localTextures state.Shaders state.DefaultActorShader state.Scenarios
+        do Project.persistWith projectStore localTextures state.Shaders state.DefaultActorShader state.Scenarios
+        let poll () =
+            Project.pollExternalWithTextures projectStore 1.0 (fun textures library defaultActorShader registry -> pollTextureReload assets state textures library defaultActorShader registry)
+        Assert.True((poll ()).IsNone)
+        Assert.Equal(localText, File.ReadAllText Project.projectPath)
+        Assert.Equal<TextureLibrary.TextureLibrary>(localTextures, state.Textures)
+        Assert.True((ProjectTextures.status "Local" store).IsSome)
+        Assert.True((ProjectTextures.status "Meadow" store).IsNone))

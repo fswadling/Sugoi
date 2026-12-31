@@ -27,6 +27,8 @@ let private loaderWith (items: (ResidentKey * Assets.TextureEntry) list) : Asset
       White = Unchecked.defaultof<Texture.Texture>
       DefaultMaterial = Unchecked.defaultof<Texture.Material>
       Textures = textures
+      ProjectTextures = Dictionary()
+      ProjectTextureBytes = 0L
       ResidentTextureBytes = items |> List.sumBy (fun (_, entry) -> entry.Meta.Bytes)
       Version = 0 }
 
@@ -288,7 +290,8 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
 [<Fact>]
 let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
     let legacy : Project.Project =
-        { Version = 8
+        { Version = 9
+          Textures = None
           Shaders = [||]
           DefaultActorShader = None
           Scenarios =

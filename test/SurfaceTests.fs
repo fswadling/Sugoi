@@ -4,6 +4,7 @@ module SurfaceTests
 // Pure and device-free: these cover the model the resolver, projector and Inspector share.
 
 open System
+open System.IO
 open System.Numerics
 open Xunit
 open Surface
@@ -169,3 +170,33 @@ let ``part lookup upsert removal and rename move the exact key`` () =
     match collision with
     | Error reason -> Assert.Contains("already exists", reason)
     | Ok _ -> Assert.Fail "expected a rename collision to be rejected"
+
+[<Fact>]
+let ``texture lighting maps to distinct techniques and sampler counts`` () =
+    let pbr : Composition = { Lighting = Pbr; Surface = Texture ("Meadow", 1.5f) }
+    let cel : Composition = { Lighting = Cel; Surface = Texture ("Meadow", 1.5f) }
+    Assert.Equal(StaticTexturePbr, staticTechnique pbr)
+    Assert.Equal(StaticTextureCel, staticTechnique cel)
+    Assert.False(isWindow StaticTexturePbr)
+    Assert.False(isWindow StaticTextureCel)
+    Assert.Equal(5u, SurfaceBinding.samplerCount StaticTexturePbr)
+    Assert.Equal(3u, SurfaceBinding.samplerCount StaticTextureCel)
+    Assert.Equal(Vector4(2.0f, 1.0f, 1.0f, 0.0f), SurfaceBinding.textureMode 2.0f true true false)
+    Assert.Equal(Vector4(0.0f, 0.0f, 0.0f, 0.0f), SurfaceBinding.textureMode 0.0f false false false)
+
+[<Fact>]
+let ``texture shader sources preserve rendering conventions`` () =
+    let read (relative: string) : string = File.ReadAllText(TestSupport.repoFixturePath relative)
+    let material = read "shaders/common/texture-material.glsl"
+    Assert.Contains("clamp(texture(uRoughnessMap, uv).r, 0.05, 1.0)", material)
+    Assert.Contains("texture(uAlbedoMap, uv).rgb", material)
+    Assert.Contains("sqrt(max(0.0, 1.0 - dot(xy, xy)))", material)
+    let pbr = read "shaders/texture-pbr.frag"
+    Assert.Contains("outColor = vec4(color, 1.0)", pbr)
+    Assert.Contains("pow(color, vec3(1.0 / 2.2))", pbr)
+    let cel = read "shaders/texture-cel.frag"
+    Assert.DoesNotContain("textureRoughness", cel)
+    Assert.DoesNotContain("textureMetallic", cel)
+    let vert = read "shaders/texture.vert"
+    Assert.Contains("aPosition.x * X + aPosition.z * Z", vert)
+    Assert.Contains("aData0.x > 1e-6", vert)

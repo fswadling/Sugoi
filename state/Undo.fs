@@ -101,6 +101,13 @@ let rec apply (shared: SharedState.SharedState) (state: byref<GameplayState.Game
     // since spec 083), so the state-level runner carries it as it carries the adventure flags. The library lives on
     // the gameplay state, beside the zones.
     | SetScenario (_, next) -> state.Scenarios <- next
+    | SetTextureLibrary (_, next) ->
+        GameplayState.setTextureLibrary next &state
+        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore next)
+    | TextureRename (_, _, _, nextTextures, _, nextShaders) ->
+        GameplayState.setTextureLibrary nextTextures &state
+        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore nextTextures)
+        GameplayState.setShaderLibrary nextShaders &state
     | SetShaderLibrary (_, next) -> GameplayState.setShaderLibrary next &state
     | SetDefaultActorShader (_, next) -> state.DefaultActorShader <- next
     | ShaderRename (oldName, newName, _, nextLibrary, _, nextScenarios, _, nextDefault) ->
@@ -203,6 +210,13 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
     | SetCue (previous, _) -> state.Cue <- previous
     | Advent (previous, _) -> shared.Advents <- previous
     | SetScenario (previous, _) -> state.Scenarios <- previous
+    | SetTextureLibrary (previous, _) ->
+        GameplayState.setTextureLibrary previous &state
+        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore previous)
+    | TextureRename (_, _, previousTextures, _, previousShaders, _) ->
+        GameplayState.setTextureLibrary previousTextures &state
+        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore previousTextures)
+        GameplayState.setShaderLibrary previousShaders &state
     | SetShaderLibrary (previous, _) -> GameplayState.setShaderLibrary previous &state
     | SetDefaultActorShader (previous, _) -> state.DefaultActorShader <- previous
     | ShaderRename (oldName, newName, previousLibrary, _, previousScenarios, _, previousDefault, _) ->
@@ -481,9 +495,18 @@ let rec private validateHistoryStep (shared: SharedState.SharedState) (state: Ga
     | _ ->
     let regions = seq { for KeyValue (name, zone) in projection.Zones do yield name, zone.Zone }
     match cmd with
+    | SetTextureLibrary (previous, next) ->
+        let candidate = if undoing then previous else next
+        ShaderLibrary.validateTextureReferences candidate state.Shaders
+    | TextureRename (_, _, previousTextures, nextTextures, previousShaders, nextShaders) ->
+        let textures = if undoing then previousTextures else nextTextures
+        let shaders = if undoing then previousShaders else nextShaders
+        ShaderLibrary.validateTextureReferences textures shaders
     | SetShaderLibrary (previous, next) ->
         let candidate = if undoing then previous else next
-        ShaderUses.validateLibraryChange state.Shaders candidate regions state.Scenarios shared.Assets state.DefaultActorShader
+        match ShaderLibrary.validateTextureReferences state.Textures candidate with
+        | Error reason -> Error reason
+        | Ok () -> ShaderUses.validateLibraryChange state.Shaders candidate regions state.Scenarios shared.Assets state.DefaultActorShader
     | SetDefaultActorShader (previous, next) ->
         let candidate = if undoing then previous else next
         ShaderLibrary.validateDefaultActorShader state.Shaders candidate

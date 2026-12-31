@@ -18,20 +18,26 @@ let private entryFor (resolved: Result<ShaderLibrary.ResolvedShader, string>) (b
     | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
     | Ok resolved ->
         let composition = resolved.Effective
-        let effective =
-            match composition.Surface, sub.Material.AlphaMode with
-            | WindowFade _, Gltf.Blend -> composition
-            | WindowFade _, _ -> { composition with Surface = Imported }
-            | Imported, _ -> composition
-        let technique = Surface.staticTechnique effective
-        match effective.Surface with
-        | WindowFade (_, inside) when Gltf.boundsValid bounds ->
-            { Technique = technique
-              InstanceData =
-                { Data0 = Vector4(bounds.Min, 1.0f)
-                  Data1 = Vector4(bounds.Max, 0.0f)
-                  Data2 = Vector4(inside, 0.0f) } }
-        | _ -> { Surface.emptyResolved with Technique = technique }
+        match composition.Surface, sub.Material.AlphaMode with
+        | Texture (resource, tileMetres), Gltf.Opaque ->
+            { Technique = Surface.staticTechnique composition
+              Resource = resource
+              InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(tileMetres, 0.0f, 0.0f, 0.0f) } }
+        | Texture _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+        | WindowFade (_, inside), alpha ->
+            let effective = match alpha with Gltf.Blend -> composition | _ -> { composition with Surface = Imported }
+            let technique = Surface.staticTechnique effective
+            match alpha with
+            | Gltf.Blend when Gltf.boundsValid bounds ->
+                { Technique = technique
+                  Resource = ""
+                  InstanceData =
+                    { Data0 = Vector4(bounds.Min, 1.0f)
+                      Data1 = Vector4(bounds.Max, 0.0f)
+                      Data2 = Vector4(inside, 0.0f) } }
+            | _ -> { Surface.emptyResolved with Technique = technique }
+        | Imported, _ ->
+            { Surface.emptyResolved with Technique = Surface.staticTechnique composition }
 
 let private resolveSliceWith
     (library: ShaderLibrary.ShaderLibrary)
@@ -128,7 +134,7 @@ let effectiveComposition (scope: int option) (r: EnvironmentRender) (composition
     if blended then composition else
     match composition.Surface with
     | Surface.WindowFade _ -> { composition with Surface = Surface.Imported }
-    | Surface.Imported -> composition
+    | Surface.Imported | Surface.Texture _ -> composition
 
 let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : bool =
     let resolved =
@@ -137,6 +143,15 @@ let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Sur
         | None -> ShaderLibrary.resolveChain library [ slot; whole ]
     match resolved with
     | Ok resolved -> (Surface.windowInside resolved.Effective).IsSome
+    | Error _ -> false
+
+let private hasEffectiveTexture (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : bool =
+    let resolved =
+        match parent with
+        | Some _ -> ShaderLibrary.resolveChain library [ slot; whole; parent ]
+        | None -> ShaderLibrary.resolveChain library [ slot; whole ]
+    match resolved with
+    | Ok resolved -> Surface.isTextureEligible resolved.Effective
     | Error _ -> false
 
 let private scopeAssignment (assignments: Surface.Assignments) (scope: int option) : Surface.ShaderAssignment option =
@@ -180,8 +195,33 @@ let private independentSlotShaders (assignments: Surface.Assignments) : Map<int,
         | None -> None)
     |> Map.ofArray
 
-/// Validate one explicit whole fade target. Inherited or parameter-only assignments are covered by
-/// their parent scope; unavailable geometry and missing material slots defer.
+let private inheritingNonOpaqueCount (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : struct (int * int) =
+    let mutable covered = 0
+    let mutable nonOpaque = 0
+    let last = min (subs.Length - 1) (start + count - 1)
+    let mutable i = max 0 start
+    while i <= last do
+        let sub = subs.[i]
+        if not (slotSelectsOwn assignments sub.MaterialIndex) then
+            covered <- covered + 1
+            if sub.Material.AlphaMode <> Gltf.Opaque then nonOpaque <- nonOpaque + 1
+        i <- i + 1
+    struct (covered, nonOpaque)
+
+let private slotNonOpaqueCount (subs: LoadedSubmesh array) (start: int) (count: int) (materialIndex: int) : struct (int * int) =
+    let mutable present = 0
+    let mutable nonOpaque = 0
+    let last = min (subs.Length - 1) (start + count - 1)
+    let mutable i = max 0 start
+    while i <= last do
+        let sub = subs.[i]
+        if sub.MaterialIndex = materialIndex then
+            present <- present + 1
+            if sub.Material.AlphaMode <> Gltf.Opaque then nonOpaque <- nonOpaque + 1
+        i <- i + 1
+    struct (present, nonOpaque)
+
+/// Validate one explicit whole target (window fade or texture surface).
 let private validateWholeFadeTarget (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
     match assignments.Whole with
     | Some assignment when assignment.Shader.IsSome ->
@@ -190,6 +230,10 @@ let private validateWholeFadeTarget (library: ShaderLibrary.ShaderLibrary) (pare
             let struct (covered, blended) = inheritingCounts subs start count assignments
             if inheritingScopeEligible covered blended then Ok ()
             else Error (Surface.assignmentIssueLabel ValueNone assignment "window fade target has no blended glass submesh")
+        | Ok resolved when Surface.isTextureEligible resolved.Effective ->
+            let struct (covered, nonOpaque) = inheritingNonOpaqueCount subs start count assignments
+            if covered = 0 || nonOpaque = 0 then Ok ()
+            else Error (Surface.assignmentIssueLabel ValueNone assignment "texture surface target must be opaque static geometry")
         | _ -> Ok ()
     | _ -> Ok ()
 
@@ -203,6 +247,10 @@ let private validateSlotFadeTarget (library: ShaderLibrary.ShaderLibrary) (paren
             if not (EnvironmentLayer.rangeHasMaterial subs start count materialIndex) then Ok ()
             elif EnvironmentLayer.rangeHasBlended subs start count (Some materialIndex) then Ok ()
             else Error (Surface.assignmentIssueLabel (ValueSome materialIndex) slot.Assignment "window fade target has no blended glass submesh")
+        | Ok resolved when Surface.isTextureEligible resolved.Effective ->
+            let struct (present, nonOpaque) = slotNonOpaqueCount subs start count materialIndex
+            if present = 0 || nonOpaque = 0 then Ok ()
+            else Error (Surface.assignmentIssueLabel (ValueSome materialIndex) slot.Assignment "texture surface target must be opaque static geometry")
         | _ -> Ok ()
     | _ -> Ok ()
 
@@ -213,8 +261,8 @@ let validateEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.
     match submeshesIfResident r with
     | ValueNone -> Ok ()
     | ValueSome subs ->
-    let wholeNow = hasEffectiveFade library parent assignments.Whole None
-    let wholeBefore = hasEffectiveFade library parent previous.Whole None
+    let wholeNow = hasEffectiveFade library parent assignments.Whole None || hasEffectiveTexture library parent assignments.Whole None
+    let wholeBefore = hasEffectiveFade library parent previous.Whole None || hasEffectiveTexture library parent previous.Whole None
     let wholeIndependent = assignments.Whole |> Option.exists (fun assignment -> assignment.Shader.IsSome)
     let previousWholeIndependent = previous.Whole |> Option.exists (fun assignment -> assignment.Shader.IsSome)
     let childOwnershipChanged = independentSlotShaders assignments <> independentSlotShaders previous
@@ -368,7 +416,16 @@ let validateLayerEligibilityWith (library: ShaderLibrary.ShaderLibrary) (nextSha
     match ShaderLibrary.resolveLayer library nextShader with
     | Error reason -> Error (Surface.assignmentIssueLabel ValueNone nextShader reason)
     | Ok resolved ->
-        if (Surface.windowInside resolved.Effective).IsNone then Ok () else
+        if Surface.isTextureEligible resolved.Effective then
+            let mutable nonOpaque = 0
+            for (subs, start, count, assignments) in ranges do
+                let partSelectsOwn = match assignments.Whole with Some assignment -> assignment.Shader.IsSome | None -> false
+                if not partSelectsOwn then
+                    let struct (_, n) = inheritingNonOpaqueCount subs start count assignments
+                    nonOpaque <- nonOpaque + n
+            if nonOpaque = 0 then Ok ()
+            else Error (Surface.assignmentIssueLabel ValueNone nextShader "texture surface target must be opaque static geometry")
+        elif (Surface.windowInside resolved.Effective).IsNone then Ok () else
         let mutable covered = 0
         let mutable blended = 0
         for (subs, start, count, assignments) in ranges do
@@ -412,7 +469,7 @@ let validateLayerEligibilityFor (library: ShaderLibrary.ShaderLibrary) (layer: E
     match ShaderLibrary.resolveLayer library settings.Shader with
     | Error reason -> Error (Surface.assignmentIssueLabel ValueNone settings.Shader reason)
     | Ok resolved ->
-        if (Surface.windowInside resolved.Effective).IsNone then Ok () else
+        if (Surface.windowInside resolved.Effective).IsNone && not (Surface.isTextureEligible resolved.Effective) then Ok () else
         let shaderChanged = settings.Shader <> layer.Settings.Shader
         // Only an override edit to the same accepted fade definition is exempt; selecting a
         // different fading definition must still prove the geometry is eligible.

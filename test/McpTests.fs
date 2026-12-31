@@ -1775,6 +1775,77 @@ let ``set_scenario_contents rejects a scenario whose shader reference cannot be 
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
 
 [<Fact>]
+let ``set_scenario_contents validates texture geometry eligibility and availability`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let textures =
+            match TextureLibrary.tryCreate "Meadow" "textures/grass.png" None None None None TextureLibrary.empty with
+            | Ok value -> value
+            | Error reason -> failwith reason
+        state.Textures <- textures
+        let definition : ShaderLibrary.ShaderDefinition =
+            { Name = "TexturedGround"
+              Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
+              ActorSettings = None }
+        state.Shaders <-
+            match ShaderLibrary.tryAddDefinition definition state.Shaders with
+            | Ok value -> value
+            | Error reason -> failwith reason
+        let baseSub = triangleSubmesh ()
+        let blendedSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+        shared.Assets.Environments.["blendroom"] <-
+            residentAsset "blendroom" [| blendedSub |] [| environmentPart "wall" 0 1 |]
+        let contentsWith (assetId: string) : ScenarioRegistry.ScenarioContents =
+            let layer : ZoneTemplate.LayerTemplate =
+                { Name = "a"; AssetId = assetId; Placement = transformIdentity
+                  Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "TexturedGround" }
+                  Link = Linked; Parts = [||]; PartMotions = Map.empty }
+            let zone : ScenarioZone.ScenarioZone =
+                { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
+                  Actors = [||]; Waypoints = [||]; Triggers = [||] }
+            { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Fin }
+        do ignore (callOk shared &state "add_scenario" "{\"name\":\"Scene\"}")
+        let depth = undoDepth state
+        let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+        let blendedError = callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents (contentsWith "blendroom")))
+        Assert.Contains("opaque static geometry", blendedError)
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        let notReadyError = callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents (contentsWith "room")))
+        Assert.Contains("not ready", notReadyError)
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        state.TextureStore.Statuses <-
+            Map.ofList [ "Meadow", ProjectTextures.Unavailable [ (TextureLibrary.Albedo, "textures/grass.png", "missing") ] ]
+        let unavailableError = callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents (contentsWith "room")))
+        Assert.Contains("missing", unavailableError)
+        let slotContents : ScenarioRegistry.ScenarioContents =
+            let prop : PropState =
+                { Base = entity "glass"
+                  AssetId = Some "crate"
+                  SubmeshIndex = 0
+                  SubmeshCount = 1
+                  Surfaces =
+                    { Whole = Some (TestSupport.testAssignment "Standard")
+                      Slots = [| { Surface.MaterialIndex = 0; Assignment = TestSupport.testAssignment "TexturedGround" } |] } }
+            let zone : ScenarioZone.ScenarioZone =
+                { Staging = { ZoneTemplate.empty with Props = [| prop |] }
+                  Actors = [||]; Waypoints = [||]; Triggers = [||] }
+            { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Fin }
+        let slotError = callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents slotContents))
+        Assert.Contains("zone 'start'", slotError)
+        Assert.Contains("slot 0", slotError)
+        Assert.Contains("missing", slotError)
+        Assert.Equal(depth, undoDepth state)
+        Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+        let readyBinding : ProjectTextures.Binding =
+            { Bindings = [||]; NormalMode = 0.0f; HasEmissive = false; HasRoughness = false; HasMetallic = false }
+        state.TextureStore.Statuses <- Map.ofList [ "Meadow", ProjectTextures.Ready readyBinding ]
+        do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents (contentsWith "room"))))
+        Assert.True((ScenarioRegistry.tryContents "Scene" state.Scenarios).IsSome))
+
+[<Fact>]
 let ``register_scenario refuses an unselected layer and leaves the manifest unchanged`` () =
     withTempDir (fun _ ->
         let shared, initial = fixture ()

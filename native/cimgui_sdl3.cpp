@@ -101,6 +101,7 @@ ImVec2 cimgui_display_size()
     return ImGui::GetIO().DisplaySize;
 }
 
+
 // Focus a docked panel window by name.
 void cimgui_set_window_focus(const char* name)
 {
@@ -169,6 +170,8 @@ void cimgui_setup_dock_layout(ImGuiID dockspace_id)
     // The Shaders panel (spec 124) is a right-column editing surface beside the Inspector, so the
     // live scene stays visible while shared definitions and their uses are edited.
     ImGui::DockBuilderDockWindow("Shaders", right);
+    // The Textures panel (spec 126) is a right-column editing surface beside the Inspector and Shaders.
+    ImGui::DockBuilderDockWindow("Textures", right);
     ImGui::DockBuilderDockWindow("Asset Browser", bottom);
     // The Dialogue authoring surface (spec 038): a tab beside the Asset Browser at the bottom,
     // next to the other authoring surfaces rather than in the left column.

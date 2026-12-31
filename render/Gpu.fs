@@ -72,6 +72,7 @@ type InstanceLayout =
 
 let private plainInstanceLayout : InstanceLayout = { ExtraVectors = 0 }
 let private windowInstanceLayout : InstanceLayout = { ExtraVectors = int InstanceVectorCount }
+let private textureInstanceLayout : InstanceLayout = { ExtraVectors = 1 }
 
 // Map a resident texture format to the SDL_gpu format used for the GPU texture.
 let sdlTextureFormat (format: TextureFormat) : SDL.GPUTextureFormat =
@@ -271,6 +272,8 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
         | _ -> ()
         let t0 = tstamp ()
         let cmd = SDL.AcquireGPUCommandBuffer(batch.Device)
+        if cmd = IntPtr.Zero then failwith "gpu: failed to acquire upload command buffer"
+        let mutable submitted = false
         try
             if hasCopies then
                 let transfer =
@@ -278,6 +281,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                     | Some staging -> staging.Transfer
                     | None -> failwith "gpu: a batch has copies but no staging buffer"
                 let copyPass = SDL.BeginGPUCopyPass(cmd)
+                if copyPass = IntPtr.Zero then failwith "gpu: failed to begin upload copy pass"
                 for copy in batch.Copies do
                     match copy with
                     | BufferCopy (srcOffset, dst, destOffset, size) ->
@@ -328,14 +332,15 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                 SDL.EndGPUCopyPass(copyPass)
             if hasMips then
                 for tex in batch.MipTextures do SDL.GenerateMipmapsForGPUTexture(cmd, tex)
-            SDL.SubmitGPUCommandBuffer(cmd) |> ignore
+            submitted <- true
+            if not (SDL.SubmitGPUCommandBuffer cmd) then failwith "gpu: failed to submit upload command buffer"
             match batch.Stats with
             | Some stats ->
                 stats.SubmitNs <- stats.SubmitNs + (tstamp () - t0)
                 stats.Submissions <- stats.Submissions + 1
             | None -> ()
         with _ ->
-            SDL.CancelGPUCommandBuffer(cmd) |> ignore
+            if not submitted then SDL.CancelGPUCommandBuffer(cmd) |> ignore
             reraise ()
     releaseStaging batch
     batch.Copies.Clear()
@@ -362,7 +367,11 @@ let private reserve (batch: UploadBatch) (size: int) : int =
             else StagingCapacity
         let t0 = match batch.Stats with Some _ -> tstamp () | None -> 0L
         let transfer = createTransferBuffer batch.Device (uint32 capacity)
+        if transfer = IntPtr.Zero then failwithf "gpu: failed to create staging transfer buffer (%d bytes)" capacity
         let mapped = SDL.MapGPUTransferBuffer(batch.Device, transfer, false)
+        if mapped = IntPtr.Zero then
+            SDL.ReleaseGPUTransferBuffer(batch.Device, transfer)
+            failwithf "gpu: failed to map staging transfer buffer (%d bytes)" capacity
         match batch.Stats with
         | Some stats ->
             stats.StageNs <- stats.StageNs + (tstamp () - t0)
@@ -691,7 +700,9 @@ type StaticPipelineSet =
       PbrWindow : CullPipelines
       CelOpaque : CullPipelines
       CelBlend : CullPipelines
-      CelWindow : CullPipelines }
+      CelWindow : CullPipelines
+      TexturePbrOpaque : CullPipelines
+      TextureCelOpaque : CullPipelines }
 
 // Depth-tested triangle pipeline for static position/normal/uv geometry (no
 // blend attributes, no bone storage buffer). Used by environments and props,
@@ -801,10 +812,13 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
     try
         let staticVert = load SDL.GPUShaderStage.Vertex "shaders/static.vert.spv" 1u 0u
         let windowVert = load SDL.GPUShaderStage.Vertex "shaders/window.vert.spv" 1u 0u
+        let textureVert = load SDL.GPUShaderStage.Vertex "shaders/texture.vert.spv" 1u 0u
         let pbrFrag = load SDL.GPUShaderStage.Fragment "shaders/static.frag.spv" 1u 4u
         let celFrag = load SDL.GPUShaderStage.Fragment "shaders/static-cel.frag.spv" 1u 1u
         let windowPbrFrag = load SDL.GPUShaderStage.Fragment "shaders/window.frag.spv" 1u 4u
         let windowCelFrag = load SDL.GPUShaderStage.Fragment "shaders/window-cel.frag.spv" 1u 1u
+        let texturePbrFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-pbr.frag.spv" 1u 5u
+        let textureCelFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-cel.frag.spv" 1u 3u
         let mutable blend = SDL.GPUColorTargetBlendState()
         blend.EnableBlend <- true
         blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
@@ -819,7 +833,9 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
               PbrWindow = makeCull windowVert windowPbrFrag (ValueSome blend) false windowInstanceLayout
               CelOpaque = makeCull staticVert celFrag ValueNone true plainInstanceLayout
               CelBlend = makeCull staticVert celFrag (ValueSome blend) false plainInstanceLayout
-              CelWindow = makeCull windowVert windowCelFrag (ValueSome blend) false windowInstanceLayout }
+              CelWindow = makeCull windowVert windowCelFrag (ValueSome blend) false windowInstanceLayout
+              TexturePbrOpaque = makeCull textureVert texturePbrFrag ValueNone true textureInstanceLayout
+              TextureCelOpaque = makeCull textureVert textureCelFrag ValueNone true textureInstanceLayout }
         for shader in shaders do
             if shader <> IntPtr.Zero then do SDL.ReleaseGPUShader(device, shader)
         result
@@ -999,6 +1015,8 @@ let destroy (g: Gpu) : unit =
     releaseCull g.StaticPipelines.CelOpaque
     releaseCull g.StaticPipelines.CelBlend
     releaseCull g.StaticPipelines.CelWindow
+    releaseCull g.StaticPipelines.TexturePbrOpaque
+    releaseCull g.StaticPipelines.TextureCelOpaque
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then

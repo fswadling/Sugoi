@@ -26,29 +26,9 @@ let empty : ShaderLibrary = Map.empty
 
 let trimName (name: string) : string = name.Trim()
 
-/// Prime's pretty printer emits atoms it considers safe without quoting, but its reader treats some
-/// of those differently (`#1` parses as a number, `;Glass` as a comment) and it does not escape
-/// embedded quotes. Check the actual manifest codec's print/parse round trip rather than enumerate
-/// syntax hazards.
-let private roundTripsSyntax (name: string) : bool =
-    try
-        let text = scstring name
-        let parsed = scvalue<Symbol> text
-        symbolToValue<string> parsed = name
-    with _ -> false
-
 /// Names must be nonblank, trimmed, and survive the project manifest's S-syntax codec unchanged.
 let validateName (name: string) : Result<unit, string> =
-    if String.IsNullOrWhiteSpace name then Error "shader definition name must be nonblank" else
-    if not (String.Equals(name, trimName name, StringComparison.Ordinal)) then
-        Error (sprintf "shader definition name '%s' must be trimmed" name)
-    elif name |> Seq.exists Char.IsControl then
-        Error (sprintf "shader definition name '%s' must not contain control characters" name)
-    elif name.Contains "##" then
-        Error (sprintf "shader definition name '%s' must not contain '##' because editor labels reserve it" name)
-    elif not (roundTripsSyntax name) then
-        Error (sprintf "shader definition name '%s' cannot round-trip through project S-syntax" name)
-    else Ok ()
+    Surface.validateSymbolicName "shader definition name" name
 
 let validateDefinition (definition: ShaderDefinition) : Result<unit, string> =
     match validateName definition.Name with
@@ -62,6 +42,36 @@ let validateDefinition (definition: ShaderDefinition) : Result<unit, string> =
         | true, None -> Error (sprintf "shader definition '%s': actor-compatible definitions require actor settings" (trimName definition.Name))
         | false, None -> Ok ()
         | false, Some _ -> Error (sprintf "shader definition '%s': actor settings are only valid on imported cel definitions" (trimName definition.Name))
+
+let validateDefinitionWith (textures: TextureLibrary.TextureLibrary) (definition: ShaderDefinition) : Result<unit, string> =
+    match validateDefinition definition with
+    | Error reason -> Error reason
+    | Ok () ->
+        let rec validateExpression (expression: Surface.Expression) : Result<unit, string> =
+            match expression with
+            | Surface.Imported -> Ok ()
+            | Surface.WindowFade (inner, _) -> validateExpression inner
+            | Surface.Texture (resource, _) ->
+                let trimmed = TextureLibrary.trimName resource
+                if (TextureLibrary.tryFind trimmed textures).IsSome then Ok ()
+                else Error (sprintf "unknown texture resource '%s'" trimmed)
+        match validateExpression definition.Composition.Surface with
+        | Error reason -> Error (sprintf "shader definition '%s': %s" (trimName definition.Name) reason)
+        | Ok () -> Ok ()
+
+let validateTextureReferences (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary) : Result<unit, string> =
+    let definitions = Map.toList library
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < definitions.Length do
+        let _, definition = definitions.[i]
+        match validateDefinitionWith textures definition with
+        | Error reason -> failure <- Some reason
+        | Ok () -> ()
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
 
 let actorSettingsFor (composition: Surface.Composition) : ActorSettings option =
     if Surface.isActorEligible composition then Some Surface.defaultActorSettings else None
@@ -198,6 +208,44 @@ let rewriteAssignments (oldName: string) (newName: string) (assignments: Surface
 let rewritePartSurfaces (oldName: string) (newName: string) (parts: Surface.PartSurface array) : Surface.PartSurface array =
     parts |> Array.map (fun part -> { part with Assignments = rewriteAssignments oldName newName part.Assignments })
 
+// ── texture references and usage ──
+
+let rec private rewriteTextureExpression (oldName: string) (newName: string) (expression: Surface.Expression) : Surface.Expression =
+    match expression with
+    | Surface.Imported -> Surface.Imported
+    | Surface.WindowFade (inner, inside) -> Surface.WindowFade (rewriteTextureExpression oldName newName inner, inside)
+    | Surface.Texture (resource, tileMetres) ->
+        if String.Equals(TextureLibrary.trimName resource, TextureLibrary.trimName oldName, StringComparison.Ordinal) then
+            Surface.Texture (newName, tileMetres)
+        else expression
+
+let rewriteTextureName (oldName: string) (newName: string) (library: ShaderLibrary) : ShaderLibrary =
+    library
+    |> Map.map (fun _ definition ->
+        { definition with Composition = { definition.Composition with Surface = rewriteTextureExpression oldName newName definition.Composition.Surface } })
+
+let definitionsUsingTexture (textureName: string) (library: ShaderLibrary) : string list =
+    let trimmed = TextureLibrary.trimName textureName
+    let rec uses (expression: Surface.Expression) : bool =
+        match expression with
+        | Surface.Imported -> false
+        | Surface.WindowFade (inner, _) -> uses inner
+        | Surface.Texture (resource, _) -> String.Equals(TextureLibrary.trimName resource, trimmed, StringComparison.Ordinal)
+    library
+    |> Map.toList
+    |> List.filter (fun (_, definition) -> uses definition.Composition.Surface)
+    |> List.map fst
+
+let textureUses (library: ShaderLibrary) : (string * string) list =
+    let rec collect (definitionName: string) (expression: Surface.Expression) : (string * string) list =
+        match expression with
+        | Surface.Imported -> []
+        | Surface.WindowFade (inner, _) -> collect definitionName inner
+        | Surface.Texture (resource, _) -> [ TextureLibrary.trimName resource, definitionName ]
+    library
+    |> Map.toList
+    |> List.collect (fun (definitionName, definition) -> collect definitionName definition.Composition.Surface)
+
 // ── resolution ──
 
 /// Every static technique a composition can resolve to. A fade definition contributes both its
@@ -208,6 +256,8 @@ let techniquesForComposition (composition: Surface.Composition) : Set<Surface.Te
     | Surface.Imported, Surface.Cel -> Set.ofList [ Surface.StaticCel ]
     | Surface.WindowFade _, Surface.Pbr -> Set.ofList [ Surface.StaticWindowPbr; Surface.StaticPbr ]
     | Surface.WindowFade _, Surface.Cel -> Set.ofList [ Surface.StaticWindowCel; Surface.StaticCel ]
+    | Surface.Texture _, Surface.Pbr -> Set.ofList [ Surface.StaticTexturePbr ]
+    | Surface.Texture _, Surface.Cel -> Set.ofList [ Surface.StaticTextureCel ]
 
 let requiredTechniquesForDefinition (definition: ShaderDefinition) : Set<Surface.Technique> =
     let staticTechniques = techniquesForComposition definition.Composition
@@ -260,7 +310,7 @@ let private applyOverride (definition: ShaderDefinition) (overrideInside: Vector
                 match definition.Composition.Surface with
                 | Surface.WindowFade (input, _) ->
                     { definition.Composition with Surface = Surface.WindowFade (input, inside) }
-                | Surface.Imported -> definition.Composition
+                | Surface.Imported | Surface.Texture _ -> definition.Composition
             Ok { Definition = definition; Effective = effective }
 
 /// Resolve a chain of assignments from the nearest scope outward. The first scope naming a

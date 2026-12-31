@@ -300,6 +300,48 @@ let private liveLayerRangesFrom (layer: EnvironmentLayer) (lookup: EnvironmentLa
         i <- i + 1
     List.ofSeq collected
 
+/// Validate geometry eligibility for the live scene using resident renderers, matching the editing
+/// rules used by assignments (fade blends and opaque-only texture surfaces). Unavailable geometry
+/// defers.
+let validateLiveEligibility (library: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) : Result<unit, string> =
+    let mutable failure = None
+    let record reason = if failure.IsNone then failure <- Some reason
+    for zoneName, zone in regions do
+        for layer in Zone.captureLayers zone do
+            if failure.IsNone then
+                let lookup = EnvironmentLayer.buildPartLookup layer
+                let ranges = liveLayerRangesFrom layer lookup
+                if not ranges.IsEmpty then
+                    let context = sprintf "zone '%s' layer '%s'" zoneName layer.Name
+                    match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+                    | Ok resolved when (Surface.windowInside resolved.Effective).IsSome || Surface.isTextureEligible resolved.Effective ->
+                        match SurfaceResolver.validateLayerEligibilityWith library layer.Settings.Shader ranges with
+                        | Ok () -> ()
+                        | Error reason -> record (sprintf "%s: %s" context reason)
+                    | _ -> ()
+                    for (subs, start, count, assignments) in ranges do
+                        if failure.IsNone then
+                            match SurfaceResolver.validateTargetEligibilityForRange library (Some layer.Settings.Shader) false subs start count assignments with
+                            | Ok () -> ()
+                            | Error reason -> record (sprintf "%s: %s" context reason)
+        let propSlots = zone.Props.Slots
+        let mutable i = 0
+        while failure.IsNone && i < propSlots.Length do
+            let slot = &propSlots.[i]
+            if slot.Alive then
+                let prop = slot.Value
+                let r = prop.Renderer
+                if not (isNull (box r.Asset)) && EnvironmentAsset.isResident r.Asset then
+                    let subs = EnvironmentAsset.submeshes r.Asset
+                    let context = sprintf "zone '%s' prop '%s'" zoneName prop.State.Base.Name
+                    match SurfaceResolver.validateTargetEligibilityForRange library None false subs r.SubmeshIndex r.SubmeshCount prop.State.Surfaces with
+                    | Ok () -> ()
+                    | Error reason -> record (sprintf "%s: %s" context reason)
+            i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
 let private templatePartKeys (template: LayerTemplate) (asset: EnvironmentAsset.EnvironmentAsset) : (string * int * int) array =
     match template.Link with
     | Linked -> EnvironmentAsset.parts asset |> Array.map (fun p -> p.Name, p.SubmeshIndex, p.SubmeshCount)
@@ -341,7 +383,7 @@ let private validateLiveChange (previousLibrary: ShaderLibrary.ShaderLibrary) (n
                             if failure.IsNone then checkPartSurface record previousLibrary newLibrary changed context layer.Settings entry
                     if failure.IsNone && chainAffected previousLibrary newLibrary changed [ Some layer.Settings.Shader ] then
                         match ShaderLibrary.resolveLayer newLibrary layer.Settings.Shader with
-                        | Ok resolved when (Surface.windowInside resolved.Effective).IsSome ->
+                        | Ok resolved when (Surface.windowInside resolved.Effective).IsSome || Surface.isTextureEligible resolved.Effective ->
                             match SurfaceResolver.validateLayerEligibilityWith newLibrary layer.Settings.Shader (liveLayerRangesFrom layer lookup) with
                             | Ok () -> ()
                             | Error reason -> record (sprintf "%s: %s" context reason)
@@ -428,7 +470,7 @@ let private validateRegistryChange (previousLibrary: ShaderLibrary.ShaderLibrary
                                     | None -> ()
                                     | Some asset ->
                                         let subs = EnvironmentAsset.submeshes asset
-                                        if chainAffected previousLibrary newLibrary changed [ Some layer.Settings.Shader ] && (match ShaderLibrary.resolveLayer newLibrary layer.Settings.Shader with Ok resolved -> (Surface.windowInside resolved.Effective).IsSome | Error _ -> false) then
+                                        if chainAffected previousLibrary newLibrary changed [ Some layer.Settings.Shader ] && (match ShaderLibrary.resolveLayer newLibrary layer.Settings.Shader with Ok resolved -> (Surface.windowInside resolved.Effective).IsSome || Surface.isTextureEligible resolved.Effective | Error _ -> false) then
                                             match SurfaceResolver.validateLayerEligibilityWith newLibrary layer.Settings.Shader (templateLayerRanges layer asset) with
                                             | Ok () -> ()
                                             | Error reason -> record (sprintf "%s: %s" context reason)
@@ -520,7 +562,7 @@ let validateRegistryEligibility (library: ShaderLibrary.ShaderLibrary) (registry
                                 | Some asset ->
                                     let subs = EnvironmentAsset.submeshes asset
                                     match ShaderLibrary.resolveLayer library layer.Settings.Shader with
-                                    | Ok resolved when (Surface.windowInside resolved.Effective).IsSome ->
+                                    | Ok resolved when (Surface.windowInside resolved.Effective).IsSome || Surface.isTextureEligible resolved.Effective ->
                                         match SurfaceResolver.validateLayerEligibilityWith library layer.Settings.Shader (templateLayerRanges layer asset) with
                                         | Ok () -> ()
                                         | Error reason -> record (sprintf "%s: %s" context reason)
