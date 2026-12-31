@@ -69,6 +69,10 @@
          real spawn path runs headlessly against a fabricated actor asset. -->
     <Compile Include="ActorNameTests.fs" />
     <Compile Include="EnvironmentBatchTests.fs" />
+    <Compile Include="SplatMapTests.fs" />
+    <Compile Include="PaintStoreTests.fs" />
+    <Compile Include="PaintTargetTests.fs" />
+    <Compile Include="PaintToolTests.fs" />
     <Compile Include="CullingTests.fs" />
     <Compile Include="ActorBoundsTests.fs" />
     <Compile Include="FrameStatsTests.fs" />
@@ -124,6 +128,7 @@
     <!-- The project file (spec 095): the s-syntax round trip, the file handling and the change-driven persist —
          all headless, over a temp directory. -->
     <Compile Include="ProjectTests.fs" />
+    <Compile Include="PaintPersistenceTests.fs" />
     <!-- The in-process MCP editor server (spec 108): wire/ref/transform, queue/pump/timeout,
          tool dispatch, scenario/asset reads and the loopback protocol host — all headless. -->
     <Compile Include="McpTests.fs" />

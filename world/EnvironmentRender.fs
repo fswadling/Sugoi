@@ -23,6 +23,12 @@ type EnvironmentRender =
 
 // ── lifecycle ──
 
+/// The exact world matrix used by both rendering and paint targeting: local model transform,
+/// then asset orientation, then the owning layer placement. Kept as a full matrix (no TRS
+/// decomposition) so rotated parts inside non-uniformly scaled layers keep shear.
+let worldMatrix (model: Matrix4x4) (renderer: EnvironmentRender) (layerPlacement: Matrix4x4) : Matrix4x4 =
+    model * renderer.OrientationMatrix * layerPlacement
+
 let create (asset: EnvironmentAsset.EnvironmentAsset) (orientation: Quaternion) (submeshIndex: int) (submeshCount: int) (bounds: Gltf.Bounds) : EnvironmentRender =
     { Asset = asset
       OrientationMatrix = Matrix4x4.CreateFromQuaternion(orientation)

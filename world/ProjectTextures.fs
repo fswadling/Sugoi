@@ -184,6 +184,31 @@ let openProject (assets: Assets.AssetManager) (library: TextureLibrary) : Store 
         for error in errors do Diagnostics.reportf "texture library: %s" error
     store
 
+/// Snapshot the store's bindings/statuses and acquired handles so a combined texture + layered
+/// preparation can be rolled back atomically when either side fails.
+type ReconcileSnapshot =
+    { Bindings : BindingView
+      Statuses : Map<string, ResourceStatus>
+      Handles : HashSet<struct (string * TextureInterpretation)> }
+
+let snapshot (store: Store) : ReconcileSnapshot =
+    { Bindings = store.Bindings
+      Statuses = store.Statuses
+      Handles = HashSet<struct (string * TextureInterpretation)>(Seq.ofArray (Array.ofSeq store.Handles.Keys)) }
+
+let rollback (assets: Assets.AssetManager) (store: Store) (previous: ReconcileSnapshot) : unit =
+    let added = ResizeArray<struct (string * TextureInterpretation)>()
+    for KeyValue (key, _) in store.Handles do
+        if not (previous.Handles.Contains key) then added.Add key
+    for key in added do
+        match store.Handles.TryGetValue key with
+        | true, handle ->
+            store.Handles.Remove key |> ignore
+            Assets.releaseProjectRepresentation assets handle.Key handle.Role
+        | false, _ -> ()
+    store.Bindings <- previous.Bindings
+    store.Statuses <- previous.Statuses
+
 /// Reconcile a candidate library transactionally: newly acquired representations and binding/status
 /// maps are rolled back when reconciliation fails, so rejected candidates leave no GPU residency.
 let reconcileTransactional (assets: Assets.AssetManager) (store: Store) (library: TextureLibrary) : Result<unit, string list> =
@@ -253,6 +278,11 @@ let sourceAvailability (store: Store) (path: string) : SourceAvailability =
     match store.Unreadable.TryGetValue path with
     | true, reason -> SourceUnreadable reason
     | false, _ -> SourceMissing
+
+let trySourceImage (store: Store) (path: string) : SourceImage option =
+    match sourceFor store path with
+    | Ok image -> Some image
+    | Error _ -> None
 
 let bindingView (store: Store) : BindingView = store.Bindings
 

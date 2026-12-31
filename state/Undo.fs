@@ -252,12 +252,14 @@ let rec undo (shared: SharedState.SharedState) (state: byref<GameplayState.Gamep
 /// reversal lives in one place. The other entity edits still apply and push themselves onto the same field;
 /// routing them through here too would be churn with no behaviour change.
 let commit (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (cmd: Command) : unit =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
     do apply shared &state cmd
     state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
 
 /// Like `commit`, but the step is never coalesced with the previous one. One MCP tool call is one
 /// author action, so consecutive transform calls each get their own undo step.
 let commitDistinct (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (cmd: Command) : unit =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
     do apply shared &state cmd
     state.Editor <- { state.Editor with Undo = UndoStack.pushDistinct state.Editor.Undo cmd }
 
@@ -603,12 +605,56 @@ let rec private validateHistoryStep (shared: SharedState.SharedState) (state: Ga
         | true, zone -> requireZoneInstance name expectedInstance zone
     | _ -> Ok ()
 
+let private preflightCandidate (store: PaintStore.PaintStore) (assets: Assets.AssetManager) (projectTextures: ProjectTextures.Store) (textures: TextureLibrary.TextureLibrary) (shaders: ShaderLibrary.ShaderLibrary) (reconcileTextures: bool) (pairs: struct (string * string) array) : Result<unit, string> =
+    let snapshot = if reconcileTextures then Some (ProjectTextures.snapshot projectTextures) else None
+    let reconciled =
+        if reconcileTextures then
+            match ProjectTextures.reconcileTransactional assets projectTextures textures with
+            | Ok () -> Ok ()
+            | Error errors -> Error (List.head errors)
+        else Ok ()
+    match reconciled with
+    | Error reason -> Error reason
+    | Ok () ->
+    match PaintStore.refreshLayered store shaders textures projectTextures pairs with
+    | Ok () -> Ok ()
+    | Error reasons ->
+        match snapshot with
+        | Some previous -> ProjectTextures.rollback assets projectTextures previous
+        | None -> ()
+        Error (String.concat "; " reasons)
+
+// Preflight fallible layer-array and texture-store replacements for a library/texture history step
+// so a failure refuses the step before either history stack changes or working bindings are replaced.
+let private preflightLayeredStep (store: PaintStore.PaintStore) (assets: Assets.AssetManager) (projectTextures: ProjectTextures.Store) (currentTextures: TextureLibrary.TextureLibrary) (currentShaders: ShaderLibrary.ShaderLibrary) (undoing: bool) (cmd: Command) (pairs: struct (string * string) array) : Result<unit, string> =
+    match cmd with
+    | SetTextureLibrary (previous, next) ->
+        preflightCandidate store assets projectTextures (if undoing then previous else next) currentShaders true pairs
+    | TextureRename (_, _, previousTextures, nextTextures, previousShaders, nextShaders) ->
+        preflightCandidate store assets projectTextures (if undoing then previousTextures else nextTextures) (if undoing then previousShaders else nextShaders) true pairs
+    | SetShaderLibrary (previous, next) ->
+        preflightCandidate store assets projectTextures currentTextures (if undoing then previous else next) false pairs
+    | ShaderRename (oldName, newName, previousLibrary, nextLibrary, _, _, _, _) ->
+        let candidate = if undoing then previousLibrary else nextLibrary
+        let projected = if undoing then PaintRequirements.renamePairs newName oldName pairs else PaintRequirements.renamePairs oldName newName pairs
+        preflightCandidate store assets projectTextures currentTextures candidate false projected
+    | _ -> Ok ()
+
 /// Step history back with an explicit outcome; an invalidating step is refused and both stacks stay intact.
 let tryUndoHistory (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : HistoryOutcome =
     match state.Editor.Undo.Applied with
     | [] -> HistoryEmpty
     | cmd :: rest ->
     match validateHistoryStep shared state (initialProjection state) true cmd with
+    | Error reason -> HistoryRefused reason
+    | Ok () ->
+    let preflight =
+        match state.PaintStore with
+        | Some store ->
+            let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
+            preflightLayeredStep store shared.Assets state.TextureStore state.Textures state.Shaders true cmd pairs
+        | _ -> Ok ()
+    match preflight with
     | Error reason -> HistoryRefused reason
     | Ok () ->
         do undo shared &state cmd
@@ -621,6 +667,15 @@ let tryRedoHistory (shared: SharedState.SharedState) (state: byref<GameplayState
     | [] -> HistoryEmpty
     | cmd :: rest ->
     match validateHistoryStep shared state (initialProjection state) false cmd with
+    | Error reason -> HistoryRefused reason
+    | Ok () ->
+    let preflight =
+        match state.PaintStore with
+        | Some store ->
+            let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
+            preflightLayeredStep store shared.Assets state.TextureStore state.Textures state.Shaders false cmd pairs
+        | _ -> Ok ()
+    match preflight with
     | Error reason -> HistoryRefused reason
     | Ok () ->
         do apply shared &state cmd

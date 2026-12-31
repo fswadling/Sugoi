@@ -598,6 +598,20 @@ new SPIR-V binaries or runtime compilation are added. `project.manifest` format 
 settings group, optional `DefaultActorShader` and optional actor `Shader` reference (compatible omitted
 settings decode enabled; incompatible settings are rejected).
 
+## Painted layered surfaces (spec 127)
+
+Layered static surfaces use `shaders/layered.vert` with `layered-pbr.frag`/`layered-cel.frag` and
+`common/layered-material.glsl`. The four paint layer sources are bound as four-slice `TextureType2DArray`s
+(one per role) rather than separate samplers, keeping the fragment stage at 11 PBR / 7 cel samplers below
+SDL's 16-sampler limit. Each array selects one GPU format for all four slices from the role matrix (sRGB
+for albedo/emissive, linear for normal/roughness/metallic; mixed normal eligibility falls back to shared
+RGBA8 linear) and is cached by source resources, role, dimensions and format. Base material normal decoding
+comes from the base 2D material (imported or project) independently of the layer-array format; imported
+base normals reuse the exact `static-material.glsl` tangent frame, while project base/layers use
+the signed-determinant `texture-material.glsl` frame. Paint maps are mesh-local splat maps uploaded as
+RGBA8 linear no-mip textures; cancellation restores the pre-stroke map and the next displayed frame
+restores or releases the GPU binding.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

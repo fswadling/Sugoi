@@ -1303,7 +1303,7 @@ let ``delete and undo restore an environment part exactly`` () =
     let recorded = Zone.capturePart zone ref
     Assert.Equal(live, recorded)
 
-    let cmd = PartDelete (GameplayState.startZone, ref, recorded, None)
+    let cmd = PartDelete (GameplayState.startZone, ref, recorded, None, None)
 
     do apply zone world assets cmd
     Assert.False(Zone.isAlive zone ref)
@@ -1396,7 +1396,7 @@ let ``an editable layer template captures moves, renames, deletions and duplicat
     let south = partRef layer.PartEpoch 2u 0u
     do Zone.setTransform zone world north { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) }
     do Zone.setName zone east "east wing"
-    do apply zone world assets (PartDelete (GameplayState.startZone, south, Zone.capturePart zone south, None))
+    do apply zone world assets (PartDelete (GameplayState.startZone, south, Zone.capturePart zone south, None, None))
     let source = (layer.Parts.Get(handleOf north)).State
     let binding : AssetBinding = { AssetId = source.AssetId; SubmeshIndex = source.SubmeshIndex; SubmeshCount = source.SubmeshCount }
     let copied = { entity "north copy" with Transform = { transformIdentity with Position = Vector3(9.0f, 0.0f, 0.0f) } }
@@ -2301,7 +2301,8 @@ let ``standalone prop surface assignments report unresolved material slots`` () 
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 0
-          Surfaces = assignments }
+          Surfaces = assignments
+          Paint = None }
     do ignore (Zone.spawnPropState zone world assets state)
     Assert.Contains("slot material 4 is not present", Diagnostics.lastMessage ())
     do Diagnostics.clear ()
@@ -2333,7 +2334,7 @@ let ``explicit part deletion removes its surface assignment and undo restores bo
         match found with
         | ValueSome entry -> entry
         | ValueNone -> failwith "expected the authored surface entry"
-    let cmd = PartDelete (GameplayState.startZone, ref, Zone.capturePart zone ref, Some entry)
+    let cmd = PartDelete (GameplayState.startZone, ref, Zone.capturePart zone ref, Some entry, None)
     do Command.apply zone world assets cmd
     Assert.False(Zone.isAlive zone ref)
     Assert.Empty((Zone.tryLayer zone layerId).Value.Settings.PartSurfaces)

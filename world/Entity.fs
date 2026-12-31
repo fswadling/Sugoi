@@ -263,7 +263,8 @@ type PropState =
       AssetId : string option
       SubmeshIndex : int
       SubmeshCount : int
-      Surfaces : Surface.Assignments }
+      Surfaces : Surface.Assignments
+      Paint : SplatMap.Paint option }
 
 // A prop is its authored state plus the resources derived from it, the same split an
 // actor has: a command carries the state, a restore rebuilds the rest.
@@ -299,10 +300,11 @@ type LayerSettings =
       Collision : bool         // physics bodies exist for the layer's active parts
       Streaming : LayerStreaming   // authored residency intent: manual or proximity
       Shader : Surface.ShaderAssignment // required explicit layer shader selection (spec 124)
-      PartSurfaces : Surface.PartSurface array } // authored assignments for this layer's parts
+      PartSurfaces : Surface.PartSurface array // authored assignments for this layer's parts
+      PartPaints : SplatMap.PartPaint array } // placement-owned environment-part paint (spec 127)
 
 let defaultLayerSettings : LayerSettings =
-    { Visible = true; Collision = true; Streaming = Manual true; Shader = Surface.emptyShaderAssignment; PartSurfaces = [||] }
+    { Visible = true; Collision = true; Streaming = Manual true; Shader = Surface.emptyShaderAssignment; PartSurfaces = [||]; PartPaints = [||] }
 
 let defaultLayerProximity : LayerProximity =
     { LoadDistance = 8.0f; UnloadDistance = 12.0f; DwellSeconds = 2.0f }

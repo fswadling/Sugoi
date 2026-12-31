@@ -35,6 +35,7 @@ let init (gpu: Gpu.Gpu) (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.D
     let mutable gameplay = GameplayState.create debugDraw gizmoDraw ui skydome
     let snapshot = Project.load gameplay.Project
     gameplay.TextureStore <- ProjectTextures.openProject shared.Assets snapshot.Textures
+    gameplay.PaintStore <- Some (PaintStore.create shared.Gpu.Device)
     do applyLoadedProject snapshot &gameplay
     { Active = ScreenKind.MainMenu
       Transition = ScreenTransition.None

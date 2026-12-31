@@ -69,6 +69,7 @@ The `.fsproj` compile list is ordered like this (abridged):
   <Compile Include="world/EnvironmentLayer.fs" />
   <Compile Include="world/ZoneTemplate.fs" />
   <Compile Include="world/Zone.fs" />
+  <Compile Include="world/PaintRequirements.fs" />
   <Compile Include="world/ScenarioZone.fs" />
   <Compile Include="world/ScenarioRegistry.fs" />
   <!-- Project.fs files the scenario library as s-syntax; it names every world/ type above it and nothing below (spec 095) -->
@@ -123,6 +124,7 @@ Sugoi/
 │   ├── Lru.fs                  #   a bounded least-recently-used cache
 │   ├── Iqm.fs                  #   IQM binary parser (actors)
 │   ├── Gltf.fs                 #   scoped glTF parser (environments/props)
+│   ├── SplatMap.fs             #   paint channels, RGBA8 splat maps, footprint planning, brush math and payload codecs (spec 127)
 │   ├── Input.fs                #   keyboard/mouse snapshot
 │   ├── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
 │   ├── Surface.fs              #   composable surfaces: expression validation, reference-based assignments and technique tags (specs 123/124)
@@ -161,12 +163,16 @@ Sugoi/
 │   ├── Entity.fs               #   entity kinds, EntityRef, transform, base, layer types (`EnvironmentLayer`), part-motion definitions and runtime pose (specs 114/122)
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
 │   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
-│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124)
+│   ├── ProjectTextures.fs      #   project texture source snapshot, role representations and transactional bindings (spec 126)
+│   ├── PaintStore.fs           #   paint payload blobs, GPU paint textures, four-slice layer arrays and transactional layered bindings (spec 127)
+│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124/127)
+│   ├── PaintTarget.fs          #   paint target identity, footprint/visibility helpers, slot summaries and ownership helpers (spec 127)
 │   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, actor/default validation, atomic reference rewriting and library-change policy (specs 124/125)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
 │   │                           #     active-motion array, effective-pose body sync, owns its batch; zone incarnation id;
 │   │                           #     the authored contents a delete carries, `ZoneContents` (specs 048/114/122/125)
+│   ├── PaintRequirements.fs    #   one O(n) traversal of resolved slices collecting live GPU paint targets and (LayeredKey, PaintKey) binding pairs (spec 127)
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
@@ -185,7 +191,7 @@ Sugoi/
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   └── Project.fs              #   the project file: the shader library, default actor shader and scenario library as s-syntax (`project.manifest`, version 8 with actor settings/default/actor shader references, layers, part motions and reference-based surface assignments; older versions rejected; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125); its reference `Store` owns the watch state (spec 105)
+│   ├── Project.fs              #   the project file: the texture/shader libraries, default actor shader and scenario library as s-syntax (`project.manifest`, format 10 with texture resources, layered surfaces, paint references and part paints; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125/126/127); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
@@ -210,7 +216,8 @@ Sugoi/
 │   ├── Raycast.fs              #   screen-ray picking math
 │   ├── Viewport.fs             #   3D viewport + gizmos
 │   ├── Outliner.fs
-│   ├── SurfaceEditor.fs        #   recursive composition editor and shared controls used by Inspector and Shaders panel (specs 123/124)
+│   ├── SurfaceEditor.fs        #   recursive composition editor (including layered base/channel authoring) shared by Inspector and Shaders panel (specs 123/124/127)
+│   ├── PaintTool.fs            #   viewport paint strokes, brush footprint, commit/cancel, Reset Paint/Retry Load and active-stroke guards (spec 127)
 │   ├── Inspector.fs            #   single editing surface for the selection, including layer/part/prop/slot shader selection, actor shader assignment/effective shared settings, inheritance and overrides (specs 123/124/125)
 │   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, actor settings + default actor shader selector, live/saved/project usage display and shared previews (specs 124/125)
 │   ├── AssetBrowser.fs

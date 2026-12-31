@@ -47,17 +47,41 @@ let validateDefinitionWith (textures: TextureLibrary.TextureLibrary) (definition
     match validateDefinition definition with
     | Error reason -> Error reason
     | Ok () ->
-        let rec validateExpression (expression: Surface.Expression) : Result<unit, string> =
-            match expression with
-            | Surface.Imported -> Ok ()
-            | Surface.WindowFade (inner, _) -> validateExpression inner
-            | Surface.Texture (resource, _) ->
-                let trimmed = TextureLibrary.trimName resource
+    let rec validateExpression (expression: Surface.Expression) : Result<unit, string> =
+        match expression with
+        | Surface.Imported -> Ok ()
+        | Surface.WindowFade (inner, _) -> validateExpression inner
+        | Surface.Texture (resource, _) ->
+            let trimmed = TextureLibrary.trimName resource
+            if (TextureLibrary.tryFind trimmed textures).IsSome then Ok ()
+            else Error (sprintf "unknown texture resource '%s'" trimmed)
+        | Surface.Layered layered ->
+            let checkTexture (texture: Surface.LayeredTexture) =
+                let trimmed = TextureLibrary.trimName texture.Resource
                 if (TextureLibrary.tryFind trimmed textures).IsSome then Ok ()
                 else Error (sprintf "unknown texture resource '%s'" trimmed)
-        match validateExpression definition.Composition.Surface with
-        | Error reason -> Error (sprintf "shader definition '%s': %s" (trimName definition.Name) reason)
-        | Ok () -> Ok ()
+            let baseResult =
+                match layered.Base with
+                | Surface.ImportedBase -> Ok ()
+                | Surface.ProjectBase texture -> checkTexture texture
+            match baseResult with
+            | Error reason -> Error reason
+            | Ok () ->
+            let mutable failure = None
+            let mutable i = 0
+            let channels = Surface.layeredChannels layered
+            while failure.IsNone && i < channels.Length do
+                let _, texture = channels.[i]
+                match checkTexture texture with
+                | Error reason -> failure <- Some (sprintf "%s layer: %s" (SplatMap.channelName (fst channels.[i])) reason)
+                | Ok () -> ()
+                i <- i + 1
+            match failure with
+            | Some reason -> Error reason
+            | None -> Ok ()
+    match validateExpression definition.Composition.Surface with
+    | Error reason -> Error (sprintf "shader definition '%s': %s" (trimName definition.Name) reason)
+    | Ok () -> Ok ()
 
 let validateTextureReferences (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary) : Result<unit, string> =
     let definitions = Map.toList library
@@ -118,9 +142,9 @@ let private addValidated (definition: ShaderDefinition) (library: ShaderLibrary)
     match validateDefinition definition with
     | Error reason -> Error reason
     | Ok () ->
-        let name = trimName definition.Name
-        if Map.containsKey name library then Error (sprintf "shader definition '%s' already exists" name) else
-        Ok (Map.add name { definition with Name = name } library)
+    let name = trimName definition.Name
+    if Map.containsKey name library then Error (sprintf "shader definition '%s' already exists" name) else
+    Ok (Map.add name { definition with Name = name } library)
 
 let tryAddDefinition (definition: ShaderDefinition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     addValidated definition library
@@ -136,16 +160,16 @@ let tryEdit (name: string) (composition: Surface.Composition) (library: ShaderLi
     match Map.tryFind trimmed library with
     | None -> Error (sprintf "unknown shader definition '%s'" trimmed)
     | Some existing ->
-        let settings =
-            if Surface.isActorEligible composition then
-                if Surface.isActorEligible existing.Composition then existing.ActorSettings else actorSettingsFor composition
-            else None
-        let updated = { existing with Composition = composition; ActorSettings = settings }
-        match validateDefinition updated with
-        | Error reason -> Error reason
-        | Ok () ->
-            if updated = existing then Ok library
-            else Ok (Map.add trimmed updated library)
+    let settings =
+        if Surface.isActorEligible composition then
+            if Surface.isActorEligible existing.Composition then existing.ActorSettings else actorSettingsFor composition
+        else None
+    let updated = { existing with Composition = composition; ActorSettings = settings }
+    match validateDefinition updated with
+    | Error reason -> Error reason
+    | Ok () ->
+    if updated = existing then Ok library
+    else Ok (Map.add trimmed updated library)
 
 /// Change the actor face-lighting/outline choices on a compatible definition.
 let trySetActorSettings (name: string) (settings: ActorSettings) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
@@ -164,11 +188,11 @@ let tryDuplicate (name: string) (newName: string) (library: ShaderLibrary) : Res
     match Map.tryFind sourceName library with
     | None -> Error (sprintf "unknown shader definition '%s'" sourceName)
     | Some source ->
-        match validateName targetName with
-        | Error reason -> Error reason
-        | Ok () ->
-            if Map.containsKey targetName library then Error (sprintf "shader definition '%s' already exists" targetName) else
-            Ok (Map.add targetName { source with Name = targetName } library)
+    match validateName targetName with
+    | Error reason -> Error reason
+    | Ok () ->
+    if Map.containsKey targetName library then Error (sprintf "shader definition '%s' already exists" targetName) else
+    Ok (Map.add targetName { source with Name = targetName } library)
 
 let tryRename (name: string) (newName: string) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     let oldName = trimName name
@@ -176,13 +200,13 @@ let tryRename (name: string) (newName: string) (library: ShaderLibrary) : Result
     match Map.tryFind oldName library with
     | None -> Error (sprintf "unknown shader definition '%s'" oldName)
     | Some existing ->
-        match validateName targetName with
-        | Error reason -> Error reason
-        | Ok () ->
-            if Map.containsKey targetName library then Error (sprintf "shader definition '%s' already exists" targetName) else
-            let renamed = { existing with Name = targetName }
-            let without = Map.remove oldName library
-            Ok (Map.add targetName renamed without)
+    match validateName targetName with
+    | Error reason -> Error reason
+    | Ok () ->
+    if Map.containsKey targetName library then Error (sprintf "shader definition '%s' already exists" targetName) else
+    let renamed = { existing with Name = targetName }
+    let without = Map.remove oldName library
+    Ok (Map.add targetName renamed without)
 
 let tryRemove (name: string) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     let trimmed = trimName name
@@ -218,6 +242,22 @@ let rec private rewriteTextureExpression (oldName: string) (newName: string) (ex
         if String.Equals(TextureLibrary.trimName resource, TextureLibrary.trimName oldName, StringComparison.Ordinal) then
             Surface.Texture (newName, tileMetres)
         else expression
+    | Surface.Layered layered ->
+        let rewriteTexture (texture: Surface.LayeredTexture) =
+            if String.Equals(TextureLibrary.trimName texture.Resource, TextureLibrary.trimName oldName, StringComparison.Ordinal) then
+                { texture with Resource = newName }
+            else texture
+        let baseTexture =
+            match layered.Base with
+            | Surface.ImportedBase -> Surface.ImportedBase
+            | Surface.ProjectBase texture -> Surface.ProjectBase (rewriteTexture texture)
+        Surface.Layered
+            { layered with
+                Base = baseTexture
+                Red = Option.map rewriteTexture layered.Red
+                Green = Option.map rewriteTexture layered.Green
+                Blue = Option.map rewriteTexture layered.Blue
+                Alpha = Option.map rewriteTexture layered.Alpha }
 
 let rewriteTextureName (oldName: string) (newName: string) (library: ShaderLibrary) : ShaderLibrary =
     library
@@ -226,11 +266,16 @@ let rewriteTextureName (oldName: string) (newName: string) (library: ShaderLibra
 
 let definitionsUsingTexture (textureName: string) (library: ShaderLibrary) : string list =
     let trimmed = TextureLibrary.trimName textureName
+    let textureMatches (texture: Surface.LayeredTexture) =
+        String.Equals(TextureLibrary.trimName texture.Resource, trimmed, StringComparison.Ordinal)
     let rec uses (expression: Surface.Expression) : bool =
         match expression with
         | Surface.Imported -> false
         | Surface.WindowFade (inner, _) -> uses inner
         | Surface.Texture (resource, _) -> String.Equals(TextureLibrary.trimName resource, trimmed, StringComparison.Ordinal)
+        | Surface.Layered layered ->
+            (match layered.Base with Surface.ProjectBase texture -> textureMatches texture | Surface.ImportedBase -> false) ||
+            (Surface.layeredChannels layered |> List.exists (fun (_, texture) -> textureMatches texture))
     library
     |> Map.toList
     |> List.filter (fun (_, definition) -> uses definition.Composition.Surface)
@@ -242,6 +287,12 @@ let textureUses (library: ShaderLibrary) : (string * string) list =
         | Surface.Imported -> []
         | Surface.WindowFade (inner, _) -> collect definitionName inner
         | Surface.Texture (resource, _) -> [ TextureLibrary.trimName resource, definitionName ]
+        | Surface.Layered layered ->
+            let baseUses =
+                match layered.Base with
+                | Surface.ImportedBase -> []
+                | Surface.ProjectBase texture -> [ TextureLibrary.trimName texture.Resource, definitionName ]
+            baseUses @ (Surface.layeredChannels layered |> List.map (fun (_, texture) -> TextureLibrary.trimName texture.Resource, definitionName))
     library
     |> Map.toList
     |> List.collect (fun (definitionName, definition) -> collect definitionName definition.Composition.Surface)
@@ -258,6 +309,8 @@ let techniquesForComposition (composition: Surface.Composition) : Set<Surface.Te
     | Surface.WindowFade _, Surface.Cel -> Set.ofList [ Surface.StaticWindowCel; Surface.StaticCel ]
     | Surface.Texture _, Surface.Pbr -> Set.ofList [ Surface.StaticTexturePbr ]
     | Surface.Texture _, Surface.Cel -> Set.ofList [ Surface.StaticTextureCel ]
+    | Surface.Layered _, Surface.Pbr -> Set.ofList [ Surface.StaticLayeredPbr ]
+    | Surface.Layered _, Surface.Cel -> Set.ofList [ Surface.StaticLayeredCel ]
 
 let requiredTechniquesForDefinition (definition: ShaderDefinition) : Set<Surface.Technique> =
     let staticTechniques = techniquesForComposition definition.Composition
@@ -302,16 +355,16 @@ let private applyOverride (definition: ShaderDefinition) (overrideInside: Vector
         | None -> Ok { Definition = definition; Effective = definition.Composition }
         | Some _ -> Error (sprintf "inside override requires a window fade; definition '%s' has no fade" definition.Name)
     | ValueSome defaultInside ->
-        let inside = defaultArg overrideInside defaultInside
-        match Surface.validateInside inside with
-        | Error reason -> Error (sprintf "definition '%s': %s" definition.Name reason)
-        | Ok () ->
-            let effective =
-                match definition.Composition.Surface with
-                | Surface.WindowFade (input, _) ->
-                    { definition.Composition with Surface = Surface.WindowFade (input, inside) }
-                | Surface.Imported | Surface.Texture _ -> definition.Composition
-            Ok { Definition = definition; Effective = effective }
+    let inside = defaultArg overrideInside defaultInside
+    match Surface.validateInside inside with
+    | Error reason -> Error (sprintf "definition '%s': %s" definition.Name reason)
+    | Ok () ->
+    let effective =
+        match definition.Composition.Surface with
+        | Surface.WindowFade (input, _) ->
+            { definition.Composition with Surface = Surface.WindowFade (input, inside) }
+        | Surface.Imported | Surface.Texture _ | Surface.Layered _ -> definition.Composition
+    Ok { Definition = definition; Effective = effective }
 
 /// Resolve a chain of assignments from the nearest scope outward. The first scope naming a
 /// definition fixes the definition; overrides are taken from the nearest scope up to and including
@@ -322,29 +375,29 @@ let resolveChain (library: ShaderLibrary) (scopes: Surface.ShaderAssignment opti
     for scope in scopes do
         if selection.IsNone then
             match scope with
+            | None -> ()
             | Some assignment ->
-                match assignment.Shader with
-                | Some name when not (String.IsNullOrWhiteSpace name) -> selection <- Some (i, trimName name)
-                | Some _ -> selection <- Some (i, "")
-                | None -> ()
+            match assignment.Shader with
+            | Some name when not (String.IsNullOrWhiteSpace name) -> selection <- Some (i, trimName name)
+            | Some _ -> selection <- Some (i, "")
             | None -> ()
         i <- i + 1
     match selection with
     | None -> Error "no shader definition selected"
     | Some (_, "") -> Error "shader definition name must be nonblank"
     | Some (selectionIndex, name) ->
-        match Map.tryFind name library with
-        | None -> Error (sprintf "unknown shader definition '%s'" name)
-        | Some definition ->
-            let mutable overrideInside = None
-            let mutable j = 0
-            for scope in scopes do
-                if j <= selectionIndex && overrideInside.IsNone then
-                    match scope with
-                    | Some assignment -> overrideInside <- assignment.Overrides.Inside
-                    | None -> ()
-                j <- j + 1
-            applyOverride definition overrideInside
+    match Map.tryFind name library with
+    | None -> Error (sprintf "unknown shader definition '%s'" name)
+    | Some definition ->
+    let mutable overrideInside = None
+    let mutable j = 0
+    for scope in scopes do
+        if j <= selectionIndex && overrideInside.IsNone then
+            match scope with
+            | Some assignment -> overrideInside <- assignment.Overrides.Inside
+            | None -> ()
+        j <- j + 1
+    applyOverride definition overrideInside
 
 /// Resolve an environment layer's own selection.
 let resolveLayer (library: ShaderLibrary) (layer: Surface.ShaderAssignment) : Result<ResolvedShader, string> =

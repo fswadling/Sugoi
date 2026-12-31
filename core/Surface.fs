@@ -8,15 +8,33 @@ module Surface
 open System
 open System.Numerics
 open Prime
+open SplatMap
 
 type Lighting =
     | Pbr
     | Cel
 
+[<Struct>]
+type LayeredTexture =
+    { Resource : string
+      TileMetres : float32 }
+
+type LayeredBase =
+    | ImportedBase
+    | ProjectBase of LayeredTexture
+
+type LayeredSurface =
+    { Base : LayeredBase
+      Red : LayeredTexture option
+      Green : LayeredTexture option
+      Blue : LayeredTexture option
+      Alpha : LayeredTexture option }
+
 type Expression =
     | Imported
     | WindowFade of Input : Expression * Inside : Vector3
     | Texture of Resource : string * TileMetres : float32
+    | Layered of LayeredSurface
 
 type Composition =
     { Lighting : Lighting
@@ -36,8 +54,19 @@ let isActorEligible (composition: Composition) : bool =
 
 let isTextureEligible (composition: Composition) : bool =
     match composition.Surface with
-    | Texture _ -> true
+    | Texture _ | Layered _ -> true
     | Imported | WindowFade _ -> false
+
+let layeredChannels (layered: LayeredSurface) : (PaintChannel * LayeredTexture) list =
+    [ for channel, value in [ Red, layered.Red; Green, layered.Green; Blue, layered.Blue; Alpha, layered.Alpha ] do
+        match value with
+        | Some texture -> yield channel, texture
+        | None -> () ]
+
+let layeredBaseTexture (layered: LayeredSurface) : LayeredTexture option =
+    match layered.Base with
+    | ImportedBase -> None
+    | ProjectBase texture -> Some texture
 
 /// Local parameter overrides for a shader assignment. `None` means inherit; `Some v` is a local
 /// explicit override even when it equals the inherited value. Only inside direction exists here.
@@ -83,6 +112,8 @@ type Technique =
     | StaticWindowCel
     | StaticTexturePbr
     | StaticTextureCel
+    | StaticLayeredPbr
+    | StaticLayeredCel
     | StaticDiagnostic
     | ActorCel
     | ActorOutline
@@ -101,6 +132,8 @@ type SurfaceInstanceData =
 type ResolvedEntry =
     { Technique : Technique
       Resource : string
+      LayeredKey : string
+      PaintKey : string
       InstanceData : SurfaceInstanceData }
 
 /// The starting composition offered when creating an ordinary definition (an explicit author choice,
@@ -131,6 +164,8 @@ let emptyInstanceData : SurfaceInstanceData =
 let emptyResolved : ResolvedEntry =
     { Technique = StaticDiagnostic
       Resource = ""
+      LayeredKey = ""
+      PaintKey = ""
       InstanceData = emptyInstanceData }
 
 /// Prime's pretty printer emits atoms it considers safe without quoting, but its reader treats some
@@ -171,6 +206,7 @@ let rec expressionPath (expression: Expression) : string =
     | Imported -> "Imported"
     | WindowFade (input, _) -> "WindowFade > " + expressionPath input
     | Texture (resource, _) -> sprintf "Texture %s" resource
+    | Layered layered -> sprintf "Layered %s" (match layered.Base with ImportedBase -> "Imported" | ProjectBase texture -> texture.Resource)
 
 /// Human-readable assignment scope: Whole or one material slot.
 let scopeLabel (materialIndex: int voption) : string =
@@ -202,16 +238,45 @@ let validateTileMetres (tileMetres: float32) : Result<unit, string> =
     if Single.IsFinite tileMetres && tileMetres > 0.0f then Ok ()
     else Error "tile size must be a finite positive number of metres"
 
+let private validateLayeredTexture (texture: LayeredTexture) : Result<unit, string> =
+    match validateSymbolicName "texture resource name" texture.Resource with
+    | Error reason -> Error reason
+    | Ok () -> validateTileMetres texture.TileMetres
+
+let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
+    let baseResult =
+        match layered.Base with
+        | ImportedBase -> Ok ()
+        | ProjectBase texture -> validateLayeredTexture texture
+    match baseResult with
+    | Error reason -> Error reason
+    | Ok () ->
+    let channels = layeredChannels layered
+    if channels.IsEmpty then Error "a layered surface requires at least one enabled channel" else
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < channels.Length do
+        let channel, texture = channels.[i]
+        match validateLayeredTexture texture with
+        | Error reason -> failure <- Some (sprintf "%s layer: %s" (channelName channel) reason)
+        | Ok () -> ()
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
 let validateExpression (expression: Expression) : Result<unit, string> =
     match expression with
     | Imported -> Ok ()
     | WindowFade (Imported, inside) -> validateInside inside
     | WindowFade (WindowFade _, _) -> Error "at most one window fade is supported"
     | WindowFade (Texture _, _) -> Error "a window fade cannot wrap a texture surface"
+    | WindowFade (Layered _, _) -> Error "a window fade cannot wrap a layered surface"
     | Texture (resource, tileMetres) ->
         match validateSymbolicName "texture resource name" resource with
         | Error reason -> Error reason
         | Ok () -> validateTileMetres tileMetres
+    | Layered layered -> validateLayeredSurface layered
 
 let validateComposition (composition: Composition) : Result<unit, string> =
     validateExpression composition.Surface
@@ -301,10 +366,13 @@ let technique (geometry: Geometry) (composition: Composition) : Technique =
     | Static, WindowFade _, Cel -> StaticWindowCel
     | Static, Texture _, Pbr -> StaticTexturePbr
     | Static, Texture _, Cel -> StaticTextureCel
+    | Static, Layered _, Pbr -> StaticLayeredPbr
+    | Static, Layered _, Cel -> StaticLayeredCel
     | Skinned, Imported, Cel -> ActorCel
     | Skinned, Imported, Pbr -> invalidOp "skinned surfaces use cel lighting"
     | Skinned, WindowFade _, _ -> invalidOp "window fade is not supported on skinned surfaces"
     | Skinned, Texture _, _ -> invalidOp "texture surfaces require static geometry"
+    | Skinned, Layered _, _ -> invalidOp "layered surfaces require opaque static geometry"
 
 let staticTechnique (composition: Composition) : Technique =
     technique Static composition
@@ -312,12 +380,12 @@ let staticTechnique (composition: Composition) : Technique =
 let isWindow (technique: Technique) : bool =
     match technique with
     | StaticWindowPbr | StaticWindowCel -> true
-    | StaticPbr | StaticCel | StaticTexturePbr | StaticTextureCel | StaticDiagnostic | ActorCel | ActorOutline -> false
+    | StaticPbr | StaticCel | StaticTexturePbr | StaticTextureCel | StaticLayeredPbr | StaticLayeredCel | StaticDiagnostic | ActorCel | ActorOutline -> false
 
 let windowInside (composition: Composition) : Vector3 voption =
     match composition.Surface with
     | WindowFade (_, inside) -> ValueSome inside
-    | Imported | Texture _ -> ValueNone
+    | Imported | Texture _ | Layered _ -> ValueNone
 
 // ── immutable editing ──
 
@@ -377,6 +445,7 @@ let tryWrapFade (inside: Vector3) (expression: Expression) : Result<Expression, 
     match expression with
     | WindowFade _ -> Error "a surface expression accepts at most one window fade"
     | Texture _ -> Error "a window fade cannot wrap a texture surface"
+    | Layered _ -> Error "a window fade cannot wrap a layered surface"
     | Imported ->
         let direction = validateInside inside
         match direction with
@@ -387,12 +456,12 @@ let removeWrapper (expression: Expression) : Expression =
     match expression with
     | WindowFade (inner, _) -> inner
     | Imported -> Imported
-    | Texture _ -> expression
+    | Texture _ | Layered _ -> expression
 
 let rec flipExpression (expression: Expression) : Expression =
     match expression with
     | Imported -> Imported
-    | Texture _ -> expression
+    | Texture _ | Layered _ -> expression
     | WindowFade (inner, inside) -> WindowFade (flipExpression inner, -inside)
 
 let flipComposition (composition: Composition) : Composition =

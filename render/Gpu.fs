@@ -219,8 +219,9 @@ type Staging =
 // One recorded copy: its byte offset in the current staging, and its destination.
 type Copy =
     | BufferCopy of SrcOffset : int * Dest : Buffer * DestOffset : uint32 * Size : uint32
-    | TextureCopy of SrcOffset : int * Tex : Texture * W : uint32 * Y : uint32 * H : uint32
-    | TextureLevelCopy of SrcOffset : int * Tex : Texture * MipLevel : uint32 * W : uint32 * H : uint32
+    | TextureCopy of SrcOffset : int * Tex : Texture * W : uint32 * Y : uint32 * H : uint32 * Layer : uint32
+    | TextureRegionCopy of SrcOffset : int * Tex : Texture * X : uint32 * Y : uint32 * W : uint32 * H : uint32
+    | TextureLevelCopy of SrcOffset : int * Tex : Texture * MipLevel : uint32 * W : uint32 * H : uint32 * Layer : uint32
 
 // One asset's uploads. Recording packs copies into the current staging buffer and flushes it (one
 // submit) when it fills; the final flush also generates mips. Peak staging is one buffer, not the
@@ -293,7 +294,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         region.Offset <- destOffset
                         region.Size <- size
                         SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
-                    | TextureCopy (srcOffset, tex, w, y, h) ->
+                    | TextureCopy (srcOffset, tex, w, y, h, layer) ->
                         let mutable transferInfo = SDL.GPUTextureTransferInfo()
                         transferInfo.TransferBuffer <- transfer
                         transferInfo.Offset <- uint32 srcOffset
@@ -304,7 +305,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         let mutable region = SDL.GPUTextureRegion()
                         region.Texture <- tex
                         region.MipLevel <- 0u
-                        region.Layer <- 0u
+                        region.Layer <- layer
                         region.X <- 0u
                         region.Y <- y
                         region.Z <- 0u
@@ -312,7 +313,24 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         region.H <- h
                         region.D <- 1u
                         SDL.UploadToGPUTexture(copyPass, &transferInfo, &region, false)
-                    | TextureLevelCopy (srcOffset, tex, mipLevel, w, h) ->
+                    | TextureRegionCopy (srcOffset, tex, x, y, w, h) ->
+                        let mutable transferInfo = SDL.GPUTextureTransferInfo()
+                        transferInfo.TransferBuffer <- transfer
+                        transferInfo.Offset <- uint32 srcOffset
+                        transferInfo.PixelsPerRow <- w
+                        transferInfo.RowsPerLayer <- h
+                        let mutable region = SDL.GPUTextureRegion()
+                        region.Texture <- tex
+                        region.MipLevel <- 0u
+                        region.Layer <- 0u
+                        region.X <- x
+                        region.Y <- y
+                        region.Z <- 0u
+                        region.W <- w
+                        region.H <- h
+                        region.D <- 1u
+                        SDL.UploadToGPUTexture(copyPass, &transferInfo, &region, false)
+                    | TextureLevelCopy (srcOffset, tex, mipLevel, w, h, layer) ->
                         // A whole compressed level, tightly packed: PixelsPerRow/RowsPerLayer stay 0,
                         // so SDL derives the pitch from the region's logical dimensions (SDL_gpu.h).
                         let mutable transferInfo = SDL.GPUTextureTransferInfo()
@@ -321,7 +339,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         let mutable region = SDL.GPUTextureRegion()
                         region.Texture <- tex
                         region.MipLevel <- mipLevel
-                        region.Layer <- 0u
+                        region.Layer <- layer
                         region.X <- 0u
                         region.Y <- 0u
                         region.Z <- 0u
@@ -416,7 +434,7 @@ let recordTexture (batch: UploadBatch) (tex: Texture) (data: byte array) (width:
         let length = int rows * rowBytes
         let srcOffset = reserve batch length
         write batch srcOffset data start length
-        batch.Copies.Add(TextureCopy(srcOffset, tex, width, y, rows))
+        batch.Copies.Add(TextureCopy(srcOffset, tex, width, y, rows, 0u))
         y <- y + rows
     if mipLevels > 1u then batch.MipTextures.Add tex
 
@@ -425,7 +443,48 @@ let recordTexture (batch: UploadBatch) (tex: Texture) (data: byte array) (width:
 let recordCompressedLevel (batch: UploadBatch) (tex: Texture) (mipLevel: int) (width: uint32) (height: uint32) (data: byte array) : unit =
     let srcOffset = reserve batch data.Length
     write batch srcOffset data 0 data.Length
-    batch.Copies.Add(TextureLevelCopy(srcOffset, tex, uint32 mipLevel, width, height))
+    batch.Copies.Add(TextureLevelCopy(srcOffset, tex, uint32 mipLevel, width, height, 0u))
+
+// Record one rectangular RGBA8 update of a 2D texture from a full-width source map.
+// Copies packed rows of the requested sub-rectangle into staging and uploads it at (x, y).
+let recordTextureUpdate (batch: UploadBatch) (tex: Texture) (data: byte array) (mapWidth: uint32) (x: uint32) (y: uint32) (width: uint32) (height: uint32) : unit =
+    let rowBytes = int width * 4
+    let sourceRowBytes = int mapWidth * 4
+    let rowsPerChunk = max 1 (StagingCapacity / max 1 rowBytes)
+    let mutable band = 0u
+    while band < height do
+        let rows = min (uint32 rowsPerChunk) (height - band)
+        let length = int rows * rowBytes
+        let srcOffset = reserve batch length
+        let mutable mapped = IntPtr.Add(batch.Staging.Value.Mapped, srcOffset)
+        for row in 0 .. int rows - 1 do
+            let sourceOffset = int (y + band + uint32 row) * sourceRowBytes + int x * 4
+            Marshal.Copy(data, sourceOffset, mapped, rowBytes)
+            mapped <- IntPtr.Add(mapped, rowBytes)
+        batch.Copies.Add(TextureRegionCopy(srcOffset, tex, x, y + band, width, rows))
+        band <- band + rows
+
+// Record one uncompressed level-0 slice of a 2D array texture, splitting into row bands.
+let recordTextureSlice (batch: UploadBatch) (tex: Texture) (layer: uint32) (data: byte array) (width: uint32) (height: uint32) (mipLevels: uint32) : unit =
+    let rowBytes = int width * 4
+    let rowsPerChunk = max 1 (StagingCapacity / max 1 rowBytes)
+    let mutable y = 0u
+    while y < height do
+        let rows = min (uint32 rowsPerChunk) (height - y)
+        let start = int y * rowBytes
+        let length = int rows * rowBytes
+        let srcOffset = reserve batch length
+        write batch srcOffset data start length
+        batch.Copies.Add(TextureCopy(srcOffset, tex, width, y, rows, layer))
+        y <- y + rows
+    if mipLevels > 1u then
+        if not (batch.MipTextures.Contains tex) then batch.MipTextures.Add tex
+
+// Record one compressed mip level of one array slice.
+let recordCompressedLevelSlice (batch: UploadBatch) (tex: Texture) (mipLevel: int) (layer: uint32) (width: uint32) (height: uint32) (data: byte array) : unit =
+    let srcOffset = reserve batch data.Length
+    write batch srcOffset data 0 data.Length
+    batch.Copies.Add(TextureLevelCopy(srcOffset, tex, uint32 mipLevel, width, height, layer))
 
 // Finish the batch: flush the remaining copies and generate mips, in one submit.
 let finishUpload (batch: UploadBatch) : unit =
@@ -702,7 +761,9 @@ type StaticPipelineSet =
       CelBlend : CullPipelines
       CelWindow : CullPipelines
       TexturePbrOpaque : CullPipelines
-      TextureCelOpaque : CullPipelines }
+      TextureCelOpaque : CullPipelines
+      LayeredPbrOpaque : CullPipelines
+      LayeredCelOpaque : CullPipelines }
 
 // Depth-tested triangle pipeline for static position/normal/uv geometry (no
 // blend attributes, no bone storage buffer). Used by environments and props,
@@ -819,6 +880,9 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
         let windowCelFrag = load SDL.GPUShaderStage.Fragment "shaders/window-cel.frag.spv" 1u 1u
         let texturePbrFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-pbr.frag.spv" 1u 5u
         let textureCelFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-cel.frag.spv" 1u 3u
+        let layeredVert = load SDL.GPUShaderStage.Vertex "shaders/layered.vert.spv" 1u 0u
+        let layeredPbrFrag = load SDL.GPUShaderStage.Fragment "shaders/layered-pbr.frag.spv" 1u 11u
+        let layeredCelFrag = load SDL.GPUShaderStage.Fragment "shaders/layered-cel.frag.spv" 1u 7u
         let mutable blend = SDL.GPUColorTargetBlendState()
         blend.EnableBlend <- true
         blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
@@ -835,7 +899,9 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
               CelBlend = makeCull staticVert celFrag (ValueSome blend) false plainInstanceLayout
               CelWindow = makeCull windowVert windowCelFrag (ValueSome blend) false windowInstanceLayout
               TexturePbrOpaque = makeCull textureVert texturePbrFrag ValueNone true textureInstanceLayout
-              TextureCelOpaque = makeCull textureVert textureCelFrag ValueNone true textureInstanceLayout }
+              TextureCelOpaque = makeCull textureVert textureCelFrag ValueNone true textureInstanceLayout
+              LayeredPbrOpaque = makeCull layeredVert layeredPbrFrag ValueNone true textureInstanceLayout
+              LayeredCelOpaque = makeCull layeredVert layeredCelFrag ValueNone true textureInstanceLayout }
         for shader in shaders do
             if shader <> IntPtr.Zero then do SDL.ReleaseGPUShader(device, shader)
         result
@@ -1017,6 +1083,8 @@ let destroy (g: Gpu) : unit =
     releaseCull g.StaticPipelines.CelWindow
     releaseCull g.StaticPipelines.TexturePbrOpaque
     releaseCull g.StaticPipelines.TextureCelOpaque
+    releaseCull g.StaticPipelines.LayeredPbrOpaque
+    releaseCull g.StaticPipelines.LayeredCelOpaque
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then

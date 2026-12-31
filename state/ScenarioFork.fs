@@ -87,7 +87,7 @@ let materialiseWith
             commands.Add(ZonePresent (name, scenarioZone.Staging, state.Zones.[name].Instance))
         else
             let previous = ScenarioZone.captureStaging state.Zones.[name]
-            if previous <> scenarioZone.Staging then
+            if not (ScenarioZone.sameStaging previous scenarioZone.Staging) then
                 do GameplayState.stageZoneIn scenario shared &state name scenarioZone.Staging
                 commands.Add(ZoneStage (name, previous, scenarioZone.Staging, state.Zones.[name].Instance))
 

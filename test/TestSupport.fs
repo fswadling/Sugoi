@@ -341,7 +341,7 @@ let prop (name: string) : Entity.Prop =
         { Base = entity name
           AssetId = Some "crate"
           SubmeshIndex = 0
-          SubmeshCount = 0; Surfaces = Surface.emptyAssignments }
+          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paint = None }
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
       Runtime = Entity.noPartRuntimePose }
@@ -352,7 +352,7 @@ let part (name: string) : Entity.Prop =
         { Base = entity name
           AssetId = None
           SubmeshIndex = 0
-          SubmeshCount = 0; Surfaces = Surface.emptyAssignments }
+          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paint = None }
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
       Runtime = Entity.noPartRuntimePose }

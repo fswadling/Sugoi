@@ -326,6 +326,7 @@ let run (args: string array) : int =
     // Free the one-shot voices before the mixer too (spec 089 FR-009): a `MIX_Track` must not outlive
     // the `MIX_Mixer` that owns it.
     do Sound.release manager.Shared.Assets.Audio manager.Shared.Voices
+    do match manager.Gameplay.PaintStore with Some store -> PaintStore.release store | _ -> ()
     do ProjectTextures.release manager.Shared.Assets manager.Gameplay.TextureStore
     do Assets.release manager.Shared.Assets
     // Release the live copies: the debug drawers are structs whose GPU buffers grow and are

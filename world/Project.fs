@@ -18,6 +18,7 @@ module Project
 open System
 open System.IO
 open System.Numerics
+open System.Runtime.CompilerServices
 open Prime
 open Entity
 open ScenarioZone
@@ -82,10 +83,29 @@ type TextureResourceDto =
       Emissive : string option }
 
 [<SymbolicExpansion>]
+type LayeredTextureDto =
+    { Resource : string
+      TileMetres : float32 }
+
+[<SymbolicExpansion>]
+type LayeredBaseDto =
+    | ImportedBase
+    | ProjectBase of LayeredTextureDto
+
+[<SymbolicExpansion>]
+type LayeredSurfaceDto =
+    { Base : LayeredBaseDto
+      Red : LayeredTextureDto option
+      Green : LayeredTextureDto option
+      Blue : LayeredTextureDto option
+      Alpha : LayeredTextureDto option }
+
+[<SymbolicExpansion>]
 type ExpressionDto =
     | Imported
     | WindowFade of ExpressionDto * Vec3Dto
     | Texture of string * float32
+    | Layered of LayeredSurfaceDto
 
 [<SymbolicExpansion>]
 type CompositionDto =
@@ -130,12 +150,30 @@ type PartSurfaceDto =
       Assignments : AssignmentsDto }
 
 [<SymbolicExpansion>]
+type PaintRefDto =
+    { Hash : string
+      OriginX : float32
+      OriginZ : float32
+      ExtentX : float32
+      ExtentZ : float32
+      Width : int
+      Height : int }
+
+[<SymbolicExpansion>]
+type PartPaintDto =
+    { Name : string
+      SubmeshIndex : int
+      SubmeshCount : int
+      Paint : PaintRefDto option }
+
+[<SymbolicExpansion>]
 type PropDto =
     { Base : EntityDto
       AssetId : string option
       SubmeshIndex : int
       SubmeshCount : int
-      Surfaces : AssignmentsDto }
+      Surfaces : AssignmentsDto
+      Paint : PaintRefDto option }
 
 [<SymbolicExpansion>]
 type TriggerCuesDto =
@@ -186,7 +224,8 @@ type LayerSettingsDto =
       Collision : bool
       Streaming : LayerStreamingDto
       Shader : ShaderAssignmentDto
-      PartSurfaces : PartSurfaceDto array }
+      PartSurfaces : PartSurfaceDto array
+      PartPaints : PartPaintDto array }
 
 [<SymbolicExpansion>]
 type PartMotionDto =
@@ -236,7 +275,7 @@ let projectPath = "project.manifest"
 
 /// The current format version (FR-010; spec 125 actor shader integration).
 [<Literal>]
-let projectVersion = 9
+let projectVersion = 10
 
 // ── the boundary conversions ──
 
@@ -305,17 +344,53 @@ let private ofLightingDto (lighting: LightingDto) : Surface.Lighting =
     | LightingDto.Pbr -> Surface.Pbr
     | LightingDto.Cel -> Surface.Cel
 
+let private toLayeredTextureDto (texture: Surface.LayeredTexture) : LayeredTextureDto =
+    { Resource = texture.Resource; TileMetres = texture.TileMetres }
+
+let private ofLayeredTextureDto (texture: LayeredTextureDto) : Surface.LayeredTexture =
+    { Resource = texture.Resource.Trim(); TileMetres = texture.TileMetres }
+
+let private toLayeredBaseDto (baseValue: Surface.LayeredBase) : LayeredBaseDto =
+    match baseValue with
+    | Surface.ImportedBase -> LayeredBaseDto.ImportedBase
+    | Surface.ProjectBase texture -> LayeredBaseDto.ProjectBase (toLayeredTextureDto texture)
+
+let private ofLayeredBaseDto (baseValue: LayeredBaseDto) : Surface.LayeredBase =
+    match baseValue with
+    | LayeredBaseDto.ImportedBase -> Surface.ImportedBase
+    | LayeredBaseDto.ProjectBase texture -> Surface.ProjectBase (ofLayeredTextureDto texture)
+
+let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfaceDto =
+    { Base = toLayeredBaseDto layered.Base
+      Red = Option.map toLayeredTextureDto layered.Red
+      Green = Option.map toLayeredTextureDto layered.Green
+      Blue = Option.map toLayeredTextureDto layered.Blue
+      Alpha = Option.map toLayeredTextureDto layered.Alpha }
+
+let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
+    let value : Surface.LayeredSurface =
+        { Base = ofLayeredBaseDto layered.Base
+          Red = Option.map ofLayeredTextureDto layered.Red
+          Green = Option.map ofLayeredTextureDto layered.Green
+          Blue = Option.map ofLayeredTextureDto layered.Blue
+          Alpha = Option.map ofLayeredTextureDto layered.Alpha }
+    match Surface.validateLayeredSurface value with
+    | Ok () -> value
+    | Error reason -> invalidArg "LayeredSurface" reason
+
 let rec private toExpressionDto (expression: Surface.Expression) : ExpressionDto =
     match expression with
     | Surface.Imported -> ExpressionDto.Imported
     | Surface.WindowFade (input, inside) -> ExpressionDto.WindowFade (toExpressionDto input, toVec3 inside)
     | Surface.Texture (resource, tileMetres) -> ExpressionDto.Texture (resource, tileMetres)
+    | Surface.Layered layered -> ExpressionDto.Layered (toLayeredSurfaceDto layered)
 
 let rec private ofExpressionDto (expression: ExpressionDto) : Surface.Expression =
     match expression with
     | ExpressionDto.Imported -> Surface.Imported
     | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto input, ofVec3 inside)
-    | ExpressionDto.Texture (resource, tileMetres) -> Surface.Texture (resource, tileMetres)
+    | ExpressionDto.Texture (resource, tileMetres) -> Surface.Texture (resource.Trim(), tileMetres)
+    | ExpressionDto.Layered layered -> Surface.Layered (ofLayeredSurfaceDto layered)
 
 let private toTextureResourceDto (resource: TextureLibrary.TextureResource) : TextureResourceDto =
     { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
@@ -400,19 +475,81 @@ let private ofAssignmentsDto (owner: string) (assignments: AssignmentsDto) : Sur
     | Ok () -> value
     | Error reason -> invalidArg owner reason
 
+let private toPaintRefDto (reference: SplatMap.Reference) : PaintRefDto =
+    { Hash = reference.Hash
+      OriginX = reference.OriginX
+      OriginZ = reference.OriginZ
+      ExtentX = reference.ExtentX
+      ExtentZ = reference.ExtentZ
+      Width = reference.Width
+      Height = reference.Height }
+
+let private ofPaintRefDto (dto: PaintRefDto) : SplatMap.Reference =
+    { Hash = dto.Hash
+      OriginX = dto.OriginX
+      OriginZ = dto.OriginZ
+      ExtentX = dto.ExtentX
+      ExtentZ = dto.ExtentZ
+      Width = dto.Width
+      Height = dto.Height }
+
+/// Loader for paint payloads; replaced around decode/load calls with the project-rooted or injected loader.
+let mutable private paintLoader : SplatMap.Reference -> Result<byte[], string> = fun _ -> Error "paint payload was not loaded"
+
+/// Paint maps are immutable once registered; cache their content identity and the root whose blob
+/// has already been verified so unrelated saves neither rehash nor reread their payloads.
+type private PaintIdentity =
+    { Reference : SplatMap.Reference
+      mutable VerifiedRoot : string option }
+
+let private paintIdentities = ConditionalWeakTable<SplatMap.Map, PaintIdentity>()
+
+let private paintIdentity (map: SplatMap.Map) : PaintIdentity =
+    let mutable existing = Unchecked.defaultof<PaintIdentity>
+    if paintIdentities.TryGetValue(map, &existing) then existing
+    else
+        let entry =
+            { Reference = SplatMap.referenceOf map (SplatMap.hashMap map)
+              VerifiedRoot = None }
+        paintIdentities.Add(map, entry)
+        entry
+
+let private toPaintDto (paint: SplatMap.Paint option) : PaintRefDto option =
+    match paint with
+    | None -> None
+    | Some (SplatMap.Painted map) -> Some (toPaintRefDto (paintIdentity map).Reference)
+    | Some (SplatMap.Damaged (reference, _)) -> Some (toPaintRefDto reference)
+
+let private ofPaintDto (paint: PaintRefDto option) : SplatMap.Paint option =
+    match paint with
+    | None -> None
+    | Some dto ->
+        let reference = ofPaintRefDto dto
+        match SplatMap.validateReference reference with
+        | Error reason -> Some (SplatMap.Damaged (reference, reason))
+        | Ok () ->
+            match paintLoader reference with
+            | Error reason -> Some (SplatMap.Damaged (reference, reason))
+            | Ok bytes ->
+                match SplatMap.decode reference bytes with
+                | Ok map -> Some (SplatMap.Painted map)
+                | Error reason -> Some (SplatMap.Damaged (reference, reason))
+
 let private toPropDto (p: PropState) : PropDto =
     { Base = toEntityDto p.Base
       AssetId = p.AssetId
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
-      Surfaces = toAssignmentsDto p.Surfaces }
+      Surfaces = toAssignmentsDto p.Surfaces
+      Paint = toPaintDto p.Paint }
 
 let private ofPropDto (p: PropDto) : PropState =
     { Base = ofEntityDto p.Base
       AssetId = p.AssetId
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
-      Surfaces = ofAssignmentsDto (sprintf "Prop '%s'.Surfaces" p.Base.Name) p.Surfaces }
+      Surfaces = ofAssignmentsDto (sprintf "Prop '%s'.Surfaces" p.Base.Name) p.Surfaces
+      Paint = ofPaintDto p.Paint }
 
 /// Layer part snapshots must not carry standalone surfaces; the layer owns their assignments.
 let private ofPartSnapshotDto (p: PropDto) : PropState =
@@ -423,7 +560,8 @@ let private ofPartSnapshotDto (p: PropDto) : PropState =
       AssetId = p.AssetId
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
-      Surfaces = Surface.emptyAssignments }
+      Surfaces = Surface.emptyAssignments
+      Paint = None }
 
 let private toTransformDto (t: Transform) : TransformDto =
     { Position = toVec3 t.Position; Rotation = toQuat t.Rotation; Scale = toVec3 t.Scale }
@@ -465,12 +603,25 @@ let private ofPartSurfaceDto (part: PartSurfaceDto) : Surface.PartSurface =
       SubmeshCount = part.SubmeshCount
       Assignments = ofAssignmentsDto owner part.Assignments }
 
+let private toPartPaintDto (entry: SplatMap.PartPaint) : PartPaintDto =
+    { Name = entry.Name
+      SubmeshIndex = entry.SubmeshIndex
+      SubmeshCount = entry.SubmeshCount
+      Paint = toPaintDto entry.Paint }
+
+let private ofPartPaintDto (entry: PartPaintDto) : SplatMap.PartPaint =
+    { Name = entry.Name
+      SubmeshIndex = entry.SubmeshIndex
+      SubmeshCount = entry.SubmeshCount
+      Paint = ofPaintDto entry.Paint }
+
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
     { Visible = s.Visible
       Collision = s.Collision
       Streaming = toLayerStreamingDto s.Streaming
       Shader = toShaderAssignmentDto s.Shader
-      PartSurfaces = Array.map toPartSurfaceDto s.PartSurfaces }
+      PartSurfaces = Array.map toPartSurfaceDto s.PartSurfaces
+      PartPaints = Array.map toPartPaintDto s.PartPaints }
 
 let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : LayerSettings =
     let surfaces = Array.map ofPartSurfaceDto s.PartSurfaces
@@ -478,11 +629,16 @@ let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : Layer
     match validation with
     | Error reason -> invalidArg "LayerSettings.PartSurfaces" (sprintf "layer '%s': %s" layerName reason)
     | Ok () ->
-        { Visible = s.Visible
-          Collision = s.Collision
-          Streaming = ofLayerStreamingDto s.Streaming
-          Shader = ofShaderAssignmentDto (sprintf "layer '%s'.Shader" layerName) s.Shader
-          PartSurfaces = surfaces }
+        let partPaints = Array.map ofPartPaintDto s.PartPaints
+        match EnvironmentLayer.validateRetainedPartPaints partPaints with
+        | Error reason -> invalidArg "LayerSettings.PartPaints" (sprintf "layer '%s': %s" layerName reason)
+        | Ok () ->
+            { Visible = s.Visible
+              Collision = s.Collision
+              Streaming = ofLayerStreamingDto s.Streaming
+              Shader = ofShaderAssignmentDto (sprintf "layer '%s'.Shader" layerName) s.Shader
+              PartSurfaces = surfaces
+              PartPaints = partPaints }
 
 let private toPartMotionDto (m: PartMotionDefinition) : PartMotionDto =
     match m with
@@ -612,6 +768,20 @@ let private toContentsDto (c: ScenarioContents) : ContentsDto =
 let private ofContentsDto (c: ContentsDto) : ScenarioContents =
     { Zones = Map.map (fun _ z -> ofZoneDto z) c.Zones; Cue = c.Cue }
 
+/// Strict part-paint validation for scenario fragments and registration paths: a retained
+/// `Damaged` reference whose metadata is invalid is rejected there, while project open keeps it.
+let private validateContentsPartPaints (contents: ScenarioContents) : Result<unit, string> =
+    let mutable failure = None
+    for KeyValue (_, zone) in contents.Zones do
+        for layer in zone.Staging.Layers do
+            if failure.IsNone then
+                match EnvironmentLayer.validatePartPaints layer.Settings.PartPaints with
+                | Ok () -> ()
+                | Error reason -> failure <- Some (sprintf "LayerSettings.PartPaints: layer '%s': %s" layer.Name reason)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
 let private toProject (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Project =
@@ -627,6 +797,126 @@ let private toProject (textures: TextureLibrary.TextureLibrary) (library: Shader
         |> OMap.toSeq
         |> Seq.map (fun (name, contents) -> { Name = name; Contents = Option.map toContentsDto contents })
         |> Seq.toArray }
+
+// ── paint payloads ──
+
+let private stagingPaintEntries (staging: ZoneStaging) : SplatMap.Paint option seq =
+    seq {
+        for prop in staging.Props do
+            yield prop.Paint
+        for layer in staging.Layers do
+            for entry in layer.Settings.PartPaints do
+                yield entry.Paint
+    }
+
+let private registryPaintEntries (registry: Registry) : SplatMap.Paint option seq =
+    seq {
+        for _, contentsOpt in OMap.toSeq registry do
+            match contentsOpt with
+            | None -> ()
+            | Some contents ->
+                for KeyValue (_, zone) in contents.Zones do
+                    yield! stagingPaintEntries zone.Staging
+    }
+
+let private damagedPaintDetail (zoneName: string) (staging: ZoneStaging) : string option =
+    let propFailure =
+        staging.Props
+        |> Array.tryPick (fun prop ->
+            match prop.Paint with
+            | Some (SplatMap.Damaged (_, reason)) -> Some (sprintf "zone '%s' prop '%s': %s" zoneName prop.Base.Name reason)
+            | _ -> None)
+    match propFailure with
+    | Some _ -> propFailure
+    | None ->
+        staging.Layers
+        |> Array.tryPick (fun layer ->
+            layer.Settings.PartPaints
+            |> Array.tryPick (fun entry ->
+                match entry.Paint with
+                | Some (SplatMap.Damaged (_, reason)) ->
+                    Some (sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d): %s" zoneName layer.Name entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1) reason)
+                | _ -> None))
+
+/// First damaged paint target in a scenario's contents, with its identity and reason.
+let damagedPaintInContents (contents: ScenarioContents) : string option =
+    contents.Zones
+    |> Seq.tryPick (fun (KeyValue (zoneName, zone)) -> damagedPaintDetail zoneName zone.Staging)
+
+/// First damaged paint target in a scenario registry, with its identity and reason.
+let damagedPaintInRegistry (registry: Registry) : string option =
+    OMap.toSeq registry
+    |> Seq.tryPick (fun (scenarioName, contentsOpt) ->
+        match contentsOpt with
+        | None -> None
+        | Some contents ->
+            match damagedPaintInContents contents with
+            | Some detail -> Some (sprintf "scenario '%s' %s" scenarioName detail)
+            | None -> None)
+
+let hasDamagedPaint (registry: Registry) : bool =
+    damagedPaintInRegistry registry |> Option.isSome
+
+let hasDamagedPaintInContents (contents: ScenarioContents) : bool =
+    damagedPaintInContents contents |> Option.isSome
+
+let private ensureMapWritten (root: string) (map: SplatMap.Map) : Result<unit, string> =
+    let identity = paintIdentity map
+    let path = PaintStore.blobPath root identity.Reference.Hash
+    match identity.VerifiedRoot with
+    | Some verified when verified = root && File.Exists path -> Ok ()
+    | _ ->
+        match PaintStore.writeMapIfMissing root map with
+        | Error reason -> Error reason
+        | Ok _ ->
+            identity.VerifiedRoot <- Some root
+            Ok ()
+
+let private ensureMapVerified (root: string) (map: SplatMap.Map) : Result<unit, string> =
+    let identity = paintIdentity map
+    match PaintStore.writeMapIfMissing root map with
+    | Error reason -> Error reason
+    | Ok _ ->
+        identity.VerifiedRoot <- Some root
+        Ok ()
+
+let private ensurePaintsWrittenUsing (write: string -> SplatMap.Map -> Result<unit, string>) (root: string) (registry: Registry) : Result<unit, string> =
+    let mutable result = Ok ()
+    for entry in registryPaintEntries registry do
+        if result.IsOk then
+            match entry with
+            | Some (SplatMap.Painted map) ->
+                match write root map with
+                | Error reason -> result <- Error reason
+                | Ok _ -> ()
+            | Some (SplatMap.Damaged _) | None -> ()
+    result
+
+/// Write all painted registered payloads atomically before a manifest write. Already written and
+/// content-addressed blobs are left in place; a failed write stops the sequence.
+let ensurePaintsWritten (root: string) (registry: Registry) : Result<unit, string> =
+    ensurePaintsWrittenUsing ensureMapWritten root registry
+
+/// Explicit registration verification: reread/repair captured payloads even when a fast save
+/// previously verified the same map identity.
+let ensureRegisteredPaintsWritten (registry: Registry) : Result<unit, string> =
+    let full = Path.GetFullPath projectPath
+    let root =
+        match Path.GetDirectoryName full with
+        | null | "" -> "."
+        | directory -> directory
+    ensurePaintsWrittenUsing ensureMapVerified root registry
+
+let private projectRootFor (path: string) : string =
+    let full = Path.GetFullPath path
+    match Path.GetDirectoryName full with
+    | null | "" -> "."
+    | directory -> directory
+
+let private rootPaintLoader (root: string) (reference: SplatMap.Reference) : Result<byte[], string> =
+    match PaintStore.readMap root reference with
+    | Ok map -> Ok (SplatMap.encode map)
+    | Error reason -> Error reason
 
 let private validateChain (library: ShaderLibrary.ShaderLibrary) (context: string) (chain: Surface.ShaderAssignment option list) : Result<unit, string> =
     match ShaderLibrary.resolveChain library chain with
@@ -670,6 +960,14 @@ let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: Shad
             | Ok () -> ()
             | Error reason -> failure <- Some reason
     check "project shader texture references" <| ShaderLibrary.validateTextureReferences textures library
+    check "project layered definitions" <|
+        (let mutable failure = None
+         for definition in ShaderLibrary.definitions library do
+             if failure.IsNone then
+                 match Surface.validateComposition definition.Composition with
+                 | Ok () -> ()
+                 | Error reason -> failure <- Some (sprintf "shader definition '%s': %s" (definition.Name.Trim()) reason)
+         match failure with Some reason -> Error reason | None -> Ok ())
     check "project default actor shader" <|
         match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
         | Ok () -> Ok ()
@@ -941,6 +1239,79 @@ let private prettyPrintProject (value: 'a) : string =
     let symbol = valueToSymbol value |> stripEmptyPartMotions
     PrettyPrinter.prettyPrintSymbol symbol PrettyPrinter.defaultPrinter
 
+// ── raw symbolic validation (Prime accepts duplicate/unknown record fields) ──
+
+let private symbolFieldName (node: Symbol) : string option =
+    match node with
+    | Symbol.Symbols ([ Symbol.Atom (name, _) | Symbol.Text (name, _); _ ], _) -> Some name
+    | _ -> None
+
+let private isSymbolField (node: Symbol) : bool =
+    symbolFieldName node |> Option.isSome
+
+let private symbolFieldValue (name: string) (node: Symbol) : Symbol option =
+    match node with
+    | Symbol.Symbols (items, _) ->
+        items
+        |> List.tryPick (fun item ->
+            match item with
+            | Symbol.Symbols ([ (Symbol.Atom (key, _) | Symbol.Text (key, _)); value ], _) when key = name -> Some value
+            | _ -> None)
+    | _ -> None
+
+let rec private symbolItems (node: Symbol) : Symbol list =
+    match node with
+    | Symbol.Symbols (items, _) -> items
+    | Symbol.Quote (inner, _) -> symbolItems inner
+    | _ -> []
+
+let private validateLayeredFields (fields: Symbol list) : unit =
+    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha" ]
+    let seen = System.Collections.Generic.HashSet<string>()
+    for field in fields do
+        match symbolFieldName field with
+        | None -> failwith "layered surface has a malformed field"
+        | Some name ->
+            if not (allowed.Contains name) then
+                failwithf "layered surface: unknown field '%s'" name
+            if not (seen.Add name) then
+                failwithf "layered surface: duplicate field '%s'" name
+    let channelCount =
+        fields
+        |> List.countBy (fun field -> symbolFieldName field |> Option.defaultValue "")
+        |> List.sumBy (fun (name, count) -> if name = "Red" || name = "Green" || name = "Blue" || name = "Alpha" then count else 0)
+    if channelCount > 4 then failwith "layered surface: a fifth channel is not supported"
+
+let rec private validateLayeredSymbolNode (node: Symbol) : unit =
+    match node with
+    | Symbol.Symbols (items, _) ->
+        match items with
+        | Symbol.Atom ("Layered", _) :: rest ->
+            let fields =
+                match rest with
+                | [ Symbol.Symbols (inner, _) ] when inner |> List.forall isSymbolField -> inner
+                | _ when rest |> List.forall isSymbolField -> rest
+                | _ -> failwith "layered surface has malformed fields"
+            validateLayeredFields fields
+            List.iter validateLayeredSymbolNode fields
+        | _ -> List.iter validateLayeredSymbolNode items
+    | Symbol.Quote (inner, _) -> validateLayeredSymbolNode inner
+    | _ -> ()
+
+/// Validate raw layered surfaces only in shader definitions' Composition.Surface expressions;
+/// unrelated authored names elsewhere (zones, parts, textures) are not surface expressions.
+let private validateLayeredShaders (root: Symbol) : unit =
+    match symbolFieldValue "Shaders" root with
+    | None -> ()
+    | Some shaders ->
+        for definition in symbolItems shaders do
+            match symbolFieldValue "Composition" definition with
+            | None -> ()
+            | Some composition ->
+                match symbolFieldValue "Surface" composition with
+                | None -> ()
+                | Some surface -> validateLayeredSymbolNode surface
+
 /// One decoded project document: the shared texture and shader libraries, default actor shader and scenario library.
 [<Struct>]
 type Snapshot =
@@ -957,11 +1328,25 @@ let encodeWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary
 let encode (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
     encodeWith TextureLibrary.empty library defaultActorShader registry
 
-/// Text back to a project. Raises on malformed text or an unsupported version — both are the loader's to report.
-let decode (text: string) : Snapshot =
+let private withPaintLoader (loader: SplatMap.Reference -> Result<byte[], string>) (action: unit -> 'T) : 'T =
+    let previous = paintLoader
+    paintLoader <- loader
+    try action ()
+    finally paintLoader <- previous
+
+/// Text back to a project with an explicit paint payload loader. Raises on malformed text,
+/// duplicate/unknown layered fields or an unsupported version — the loader's to report.
+let decodeWithLoader (loader: SplatMap.Reference -> Result<byte[], string>) (text: string) : Snapshot =
     withDecodeContext text (fun () ->
-        let textures, library, defaultActorShader, registry = scvalue<Project> text |> ofProject
-        { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry })
+        let symbol = scvalue<Symbol> text
+        validateLayeredShaders symbol
+        withPaintLoader loader (fun () ->
+            let textures, library, defaultActorShader, registry = scvalue<Project> text |> ofProject
+            { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }))
+
+/// Text back to a project without payload files: paint references resolve to Damaged.
+let decode (text: string) : Snapshot =
+    decodeWithLoader (fun reference -> Error (sprintf "paint payload '%s' was not loaded" reference.Hash)) text
 
 /// One scenario's bare contents as s-syntax (the MCP scenario fragment, spec 108).
 let encodeContents (contents: ScenarioContents) : string =
@@ -969,7 +1354,15 @@ let encodeContents (contents: ScenarioContents) : string =
 
 /// Bare scenario-contents fragment text back to contents, or the failure's message when it cannot be read.
 let tryDecodeContents (text: string) : Result<ScenarioContents, string> =
-    try Ok (withDecodeContext text (fun () -> scvalue<ContentsDto> text |> ofContentsDto)) with ex -> Error ex.Message
+    try
+        let loader = rootPaintLoader (projectRootFor projectPath)
+        Ok (withDecodeContext text (fun () ->
+            let contents =
+                withPaintLoader loader (fun () -> scvalue<ContentsDto> text |> ofContentsDto)
+            match validateContentsPartPaints contents with
+            | Error reason -> invalidArg "ScenarioContents" reason
+            | Ok () -> contents))
+    with ex -> Error ex.Message
 
 /// One cue value as s-syntax (the MCP cue payload, spec 108).
 let encodeCue (cue: Cue.Cue) : string =
@@ -986,8 +1379,8 @@ let private readText (path: string) : string option =
     if File.Exists path then Some (File.ReadAllText path) else None
 
 /// Text back to a project, or the failure's message when it cannot be read. The caller decides the policy.
-let private tryDecode (text: string) : Result<Snapshot, string> =
-    try Ok (decode text) with ex -> Error ex.Message
+let private tryDecodeWith (loader: SplatMap.Reference -> Result<byte[], string>) (text: string) : Result<Snapshot, string> =
+    try Ok (decodeWithLoader loader text) with ex -> Error ex.Message
 
 /// Write `text` atomically: a temporary file, then a rename over the target, so an interrupted write cannot
 /// corrupt the last good file (FR-006). Reports a failure, leaving the last good file; true when it wrote.
@@ -1007,24 +1400,36 @@ let private emptySnapshot () : Snapshot =
     { Textures = TextureLibrary.empty; Shaders = ShaderLibrary.empty; DefaultActorShader = None; Scenarios = ScenarioRegistry.create () }
 
 /// Decode with the **startup** policy: a good file's project, or a reported empty project for a damaged one (FR-009).
-let private decodeStartup (path: string) (text: string) : Snapshot =
-    match tryDecode text with
+let private decodeStartupWith (loader: SplatMap.Reference -> Result<byte[], string>) (path: string) (text: string) : Snapshot =
+    match tryDecodeWith loader text with
     | Ok snapshot -> snapshot
     | Error message ->
         do Diagnostics.reportf "project: '%s' could not be read (%s); starting with an empty library" path message
         emptySnapshot ()
 
-/// Read a project file. A missing file is the empty project — the expected first run, not an error (FR-008). A
-/// file that cannot be read or parsed, or whose version is not understood, is reported and yields the empty
-/// project, leaving the file untouched (FR-009).
-let loadFrom (path: string) : Snapshot =
+/// Read a project file with an explicit paint loader. A missing file is the empty project.
+let loadFromWith (loader: SplatMap.Reference -> Result<byte[], string>) (path: string) : Snapshot =
     match readText path with
     | None -> emptySnapshot ()
-    | Some text -> decodeStartup path text
+    | Some text ->
+        let snapshot = decodeStartupWith loader path text
+        match damagedPaintInRegistry snapshot.Scenarios with
+        | Some detail ->
+            do Diagnostics.reportf "project: '%s' contains damaged paint (%s); recover or reset it before registering" path detail
+        | None -> ()
+        snapshot
+
+/// Read a project file rooted at its own directory. A missing file is the empty project; a file
+/// that cannot be read/parsed or whose version is unsupported is reported and yields the empty
+/// project, leaving the file untouched.
+let loadFrom (path: string) : Snapshot =
+    loadFromWith (rootPaintLoader (projectRootFor path)) path
 
 /// Write the project atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
 let saveToWith (path: string) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
-    ignore (writeAtomic path (encodeWith textures library defaultActorShader registry))
+    match ensurePaintsWritten (projectRootFor path) registry with
+    | Error reason -> Diagnostics.reportf "project: paint payloads could not be written (%s); keeping the previous file" reason
+    | Ok () -> ignore (writeAtomic path (encodeWith textures library defaultActorShader registry))
 
 let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
     saveToWith path TextureLibrary.empty library defaultActorShader registry
@@ -1081,7 +1486,7 @@ let load (store: Store) : Snapshot =
     let snapshot =
         match text with
         | None -> emptySnapshot ()
-        | Some text -> decodeStartup projectPath text
+        | Some text -> decodeStartupWith (rootPaintLoader (projectRootFor projectPath)) projectPath text
     match text with Some text -> store.LastText <- text | None -> ()
     do store.LastWritten <- snapshot
     do store.LastAttempted <- snapshot
@@ -1102,6 +1507,11 @@ let persistWith (store: Store) (textures: TextureLibrary.TextureLibrary) (librar
 
     let text = encodeWith textures library defaultActorShader registry
     store.LastAttempted <- snapshot
+    match ensurePaintsWritten (projectRootFor projectPath) registry with
+    | Error reason ->
+        do Diagnostics.reportf "project: paint payloads could not be written (%s); keeping the previous file" reason
+        store.WriteFailed <- true
+    | Ok () ->
     if writeAtomic projectPath text then
         do store.LastText <- text
         do store.LastWritten <- snapshot
@@ -1154,8 +1564,15 @@ let pollExternalWithTextures (store: Store) (dt: float) (validate: TextureLibrar
     | Some text ->
     if text = store.LastText then None else
 
-    match tryDecode text with
+    let root = projectRootFor projectPath
+    match tryDecodeWith (rootPaintLoader root) text with
     | Ok snapshot ->
+        match damagedPaintInRegistry snapshot.Scenarios with
+        | Some detail ->
+            store.RetryBlocked <- true
+            do Diagnostics.reportf "project: '%s' changed but contains damaged paint (%s); keeping the running project" projectPath detail
+            None
+        | None ->
         match validate snapshot.Textures snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios with
         | Error reason ->
             store.RetryBlocked <- true

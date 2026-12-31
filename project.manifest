@@ -1,4 +1,4 @@
-[[Version 9]
+[[Version 10]
  [Textures
   [Some
    [[[Name grass]
@@ -18,7 +18,15 @@
    [[Name Grass]
     [Composition
      [[Lighting Pbr]
-      [Surface [Texture grass 1]]]]]
+      [Surface
+       [Layered
+        [[Base ImportedBase]
+         [Red
+          [Some
+           [[Resource grass] [TileMetres 1]]]]
+         [Green None]
+         [Blue None]
+         [Alpha None]]]]]]]
    [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]
@@ -1988,7 +1996,8 @@
                             [[Inside
                               [Some
                                [[X 0] [Y -1] [Z 0]]]]]]]]]
-                        [Slots []]]]]]]]]
+                        [Slots []]]]]]]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]
                  [PartMotions
@@ -2126,7 +2135,8 @@
                             [[Inside
                               [Some
                                [[X 0] [Y 1] [Z 0]]]]]]]]]
-                        [Slots []]]]]]]]]
+                        [Slots []]]]]]]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name Classroom]
@@ -2532,7 +2542,8 @@
                             [[Inside
                               [Some
                                [[X 0] [Y -1] [Z 0]]]]]]]]]
-                        [Slots []]]]]]]]]
+                        [Slots []]]]]]]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name Gymnasium]
@@ -2554,7 +2565,8 @@
                     [[Shader [Some Standard]]
                      [Overrides
                       [[Inside None]]]]]
-                   [PartSurfaces []]]]
+                   [PartSurfaces []]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]
                  [PartMotions
@@ -2602,7 +2614,8 @@
                     [[Shader [Some Standard]]
                      [Overrides
                       [[Inside None]]]]]
-                   [PartSurfaces []]]]
+                   [PartSurfaces []]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "School Restrooms"]
@@ -2624,7 +2637,8 @@
                     [[Shader [Some Standard]]
                      [Overrides
                       [[Inside None]]]]]
-                   [PartSurfaces []]]]
+                   [PartSurfaces []]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "School Library"]
@@ -2670,7 +2684,8 @@
                             [[Inside
                               [Some
                                [[X 0] [Y -1] [Z 0]]]]]]]]]
-                        [Slots []]]]]]]]]
+                        [Slots []]]]]]]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]
                 [[Name "Midori Pool"]
@@ -2692,7 +2707,8 @@
                     [[Shader [Some Standard]]
                      [Overrides
                       [[Inside None]]]]]
-                   [PartSurfaces []]]]
+                   [PartSurfaces []]
+                   [PartPaints []]]]
                  [Link Linked]
                  [Parts []]]]]]
              [Environment None]

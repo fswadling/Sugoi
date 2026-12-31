@@ -301,14 +301,16 @@ let handleShortcuts (shared: SharedState.SharedState) (input: Input.Input) (stat
         // focus / delete / duplicate
         if Input.isPressed Input.Key.F input then focus &state
         if Input.isPressed Input.Key.Delete input then
+            if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
             do cancelShaderGesture &state
             do Selection.delete shared &state
         if Input.isCtrl input && Input.isPressed Input.Key.D input then
+            if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
             do cancelShaderGesture &state
             do Selection.duplicate shared &state
 
-        // undo / redo (blocked mid-drag so an in-progress gesture isn't corrupted)
-        if state.Editor.Drag = None then
+        // undo / redo (blocked mid-drag or during an active paint stroke)
+        if state.Editor.Drag = None && state.Editor.PaintStroke.IsNone then
             if Input.isCtrl input && Input.isPressed Input.Key.Z input && not (Input.isShift input) then
                 do undoStep shared &state
             if Input.isCtrl input && Input.isPressed Input.Key.Y input then
@@ -320,10 +322,16 @@ let handleShortcuts (shared: SharedState.SharedState) (input: Input.Input) (stat
                 do cancelShaderGesture &state
                 Undo.clearZones shared &state
 
-    // Escape returns to the main menu after cancelling any in-progress shader gesture.
+    // Escape cancels an active paint stroke first; with no stroke it leaves paint mode before
+    // the existing Escape-to-menu behaviour. Otherwise it returns to the main menu.
     if Input.isPressed Input.Key.Escape input then
-        do cancelShaderGesture &state
-        transition <- Screen.ScreenTransition.Next Screen.ScreenKind.MainMenu
+        if state.Editor.PaintStroke.IsSome then
+            PaintTool.cancelStroke &state
+        elif state.Editor.PaintMode then
+            state.Editor <- { state.Editor with PaintMode = false }
+        else
+            do cancelShaderGesture &state
+            transition <- Screen.ScreenTransition.Next Screen.ScreenKind.MainMenu
 
     // Ctrl+Tab / Ctrl+Shift+Tab cycle docked panel focus
     if Input.isCtrl input && Input.isPressed Input.Key.Tab input then
@@ -360,8 +368,10 @@ let private beginDragOrPick (assets: Assets.AssetManager) (physics: Physics.Worl
 
 // Handle one frame of left-button interaction: begin a drag/pick on press, apply
 // the drag while held, and finish on release.
-let private interact (assets: Assets.AssetManager) (physics: Physics.World) (input: Input.Input) (viewportW: float32) (viewportH: float32) (state: byref<GameplayState.GameplayState>) : unit =
-    if input.LeftPressed && not (ImGui.wantCaptureMouse()) then
+let private interact (shared: SharedState.SharedState) (assets: Assets.AssetManager) (physics: Physics.World) (input: Input.Input) (viewportW: float32) (viewportH: float32) (state: byref<GameplayState.GameplayState>) : unit =
+    if state.Editor.PaintMode then
+        PaintTool.update shared input viewportW viewportH &state
+    elif input.LeftPressed && not (ImGui.wantCaptureMouse()) then
         do beginDragOrPick assets physics input viewportW viewportH &state
     else if state.Editor.Drag <> None && input.LeftDown then
         do applyDrag physics viewportW viewportH input.MouseX input.MouseY &state
@@ -411,12 +421,14 @@ let update (shared: SharedState.SharedState) (frame: Screen.Frame) (state: byref
 
     if not state.Editing then Screen.ScreenTransition.None else
 
+    let previousSelection = state.Editor.Selection
     let transition = handleShortcuts shared frame.Input &state
 
     // keyboard nudge (editor mode only)
     do updateNudge state.Physics frame.Input &state
     // viewport selection + gizmo drag (editor mode only)
-    do interact shared.Assets state.Physics frame.Input frame.WindowW frame.WindowH &state
+    do interact shared shared.Assets state.Physics frame.Input frame.WindowW frame.WindowH &state
+    if state.Editor.PaintStroke.IsSome && state.Editor.Selection <> previousSelection then PaintTool.cancelStroke &state
     do updateCamera frame.Input frame.Dt &state
 
     transition

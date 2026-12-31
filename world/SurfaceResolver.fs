@@ -13,31 +13,70 @@ open EnvironmentRender
 open SlotMap
 open Surface
 
-let private entryFor (resolved: Result<ShaderLibrary.ResolvedShader, string>) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) : ResolvedEntry =
-    match resolved with
-    | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-    | Ok resolved ->
-        let composition = resolved.Effective
+let private baseTechnique (lighting: Surface.Lighting) : Surface.Technique =
+    match lighting with
+    | Surface.Pbr -> Surface.StaticPbr
+    | Surface.Cel -> Surface.StaticCel
+
+let private textureTechnique (lighting: Surface.Lighting) : Surface.Technique =
+    match lighting with
+    | Surface.Pbr -> Surface.StaticTexturePbr
+    | Surface.Cel -> Surface.StaticTextureCel
+
+let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry =
+    let composition = resolved.Effective
+    match composition.Surface, sub.Material.AlphaMode with
+    | Surface.Layered layered, Gltf.Opaque ->
+        let layeredKey = resolved.Definition.Name
+        match paint with
+        | Some (SplatMap.Damaged _) ->
+            { Surface.emptyResolved with Technique = Surface.StaticDiagnostic; LayeredKey = layeredKey }
+        | Some (SplatMap.Painted map) ->
+            { Surface.emptyResolved with
+                Technique = Surface.staticTechnique composition
+                LayeredKey = layeredKey
+                PaintKey = paintKey
+                InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(map.OriginX, map.OriginZ, map.ExtentX, map.ExtentZ) } }
+        | None ->
+            match layered.Base with
+            | Surface.ImportedBase ->
+                { Surface.emptyResolved with Technique = baseTechnique composition.Lighting; LayeredKey = layeredKey }
+            | Surface.ProjectBase texture ->
+                { Surface.emptyResolved with
+                    Technique = textureTechnique composition.Lighting
+                    LayeredKey = layeredKey
+                    Resource = texture.Resource
+                    InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(texture.TileMetres, 0.0f, 0.0f, 0.0f) } }
+    | Surface.Layered _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+    | _ ->
         match composition.Surface, sub.Material.AlphaMode with
-        | Texture (resource, tileMetres), Gltf.Opaque ->
-            { Technique = Surface.staticTechnique composition
-              Resource = resource
-              InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(tileMetres, 0.0f, 0.0f, 0.0f) } }
-        | Texture _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-        | WindowFade (_, inside), alpha ->
+        | Surface.Texture (resource, tileMetres), Gltf.Opaque ->
+            { Surface.emptyResolved with
+                Technique = textureTechnique composition.Lighting
+                Resource = resource
+                InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(tileMetres, 0.0f, 0.0f, 0.0f) } }
+        | Surface.Texture _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+        | Surface.WindowFade (_, inside), alpha ->
             let effective = match alpha with Gltf.Blend -> composition | _ -> { composition with Surface = Imported }
             let technique = Surface.staticTechnique effective
             match alpha with
             | Gltf.Blend when Gltf.boundsValid bounds ->
-                { Technique = technique
-                  Resource = ""
-                  InstanceData =
-                    { Data0 = Vector4(bounds.Min, 1.0f)
-                      Data1 = Vector4(bounds.Max, 0.0f)
-                      Data2 = Vector4(inside, 0.0f) } }
+                { Surface.emptyResolved with
+                    Technique = technique
+                    InstanceData =
+                        { Data0 = Vector4(bounds.Min, 1.0f)
+                          Data1 = Vector4(bounds.Max, 0.0f)
+                          Data2 = Vector4(inside, 0.0f) } }
             | _ -> { Surface.emptyResolved with Technique = technique }
-        | Imported, _ ->
-            { Surface.emptyResolved with Technique = Surface.staticTechnique composition }
+        | Surface.Imported, _ ->
+            { Surface.emptyResolved with Technique = baseTechnique composition.Lighting }
+        | Surface.Layered _, _ ->
+            { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+
+let private entryFor (resolved: Result<ShaderLibrary.ResolvedShader, string>) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) : ResolvedEntry =
+    match resolved with
+    | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+    | Ok resolved -> layeredEntry resolved bounds sub None ""
 
 let private resolveSliceWith
     (library: ShaderLibrary.ShaderLibrary)
@@ -47,7 +86,9 @@ let private resolveSliceWith
     (bounds: Gltf.Bounds)
     (subs: LoadedSubmesh array)
     (submeshIndex: int)
-    (submeshCount: int) : ResolvedEntry array =
+    (submeshCount: int)
+    (paint: SplatMap.Paint option)
+    (paintKey: string) : ResolvedEntry array =
     if submeshCount <= 0 then Array.empty
     elif not (Surface.hasAssignments assignments) && parent.IsNone then Array.empty
     else
@@ -64,16 +105,25 @@ let private resolveSliceWith
                 match parent with
                 | Some _ -> ShaderLibrary.resolveSlot library parent.Value part slot
                 | None -> ShaderLibrary.resolvePropSlot library part slot
-            entries.[i - submeshIndex] <- entryFor resolved bounds sub
+            entries.[i - submeshIndex] <-
+                match resolved with
+                | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+                | Ok resolved -> layeredEntry resolved bounds sub paint paintKey
     entries
+
+let private resolvePropSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry array =
+    resolveSliceWith library None assignments.Whole assignments bounds subs submeshIndex submeshCount paint paintKey
 
 /// Resolve the submesh slice `[submeshIndex .. submeshIndex + submeshCount - 1]` for a standalone prop.
 let resolvePropSlice (library: ShaderLibrary.ShaderLibrary) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
-    resolveSliceWith library None assignments.Whole assignments bounds subs submeshIndex submeshCount
+    resolvePropSliceWithPaint library assignments bounds subs submeshIndex submeshCount None ""
+
+let private resolvePartSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry array =
+    resolveSliceWith library (Some layerShader) partAssignment assignments bounds subs submeshIndex submeshCount paint paintKey
 
 /// Resolve the submesh slice for an environment part under its layer selection.
 let resolvePartSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
-    resolveSliceWith library (Some layerShader) partAssignment assignments bounds subs submeshIndex submeshCount
+    resolvePartSliceWithPaint library layerShader partAssignment assignments bounds subs submeshIndex submeshCount None ""
 
 /// Keep the previous name for callers that resolve an explicit slice.
 let resolveSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
@@ -93,6 +143,17 @@ let partAssignments (layer: EnvironmentLayer) (name: string) (submeshIndex: int)
         | ValueNone -> Surface.emptyAssignments
     | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> Surface.emptyAssignments
 
+/// Stored paint resolves only for a unique live part identity, matching surface assignments.
+/// Ambiguous/missing parts keep their local state (normally unpainted) without consuming the
+/// stored entry, which remains available for recovery through the layer Inspector.
+let private resolvedPartPaint (layer: EnvironmentLayer) (resolution: EnvironmentLayer.PartResolution) (state: PropState) : SplatMap.Paint option =
+    match resolution with
+    | EnvironmentLayer.Unique ->
+        match EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
+        | ValueSome entry -> entry.Paint
+        | ValueNone -> state.Paint
+    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paint
+
 let private submeshesIfResident (r: EnvironmentRender) : LoadedSubmesh array voption =
     if isNull (box r.Asset) || not (EnvironmentAsset.isResident r.Asset) then ValueNone
     else ValueSome (EnvironmentAsset.submeshes r.Asset)
@@ -101,7 +162,12 @@ let private submeshesIfResident (r: EnvironmentRender) : LoadedSubmesh array vop
 let propSlice (library: ShaderLibrary.ShaderLibrary) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
     match submeshesIfResident r with
     | ValueNone -> Array.empty
-    | ValueSome subs -> resolvePropSlice library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount
+    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paint ""
+
+let propSliceWithKey (library: ShaderLibrary.ShaderLibrary) (state: PropState) (r: EnvironmentRender) (paintKey: string) : ResolvedEntry array =
+    match submeshesIfResident r with
+    | ValueNone -> Array.empty
+    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paint paintKey
 
 /// Resolve an environment part's slice using a prebuilt layer lookup.
 let partSliceWith (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (lookup: EnvironmentLayer.PartLookup) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
@@ -109,7 +175,27 @@ let partSliceWith (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLaye
     | ValueNone -> Array.empty
     | ValueSome subs ->
         let assignments = partAssignmentsWith lookup state.Base.Name state.SubmeshIndex state.SubmeshCount
-        resolvePartSlice library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount
+        let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let paint = resolvedPartPaint layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint ""
+
+let partSliceWithKey (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (lookup: EnvironmentLayer.PartLookup) (state: PropState) (r: EnvironmentRender) (paintKey: string) : ResolvedEntry array =
+    match submeshesIfResident r with
+    | ValueNone -> Array.empty
+    | ValueSome subs ->
+        let assignments = partAssignmentsWith lookup state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let paint = resolvedPartPaint layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint paintKey
+
+/// Resolve an environment part's slice with explicit preview assignments, keeping its paint key.
+let partSlicePreviewWithKey (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (state: PropState) (r: EnvironmentRender) (assignments: Surface.Assignments) (paintKey: string) : ResolvedEntry array =
+    match submeshesIfResident r with
+    | ValueNone -> Array.empty
+    | ValueSome subs ->
+        let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let paint = resolvedPartPaint layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint paintKey
 
 /// Resolve an environment part's slice from its layer's part surfaces (one-off lookup).
 let partSlice (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
@@ -117,7 +203,9 @@ let partSlice (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (
     | ValueNone -> Array.empty
     | ValueSome subs ->
         let assignments = partAssignments layer state.Base.Name state.SubmeshIndex state.SubmeshCount
-        resolvePartSlice library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount
+        let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+        let paint = resolvedPartPaint layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint ""
 
 // ── eligibility ──
 
@@ -134,7 +222,7 @@ let effectiveComposition (scope: int option) (r: EnvironmentRender) (composition
     if blended then composition else
     match composition.Surface with
     | Surface.WindowFade _ -> { composition with Surface = Surface.Imported }
-    | Surface.Imported | Surface.Texture _ -> composition
+    | Surface.Imported | Surface.Texture _ | Surface.Layered _ -> composition
 
 let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : bool =
     let resolved =

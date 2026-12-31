@@ -31,6 +31,7 @@ let partEditAllowed (zone: Zone.Zone) (ref: EntityRef) : bool =
 // Delete a specific entity, recording it by kind so undo restores it in full. Clears the
 // selection only when it was the deleted entity; otherwise leaves selection/drag untouched.
 let deleteRef (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) : unit =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
     let zone = GameplayState.activeZone state
     let entity = Zone.tryEntityAt zone ref
     match entity with
@@ -55,7 +56,14 @@ let deleteRef (shared: SharedState.SharedState) (state: byref<GameplayState.Game
                     match found with
                     | ValueSome entry -> Some entry
                     | ValueNone -> None
-                PartDelete (state.ActiveZone, ref, part, surface)
+                let paintEntry =
+                    match EnvironmentLayer.partResolutionIn layer.Parts part.Base.Name part.SubmeshIndex part.SubmeshCount with
+                    | EnvironmentLayer.Unique ->
+                        match EnvironmentLayer.findPartPaint layer.Settings.PartPaints part.Base.Name part.SubmeshIndex part.SubmeshCount with
+                        | ValueSome entry -> Some entry
+                        | ValueNone -> None
+                    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> None
+                PartDelete (state.ActiveZone, ref, part, surface, paintEntry)
         | EntityKind.Waypoint -> WaypointDelete (state.ActiveZone, ref, Zone.captureWaypoint zone ref)
         | EntityKind.Trigger -> TriggerDelete (state.ActiveZone, ref, Zone.captureTrigger zone ref)
         | EntityKind.Environment -> invalidOp "deleteRef: the environment is not an addressable entity"
@@ -73,6 +81,7 @@ let delete (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
 
 // Duplicate a specific entity and select the copy.
 let duplicateRef (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) : unit =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
     let entity = Zone.tryEntityAt (GameplayState.activeZone state) ref
     match entity with
     | None -> ()
@@ -215,6 +224,24 @@ let setDefaultActorShader (shared: SharedState.SharedState) (state: byref<Gamepl
         do Undo.commit shared &state (SetDefaultActorShader (state.DefaultActorShader, shader))
         true
 
+/// Preflight fallible layer-array replacements for a shader/texture library candidate so a failed
+/// rebuild refuses the edit and leaves the working bindings live.
+let private livePaintPairs (state: GameplayState.GameplayState) : struct (string * string) array =
+    PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
+
+let private preflightLayeredPairs (state: GameplayState.GameplayState) (textures: TextureLibrary.TextureLibrary) (shaders: ShaderLibrary.ShaderLibrary) (pairs: struct (string * string) array) : bool =
+    match state.PaintStore with
+    | Some store ->
+        match PaintStore.refreshLayered store shaders textures state.TextureStore pairs with
+        | Ok () -> true
+        | Error reasons ->
+            for reason in reasons do Diagnostics.reportf "paint store: %s" reason
+            false
+    | _ -> true
+
+let private preflightLayered (state: GameplayState.GameplayState) (textures: TextureLibrary.TextureLibrary) (shaders: ShaderLibrary.ShaderLibrary) : bool =
+    preflightLayeredPairs state textures shaders (livePaintPairs state)
+
 /// Update actor presentation choices on a compatible shared definition (one undo step, persisted).
 let setActorSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (settings: Surface.ActorSettings) : bool =
     match ShaderLibrary.trySetActorSettings name settings state.Shaders with
@@ -223,6 +250,7 @@ let setActorSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
         false
     | Ok next when obj.ReferenceEquals(next, state.Shaders) -> true
     | Ok next ->
+        if not (preflightLayered state state.Textures next) then false else
         do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
         true
 
@@ -294,15 +322,15 @@ let commitSkydomeGesture (shared: SharedState.SharedState) (state: byref<Gamepla
     match state.Editor.SkyGesture with
     | None -> ()
     | Some (zoneName, before) ->
-        state.Editor <- { state.Editor with SkyGesture = None }
-        match state.Zones.TryGetValue zoneName with
-        | false, _ -> ()
-        | true, zone ->
-        let after = zone.Skydome
-        if after <> before then
-            let cmd = SetSkydome (zoneName, before, after)
-            state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
-            do Zone.reconcileSky zoneName zone shared.Assets
+    state.Editor <- { state.Editor with SkyGesture = None }
+    match state.Zones.TryGetValue zoneName with
+    | false, _ -> ()
+    | true, zone ->
+    let after = zone.Skydome
+    if after <> before then
+        let cmd = SetSkydome (zoneName, before, after)
+        state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
+        do Zone.reconcileSky zoneName zone shared.Assets
 
 // Bind `ref`'s actor as the active zone's player as one undoable step (spec 045). The ref is checked
 // before any command exists — `playerHandleOf` fails loudly for a non-actor — and binding the actor who
@@ -373,6 +401,7 @@ let private pruneLayerSettings (library: ShaderLibrary.ShaderLibrary) (settings:
     { settings with Shader = layerShader; PartSurfaces = parts }, layerWarnings @ List.ofSeq partWarnings
 
 let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (settings: LayerSettings) : unit =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
@@ -380,31 +409,31 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
     let settings, warnings =
         if settings.Shader = layer.Settings.Shader then settings, []
         else
-            let pruned = pruneLayerSettings zone.Library settings
-            let adjusted, warnings = pruned
-            do reportPruneWarnings (sprintf "layer '%s'" layer.Name) warnings
-            adjusted, warnings
+        let pruned = pruneLayerSettings zone.Library settings
+        let adjusted, warnings = pruned
+        do reportPruneWarnings (sprintf "layer '%s'" layer.Name) warnings
+        adjusted, warnings
     let surfaces = Surface.validatePartSurfaces settings.PartSurfaces
     let validation =
         match surfaces with
         | Error reason -> Error reason
         | Ok () ->
-            let streaming = settings.Streaming
-            match streaming with
-            | Proximity proximity -> EnvironmentLayer.validateProximity proximity
-            | _ -> Ok ()
+        let streaming = settings.Streaming
+        match streaming with
+        | Proximity proximity -> EnvironmentLayer.validateProximity proximity
+        | _ -> Ok ()
     let shaderValidation =
         match validation with
         | Error reason -> Error reason
         | Ok () when settings.Shader.Shader.IsNone && settings.Shader.Overrides.Inside.IsNone -> Ok ()
         | Ok () when settings.Shader = layer.Settings.Shader && settings.PartSurfaces = layer.Settings.PartSurfaces -> Ok ()
         | Ok () ->
-            match Surface.validateAssignment settings.Shader with
-            | Error reason -> Error reason
-            | Ok () ->
-                match SurfaceResolver.validateLayerEligibilityFor zone.Library layer settings with
-                | Error reason -> Error reason
-                | Ok () -> Ok ()
+        match Surface.validateAssignment settings.Shader with
+        | Error reason -> Error reason
+        | Ok () ->
+        match SurfaceResolver.validateLayerEligibilityFor zone.Library layer settings with
+        | Error reason -> Error reason
+        | Ok () -> Ok ()
     match shaderValidation with
     | Error reason -> do Diagnostics.reportf "zone '%s' layer '%s': %s" state.ActiveZone layer.Name reason
     | Ok () when settings = layer.Settings -> ()
@@ -417,21 +446,21 @@ let private findPartTarget (layer: EnvironmentLayer) (name: string) (submeshInde
     | EnvironmentLayer.Missing -> Error (sprintf "part '%s' (submeshes %s) is not present" name range)
     | EnvironmentLayer.Ambiguous -> Error (sprintf "part '%s' (submeshes %s) matches multiple parts (ambiguous)" name range)
     | EnvironmentLayer.Unique ->
-        let slots = layer.Parts.Slots
-        let mutable found = None
-        let mutable i = 0
-        while found.IsNone && i < slots.Length do
-            let slot = &slots.[i]
-            if slot.Alive then
-                let state = slot.Value.State
-                if state.SubmeshIndex = submeshIndex
-                   && state.SubmeshCount = submeshCount
-                   && System.String.Equals(state.Base.Name, name, System.StringComparison.Ordinal) then
-                    found <- Some (state, slot.Value.Renderer)
-            i <- i + 1
-        match found with
-        | Some target -> Ok target
-        | None -> Error (sprintf "part '%s' (submeshes %s) is not present" name range)
+    let slots = layer.Parts.Slots
+    let mutable found = None
+    let mutable i = 0
+    while found.IsNone && i < slots.Length do
+        let slot = &slots.[i]
+        if slot.Alive then
+            let state = slot.Value.State
+            if state.SubmeshIndex = submeshIndex
+               && state.SubmeshCount = submeshCount
+               && System.String.Equals(state.Base.Name, name, System.StringComparison.Ordinal) then
+                found <- Some (state, slot.Value.Renderer)
+        i <- i + 1
+    match found with
+    | Some target -> Ok target
+    | None -> Error (sprintf "part '%s' (submeshes %s) is not present" name range)
 
 let private applyPartAssignments (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (layer: EnvironmentLayer) (partName: string) (submeshIndex: int) (submeshCount: int) (assignments: Surface.Assignments) : unit =
     let entry : Surface.PartSurface =
@@ -496,9 +525,9 @@ let private assignmentAtScope (scope: int option) (assignments: Surface.Assignme
     match scope with
     | None -> assignments.Whole
     | Some index ->
-        match Surface.findSlot assignments index with
-        | ValueSome slot -> Some slot.Assignment
-        | ValueNone -> None
+    match Surface.findSlot assignments index with
+    | ValueSome slot -> Some slot.Assignment
+    | ValueNone -> None
 
 let private withAssignmentScope (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
@@ -524,14 +553,14 @@ let switchPartAssignment (shared: SharedState.SharedState) (state: byref<Gamepla
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
-        let current =
-            match Surface.findPart layer.Settings.PartSurfaces partName submeshIndex submeshCount with
-            | ValueSome entry -> entry.Assignments
-            | ValueNone -> Surface.emptyAssignments
-        let next = withAssignmentScope scope assignment current
-        let pruned, warnings = ShaderLibrary.pruneAssignments zone.Library (Some layer.Settings.Shader) next
-        do reportPruneWarnings (sprintf "part '%s'" partName) warnings
-        do setPartAssignments shared &state layerId partName submeshIndex submeshCount pruned
+    let current =
+        match Surface.findPart layer.Settings.PartSurfaces partName submeshIndex submeshCount with
+        | ValueSome entry -> entry.Assignments
+        | ValueNone -> Surface.emptyAssignments
+    let next = withAssignmentScope scope assignment current
+    let pruned, warnings = ShaderLibrary.pruneAssignments zone.Library (Some layer.Settings.Shader) next
+    do reportPruneWarnings (sprintf "part '%s'" partName) warnings
+    do setPartAssignments shared &state layerId partName submeshIndex submeshCount pruned
 
 /// Switch or clear one prop/slot shader selection, preserving compatible overrides and removing
 /// incompatible ones with a warning in the same undoable commit.
@@ -574,9 +603,9 @@ let removePartAssignments (shared: SharedState.SharedState) (state: byref<Gamepl
     match layer with
     | ValueNone -> ()
     | ValueSome layer ->
-        let surfaces = Surface.removePart layer.Settings.PartSurfaces partName submeshIndex submeshCount
-        if surfaces = layer.Settings.PartSurfaces then () else
-        do setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = surfaces }
+    let surfaces = Surface.removePart layer.Settings.PartSurfaces partName submeshIndex submeshCount
+    if surfaces = layer.Settings.PartSurfaces then () else
+    do setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = surfaces }
 
 /// Negate every window inside direction on one layer part (one LayerSettingsSet step).
 let flipPartInside (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) : unit =
@@ -618,22 +647,22 @@ let resetLayer (shared: SharedState.SharedState) (state: byref<GameplayState.Gam
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome _ ->
-        match Zone.buildResetLayer zone shared.Assets layerId with
-        | None -> ()
-        | Some (before, next) ->
-            do Undo.commit shared &state (LayerReset (state.ActiveZone, before, next))
-            do dropStaleSelections &state
+    match Zone.buildResetLayer zone shared.Assets layerId with
+    | None -> ()
+    | Some (before, next) ->
+    do Undo.commit shared &state (LayerReset (state.ActiveZone, before, next))
+    do dropStaleSelections &state
 
 let removeLayer (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) : unit =
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
     | ValueSome layer ->
-        match Zone.tryLayerIndex zone layerId with
-        | None -> ()
-        | Some index ->
-            do Undo.commit shared &state (LayerRemove (state.ActiveZone, index, layer))
-            do dropStaleSelections &state
+    match Zone.tryLayerIndex zone layerId with
+    | None -> ()
+    | Some index ->
+    do Undo.commit shared &state (LayerRemove (state.ActiveZone, index, layer))
+    do dropStaleSelections &state
 
 // ── project shader library (spec 124) ──
 
@@ -652,13 +681,14 @@ let createShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok next ->
-        match ShaderLibrary.validateTextureReferences state.Textures next with
-        | Error reason ->
-            do Diagnostics.reportf "shader library: %s" reason
-            false
-        | Ok () ->
-            do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-            true
+    match ShaderLibrary.validateTextureReferences state.Textures next with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok () ->
+        if not (preflightLayered state state.Textures next) then false else
+        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+        true
 
 /// Edit a definition's composition, refusing as a whole when live or registered uses would be invalidated.
 let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
@@ -679,6 +709,7 @@ let editShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamepla
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok () ->
+        if not (preflightLayered state state.Textures next) then false else
         do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
         true
 
@@ -689,13 +720,14 @@ let duplicateShaderDefinition (shared: SharedState.SharedState) (state: byref<Ga
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok next ->
-        match ShaderLibrary.validateTextureReferences state.Textures next with
-        | Error reason ->
-            do Diagnostics.reportf "shader library: %s" reason
-            false
-        | Ok () ->
-            do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-            true
+    match ShaderLibrary.validateTextureReferences state.Textures next with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok () ->
+        if not (preflightLayered state state.Textures next) then false else
+        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+        true
 
 /// Rename a definition and rewrite every live and registered reference in one undo step.
 let renameShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (newName: string) : bool =
@@ -706,8 +738,10 @@ let renameShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
     | Ok next ->
     let nextScenarios = ShaderUses.rewriteRegistry name newName state.Scenarios
     let nextDefault = ShaderUses.rewriteDefaultActorShader name newName state.DefaultActorShader
-    do Undo.commit shared &state (ShaderRename (name, newName, state.Shaders, next, state.Scenarios, nextScenarios, state.DefaultActorShader, nextDefault))
-    true
+    let pairs = PaintRequirements.renamePairs name newName (livePaintPairs state)
+    if not (preflightLayeredPairs state state.Textures next pairs) then false else
+        do Undo.commit shared &state (ShaderRename (name, newName, state.Shaders, next, state.Scenarios, nextScenarios, state.DefaultActorShader, nextDefault))
+        true
 
 /// Delete an unused definition; refuse while any live or registered reference remains.
 let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
@@ -725,13 +759,14 @@ let deleteShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         do Diagnostics.reportf "shader library: cannot delete '%s': it is used by %s" name contexts
         false
     else
-        match ShaderLibrary.tryRemove name state.Shaders with
-        | Error reason ->
-            do Diagnostics.reportf "shader library: %s" reason
-            false
-        | Ok next ->
-            do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-            true
+    match ShaderLibrary.tryRemove name state.Shaders with
+    | Error reason ->
+        do Diagnostics.reportf "shader library: %s" reason
+        false
+    | Ok next ->
+        if not (preflightLayered state state.Textures next) then false else
+        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
+        true
 
 // ── project texture library (spec 126) ──
 
@@ -761,10 +796,15 @@ let private changedRoles (previous: TextureLibrary.TextureResource option) (prop
 let private applyTextureCandidate (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (previous: TextureLibrary.TextureLibrary) (next: TextureLibrary.TextureLibrary) (proposed: TextureLibrary.TextureResource option) : bool =
     let resourceName = proposed |> Option.map (fun r -> r.Name) |> Option.defaultValue ""
     let changed = match proposed with Some resource -> changedRoles (TextureLibrary.tryFind resource.Name previous) resource | None -> []
+    let snapshot = ProjectTextures.snapshot state.TextureStore
     match ProjectTextures.reconcileForEdit shared.Assets state.TextureStore next resourceName changed with
     | Ok () ->
-        do Undo.commit shared &state (SetTextureLibrary (previous, next))
-        true
+        if not (preflightLayered state next state.Shaders) then
+            ProjectTextures.rollback shared.Assets state.TextureStore snapshot
+            false
+        else
+            do Undo.commit shared &state (SetTextureLibrary (previous, next))
+            true
     | Error reasons ->
         for reason in reasons do Diagnostics.reportf "texture library: %s" reason
         false
@@ -833,8 +873,17 @@ let renameTextureResource (shared: SharedState.SharedState) (state: byref<Gamepl
         do Diagnostics.reportf "texture library: %s" reason
         false
     | Ok () ->
+    let snapshot = ProjectTextures.snapshot state.TextureStore
+    match ProjectTextures.reconcileTransactional shared.Assets state.TextureStore nextTextures with
+    | Error errors ->
+        for reason in errors do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok () ->
+    if not (preflightLayered state nextTextures nextShaders) then
+        ProjectTextures.rollback shared.Assets state.TextureStore snapshot
+        false
+    else
         do Undo.commit shared &state (TextureRename (TextureLibrary.trimName name, TextureLibrary.trimName newName, state.Textures, nextTextures, state.Shaders, nextShaders))
-        ignore (ProjectTextures.reconcile shared.Assets state.TextureStore nextTextures)
         true
 
 let deleteTextureResource (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
@@ -843,11 +892,11 @@ let deleteTextureResource (shared: SharedState.SharedState) (state: byref<Gamepl
         do Diagnostics.reportf "texture library: cannot delete '%s': it is used by %s" (TextureLibrary.trimName name) (String.concat ", " uses)
         false
     else
-        match TextureLibrary.tryRemove name state.Textures with
-        | Error reason ->
-            do Diagnostics.reportf "texture library: %s" reason
-            false
-        | Ok next -> applyTextureCandidate shared &state state.Textures next None
+    match TextureLibrary.tryRemove name state.Textures with
+    | Error reason ->
+        do Diagnostics.reportf "texture library: %s" reason
+        false
+    | Ok next -> applyTextureCandidate shared &state state.Textures next None
 
 /// Inline warning/refusal shown before a composition switch that would remove actor settings.
 let compositionConversionNotice (state: GameplayState.GameplayState) (name: string) (candidate: Surface.Composition) : string option =

@@ -222,7 +222,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
     let zone = TestSupport.newZone ()
     let state = stateWithZone zone
     let savedPart : PropState =
-        { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
+        { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
     for i in 0 .. 16 do
         let assetId = if i % 2 = 0 then "room" else "twin"
         let link = if i % 3 = 0 then Editable else Linked

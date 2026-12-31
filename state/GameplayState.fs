@@ -44,6 +44,8 @@ type GameplayState =
       mutable Textures : TextureLibrary.TextureLibrary
       // Runtime startup source snapshot, GPU representations and resource bindings.
       mutable TextureStore : ProjectTextures.Store
+      // GPU paint textures and layer arrays (spec 127), opened with the project.
+      mutable PaintStore : PaintStore.PaintStore option
       // The project's default actor shader name (spec 125); None means no default is designated.
       mutable DefaultActorShader : string option
       // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
@@ -104,6 +106,7 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       Shaders = ShaderLibrary.empty
       Textures = TextureLibrary.empty
       TextureStore = ProjectTextures.emptyStore ()
+      PaintStore = None
       DefaultActorShader = None
       Project = Project.createStore ()
       Physics = Physics.create ()
@@ -392,6 +395,18 @@ let setShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<Gamepl
 let setTextureLibrary (library: TextureLibrary.TextureLibrary) (state: byref<GameplayState>) : unit =
     state.Textures <- library
 
+let noPaintPreview : EditorState.PaintPreview option = None
+let noPaintKey : string option = None
+
+/// Cancel an active paint stroke: restore the target's pre-stroke paint state and clear the draft.
+/// Centralised here so every editor/MCP operation that can capture the target state can cancel first.
+let cancelPaintStroke (state: byref<GameplayState>) : unit =
+    match state.Editor.PaintStroke with
+    | None -> ()
+    | Some stroke ->
+        ignore (Zone.setPaint (activeZone state) stroke.Scope stroke.StartPaint)
+        state.Editor <- { state.Editor with PaintStroke = None }
+
 /// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
 let previewShaderLibrary (library: ShaderLibrary.ShaderLibrary) (state: byref<GameplayState>) : unit =
     for KeyValue (_, zone) in state.Zones do
@@ -429,6 +444,9 @@ let cancelShaderPreviews (state: byref<GameplayState>) : unit =
 /// Validate an incoming external project snapshot: texture references/availability, default actor
 /// shader, registry and shared-edit eligibility.
 let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+    match Project.damagedPaintInRegistry registry with
+    | Some detail -> Error (sprintf "external reload refused: damaged paint (%s); repair or reset it first" detail)
+    | None ->
     let regions = seq { for KeyValue (name, zone) in state.Zones do yield name, zone }
     match ShaderLibrary.validateTextureReferences textures library with
     | Error reason -> Error reason
@@ -459,9 +477,19 @@ let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (librar
     match ShaderUses.validateLibraryChange state.Shaders library regions registry assets defaultActorShader with
     | Error reason -> Error reason
     | Ok () ->
+    let snapshot = ProjectTextures.snapshot state.TextureStore
     match ProjectTextures.reconcileTransactional assets state.TextureStore textures with
     | Error errors -> Error (List.head errors)
-    | Ok () -> Ok ()
+    | Ok () ->
+    match state.PaintStore with
+    | Some store ->
+        let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
+        match PaintStore.refreshLayered store library textures state.TextureStore pairs with
+        | Ok () -> Ok ()
+        | Error reasons ->
+            ProjectTextures.rollback assets state.TextureStore snapshot
+            Error (List.head reasons)
+    | _ -> Ok ()
 
 let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
     validateExternalReloadWith state.Textures library defaultActorShader registry assets state

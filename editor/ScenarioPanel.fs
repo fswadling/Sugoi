@@ -23,6 +23,7 @@ open ScenarioRegistry
 /// Keeps no history of its own; `Ctrl+Z` reaches the step. Public like `AdventPanel.commit`, so the write path is
 /// drivable headlessly.
 let commit (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (next: Registry) : unit =
+    if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
     let before = state.Scenarios
     do Undo.commit shared &state (SetScenario (before, next))
 
@@ -32,6 +33,7 @@ let commit (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
 /// `Spawning.instantiateZone` pattern). The active place, camera and selection are untouched (FR-004). Public so
 /// it is drivable headlessly, like `commit`.
 let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : unit =
+    if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
     match tryContents name state.Scenarios with
     | None -> () // the control is disabled when unregistered (FR-008); the write path does nothing
     | Some contents ->
@@ -56,11 +58,17 @@ let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 /// second notion of "in progress".
 let canFile (cue: Cue) : bool = not (CueTree.executing cue)
 
-let rec private resourceOf (expression: Surface.Expression) : string option =
+let rec private resourcesOf (expression: Surface.Expression) : string list =
     match expression with
-    | Surface.Texture (resource, _) -> Some resource
-    | Surface.WindowFade (inner, _) -> resourceOf inner
-    | Surface.Imported -> None
+    | Surface.Texture (resource, _) -> [ resource ]
+    | Surface.WindowFade (inner, _) -> resourcesOf inner
+    | Surface.Imported -> []
+    | Surface.Layered layered ->
+        let baseResources =
+            match layered.Base with
+            | Surface.ImportedBase -> []
+            | Surface.ProjectBase texture -> [ texture.Resource ]
+        baseResources @ (Surface.layeredChannels layered |> List.map (fun (_, texture) -> texture.Resource))
 
 let private useContext (item: ShaderUses.ShaderUse) : string =
     let parts = ResizeArray<string>()
@@ -83,10 +91,9 @@ let private textureUseFailure (shaders: ShaderLibrary.ShaderLibrary) (textures: 
         match ShaderLibrary.tryFind item.Definition shaders with
         | None -> None
         | Some definition ->
-            match resourceOf definition.Composition.Surface with
-            | None -> None
-            | Some resource ->
-                let context = useContext item
+            let context = useContext item
+            resourcesOf definition.Composition.Surface
+            |> List.tryPick (fun resource ->
                 match TextureLibrary.tryFind resource textures with
                 | None -> Some (sprintf "texture use %s: unknown texture resource '%s'" context resource)
                 | Some _ ->
@@ -95,11 +102,14 @@ let private textureUseFailure (shaders: ShaderLibrary.ShaderLibrary) (textures: 
                     | Some (ProjectTextures.Unavailable failures) ->
                         let (role, path, reason) = List.head failures
                         Some (sprintf "texture use %s: texture '%s' %s '%s': %s" context resource (TextureLibrary.roleLabel role) path reason)
-                    | None -> Some (sprintf "texture use %s: texture '%s' is not ready" context resource))
+                    | None -> Some (sprintf "texture use %s: texture '%s' is not ready" context resource)))
 
 /// Validate mandatory shader selections and references, then capture the live scene for registration.
 /// Temporarily unavailable geometry with valid references remains registrable.
 let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioContents, string> =
+    if state.Editor.PaintStroke.IsSome then
+        Error "a paint stroke is active; finish or cancel it before registering"
+    else
     let shaders = state.Shaders
     let zones = state.Zones
     let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
@@ -119,11 +129,22 @@ let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioCo
         }
     match textureUseFailure shaders state.Textures state.TextureStore liveUses with
     | Some reason -> Error reason
-    | None -> Ok (capture zones state.Cue)
+    | None ->
+        let contents = capture zones state.Cue
+        match Project.damagedPaintInContents contents with
+        | Some detail -> Error (sprintf "registration refused: damaged paint (%s); repair or reset it first" detail)
+        | None ->
+        let candidate = ScenarioRegistry.setContents "__registration__" (Some contents) (ScenarioRegistry.create ())
+        match Project.ensureRegisteredPaintsWritten candidate with
+        | Error reason -> Error (sprintf "registration refused: %s" reason)
+        | Ok () -> Ok contents
 
 /// Validate proposed scenario contents with the same shader, geometry eligibility and texture
 /// availability rules as registering the live scene, scoped to that scenario.
 let validateScenarioContents (shared: SharedState.SharedState) (state: GameplayState.GameplayState) (name: string) (contents: ScenarioContents) : Result<unit, string> =
+    match Project.damagedPaintInContents contents with
+    | Some detail -> Error (sprintf "damaged paint (%s); repair or reset it first" detail)
+    | None ->
     let registry = ScenarioRegistry.setContents name (Some contents) (ScenarioRegistry.create ())
     match ShaderUses.validateRegistry state.Shaders registry with
     | Error reason -> Error reason

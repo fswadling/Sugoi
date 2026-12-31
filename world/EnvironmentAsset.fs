@@ -91,6 +91,7 @@ let revision (asset: EnvironmentAsset) : uint64 =
     | _ -> 0UL
 
 let isResident (asset: EnvironmentAsset) : bool =
+    if obj.ReferenceEquals(asset, null) then false else
     match asset.Residency with
     | Resident _ -> true
     | _ -> false

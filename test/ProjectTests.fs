@@ -50,7 +50,7 @@ let private authoredZone () : ScenarioZone =
         { Layers = [||]
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] } } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
       Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some "StandardCel" } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
       Triggers = [| { Base = entity "area"
@@ -183,7 +183,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 9
+        { Version = 10
           Textures = None
           Shaders = [| { Name = "Cel"; Composition = { Lighting = Project.Cel; Surface = Project.Imported }; ActorSettings = Some { FaceLighting = None; Outlines = None } } |]
           DefaultActorShader = None
@@ -306,7 +306,8 @@ let ``registered assignments using special-character shader names round-trip`` (
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (Surface.shaderOnly name); Slots = [||] } }
+          Surfaces = { Whole = Some (Surface.shaderOnly name); Slots = [||] }
+          Paint = None }
     let zone =
         { authoredZone () with
             Actors = [||]
@@ -617,14 +618,14 @@ let private layeredZone () : ScenarioZone =
         { Base = { entity "edited wall" with Transform = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) } }
           AssetId = None
           SubmeshIndex = 0
-          SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
+          SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
     let editable : LayerTemplate =
         { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |]; PartMotions = Map.empty }
     { Staging =
         { Layers = [| linked; editable |]
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] } } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
       Actors = [||]
       Waypoints = [||]
       Triggers = [||] }
@@ -717,7 +718,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 9]", upgraded)
+    Assert.Contains("[Version 10]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -767,7 +768,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 9]", upgraded)
+    Assert.Contains("[Version 10]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -801,7 +802,7 @@ let private mixedStreamingZone () : ScenarioZone =
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
               Settings = { settings with Visible = i % 3 <> 0; Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
-              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments } |] else [||]
+              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None } |] else [||]
               PartMotions = Map.empty } ]
         |> Array.ofList
     { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
@@ -1241,7 +1242,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
         { Name = name; Composition = composition; ActorSettings = settings }
     let imported : Project.CompositionDto = { Lighting = Project.Cel; Surface = Project.Imported }
     let omitted : Project.Project =
-        { Version = 9
+        { Version = 10
           Textures = None
           Shaders = [| definitionDto "Cel" imported None |]
           DefaultActorShader = None
@@ -1251,7 +1252,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.Equal(Some Surface.defaultActorSettings, (ShaderLibrary.tryFind "Cel" omittedReloaded.Shaders).Value.ActorSettings)
     let partialSettings : Project.ActorSettingsDto = { FaceLighting = None; Outlines = Some false }
     let partial : Project.Project =
-        { Version = 9
+        { Version = 10
           Textures = None
           Shaders = [| definitionDto "Cel" imported (Some partialSettings) |]
           DefaultActorShader = None
@@ -1264,11 +1265,11 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.DoesNotContain("ActorSettings None", pbrText)
     let enabled : Project.ActorSettingsDto = { FaceLighting = Some true; Outlines = Some true }
     let pbrDto = definitionDto "Pbr" { Lighting = Project.Pbr; Surface = Project.Imported } (Some enabled)
-    let badPbr : Project.Project = { Version = 9; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badPbr : Project.Project = { Version = 10; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
     let pbrFailure = decodeFailure (PrettyPrinter.prettyPrintValue badPbr PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", pbrFailure)
     let fadeDto = definitionDto "Fade" { Lighting = Project.Cel; Surface = Project.WindowFade (Project.Imported, { X = 0.0f; Y = 0.0f; Z = -1.0f }) } (Some enabled)
-    let badFade : Project.Project = { Version = 9; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badFade : Project.Project = { Version = 10; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
     let fadeFailure = decodeFailure (PrettyPrinter.prettyPrintValue badFade PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", fadeFailure)
 
@@ -1282,7 +1283,7 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 9", oldFailure)
+    Assert.Contains("expected 10", oldFailure)
     let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
     Assert.Contains("default actor shader", missingDefault)
     let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))

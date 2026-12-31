@@ -30,6 +30,7 @@ let applyModeTransition (wasEditing: bool) (state: byref<GameplayState.GameplayS
         // Leaving editing cancels any uncommitted shader gesture (local or shared preview plus drafts)
         // before play begins, restoring the committed library and resolved surfaces.
         if wasEditing && not state.Editing then
+            if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
             do GameplayState.cancelShaderPreviews &state
         // Every edit/play boundary clears runtime poses and active motions in all zones.
         for KeyValue (_, zone) in state.Zones do
@@ -118,7 +119,7 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
 
     // Pick up an external edit to the project file (spec 096): only while editing, and only when live reload is
     // on, and at most once per interval — so actual play performs no file I/O.
-    if Project.pollEnabled state.Editing state.Editor.LiveReload then
+    if Project.pollEnabled state.Editing state.Editor.LiveReload && state.Editor.PaintStroke.IsNone then
         let current = state
         let reloaded =
             Project.pollExternalWithTextures state.Project (float frame.Dt) (fun textures library defaultActorShader registry ->
@@ -175,6 +176,7 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 
     if state.Editing then
         do Viewport.buildLines &state
+        PaintTool.buildOverlay &state
     else
         // Editor overlays only accumulate while editing; clear the markers/gizmo so a
         // switch to play mode doesn't linger them. (The grid's own accumulator is
@@ -188,11 +190,59 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 // pass (clearing color + depth), draw the grid, the props (placed assets + imported
 // environment parts), the actors, and finally the gizmo/marker lines (depth-tested so
 // they are occluded by geometry in front of them).
+/// Cancel an affected stroke, release/invalidate its GPU paint binding and restore the pre-stroke
+/// paint after a texture creation/upload failure. History is untouched.
+let handlePaintFailure (state: byref<GameplayState.GameplayState>) (store: PaintStore.PaintStore) (key: string) (reason: string) : unit =
+    PaintTool.handlePaintFailure &state store key reason
+
+let private syncPaintStore (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) : unit =
+    match state.PaintStore with
+    | Some store ->
+        let activeKey =
+            match state.Editor.PaintStroke with
+            | Some stroke -> Some stroke.Key
+            | _ -> GameplayState.noPaintKey
+        let live = System.Collections.Generic.HashSet<string>()
+        let failures = ResizeArray<string * string>()
+        let requirements = PaintRequirements.cached zone
+        for target in requirements.Targets do
+            live.Add target.Key |> ignore
+            if activeKey <> Some target.Key then
+                match PaintStore.syncPaint store target.Key target.Map with
+                | Ok () -> ()
+                | Error reason -> failures.Add((target.Key, reason))
+        for (key, reason) in failures do handlePaintFailure &state store key reason
+        match state.Editor.PaintStroke with
+        | Some stroke ->
+            match stroke.Draft with
+            | Some draft when stroke.PendingMaxX >= stroke.PendingMinX && stroke.PendingMaxZ >= stroke.PendingMinZ ->
+                let minX, minZ, maxX, maxZ = stroke.PendingMinX, stroke.PendingMinZ, stroke.PendingMaxX, stroke.PendingMaxZ
+                match PaintStore.syncPaintRegion store stroke.Key draft minX minZ maxX maxZ with
+                | Ok () ->
+                    stroke.PendingMinX <- System.Int32.MaxValue
+                    stroke.PendingMinZ <- System.Int32.MaxValue
+                    stroke.PendingMaxX <- -1
+                    stroke.PendingMaxZ <- -1
+                | Error reason -> handlePaintFailure &state store stroke.Key reason
+            | _ -> ()
+        | _ -> ()
+        let stale = ResizeArray<string>()
+        for KeyValue (key, _) in store.Paints do
+            if not (live.Contains key) then stale.Add key
+        for key in stale do PaintStore.removePaint store key
+        match PaintStore.refreshLayered store state.Shaders state.Textures state.TextureStore requirements.Pairs with
+        | Ok () -> ()
+        | Error reasons ->
+            for reason in reasons do
+                do Diagnostics.reportf "paint store: %s" reason
+    | _ -> ()
+
 let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (pass: ScenePass) : unit =
     // ── per-frame buffers ──
     // Gather the static instances (CPU), then upload every per-frame buffer in copy
     // passes before the render pass.
     let zone = GameplayState.activeZone state
+    do syncPaintStore &state zone
     let viewProjection = Camera.viewProjection state.Camera
     let frustumOpt =
         if state.Editor.FrustumCulling then ValueSome (Camera.frustum viewProjection)
@@ -280,7 +330,8 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 
     // Static scene: props (placed assets + imported environment parts) batched into
     // one instanced draw per distinct submesh, then the animated actors.
-    do EnvironmentBatch.render zone.Batch scenePass pass.Cmd (ProjectTextures.bindingView state.TextureStore) shared.Gpu.StaticPipelines viewProjection light cameraPos
+    let layeredView = match state.PaintStore with Some store -> store.Layered | _ -> PaintStore.emptyLayeredView
+    do EnvironmentBatch.render zone.Batch scenePass pass.Cmd (ProjectTextures.bindingView state.TextureStore) layeredView shared.Gpu.StaticPipelines viewProjection light cameraPos
 
     let actorPipelines = shared.Gpu.ActorPipelines
     for i in 0 .. actorSlots.Length - 1 do

@@ -157,7 +157,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] } }
+          Surfaces = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] }; Paint = None }
     let layer : ZoneTemplate.LayerTemplate =
         { Name = "room"
           AssetId = "room"
@@ -1828,7 +1828,8 @@ let ``set_scenario_contents validates texture geometry eligibility and availabil
                   SubmeshCount = 1
                   Surfaces =
                     { Whole = Some (TestSupport.testAssignment "Standard")
-                      Slots = [| { Surface.MaterialIndex = 0; Assignment = TestSupport.testAssignment "TexturedGround" } |] } }
+                      Slots = [| { Surface.MaterialIndex = 0; Assignment = TestSupport.testAssignment "TexturedGround" } |] }
+                  Paint = None }
             let zone : ScenarioZone.ScenarioZone =
                 { Staging = { ZoneTemplate.empty with Props = [| prop |] }
                   Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -2374,6 +2375,63 @@ let ``rich scenario contents round-trip and refusals leave the manifest unchange
         Assert.Equal(beforeLibrary, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
         Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath))
+
+[<Fact>]
+let ``painted scenario contents round-trip through get and set without becoming damaged`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let map : SplatMap.Map =
+            { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
+              Width = 1; Height = 1; Weights = [| 40uy; 0uy; 0uy; 0uy |] }
+        let reference =
+            match PaintStore.writeMap "." map with
+            | Ok reference -> reference
+            | Error reason -> failwith reason
+        Assert.True(File.Exists(PaintStore.blobPath "." reference.Hash))
+        let baseContents = scenarioContents ()
+        let zone = Map.find "start" baseContents.Zones
+        let prop : PropState =
+            { Base = entity "Painted"
+              AssetId = Some "crate"
+              SubmeshIndex = 0
+              SubmeshCount = 1
+              Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
+              Paint = Some (SplatMap.Painted map) }
+        let contents =
+            { baseContents with
+                Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| prop |] } } baseContents.Zones }
+        Assert.False(Project.hasDamagedPaintInContents contents)
+        do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "Painted" (Project.encodeContents contents)))
+        let read = callOk shared &state "get_scenario" """{"name":"Painted"}"""
+        let readText = str read "contents"
+        let decoded = Project.tryDecodeContents readText |> expectOk
+        Assert.False(Project.hasDamagedPaintInContents decoded)
+        let decodedProp = (Map.find "start" decoded.Zones).Staging.Props.[0]
+        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) decodedProp.Paint)
+        // A client making an unrelated change and writing the fragment back preserves the paint.
+        let updated = { decoded with Cue = Cue.Wait 2.0 }
+        let depth = undoDepth state
+        let replaced = callOk shared &state "set_scenario_contents" (setContentsArgs "Painted" (Project.encodeContents updated))
+        Assert.True(boolOf replaced "changed")
+        Assert.Equal(depth + 1, undoDepth state)
+        let stored = (ScenarioRegistry.tryContents "Painted" state.Scenarios).Value
+        Assert.False(Project.hasDamagedPaintInContents stored)
+        let storedProp = (Map.find "start" stored.Zones).Staging.Props.[0]
+        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) storedProp.Paint)
+        // An unresolved reference is rejected with its target identity, leaving the library intact.
+        let missing : SplatMap.Reference =
+            { Hash = String.replicate 64 "f"
+              OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1 }
+        let damagedProp = { prop with Paint = Some (SplatMap.Damaged (missing, "payload is missing")) }
+        let damagedContents =
+            { baseContents with
+                Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| damagedProp |] } } baseContents.Zones }
+        let error = callErr shared &state "set_scenario_contents" (setContentsArgs "Painted" (Project.encodeContents damagedContents))
+        Assert.Contains("zone 'start' prop 'Painted'", error)
+        Assert.Contains("payload", error)
+        Assert.Equal(Some stored, ScenarioRegistry.tryContents "Painted" state.Scenarios)
+        Assert.Equal(depth + 1, undoDepth state))
 
 // ══════ spec 121: trigger event cues ══════
 

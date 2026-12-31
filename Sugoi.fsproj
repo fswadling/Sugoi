@@ -14,6 +14,8 @@
     <Compile Include="core/TextureReport.fs" />
     <Compile Include="core/Iqm.fs" />
     <Compile Include="core/Gltf.fs" />
+    <!-- Splat map model/math (spec 127): pure RGBA8 coverage, mapping, brush math and payloads. -->
+    <Compile Include="core/SplatMap.fs" />
     <Compile Include="core/Input.fs" />
     <!-- Spline geometry (spec 054): a curve through points and a turn through rotations, sampled at a
          global parameter. Pure and device-free (positions/rotations only), so it sits in `core` and is
@@ -83,6 +85,8 @@
     <Compile Include="world/AssetLoad.fs" />
     <Compile Include="world/Assets.fs" />
     <Compile Include="world/ProjectTextures.fs" />
+    <!-- Paint payload blobs and GPU paint store (spec 127). -->
+    <Compile Include="world/PaintStore.fs" />
     <!-- The dialogue view (spec 074): it resolves a speaker name to an actor asset (by name, through the
          asset manager's index) and draws that asset's declared portrait. Needs Assets, Ui and Dialogue,
          so it sits after them. -->
@@ -104,11 +108,13 @@
     <!-- Resolves authored surface assignments to per-submesh techniques and instance vectors
          (spec 123); listed after the layer and before the batch that consumes its slices. -->
     <Compile Include="world/SurfaceResolver.fs" />
+    <Compile Include="world/PaintTarget.fs" />
     <Compile Include="world/EnvironmentBatch.fs" />
     <!-- The record of a registered zone (spec 034): listed before `Zone.fs`, because the loader there
          takes one as its argument. -->
     <Compile Include="world/ZoneTemplate.fs" />
     <Compile Include="world/Zone.fs" />
+    <Compile Include="world/PaintRequirements.fs" />
     <!-- A zone as a scenario holds it (spec 070; the staging restored by spec 079): its staging (the
          environment/light/props recipe) and its narrative entities as arrays of authored states, ref-free, with
          waypoint chains by index. Listed after `world/Zone.fs` (its `capture` reads a live zone) and after
@@ -167,6 +173,8 @@
     <Compile Include="editor/SurfaceEditor.fs" />
     <Compile Include="editor/Raycast.fs" />
     <Compile Include="editor/Viewport.fs" />
+    <!-- Viewport paint tool (spec 127), after Viewport and before Inspector which draws its controls. -->
+    <Compile Include="editor/PaintTool.fs" />
     <Compile Include="editor/Outliner.fs" />
     <Compile Include="editor/Inspector.fs" />
     <!-- Project shader library panel (spec 124). -->
@@ -245,7 +253,7 @@
   <!-- Compiled line shader SPIR-V, loaded from disk at startup. Copied to the
        output dir so the shaders/ path resolves regardless of working dir. -->
   <Target Name="CopyShaders" AfterTargets="Build">
-    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv;shaders/texture.vert.spv;shaders/texture-pbr.frag.spv;shaders/texture-cel.frag.spv" DestinationFolder="$(OutDir)shaders" />
+    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv;shaders/texture.vert.spv;shaders/texture-pbr.frag.spv;shaders/texture-cel.frag.spv;shaders/layered.vert.spv;shaders/layered-pbr.frag.spv;shaders/layered-cel.frag.spv" DestinationFolder="$(OutDir)shaders" />
   </Target>
 
   <ItemGroup>

@@ -224,3 +224,33 @@ let ``preparation failures return errors and roll back bindings and handles`` ()
         ProjectTextures.release assets store
     finally
         Directory.Delete(root, true)
+
+[<Fact>]
+let ``snapshot rollback restores bindings statuses and handles`` () =
+    let root = Path.Combine(Path.GetTempPath(), "sugoi-snapshot-rollback-" + Guid.NewGuid().ToString "N")
+    Directory.CreateDirectory root |> ignore
+    copyTextureFixtures root
+    do Texture.initNative ()
+    try
+        let assets = { managerWith [] [] [] with Root = root }
+        let store = ProjectTextures.openProject assets TextureLibrary.empty
+        let bindingsBefore = ProjectTextures.bindingView store
+        let statusesBefore = store.Statuses
+        let handlesBefore = store.Handles.Count
+        let snapshot = ProjectTextures.snapshot store
+        // Simulate a candidate reconcile that installed new bindings/statuses before a layered
+        // rebuild failed; rollback must restore the previous maps (and release added handles).
+        store.Bindings <- Map.empty
+        store.Statuses <- Map.empty
+        let key = struct ("textures/replacement.png", Display)
+        let source = store.Images.["textures/replacement.png"]
+        let residentKey : ResidentKey = { Path = "textures/replacement.png"; Revision = source.Revision; Interpretation = Display }
+        let texture : Texture.Texture = { Device = IntPtr.Zero; Handle = 1n; Sampler = 2n; Format = Rgba8Linear; Bytes = 4L }
+        store.Handles.[key] <- { Texture = texture; Key = residentKey; Role = MaterialRole.Albedo }
+        ProjectTextures.rollback assets store snapshot
+        Assert.True(obj.ReferenceEquals(bindingsBefore, ProjectTextures.bindingView store))
+        Assert.True(obj.ReferenceEquals(statusesBefore, store.Statuses))
+        Assert.Equal(handlesBefore, store.Handles.Count)
+        ProjectTextures.release assets store
+    finally
+        Directory.Delete(root, true)

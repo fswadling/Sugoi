@@ -22,6 +22,8 @@ type Key =
     | LeftShift | RightShift
     /// The dialogue dismiss key (spec 038, FR-008).
     | Space
+    /// In-viewport paint radius shortcut (spec 127).
+    | LeftBracket | RightBracket
 
 // A set of keys, represented as a `uint32` bitmask (no per-frame allocation).
 // The alias is erased at compile time; `KeyMask.zero` avoids ambiguous `0u`
@@ -60,6 +62,8 @@ module Key =
         | LeftShift -> 1u <<< 19
         | RightShift -> 1u <<< 20
         | Space -> 1u <<< 21
+        | LeftBracket -> 1u <<< 23
+        | RightBracket -> 1u <<< 24
 
 // Per-frame input, gathered once by the engine (not by any screen) from SDL
 // state. Held/Pressed are `Key` bitmasks (`Key.mask`), so gathering allocates
@@ -121,7 +125,9 @@ let private keyMap : (int * KeyMask) array =
        int SDL.Scancode.RCtrl, Key.mask Key.RightCtrl
        int SDL.Scancode.LShift, Key.mask Key.LeftShift
        int SDL.Scancode.RShift, Key.mask Key.RightShift
-       int SDL.Scancode.Space, Key.mask Key.Space |]
+       int SDL.Scancode.Space, Key.mask Key.Space
+       47, Key.mask Key.LeftBracket
+       48, Key.mask Key.RightBracket |]
 
 // Build the held-key bitmask from the current SDL keyboard state.
 let private computeHeld (keys: ReadOnlySpan<bool>) : KeyMask =

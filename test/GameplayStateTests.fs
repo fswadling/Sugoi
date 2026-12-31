@@ -71,7 +71,7 @@ let ``presentZone makes an absent place present with its template and leaves the
     let activeBefore = state.ActiveZone
     let cameraBefore = state.Camera
 
-    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
+    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
     let layerTemplate : ZoneTemplate.LayerTemplate =
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
           Settings = TestSupport.testLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
@@ -112,7 +112,8 @@ let ``identical unresolved props in separate zones report distinct diagnostics w
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 0
-          Surfaces = assignments }
+          Surfaces = assignments
+          Paint = None }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
 

@@ -591,7 +591,7 @@ let ``a fork refuses a target whose props the scenario's staging would not fit``
     let start = GameplayState.activeZone state
     let bigProps =
         Array.init (int start.Props.Capacity + 1) (fun i ->
-            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments })
+            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None })
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = { (staging ()) with Props = bigProps } } ] Cue.Fin
     do register shared &state c
 
@@ -616,7 +616,7 @@ let private editablePart (name: string) (x: float32) : PropState =
     { Base = { entity name with Transform = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) } }
       AssetId = None
       SubmeshIndex = 0
-      SubmeshCount = 1; Surfaces = Surface.emptyAssignments }
+      SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
 
 let private requireSome (value: 'T option) : 'T =
     match value with
@@ -1172,7 +1172,8 @@ let ``identical unresolved props in the same zone across scenarios report distin
               AssetId = Some "crate"
               SubmeshIndex = 0
               SubmeshCount = 0
-              Surfaces = assignments }
+              Surfaces = assignments
+              Paint = None }
         { Staging = { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
           Actors = [||]
           Waypoints = [||]

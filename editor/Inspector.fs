@@ -453,6 +453,39 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
             if ImGui.button(label, ImGui.ImVec2(0.0f, 0.0f)) then
                 do Selection.removePartAssignments shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount
 
+    // ── Stored paint entries whose part is missing or ambiguous stay recoverable by stored identity. ──
+    let unresolvedPaints =
+        layer.Settings.PartPaints
+        |> Array.filter (fun entry ->
+            match EnvironmentLayer.partResolutionIn layer.Parts entry.Name entry.SubmeshIndex entry.SubmeshCount with
+            | EnvironmentLayer.Unique -> false
+            | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> true)
+        |> Array.filter (fun entry -> entry.Paint.IsSome)
+    if unresolvedPaints.Length > 0 then
+        do ImGui.separator()
+        do ImGui.textUnformatted "Stored paint (unresolved parts)"
+        for entry in unresolvedPaints do
+            let range = sprintf "%d..%d" entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
+            let status =
+                match entry.Paint with
+                | Some (SplatMap.Painted map) -> sprintf "%dx%d" map.Width map.Height
+                | Some (SplatMap.Damaged (_, reason)) -> sprintf "damaged - %s" reason
+                | None -> "unpainted"
+            do ImGui.textUnformatted (sprintf "  %s (submeshes %s): %s" entry.Name range status)
+            do ImGui.pushId (sprintf "stored_paint_%s_%d_%d" entry.Name entry.SubmeshIndex entry.SubmeshCount)
+            if ImGui.button("Reset Paint##stored", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.resetStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            match entry.Paint with
+            | Some (SplatMap.Damaged _) ->
+                if ImGui.button("Retry Load##stored", ImGui.ImVec2(0.0f, 0.0f)) then
+                    match PaintTool.retryStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount with
+                    | Ok () -> ()
+                    | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            | _ -> ()
+            do ImGui.popId()
+
     // ── Working copy (spec 118): bind the numeric controls to one retained layer value so an
     // active drag accumulates (or a text edit finishes) before the single commit on release. ──
     let prior =
@@ -1065,7 +1098,7 @@ let private drawSurfaceScope
             do ImGui.textUnformatted "  Shared resource; this placement selection is local."
             if ImGui.smallButton("Open in Textures##inspector") then
                 state.Editor <- EditorState.openTexture resource state.Editor
-        | Surface.Imported | Surface.WindowFade _ -> ()
+        | Surface.Imported | Surface.WindowFade _ | Surface.Layered _ -> ()
     let currentName =
         match explicit with
         | Some assignment -> assignment.Shader |> Option.defaultValue "(inherit)"
@@ -1200,6 +1233,117 @@ let private drawSurfaces (shared: SharedState.SharedState) (state: byref<Gamepla
             else None
         do drawSurfaceScope shared &state target (Some index) (sprintf "Slot %d" index) note
 
+let private channelLabel (channel : SplatMap.PaintChannel) : string = SplatMap.channelName channel
+
+let private drawPaintSection (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    do ImGui.separator()
+    do ImGui.textUnformatted "Paint"
+    let mutable paintMode = state.Editor.PaintMode
+    if ImGui.checkbox("Paint mode", &paintMode) then
+        if not paintMode then PaintTool.cancelStroke &state
+        state.Editor <- { state.Editor with PaintMode = paintMode; PaintDiagnostic = None }
+    match PaintTool.resolveTarget state with
+    | Error reason ->
+        do ImGui.textUnformatted (sprintf "Target: %s" reason)
+        // Recovery remains available for a selected target with stored paint even when it is hidden,
+        // non-resident or currently ineligible for painting.
+        match PaintTool.selectedPaint state with
+        | Ok (_, Some (SplatMap.Painted map)) ->
+            do ImGui.textUnformatted (sprintf "Status: %dx%d" map.Width map.Height)
+            if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.resetPaint shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+        | Ok (_, Some (SplatMap.Damaged (_, damageReason))) ->
+            do ImGui.textUnformatted (sprintf "Status: damaged - %s" damageReason)
+            if ImGui.button("Retry Load", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.retryLoad shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.resetPaint shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+        | _ -> ()
+    | Ok target ->
+        do ImGui.textUnformatted (sprintf "Target: %s" target.Name)
+        let channelText =
+            target.Channels
+            |> List.map channelLabel
+            |> String.concat ", "
+        do ImGui.textUnformatted (sprintf "Channels: %s" (if channelText = "" then "(none)" else channelText))
+        for slot in target.Slots do
+            let uses =
+                match Map.tryFind state.Editor.PaintBrush.Channel slot.ChannelTexture with
+                | Some resource -> resource
+                | None -> "does not use this channel"
+            do ImGui.textUnformatted (sprintf "  Slot %d [%s]: %s (can lose other enabled coverage)" slot.SubmeshIndex slot.Definition uses)
+        match target.Paint with
+        | None -> do ImGui.textUnformatted "Status: unpainted"
+        | Some (SplatMap.Painted map) ->
+            do ImGui.textUnformatted (sprintf "Status: %dx%d" map.Width map.Height)
+        | Some (SplatMap.Damaged (_, reason)) ->
+            do ImGui.textUnformatted (sprintf "Status: damaged - %s" reason)
+        match target.Paint with
+        | Some (SplatMap.Painted _) ->
+            if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.resetPaint shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+        | Some (SplatMap.Damaged _) ->
+            if ImGui.button("Retry Load", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.retryLoad shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
+                match PaintTool.resetPaint shared &state with
+                | Ok () -> ()
+                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+        | None -> ()
+        let mutable brush = state.Editor.PaintBrush
+        let mutable changed = false
+        let mutable radius = brush.Radius
+        if ImGui.dragFloat("Radius (m)", &radius, 0.05f, 0.05f, 100.0f, "%.2f", 0) then
+            brush <- { brush with Radius = radius }; changed <- true
+        let mutable strength = brush.Strength
+        if ImGui.dragFloat("Strength", &strength, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
+            brush <- { brush with Strength = strength }; changed <- true
+        let mutable hardness = brush.Hardness
+        if ImGui.dragFloat("Hardness", &hardness, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
+            brush <- { brush with Hardness = hardness }; changed <- true
+        let currentChannel = channelLabel brush.Channel
+        if ImGui.beginCombo("Channel", currentChannel, 0) then
+            for channel in target.Channels do
+                if ImGui.selectable(channelLabel channel) (channel = brush.Channel) then
+                    brush <- { brush with Channel = channel }; changed <- true
+                    do ImGui.closeCurrentPopup()
+            do ImGui.endCombo()
+        let mutable erase = brush.Erase
+        if ImGui.checkbox("Erase", &erase) then
+            brush <- { brush with Erase = erase }; changed <- true
+        if changed then state.Editor <- { state.Editor with PaintBrush = brush }
+        match target.Paint with
+        | Some (SplatMap.Painted map) ->
+            let dx, dz = PaintTool.mapDensity target map
+            let densityText = if abs (dx - dz) < 0.05f then sprintf "%.1f samples/m" dx else sprintf "%.1f x %.1f samples/m" dx dz
+            do ImGui.textUnformatted (sprintf "Density: fixed at %s" densityText)
+        | Some (SplatMap.Damaged _) -> ()
+        | None ->
+            let mutable density = PaintTool.targetDensity state target
+            let changedDensity = ImGui.dragFloat("Density (samples/m)", &density, 1.0f, 1.0f, 256.0f, "%.0f", 0)
+            if changedDensity then
+                state.Editor <- { state.Editor with PaintDensities = Map.add target.Key (max 1.0f density) state.Editor.PaintDensities }
+            match PaintTool.plannedFootprint state target with
+            | Ok plan ->
+                do ImGui.textUnformatted (sprintf "Planned: %dx%d at %.1f samples/m" plan.Width plan.Height plan.Density)
+                if plan.Reduced then
+                    do ImGui.textUnformatted (sprintf "Automatic density reduction (%.1f) applied to fit the 4096-longest limit" plan.Density)
+            | Error reason ->
+                do ImGui.textUnformatted (sprintf "Planned footprint: %s" reason)
+    match state.Editor.PaintDiagnostic with
+    | Some reason -> do ImGui.textUnformatted (sprintf "Paint: %s" reason)
+    | None -> ()
+
 let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (afterContents: unit -> unit) : unit =
     if state.Editor.Selection.IsSome && (state.Editor.SkyPendingPanoramic || state.Editor.SkyPickError.IsSome) then
         state.Editor <- { state.Editor with SkyPendingPanoramic = false; SkyPickError = None; SkyUiZone = None }
@@ -1263,9 +1407,11 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
             do ImGui.textUnformatted scale
 
             if ref.Kind = EntityKind.Part then
+                do drawPaintSection shared &state
                 do drawSurfaces shared &state zone ref
                 do drawMotion shared &state zone ref
             elif ref.Kind = EntityKind.Prop then
+                do drawPaintSection shared &state
                 do drawSurfaces shared &state zone ref
 
             // Waypoint-only: its link in a chain, authored as a property of the selected waypoint.

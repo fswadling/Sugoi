@@ -47,16 +47,19 @@ type DrawGroup =
     { Submesh : LoadedSubmesh
       Technique : Surface.Technique
       Mirrored : bool
-      Resource : string }
+      Resource : string
+      LayeredKey : string
+      PaintKey : string }
 
 type EnvironmentBatch =
     { mutable Instances : InstanceBuffer.InstanceBuffer
       Registry : ResizeArray<DrawGroup>        // dense; index = group slot
-      Lookup : Dictionary<struct (nativeint * Surface.Technique * bool * string), int>  // (uploaded vertex buffer, technique, mirrored, resource) -> slot
+      Lookup : Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string), int>  // (uploaded vertex buffer, technique, mirrored, resource, layered, paint) -> slot
       mutable Counts : int array
       mutable Starts : int array
       mutable Cursor : int array
       ViewProjBytes : byte array           // viewProj (64) + cameraPos (16)
+      LayeredScratch : SDL.GPUTextureSamplerBinding array  // reusable 11-slot layered sampler staging
       mutable DrawCalls : int
       mutable InstanceCount : int
       mutable Dirty : bool                   // the static scene changed since the last gather
@@ -92,6 +95,7 @@ let create () : EnvironmentBatch =
       Starts = Array.empty
       Cursor = Array.empty
       ViewProjBytes = Array.zeroCreate<byte> 80
+      LayeredScratch = Array.zeroCreate<SDL.GPUTextureSamplerBinding> 11
       DrawCalls = 0
       InstanceCount = 0
       Dirty = true
@@ -152,8 +156,8 @@ let reset (batch: EnvironmentBatch) : unit =
 // The dense slot for a submesh identity, technique and facing class, adding it on first sight.
 // The key is the submesh's uploaded vertex buffer plus the resolved technique plus whether the
 // placement mirrors it, so two assets' index-0 submeshes and different techniques stay distinct.
-let register (lookup: Dictionary<struct (nativeint * Surface.Technique * bool * string), int>) (next: int) (vertexBuffer: nativeint) (technique: Surface.Technique) (mirrored: bool) (resource: string) : int =
-    let key = struct (vertexBuffer, technique, mirrored, resource)
+let register (lookup: Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string), int>) (next: int) (vertexBuffer: nativeint) (technique: Surface.Technique) (mirrored: bool) (resource: string) (layeredKey: string) (paintKey: string) : int =
+    let key = struct (vertexBuffer, technique, mirrored, resource, layeredKey, paintKey)
     match lookup.TryGetValue(key) with
     | true, slot -> slot
     | false, _ ->
@@ -178,11 +182,11 @@ let planOffsets (counts: int array) (starts: int array) (count: int) : struct (i
 
 // ── gather ──
 
-let private slotFor (batch: EnvironmentBatch) (sub: LoadedSubmesh) (technique: Surface.Technique) (mirrored: bool) (resource: string) : int =
+let private slotFor (batch: EnvironmentBatch) (sub: LoadedSubmesh) (technique: Surface.Technique) (mirrored: bool) (resource: string) (layeredKey: string) (paintKey: string) : int =
     let next = batch.Registry.Count
-    let slot = register batch.Lookup next sub.Mesh.VertexBuffer technique mirrored resource
+    let slot = register batch.Lookup next sub.Mesh.VertexBuffer technique mirrored resource layeredKey paintKey
     if slot = next then
-        do batch.Registry.Add({ Submesh = sub; Technique = technique; Mirrored = mirrored; Resource = resource })
+        do batch.Registry.Add({ Submesh = sub; Technique = technique; Mirrored = mirrored; Resource = resource; LayeredKey = layeredKey; PaintKey = paintKey })
         if next >= batch.Counts.Length then
             let capacity = max 4 (batch.Counts.Length * 2)
             let counts = Array.zeroCreate capacity
@@ -210,8 +214,8 @@ let private registerMap (batch: EnvironmentBatch) (map: SlotMap<Prop>) : struct 
                 let sub = subs.[si]
                 let entry = SurfaceResolver.entryAt r si
                 let technique = entry.Technique
-                do ignore (slotFor batch sub technique false entry.Resource)
-                if not sub.Material.DoubleSided then do ignore (slotFor batch sub technique true entry.Resource)
+                do ignore (slotFor batch sub technique false entry.Resource entry.LayeredKey entry.PaintKey)
+                if not sub.Material.DoubleSided then do ignore (slotFor batch sub technique true entry.Resource entry.LayeredKey entry.PaintKey)
                 if sub.Material.AlphaMode = Gltf.Blend then transparent <- transparent + 1 else opaque <- opaque + 1
     struct (opaque, transparent)
 
@@ -275,7 +279,7 @@ let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: Sl
         let slot = &slots.[i]
         if slot.Alive && flags.[i] then
             let r = slot.Value.Renderer
-            let world = Entity.modelMatrix (Entity.effectiveTransform slot.Value) * r.OrientationMatrix * layerPlacement
+            let world = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) r layerPlacement
             let mirroredWorld = world.GetDeterminant() < 0.0f
             let subs = submeshes r.Asset
             let last = r.SubmeshIndex + r.SubmeshCount - 1
@@ -286,7 +290,7 @@ let private countRetained (batch: EnvironmentBatch) (flags: bool array) (map: Sl
                     let entry = SurfaceResolver.entryAt r si
                     let technique = entry.Technique
                     let mirrored = not sub.Material.DoubleSided && mirroredWorld
-                    let s = batch.Lookup.[struct (sub.Mesh.VertexBuffer, technique, mirrored, entry.Resource)]
+                    let s = batch.Lookup.[struct (sub.Mesh.VertexBuffer, technique, mirrored, entry.Resource, entry.LayeredKey, entry.PaintKey)]
                     batch.Counts.[s] <- batch.Counts.[s] + 1
                 triangles <- triangles + sub.Indices.Length / 3
 
@@ -308,7 +312,7 @@ let private writeTransparentStaging (batch: EnvironmentBatch) : unit =
 
 let private fillEntity (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacement: Matrix4x4) (r: EnvironmentRender.EnvironmentRender) (transparentIndex: byref<int>) : unit =
     let subs = submeshes r.Asset
-    let world = model * r.OrientationMatrix * layerPlacement
+    let world = EnvironmentRender.worldMatrix model r layerPlacement
     let normal = normalMatrix world
     let mirroredWorld = world.GetDeterminant() < 0.0f
     let last = r.SubmeshIndex + r.SubmeshCount - 1
@@ -317,7 +321,7 @@ let private fillEntity (batch: EnvironmentBatch) (model: Matrix4x4) (layerPlacem
         let entry = SurfaceResolver.entryAt r i
         // Every group was registered by the dirty full-scene pass, so the slot is a plain lookup here.
         let mirrored = not sub.Material.DoubleSided && mirroredWorld
-        let slot = batch.Lookup.[struct (sub.Mesh.VertexBuffer, entry.Technique, mirrored, entry.Resource)]
+        let slot = batch.Lookup.[struct (sub.Mesh.VertexBuffer, entry.Technique, mirrored, entry.Resource, entry.LayeredKey, entry.PaintKey)]
         if sub.Material.AlphaMode = Gltf.Blend then
             let center = Vector3.Transform((sub.Bounds.Min + sub.Bounds.Max) * 0.5f, world)
             batch.TransparentItems.[transparentIndex] <- { Slot = slot; World = world; Normal = normal; Center = center; Data = entry.InstanceData }
@@ -338,7 +342,7 @@ let private staticDecision (frustum: Camera.Frustum voption) (model: Matrix4x4) 
     match frustum with
     | ValueNone -> Culling.Retain
     | ValueSome _ ->
-        let world = Gltf.transformBounds (model * r.OrientationMatrix * layerPlacement) r.Bounds
+        let world = Gltf.transformBounds (EnvironmentRender.worldMatrix model r layerPlacement) r.Bounds
         Culling.decideBox frustum world
 
 // Walk the prop/part maps: decide visibility (writing per-slot snapshots and counting), then
@@ -531,7 +535,7 @@ let release (device: Gpu.Device) (batch: EnvironmentBatch) : unit =
 
 // Push the shared viewProj once, then draw one instanced call per non-empty group, selecting
 // the cull state from the group's material sidedness and facing class.
-let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (bindings: ProjectTextures.BindingView) (pipelines: Gpu.StaticPipelineSet) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
+let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.CommandBuffer) (bindings: ProjectTextures.BindingView) (layered: PaintStore.LayeredBindingView) (pipelines: Gpu.StaticPipelineSet) (viewProjection: Matrix4x4) (light: Light) (cameraPos: Vector3) : unit =
     if batch.InstanceCount = 0 then () else
 
     do writeMatrix batch.ViewProjBytes 0 viewProjection
@@ -547,18 +551,59 @@ let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.Comm
                 match group.Technique, group.Resource with
                 | (Surface.StaticTexturePbr | Surface.StaticTextureCel), resource -> Map.tryFind resource bindings
                 | _ -> None
+            let layeredBinding =
+                match group.Technique with
+                | Surface.StaticLayeredPbr | Surface.StaticLayeredCel -> Map.tryFind (group.LayeredKey, group.PaintKey) layered
+                | _ -> None
             let effectiveTechnique =
-                match group.Technique, textureBinding with
-                | (Surface.StaticTexturePbr | Surface.StaticTextureCel), None -> Surface.StaticDiagnostic
+                match group.Technique, textureBinding, layeredBinding with
+                | (Surface.StaticTexturePbr | Surface.StaticTextureCel), None, _ -> Surface.StaticDiagnostic
+                | (Surface.StaticLayeredPbr | Surface.StaticLayeredCel), _, None -> Surface.StaticDiagnostic
                 | _ -> group.Technique
             let pipeline = SurfaceBinding.staticPipeline pipelines effectiveTechnique sub.Material group.Mirrored
             if pipeline <> bound then
                 do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
                 bound <- pipeline
-            match effectiveTechnique, textureBinding with
-            | (Surface.StaticTexturePbr | Surface.StaticTextureCel), Some texture ->
+            match effectiveTechnique, textureBinding, layeredBinding with
+            | (Surface.StaticTexturePbr | Surface.StaticTextureCel), Some texture, _ ->
                 do SurfaceBinding.pushTexture cmd texture.NormalMode texture.HasEmissive texture.HasRoughness texture.HasMetallic light cameraPos
                 do SurfaceBinding.bindTexture renderPass effectiveTechnique texture.Bindings
+            | (Surface.StaticLayeredPbr | Surface.StaticLayeredCel), _, Some binding ->
+                if binding.ImportedBase then
+                    let material = sub.Material
+                    let baseCount =
+                        match effectiveTechnique with
+                        | Surface.StaticLayeredPbr ->
+                            batch.LayeredScratch.[0] <- material.Bindings.[0]
+                            batch.LayeredScratch.[1] <- material.Bindings.[1]
+                            batch.LayeredScratch.[2] <- material.Bindings.[3]
+                            batch.LayeredScratch.[3] <- material.Bindings.[2]
+                            batch.LayeredScratch.[4] <- material.Bindings.[2]
+                            5
+                        | Surface.StaticLayeredCel ->
+                            batch.LayeredScratch.[0] <- material.Bindings.[0]
+                            batch.LayeredScratch.[1] <- material.Bindings.[0]
+                            batch.LayeredScratch.[2] <- material.Bindings.[0]
+                            3
+                        | _ -> 0
+                    for i in 0 .. binding.Samplers.Length - 1 do
+                        batch.LayeredScratch.[baseCount + i] <- binding.Samplers.[i]
+                    let normalMode =
+                        if not material.HasNormal then 0.0f
+                        elif material.NormalTwoComponent then 2.0f
+                        else 1.0f
+                    let hasEmissive = if material.HasEmissive then 1.0f else 0.0f
+                    let hasRoughness = if material.HasMetallicRoughness then 1.0f else 0.0f
+                    let baseMode =
+                        match effectiveTechnique with
+                        | Surface.StaticLayeredPbr -> Vector4(normalMode, hasEmissive, hasRoughness, 0.0f)
+                        | _ -> Vector4.Zero
+                    let factors = Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, 0.0f)
+                    do SurfaceBinding.pushLayered cmd material.BaseColor factors (Vector4(material.Emissive, 0.0f)) baseMode Vector4.Zero binding.LayerMode binding.LayerTile light cameraPos
+                    do SurfaceBinding.bindTexture renderPass effectiveTechnique batch.LayeredScratch
+                else
+                    do SurfaceBinding.pushLayered cmd binding.BaseColor binding.Factors binding.Emissive binding.BaseMode binding.BaseInfo binding.LayerMode binding.LayerTile light cameraPos
+                    do SurfaceBinding.bindTexture renderPass effectiveTechnique binding.Samplers
             | _ ->
                 do SurfaceBinding.push cmd effectiveTechnique sub.Material light cameraPos
                 do SurfaceBinding.bind renderPass effectiveTechnique sub.Material

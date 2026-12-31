@@ -1,0 +1,625 @@
+module PaintTool
+
+// Viewport paint interaction (spec 127): target resolution, stroke accumulation, commit/cancel,
+// Reset Paint/Retry Load and active-stroke interaction guards. Pure map math lives in SplatMap.
+
+open System
+open System.Numerics
+open Entity
+open EditorState
+open Command
+open PaintTarget
+open SplatMap
+
+let private activeTarget (state: GameplayState.GameplayState) : Result<PaintTarget, string> =
+    let zone = GameplayState.activeZone state
+    match state.Editor.Selection with
+    | None -> Error "select a prop or environment part to paint"
+    | Some ref ->
+    match ref.Kind with
+    | EntityKind.Prop ->
+        if not (zone.Props.IsAlive(handleOf ref)) then Error "paint target is missing"
+        else
+            let prop = &zone.Props.Get(handleOf ref)
+            PaintTarget.propTargetWith zone.Library zone.Instance ref prop
+    | EntityKind.Part ->
+        match Zone.tryLayerForPart zone ref with
+        | ValueNone -> Error "paint target layer is missing"
+        | ValueSome layer ->
+        match Zone.partsFor zone ref with
+        | None -> Error "paint target is missing"
+        | Some parts ->
+        if not (parts.IsAlive(handleOf ref)) then Error "paint target is missing"
+        else
+            let part = &parts.Get(handleOf ref)
+            PaintTarget.partTargetWith zone.Library zone.Instance layer part
+    | _ -> Error "paint mode requires a prop or environment part target"
+
+let resolveTarget (state: GameplayState.GameplayState) : Result<PaintTarget, string> =
+    activeTarget state
+
+let private targetScope (target: PaintTarget) : Zone.PaintTargetScope =
+    match target.Scope with
+    | PropScope ref -> Zone.PropPaintTarget ref
+    | PartScope (layerId, name, submeshIndex, submeshCount) -> Zone.PartPaintTarget (layerId, name, submeshIndex, submeshCount)
+
+/// The selected target's stored paint scope and value, independent of visibility, residency or
+/// current shader eligibility (Reset Paint and Retry Load use this).
+let selectedPaint (state: GameplayState.GameplayState) : Result<Zone.PaintTargetScope * Paint option, string> =
+    let zone = GameplayState.activeZone state
+    match state.Editor.Selection with
+    | None -> Error "select a prop or environment part"
+    | Some ref ->
+    match ref.Kind with
+    | EntityKind.Prop ->
+        if not (zone.Props.IsAlive(handleOf ref)) then Error "paint target is missing"
+        else
+            let prop = &zone.Props.Get(handleOf ref)
+            Ok (Zone.PropPaintTarget ref, prop.State.Paint)
+    | EntityKind.Part ->
+        match Zone.partsFor zone ref with
+        | Some parts when parts.IsAlive(handleOf ref) ->
+            match Zone.tryLayerForPart zone ref with
+            | ValueSome layer ->
+                let part = &parts.Get(handleOf ref)
+                let state = part.State
+                let paint =
+                    match EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
+                    | ValueSome entry -> entry.Paint
+                    | ValueNone -> state.Paint
+                Ok (Zone.PartPaintTarget (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount), paint)
+            | ValueNone -> Error "paint target layer is missing"
+        | _ -> Error "paint target is missing"
+    | _ -> Error "paint mode requires a prop or environment part target"
+
+let private paintSetCommand (state: GameplayState.GameplayState) (scope: Zone.PaintTargetScope) (before: Paint option) (after: Paint option) : Command =
+    match scope with
+    | Zone.PropPaintTarget ref -> PropPaintSet (state.ActiveZone, ref, before, after)
+    | Zone.PartPaintTarget (layerId, name, submeshIndex, submeshCount) ->
+        PartPaintSet (state.ActiveZone, layerId, name, submeshIndex, submeshCount, before, after)
+
+
+let private planForTarget (density: float32) (target: PaintTarget) : Result<MapPlan, string> =
+    let bounds = target.Bounds
+    let scaleX = Vector3.TransformNormal(Vector3.UnitX, target.WorldTransform).Length()
+    let scaleZ = Vector3.TransformNormal(Vector3.UnitZ, target.WorldTransform).Length()
+    SplatMap.planMap bounds.Min.X bounds.Min.Z bounds.Max.X bounds.Max.Z scaleX scaleZ density
+
+/// The actual physical samples/m of an existing map on the target's transformed axes.
+let mapDensity (target: PaintTarget) (map: Map) : float32 * float32 =
+    let scaleX = max 1e-4f (Vector3.TransformNormal(Vector3.UnitX, target.WorldTransform).Length())
+    let scaleZ = max 1e-4f (Vector3.TransformNormal(Vector3.UnitZ, target.WorldTransform).Length())
+    let dx = float32 map.Width / max (map.ExtentX * scaleX) 1e-4f
+    let dz = float32 map.Height / max (map.ExtentZ * scaleZ) 1e-4f
+    dx, dz
+
+/// Pre-creation density is tracked per target; an existing map keeps its own stored resolution.
+let targetDensity (state: GameplayState.GameplayState) (target: PaintTarget) : float32 =
+    match target.Paint with
+    | Some (Painted map) -> fst (mapDensity target map)
+    | _ ->
+    match Map.tryFind target.Key state.Editor.PaintDensities with
+    | Some density -> density
+    | None -> state.Editor.PaintDensity
+
+/// The planned footprint for an unpainted target at its tracked density (for the Inspector preview).
+let plannedFootprint (state: GameplayState.GameplayState) (target: PaintTarget) : Result<MapPlan, string> =
+    planForTarget (targetDensity state target) target
+
+let private applyTargetPaint (zone: Zone.Zone) (target: PaintTarget) (paint: Paint option) : Result<unit, string> =
+    Zone.setPaint zone (targetScope target) paint
+
+let private attachDraft (zone: Zone.Zone) (target: PaintTarget) (draft: Map) : unit =
+    let paint = Some (Painted draft)
+    match applyTargetPaint zone target paint with
+    | Ok () -> ()
+    | Error reason -> failwith reason
+
+let private sampleLocalPoint (map: Map) (ix: int) (iz: int) : Vector3 =
+    let x = map.OriginX + (float32 ix + 0.5f) * map.ExtentX / float32 map.Width
+    let z = map.OriginZ + (float32 iz + 0.5f) * map.ExtentZ / float32 map.Height
+    Vector3(x, 0.0f, z)
+
+/// World XZ displacement of a local-XZ point under the full transform (including non-orthogonal axes).
+let private toWorldXZ (world: Matrix4x4) (localX: float32) (localZ: float32) : Vector2 =
+    let p = Vector3.Transform(Vector3(localX, 0.0f, localZ), world)
+    Vector2(p.X, p.Z)
+
+let applyHitToStroke (zone: Zone.Zone) (target: PaintTarget) (stroke: PaintStrokeState) (hit: Vector3 option) : unit =
+    match hit with
+    | None -> stroke.LastHit <- None
+    | Some hit ->
+    let brush = stroke.Brush
+    if brush.Strength <= 0.0f then stroke.LastHit <- Some hit else
+    let ensureDraft () : Map =
+        match stroke.Draft with
+        | Some map -> map
+        | None ->
+        match stroke.Plan with
+        | None -> failwith "paint stroke has no planned footprint"
+        | Some plan ->
+        let baseMap = SplatMap.createMap plan
+        let draft =
+            match stroke.StartMap with
+            | Some startMap when startMap.Weights.Length = baseMap.Weights.Length ->
+                { baseMap with Weights = Array.copy startMap.Weights }
+            | _ -> baseMap
+        stroke.Draft <- Some draft
+        attachDraft zone target draft
+        draft
+    let layout =
+        match stroke.Draft with
+        | Some map -> map
+        | None ->
+        match stroke.StartMap with
+        | Some map -> map
+        | None ->
+        match stroke.Plan with
+        | None -> failwith "paint stroke has no planned footprint"
+        | Some plan ->
+            { OriginX = plan.OriginX
+              OriginZ = plan.OriginZ
+              ExtentX = plan.ExtentX
+              ExtentZ = plan.ExtentZ
+              Width = plan.Width
+              Height = plan.Height
+              Weights = Array.empty }
+
+    let world = target.WorldTransform
+    let radius = max 0.0001f brush.Radius
+    // Cover the full transformed local-XZ basis, including non-orthogonal axes from a rotated
+    // part inside a non-uniformly scaled layer: an upper bound on |A^-1| maps the world radius
+    // to a conservative local bound.
+    let a = world.M11
+    let b = world.M31
+    let c = world.M13
+    let d = world.M33
+    let det = a * d - b * c
+    let localRadius =
+        if abs det < 1e-8f then
+            radius / max 1e-6f (Vector3.TransformNormal(Vector3.UnitX, world).Length())
+        else radius * sqrt (a * a + b * b + c * c + d * d) / abs det
+    let localRadiusX = localRadius
+    let localRadiusZ = localRadius
+    let centerWorld = toWorldXZ world hit.X hit.Z
+    let segmentStart =
+        match stroke.LastHit with
+        | Some previous -> toWorldXZ world previous.X previous.Z
+        | None -> centerWorld
+    let minLocalX = match stroke.LastHit with Some previous -> min hit.X previous.X | None -> hit.X
+    let maxLocalX = match stroke.LastHit with Some previous -> max hit.X previous.X | None -> hit.X
+    let minLocalZ = match stroke.LastHit with Some previous -> min hit.Z previous.Z | None -> hit.Z
+    let maxLocalZ = match stroke.LastHit with Some previous -> max hit.Z previous.Z | None -> hit.Z
+    let minIx = max 0 (int (MathF.Floor((minLocalX - localRadiusX - layout.OriginX) / layout.ExtentX * float32 layout.Width)))
+    let maxIx = min (layout.Width - 1) (int (MathF.Ceiling((maxLocalX + localRadiusX - layout.OriginX) / layout.ExtentX * float32 layout.Width)))
+    let minIz = max 0 (int (MathF.Floor((minLocalZ - localRadiusZ - layout.OriginZ) / layout.ExtentZ * float32 layout.Height)))
+    let maxIz = min (layout.Height - 1) (int (MathF.Ceiling((maxLocalZ + localRadiusZ - layout.OriginZ) / layout.ExtentZ * float32 layout.Height)))
+    let mutable changed = false
+    for iz in minIz .. maxIz do
+        for ix in minIx .. maxIx do
+            let sampleIndex = ix + iz * layout.Width
+            let local = sampleLocalPoint layout ix iz
+            let worldPoint = toWorldXZ world local.X local.Z
+            let distance = SplatMap.distanceToSegment worldPoint.X worldPoint.Y segmentStart.X segmentStart.Y centerWorld.X centerWorld.Y
+            let influence = brush.Strength * SplatMap.falloff distance radius brush.Hardness
+            if influence > stroke.MaxInfluence.[sampleIndex] + 0.0001f then
+                stroke.MaxInfluence.[sampleIndex] <- influence
+                let before =
+                    match stroke.StartMap with
+                    | Some startMap -> SplatMap.sampleUInt32 startMap.Weights sampleIndex
+                    | None -> 0u
+                let struct (after, sampleChanged) = SplatMap.applyPackedSample before brush.Channel brush.Erase influence
+                if sampleChanged then
+                    let map = ensureDraft ()
+                    if SplatMap.sampleUInt32 map.Weights sampleIndex <> after then
+                        let offset = sampleIndex * 4
+                        map.Weights.[offset] <- byte (after &&& 0xFFu)
+                        map.Weights.[offset + 1] <- byte ((after >>> 8) &&& 0xFFu)
+                        map.Weights.[offset + 2] <- byte ((after >>> 16) &&& 0xFFu)
+                        map.Weights.[offset + 3] <- byte ((after >>> 24) &&& 0xFFu)
+                        changed <- true
+                        stroke.DirtyMinX <- min stroke.DirtyMinX ix
+                        stroke.DirtyMaxX <- max stroke.DirtyMaxX ix
+                        stroke.DirtyMinZ <- min stroke.DirtyMinZ iz
+                        stroke.DirtyMaxZ <- max stroke.DirtyMaxZ iz
+                        stroke.PendingMinX <- min stroke.PendingMinX ix
+                        stroke.PendingMaxX <- max stroke.PendingMaxX ix
+                        stroke.PendingMinZ <- min stroke.PendingMinZ iz
+                        stroke.PendingMaxZ <- max stroke.PendingMaxZ iz
+    if changed then stroke.Changed <- true
+    // Keep interpolation anchored on the valid hit whether or not this frame changed coverage.
+    stroke.LastHit <- Some hit
+
+let startStroke (state: byref<GameplayState.GameplayState>) : Result<unit, string> =
+    if state.Editor.PaintStroke.IsSome then Error "a paint stroke is already active" else
+    match activeTarget state with
+    | Error reason -> Error reason
+    | Ok target ->
+    match target.Paint with
+    | Some (Damaged (_, reason)) -> Error (sprintf "paint is damaged: %s" reason)
+    | _ ->
+    let brush = state.Editor.PaintBrush
+    if target.Channels.IsEmpty then
+        Error "paint target has no layered shader; assign a layered shader before painting"
+    elif not (List.contains brush.Channel target.Channels) then
+        Error (sprintf "paint channel %s is not enabled on the selected target" (SplatMap.channelName brush.Channel))
+    else
+    let startMap =
+        match target.Paint with
+        | Some (Painted map) -> Some map
+        | _ -> None
+    let density = targetDensity state target
+    let plan =
+        match startMap with
+        | Some map ->
+            Some
+                { OriginX = map.OriginX
+                  OriginZ = map.OriginZ
+                  ExtentX = map.ExtentX
+                  ExtentZ = map.ExtentZ
+                  Width = map.Width
+                  Height = map.Height
+                  Density = density
+                  Reduced = false }
+        | None ->
+            match planForTarget density target with
+            | Ok plan -> Some plan
+            | Error reason -> None
+    match plan with
+    | None ->
+        let errorPlan = planForTarget density target
+        match errorPlan with
+        | Error reason -> Error reason
+        | Ok _ -> Error "paint footprint could not be planned"
+    | Some plan ->
+    let stroke =
+        { Key = target.Key
+          Scope = targetScope target
+          StartPaint = target.Paint
+          StartMap = startMap
+          Plan = Some plan
+          Density = density
+          Draft = None
+          LastHit = None
+          MaxInfluence = Array.zeroCreate (plan.Width * plan.Height)
+          DirtyMinX = plan.Width
+          DirtyMinZ = plan.Height
+          DirtyMaxX = -1
+          DirtyMaxZ = -1
+          PendingMinX = plan.Width
+          PendingMinZ = plan.Height
+          PendingMaxX = -1
+          PendingMaxZ = -1
+          Changed = false
+          Brush = brush }
+    state.Editor <- { state.Editor with PaintStroke = Some stroke; PaintDiagnostic = None }
+    Ok ()
+
+let cancelStroke (state: byref<GameplayState.GameplayState>) : unit =
+    GameplayState.cancelPaintStroke &state
+    state.Editor <- { state.Editor with PaintPreview = None }
+
+/// Cancel an affected stroke, release/invalidate its GPU paint binding and restore the pre-stroke
+/// paint after a texture creation/upload failure. History is untouched.
+let handlePaintFailure (state: byref<GameplayState.GameplayState>) (store: PaintStore.PaintStore) (key: string) (reason: string) : unit =
+    do Diagnostics.reportf "paint texture '%s': %s" key reason
+    PaintStore.removePaint store key
+    match state.Editor.PaintStroke with
+    | Some stroke when stroke.Key = key ->
+        let startPaint = stroke.StartPaint
+        GameplayState.cancelPaintStroke &state
+        state.Editor <- { state.Editor with PaintPreview = GameplayState.noPaintPreview }
+        match startPaint with
+        | Some (SplatMap.Painted map) ->
+            match PaintStore.syncPaint store key map with
+            | Ok () -> ()
+            | Error restoreReason ->
+                do Diagnostics.reportf "paint texture '%s': %s" key restoreReason
+                PaintStore.removePaint store key
+        | _ -> ()
+    | _ -> ()
+
+/// Upload the pending draft region before a release commits the stroke. Returns false when the
+/// upload failed and the handler already cancelled the stroke.
+let private flushPendingStroke (state: byref<GameplayState.GameplayState>) (stroke: PaintStrokeState) : bool =
+    match state.PaintStore, stroke.Draft with
+    | Some store, Some draft when stroke.PendingMaxX >= stroke.PendingMinX && stroke.PendingMaxZ >= stroke.PendingMinZ ->
+        let minX, minZ, maxX, maxZ = stroke.PendingMinX, stroke.PendingMinZ, stroke.PendingMaxX, stroke.PendingMaxZ
+        match PaintStore.syncPaintRegion store stroke.Key draft minX minZ maxX maxZ with
+        | Ok () ->
+            stroke.PendingMinX <- System.Int32.MaxValue
+            stroke.PendingMinZ <- System.Int32.MaxValue
+            stroke.PendingMaxX <- -1
+            stroke.PendingMaxZ <- -1
+            true
+        | Error reason ->
+            handlePaintFailure &state store stroke.Key reason
+            false
+    | _ -> true
+
+let completeStroke (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    match state.Editor.PaintStroke with
+    | None -> ()
+    | Some stroke ->
+    let targetResult =
+        match activeTarget state with
+        | Ok target -> Some target
+        | Error _ -> None
+    match targetResult with
+    | None -> cancelStroke &state
+    | Some _ ->
+    if not stroke.Changed then
+        match stroke.Draft with
+        | Some _ -> cancelStroke &state
+        | None -> state.Editor <- { state.Editor with PaintStroke = None }
+    else
+    match stroke.Draft with
+    | None -> cancelStroke &state
+    | Some draft ->
+    let hadPaint = match stroke.StartPaint with Some (Painted _) -> true | _ -> false
+    let readWord (index: int) =
+        let offset = index * 4
+        if hadPaint then
+            match stroke.StartMap with
+            | Some startMap -> SplatMap.sampleUInt32 startMap.Weights index
+            | None -> 0u
+        else 0u
+    let changes = ResizeArray<SampleChange>()
+    let minX = max 0 stroke.DirtyMinX
+    let maxX = min (draft.Width - 1) stroke.DirtyMaxX
+    let minZ = max 0 stroke.DirtyMinZ
+    let maxZ = min (draft.Height - 1) stroke.DirtyMaxZ
+    for iz in minZ .. maxZ do
+        for ix in minX .. maxX do
+            let index = ix + iz * draft.Width
+            let before = readWord index
+            let after = SplatMap.sampleUInt32 draft.Weights index
+            if before <> after then
+                changes.Add { Index = index; Before = before; After = after }
+    if changes.Count = 0 then cancelStroke &state else
+    let layout = SplatMap.layoutOf draft
+    let cmd =
+        match stroke.Scope with
+        | Zone.PropPaintTarget ref -> PropPaintPatch (state.ActiveZone, ref, hadPaint, layout, changes.ToArray())
+        | Zone.PartPaintTarget (layerId, name, submeshIndex, submeshCount) ->
+            PartPaintPatch (state.ActiveZone, layerId, name, submeshIndex, submeshCount, hadPaint, layout, changes.ToArray())
+    // The live draft is already the resulting paint (and its GPU texture is up to date),
+    // so record the compact patch history without re-applying or re-uploading it.
+    state.Editor <-
+        { state.Editor with
+            PaintStroke = None
+            PaintPreview = None
+            Undo = UndoStack.push state.Editor.Undo cmd }
+
+let private projectRoot () : string =
+    match System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath Project.projectPath) with
+    | null | "" -> "."
+    | directory -> directory
+
+let resetPaint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : Result<unit, string> =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
+    match selectedPaint state with
+    | Error reason -> Error reason
+    | Ok (scope, paint) ->
+    match paint with
+    | None -> Error "target has no stored paint"
+    | Some stored ->
+    let cmd = paintSetCommand state scope (Some stored) None
+    Undo.commit shared &state cmd
+    Ok ()
+
+let retryLoad (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : Result<unit, string> =
+    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
+    match selectedPaint state with
+    | Error reason -> Error reason
+    | Ok (scope, paint) ->
+    match paint with
+    | Some (Damaged (reference, _)) ->
+        match PaintStore.readMap (projectRoot ()) reference with
+        | Error reason ->
+            state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            Error reason
+        | Ok map ->
+            // Recovery updates the live target directly: it must preserve both history stacks
+            // and unregistered work rather than adding or clearing history.
+            match Zone.setPaint (GameplayState.activeZone state) scope (Some (Painted map)) with
+            | Error reason ->
+                state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+                Error reason
+            | Ok () ->
+                state.Editor <- { state.Editor with PaintDiagnostic = None }
+                Ok ()
+    | _ -> Error "paint is not damaged"
+
+let resetStoredPartPaint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) : Result<unit, string> =
+    if state.Editor.PaintStroke.IsSome then cancelStroke &state
+    let zone = GameplayState.activeZone state
+    match Zone.tryLayer zone layerId with
+    | ValueNone -> Error "paint target layer is missing"
+    | ValueSome layer ->
+    match EnvironmentLayer.findPartPaint layer.Settings.PartPaints name submeshIndex submeshCount with
+    | ValueNone -> Error "target has no stored paint"
+    | ValueSome entry ->
+    match entry.Paint with
+    | None -> Error "target has no stored paint"
+    | Some paint ->
+    let cmd = PartPaintSet (state.ActiveZone, layerId, name, submeshIndex, submeshCount, Some paint, None)
+    Undo.commit shared &state cmd
+    Ok ()
+
+let retryStoredPartPaint (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) : Result<unit, string> =
+    if state.Editor.PaintStroke.IsSome then cancelStroke &state
+    let zone = GameplayState.activeZone state
+    match Zone.tryLayer zone layerId with
+    | ValueNone -> Error "paint target layer is missing"
+    | ValueSome layer ->
+    match EnvironmentLayer.findPartPaint layer.Settings.PartPaints name submeshIndex submeshCount with
+    | ValueNone -> Error "paint is not damaged"
+    | ValueSome entry ->
+    match entry.Paint with
+    | Some (Damaged (reference, _)) ->
+        match PaintStore.readMap (projectRoot ()) reference with
+        | Error reason ->
+            state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+            Error reason
+        | Ok map ->
+            match Zone.setPartPaint (GameplayState.activeZone state) layerId name submeshIndex submeshCount (Some (Painted map)) with
+            | Error reason ->
+                state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+                Error reason
+            | Ok () ->
+                state.Editor <- { state.Editor with PaintDiagnostic = None }
+                Ok ()
+    | _ -> Error "paint is not damaged"
+
+let private nearestOtherDistance (zone: Zone.Zone) (target: PaintTarget) (ray: Raycast.Ray) : float32 option =
+    let mutable best = None
+    let consider (world: Matrix4x4) (renderer: EnvironmentRender.EnvironmentRender) =
+        match PaintTarget.rayHitGeometry renderer.Asset renderer.SubmeshIndex renderer.SubmeshCount world ray.Origin ray.Dir with
+        | Some (_, distance) ->
+            match best with
+            | Some current when current <= distance -> ()
+            | _ -> best <- Some distance
+        | None -> ()
+    // Occluder traversal is deliberately separate from paint-target construction: it checks only
+    // visibility/residency and geometry (no part resolution, channel summaries or paint entries),
+    // and rayHitGeometry rejects by submesh bounds before triangle testing.
+    zone.Props.IteriAlive (fun index generation prop ->
+        if prop.State.Base.Visible && EnvironmentAsset.isResident prop.Renderer.Asset then
+            let ref = Entity.propRef index generation
+            let key = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref)
+            if key <> target.Key then
+                let world = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
+                consider world prop.Renderer)
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            let layerPlacement = Entity.modelMatrix layer.Placement
+            layer.Parts.IteriAlive (fun _ _ part ->
+                let state = part.State
+                if state.Base.Visible && EnvironmentAsset.isResident part.Renderer.Asset then
+                    let key = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
+                    if key <> target.Key then
+                        let world = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform part)) part.Renderer layerPlacement
+                        consider world part.Renderer)
+    best
+
+let private hitTarget (zone: Zone.Zone) (target: PaintTarget) (ray: Raycast.Ray) : Vector3 option =
+    match PaintTarget.rayHit target ray.Origin ray.Dir with
+    | None -> None
+    | Some (localHit, distance) ->
+    match nearestOtherDistance zone target ray with
+    | Some other when other < distance - 1e-4f -> None
+    | _ -> Some localHit
+
+let private previewFor (target: PaintTarget) (hit: Vector3 option) : PaintPreview option =
+    match hit with
+    | None -> None
+    | Some local ->
+    let world = Vector3.Transform(local, target.WorldTransform)
+    let xAxis = Vector3.TransformNormal(Vector3.UnitX, target.WorldTransform)
+    let zAxis = Vector3.TransformNormal(Vector3.UnitZ, target.WorldTransform)
+    let xLen = xAxis.Length()
+    let zLen = zAxis.Length()
+    if xLen > 1e-6f && zLen > 1e-6f then
+        Some { Center = world; U = xAxis / xLen; V = zAxis / zLen }
+    else None
+
+let private overlayColor : DebugDraw.Color = { R = 1.0f; G = 0.85f; B = 0.2f; A = 1.0f }
+let private overlayCore : DebugDraw.Color = { R = 1.0f; G = 0.4f; B = 0.3f; A = 1.0f }
+
+let private drawRing (dd: byref<DebugDraw.DebugDraw>) (center: Vector3) (u: Vector3) (v: Vector3) (radius: float32) (color: DebugDraw.Color) : unit =
+    let segments = 28
+    let mutable previous = center + u * radius
+    for i in 1 .. segments do
+        let angle = 2.0f * MathF.PI * float32 i / float32 segments
+        let next = center + (u * MathF.Cos angle + v * MathF.Sin angle) * radius
+        do DebugDraw.line &dd previous next color
+        previous <- next
+
+/// Draw the brush footprint ring at the current preview hit (and while a stroke is active).
+let buildOverlay (state: byref<GameplayState.GameplayState>) : unit =
+    if state.Editor.PaintMode then
+        match state.Editor.PaintPreview with
+        | None -> ()
+        | Some preview ->
+        let brush = state.Editor.PaintBrush
+        let mutable dd = state.GizmoDraw
+        do drawRing &dd preview.Center preview.U preview.V brush.Radius overlayColor
+        let core = brush.Radius * max 0.0f (min 1.0f brush.Hardness)
+        if core > 0.001f then do drawRing &dd preview.Center preview.U preview.V core overlayCore
+        state.GizmoDraw <- dd
+
+
+let private updatePreview (state: byref<GameplayState.GameplayState>) (target: PaintTarget) (hit: Vector3 option) : unit =
+    let next = previewFor target hit
+    if state.Editor.PaintPreview <> next then state.Editor <- { state.Editor with PaintPreview = next }
+
+let update (shared: SharedState.SharedState) (input: Input.Input) (viewportW: float32) (viewportH: float32) (state: byref<GameplayState.GameplayState>) : unit =
+    if not state.Editor.PaintMode then () else
+    let zone = GameplayState.activeZone state
+    let brush = state.Editor.PaintBrush
+    let mutable nextBrush = brush
+    let mutable radiusChanged = false
+    if Input.isPressed Input.Key.LeftBracket input then
+        nextBrush <- { nextBrush with Radius = max 0.05f (brush.Radius * 0.9f) }
+        radiusChanged <- true
+    if Input.isPressed Input.Key.RightBracket input then
+        nextBrush <- { nextBrush with Radius = min 100.0f (brush.Radius * 1.1f) }
+        radiusChanged <- true
+    if radiusChanged then state.Editor <- { state.Editor with PaintBrush = nextBrush }
+    if Input.isPressed Input.Key.Escape input then
+        cancelStroke &state
+    else
+    if state.Editor.PaintStroke.IsSome then
+        match activeTarget state with
+        | Error _ -> cancelStroke &state
+        | Ok target ->
+        match state.Editor.PaintStroke with
+        | Some stroke when stroke.Key <> target.Key -> cancelStroke &state
+        | _ ->
+        if input.LeftReleased then
+            let ray = Viewport.ray state.Camera viewportW viewportH input.MouseX input.MouseY
+            let hit = hitTarget zone target ray
+            updatePreview &state target hit
+            match state.Editor.PaintStroke with
+            | Some stroke ->
+                match hit with
+                | Some _ -> applyHitToStroke zone target stroke hit
+                | None -> ()
+                if flushPendingStroke &state stroke then completeStroke shared &state
+            | None -> ()
+        else
+        let ray = Viewport.ray state.Camera viewportW viewportH input.MouseX input.MouseY
+        let hit = hitTarget zone target ray
+        updatePreview &state target hit
+        match state.Editor.PaintStroke with
+        | Some stroke -> applyHitToStroke zone target stroke hit
+        | None -> ()
+    elif input.LeftPressed && not (ImGui.wantCaptureMouse()) then
+        match activeTarget state with
+        | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason; PaintPreview = None }
+        | Ok target ->
+        let ray = Viewport.ray state.Camera viewportW viewportH input.MouseX input.MouseY
+        let hit = hitTarget zone target ray
+        updatePreview &state target hit
+        match hit with
+        | None -> ()
+        | Some _ ->
+        match startStroke &state with
+        | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason; PaintPreview = None }
+        | Ok () ->
+        match state.Editor.PaintStroke with
+        | Some stroke -> applyHitToStroke zone target stroke hit
+        | None -> ()
+    else
+        if ImGui.wantCaptureMouse() then
+            if state.Editor.PaintPreview.IsSome then state.Editor <- { state.Editor with PaintPreview = None }
+        else
+        match activeTarget state with
+        | Ok target when not target.Channels.IsEmpty && List.contains state.Editor.PaintBrush.Channel target.Channels ->
+            let ray = Viewport.ray state.Camera viewportW viewportH input.MouseX input.MouseY
+            let hit = hitTarget zone target ray
+            updatePreview &state target hit
+        | _ ->
+            if state.Editor.PaintPreview.IsSome then state.Editor <- { state.Editor with PaintPreview = None }

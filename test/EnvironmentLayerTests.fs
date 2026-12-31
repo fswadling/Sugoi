@@ -35,7 +35,7 @@ let private withPart (name: string) (submeshIndex: int) (submeshCount: int) : Sl
               AssetId = None
               SubmeshIndex = submeshIndex
               SubmeshCount = submeshCount
-              Surfaces = Surface.emptyAssignments }
+              Surfaces = Surface.emptyAssignments; Paint = None }
           Physics = None
           Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
           Runtime = noPartRuntimePose }

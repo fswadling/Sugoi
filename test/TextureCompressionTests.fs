@@ -200,8 +200,8 @@ let ``preparePixels returns exact bytes levels and bypass for edge sizes`` () =
     match prepared3x7.Payload with
     | CompressedLevels levels ->
         Assert.Equal(3, levels.Length)
-        Assert.Equal([| 3; 1; 1 |], levels |> Array.map (fun l -> l.Width))
-        Assert.Equal([| 7; 3; 1 |], levels |> Array.map (fun l -> l.Height))
+        Assert.Equal<int array>([| 3; 1; 1 |], levels |> Array.map (fun l -> l.Width))
+        Assert.Equal<int array>([| 7; 3; 1 |], levels |> Array.map (fun l -> l.Height))
     | RawPixels _ -> failwith "3x7 display texture should compress"
     let key1x1 : ResidentKey = { Path = "tiny.png"; Revision = "r"; Interpretation = Display }
     let prepared1x1 = preparePixels key1x1 1 1 (solid 1 1 10uy 20uy 30uy 255uy)

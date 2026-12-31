@@ -43,7 +43,7 @@ type Command =
     | PartCreate of ZoneId : string * Ref : EntityRef * Part : PropState
     // Explicit part deletion removes its layer-owned surface entry too; undo restores that entry
     // with the part. A source that merely lost the part keeps its entry as unresolved.
-    | PartDelete of ZoneId : string * Ref : EntityRef * Part : PropState * Surface : Surface.PartSurface option
+    | PartDelete of ZoneId : string * Ref : EntityRef * Part : PropState * Surface : Surface.PartSurface option * Paint : SplatMap.PartPaint option
     | WaypointCreate of ZoneId : string * Ref : EntityRef * Waypoint : Waypoint
     | WaypointDelete of ZoneId : string * Ref : EntityRef * Waypoint : Waypoint
     | TriggerCreate of ZoneId : string * Ref : EntityRef * Trigger : TriggerState
@@ -56,6 +56,12 @@ type Command =
     | ActorShaderSet of ZoneId : string * Ref : EntityRef * Before : string option * After : string option * Instance : uint64
     // Standalone prop surface assignments (spec 123): a stable entity ref and immutable before/after.
     | PropSurfacesSet of ZoneId : string * Ref : EntityRef * Before : Surface.Assignments * After : Surface.Assignments
+    // Placement paint edits (spec 127): one unified undo step for strokes, map creation and Reset Paint.
+    | PropPaintSet of ZoneId : string * Ref : EntityRef * Before : SplatMap.Paint option * After : SplatMap.Paint option
+    | PartPaintSet of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * Before : SplatMap.Paint option * After : SplatMap.Paint option
+    // Ordinary stroke history: compact sample patches instead of retaining whole map versions.
+    | PropPaintPatch of ZoneId : string * Ref : EntityRef * HadPaint : bool * Layout : SplatMap.MapLayout * Changes : SplatMap.SampleChange array
+    | PartPaintPatch of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * HadPaint : bool * Layout : SplatMap.MapLayout * Changes : SplatMap.SampleChange array
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
     | LinkSpawn of ZoneId : string * From : EntityRef * Before : EntityRef option * Ref : EntityRef * Waypoint : Waypoint
     // Environment layers (spec 114). Add/remove/reset are state-level because they reassess
@@ -156,7 +162,7 @@ let placeOf (cmd: Command) : string option =
     | PropCreate (place, _, _)
     | PropDelete (place, _, _)
     | PartCreate (place, _, _)
-    | PartDelete (place, _, _, _)
+    | PartDelete (place, _, _, _, _)
     | WaypointCreate (place, _, _)
     | WaypointDelete (place, _, _)
     | TriggerCreate (place, _, _)
@@ -166,6 +172,10 @@ let placeOf (cmd: Command) : string option =
     | ActorPhysicsSet (place, _, _, _)
     | ActorShaderSet (place, _, _, _, _)
     | PropSurfacesSet (place, _, _, _)
+    | PropPaintSet (place, _, _, _)
+    | PartPaintSet (place, _, _, _, _, _, _)
+    | PropPaintPatch (place, _, _, _, _)
+    | PartPaintPatch (place, _, _, _, _, _, _, _)
     | LinkSpawn (place, _, _, _, _)
     | LayerTransform (place, _, _, _)
     | LayerRename (place, _, _, _)
@@ -205,6 +215,29 @@ let isStateLevel (cmd: Command) : bool =
 
 // ── apply / undo a single command ──
 
+// Layer settings snapshots predate later live paint changes (e.g. Retry Load). Merge paint per part
+// identity: entries the command did not change keep the current authored value, while entries the
+// command added, removed or modified take their recorded target value.
+let private mergePartPaints (current: SplatMap.PartPaint array) (source: SplatMap.PartPaint array) (target: SplatMap.PartPaint array) : SplatMap.PartPaint array =
+    if obj.ReferenceEquals(source, target) then current else
+    let changed (entry: SplatMap.PartPaint) =
+        let sourceEntry = EnvironmentLayer.findPartPaint source entry.Name entry.SubmeshIndex entry.SubmeshCount
+        let targetEntry = EnvironmentLayer.findPartPaint target entry.Name entry.SubmeshIndex entry.SubmeshCount
+        sourceEntry <> targetEntry
+    let mutable merged = current
+    for entry in target do
+        if changed entry then merged <- EnvironmentLayer.upsertPartPaint merged entry
+    for entry in source do
+        let targetEntry = EnvironmentLayer.findPartPaint target entry.Name entry.SubmeshIndex entry.SubmeshCount
+        if targetEntry.IsNone && changed entry then
+            merged <- EnvironmentLayer.removePartPaint merged entry.Name entry.SubmeshIndex entry.SubmeshCount
+    merged
+
+let private settingsWithMergedPaint (zone: Zone) (layerId: uint32) (source: LayerSettings) (target: LayerSettings) (stored: LayerSettings) : LayerSettings =
+    match tryLayer zone layerId with
+    | ValueNone -> stored
+    | ValueSome layer -> { stored with PartPaints = mergePartPaints layer.Settings.PartPaints source.PartPaints target.PartPaints }
+
 let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (cmd: Command) : unit =
     match cmd with
     | Transform (_, r, _, after) ->
@@ -223,8 +256,21 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         removeProp zone physics r
     | PartCreate (_, r, part) ->
         occupyPart zone physics assets r part
-    | PartDelete (_, r, _, _) ->
+    | PartDelete (_, r, _, _, paintEntry) ->
+        let layer = tryLayerForPart zone r
         removePart zone physics r
+        match layer, paintEntry with
+        | ValueSome layer, Some entry ->
+            match tryLayerIndex zone layer.Id with
+            | Some index ->
+                // removePart updated PartSurfaces on the live layer; read the latest layer so
+                // removing paint does not write the pre-removal settings back.
+                let current = zone.Layers.[index]
+                let settings = { current.Settings with PartPaints = EnvironmentLayer.removePartPaint current.Settings.PartPaints entry.Name entry.SubmeshIndex entry.SubmeshCount }
+                zone.Layers.[index] <- { current with Settings = settings }
+                do EnvironmentBatch.markDirty zone.Batch
+            | None -> ()
+        | _ -> ()
     | WaypointCreate (_, r, waypoint) ->
         occupyWaypoint zone r waypoint
     | WaypointDelete (_, r, _) ->
@@ -243,6 +289,38 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setActorShader zone r after
     | PropSurfacesSet (place, r, _, after) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r after
+    | PropPaintSet (_, r, _, after) ->
+        match setPropPaint zone r after with
+        | Ok () -> ()
+        | Error reason -> failwith reason
+    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, _, after) ->
+        match setPartPaint zone layerId name submeshIndex submeshCount after with
+        | Ok () -> ()
+        | Error reason -> failwith reason
+    | PropPaintPatch (_, r, hadPaint, layout, changes) ->
+        let current = getPropPaint zone r
+        let result =
+            if hadPaint then SplatMap.applyStrokePatch true current layout changes
+            elif current.IsNone then SplatMap.applyStrokePatch true None layout changes
+            else Error "paint patch expected an unpainted prop"
+        match result with
+        | Ok paint ->
+            match setPropPaint zone r paint with
+            | Ok () -> ()
+            | Error reason -> failwith reason
+        | Error reason -> failwith reason
+    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, hadPaint, layout, changes) ->
+        let current = getPartPaint zone layerId name submeshIndex submeshCount
+        let result =
+            if hadPaint then SplatMap.applyStrokePatch true current layout changes
+            elif current.IsNone then SplatMap.applyStrokePatch true None layout changes
+            else Error "paint patch expected an unpainted part"
+        match result with
+        | Ok paint ->
+            match setPartPaint zone layerId name submeshIndex submeshCount paint with
+            | Ok () -> ()
+            | Error reason -> failwith reason
+        | Error reason -> failwith reason
     | LinkSpawn (_, from, _, r, waypoint) ->
         occupyWaypoint zone r waypoint
         setWaypointNext zone from (Some r)
@@ -250,8 +328,9 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setLayerPlacement zone physics assets layerId after
     | LayerRename (_, layerId, _, after) ->
         renameLayer zone layerId after
-    | LayerSettingsSet (place, layerId, _, after) ->
-        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId after
+    | LayerSettingsSet (place, layerId, before, after) ->
+        let settings = settingsWithMergedPaint zone layerId before after after
+        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId settings
     | LayerLinkSet (_, layerId, _, after) ->
         setLayerLink zone physics layerId after
     | PartMotionSet (_, layerId, part, _, after) ->
@@ -290,18 +369,24 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         occupyPropWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets r prop
     | PartCreate (_, r, _) ->
         removePart zone physics r
-    | PartDelete (place, r, part, surface) ->
+    | PartDelete (place, r, part, surface, paintEntry) ->
         occupyPart zone physics assets r part
-        match surface with
-        | Some entry ->
-            let layer = tryLayerForPart zone r
-            match layer with
-            | ValueNone -> ()
-            | ValueSome layer ->
-                let surfaces = Surface.upsertPart layer.Settings.PartSurfaces entry
-                if surfaces <> layer.Settings.PartSurfaces then
-                    setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layer.Id { layer.Settings with PartSurfaces = surfaces }
-        | None -> ()
+        let layer = tryLayerForPart zone r
+        match layer with
+        | ValueNone -> ()
+        | ValueSome layer ->
+            let surfaces =
+                match surface with
+                | Some entry -> Surface.upsertPart layer.Settings.PartSurfaces entry
+                | None -> layer.Settings.PartSurfaces
+            let paints =
+                match paintEntry with
+                | Some entry -> EnvironmentLayer.upsertPartPaint layer.Settings.PartPaints entry
+                | None -> layer.Settings.PartPaints
+            if surfaces <> layer.Settings.PartSurfaces || paints <> layer.Settings.PartPaints then
+                // Restore both entries through the paint-aware settings path so the revived part's
+                // renderer slice is re-resolved with its restored surface and paint.
+                setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layer.Id { layer.Settings with PartSurfaces = surfaces; PartPaints = paints }
     | WaypointCreate (_, r, _) ->
         removeWaypoint zone r
     | WaypointDelete (_, r, waypoint) ->
@@ -320,6 +405,40 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setActorShader zone r before
     | PropSurfacesSet (place, r, before, _) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r before
+    | PropPaintSet (_, r, before, _) ->
+        match setPropPaint zone r before with
+        | Ok () -> ()
+        | Error reason -> failwith reason
+    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, before, _) ->
+        match setPartPaint zone layerId name submeshIndex submeshCount before with
+        | Ok () -> ()
+        | Error reason -> failwith reason
+    | PropPaintPatch (_, r, hadPaint, layout, changes) ->
+        if not hadPaint then
+            match setPropPaint zone r None with
+            | Ok () -> ()
+            | Error reason -> failwith reason
+        else
+            let current = getPropPaint zone r
+            match SplatMap.applyStrokePatch false current layout changes with
+            | Ok paint ->
+                match setPropPaint zone r paint with
+                | Ok () -> ()
+                | Error reason -> failwith reason
+            | Error reason -> failwith reason
+    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, hadPaint, layout, changes) ->
+        if not hadPaint then
+            match setPartPaint zone layerId name submeshIndex submeshCount None with
+            | Ok () -> ()
+            | Error reason -> failwith reason
+        else
+            let current = getPartPaint zone layerId name submeshIndex submeshCount
+            match SplatMap.applyStrokePatch false current layout changes with
+            | Ok paint ->
+                match setPartPaint zone layerId name submeshIndex submeshCount paint with
+                | Ok () -> ()
+                | Error reason -> failwith reason
+            | Error reason -> failwith reason
     | LinkSpawn (_, from, before, r, _) ->
         setWaypointNext zone from before
         removeWaypoint zone r
@@ -327,8 +446,9 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setLayerPlacement zone physics assets layerId before
     | LayerRename (_, layerId, before, _) ->
         renameLayer zone layerId before
-    | LayerSettingsSet (place, layerId, before, _) ->
-        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId before
+    | LayerSettingsSet (place, layerId, before, after) ->
+        let settings = settingsWithMergedPaint zone layerId after before before
+        setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone physics assets layerId settings
     | LayerLinkSet (_, layerId, before, _) ->
         setLayerLink zone physics layerId before
     | PartMotionSet (_, layerId, part, before, _) ->

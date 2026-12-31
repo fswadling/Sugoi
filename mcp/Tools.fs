@@ -1641,6 +1641,12 @@ let invoke (shared: SharedState.SharedState) (state: byref<GameplayState.Gamepla
     | Ok document ->
     try
         let args = document.RootElement
+        let paintBlocked = state.Editor.PaintStroke.IsSome && (name = "undo" || name = "redo" || name = "register_scenario")
+        if paintBlocked then
+            errorOutcome (sprintf "'%s' is refused while a paint stroke is active" name)
+        else
+        if state.Editor.PaintStroke.IsSome && not (name.StartsWith("get_") || name.StartsWith("list_")) then
+            PaintTool.cancelStroke &state
         match name with
         | "get_state" -> getState shared state args
         | "get_diagnostics" -> getDiagnostics args

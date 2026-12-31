@@ -89,10 +89,10 @@ let private anchorPosition (zone: Zone.Zone) (camera: Camera.Camera) (anchor: Ed
     | EditorState.Origin -> Some Vector3.Zero
     | EditorState.Camera -> Some camera.Position
     | EditorState.Player ->
-        if not (anchorAvailable zone anchor) then None else
+    if not (anchorAvailable zone anchor) then None else
 
-        let feet = (zone.Actors.Get zone.Player.Value).State.Base.Transform.Position
-        Some (feet - Vector3(0.0f, playerTriggerDrop, 0.0f))
+    let feet = (zone.Actors.Get zone.Player.Value).State.Base.Transform.Position
+    Some (feet - Vector3(0.0f, playerTriggerDrop, 0.0f))
 
 // A trigger at an anchor, named automatically, or None when the anchor has nothing to stamp. The anchor
 // supplies position only: rotation is identity and scale is unit, and `spawnTrigger` supplies the default
@@ -298,16 +298,35 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
         // Copy the original part's effective surface assignments under the new part key. An ambiguous
         // original resolves to empty, so a copy cannot activate an assignment suppressed on its source.
         let assignments = SurfaceResolver.partAssignments layer original.Base.Name original.SubmeshIndex original.SubmeshCount
+        let paintEntry =
+            match EnvironmentLayer.partResolutionIn layer.Parts original.Base.Name original.SubmeshIndex original.SubmeshCount with
+            | EnvironmentLayer.Unique ->
+                match EnvironmentLayer.findPartPaint layer.Settings.PartPaints original.Base.Name original.SubmeshIndex original.SubmeshCount with
+                | ValueSome entry when entry.Paint.IsSome -> Some entry
+                | _ -> None
+            | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> None
+        let afterSettings =
+            let withSurfaces =
+                if not (Surface.hasAssignments assignments) then layer.Settings else
+                let copied : Surface.PartSurface =
+                    { Name = copyName
+                      SubmeshIndex = original.SubmeshIndex
+                      SubmeshCount = original.SubmeshCount
+                      Assignments = assignments }
+                { layer.Settings with PartSurfaces = Surface.upsertPart layer.Settings.PartSurfaces copied }
+            match paintEntry with
+            | None -> withSurfaces
+            | Some entry ->
+                let copied : SplatMap.PartPaint =
+                    { Name = copyName
+                      SubmeshIndex = entry.SubmeshIndex
+                      SubmeshCount = entry.SubmeshCount
+                      Paint = entry.Paint }
+                { withSurfaces with PartPaints = EnvironmentLayer.upsertPartPaint withSurfaces.PartPaints copied }
         let settingsCommand =
-            if not (Surface.hasAssignments assignments) then None else
-            let copied : Surface.PartSurface =
-                { Name = copyName
-                  SubmeshIndex = original.SubmeshIndex
-                  SubmeshCount = original.SubmeshCount
-                  Assignments = assignments }
-            let after = { layer.Settings with PartSurfaces = Surface.upsertPart layer.Settings.PartSurfaces copied }
-            do Zone.setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone state.Physics shared.Assets layer.Id after
-            Some (LayerSettingsSet (state.ActiveZone, layer.Id, layer.Settings, after))
+            if afterSettings = layer.Settings then None else
+            do Zone.setLayerSettingsWith (EnvironmentLayer.diagnosticContext (ValueSome state.ActiveZone)) zone state.Physics shared.Assets layer.Id afterSettings
+            Some (LayerSettingsSet (state.ActiveZone, layer.Id, layer.Settings, afterSettings))
         let motionCommand =
             match definition with
             | None -> None

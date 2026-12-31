@@ -177,6 +177,48 @@ let createTriggerCueEdit () : TriggerCueEdit =
       TextEditing2 = false }
 
 [<Struct>]
+type PaintBrush =
+    { Radius : float32
+      Strength : float32
+      Hardness : float32
+      Channel : SplatMap.PaintChannel
+      Erase : bool }
+
+let defaultPaintBrush : PaintBrush =
+    { Radius = 1.0f
+      Strength = 1.0f
+      Hardness = 0.5f
+      Channel = SplatMap.Red
+      Erase = false }
+
+[<Struct>]
+type PaintPreview =
+    { Center : Vector3
+      U : Vector3
+      V : Vector3 }
+
+type PaintStrokeState =
+    { Key : string
+      Scope : Zone.PaintTargetScope
+      StartPaint : SplatMap.Paint option
+      StartMap : SplatMap.Map option
+      Plan : SplatMap.MapPlan option
+      Density : float32
+      mutable Draft : SplatMap.Map option
+      mutable LastHit : Vector3 option
+      mutable MaxInfluence : float32 array
+      mutable DirtyMinX : int
+      mutable DirtyMinZ : int
+      mutable DirtyMaxX : int
+      mutable DirtyMaxZ : int
+      mutable PendingMinX : int
+      mutable PendingMinZ : int
+      mutable PendingMaxX : int
+      mutable PendingMaxZ : int
+      mutable Changed : bool
+      Brush : PaintBrush }
+
+[<Struct>]
 type EditorState =
     { Selection : EntityRef option
       PendingFocus : string option
@@ -316,7 +358,16 @@ type EditorState =
       // and each trigger event inline editor never evict each other (spec 105).
       CueRows : CueView.Cache
       // The cue editor's live numeric drag values, keyed by widget id (spec 122).
-      CueNumbers : CueView.NumberCache }
+      CueNumbers : CueView.NumberCache
+      // Transient paint authoring state (spec 127): paint mode, brush settings, density and
+      // active stroke/preview. Never authored except through explicit paint commands.
+      PaintMode : bool
+      PaintBrush : PaintBrush
+      PaintDensity : float32
+      PaintDensities : Map<string, float32>
+      PaintStroke : PaintStrokeState option
+      PaintPreview : PaintPreview option
+      PaintDiagnostic : string option }
 
 /// Queue the Textures panel to focus the named resource without changing scene selection or history.
 let openTexture (name: string) (editor: EditorState) : EditorState =
@@ -394,4 +445,11 @@ let create () : EditorState =
       TransformCache = ValueNone
       TransformText = ("", "", "")
       CueRows = CueView.createCache ()
-      CueNumbers = CueView.createNumberCache () }
+      CueNumbers = CueView.createNumberCache ()
+      PaintMode = false
+      PaintBrush = defaultPaintBrush
+      PaintDensity = 32.0f
+      PaintDensities = Map.empty
+      PaintStroke = None
+      PaintPreview = None
+      PaintDiagnostic = None }

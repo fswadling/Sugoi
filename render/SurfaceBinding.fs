@@ -28,6 +28,8 @@ let samplerCount (technique: Technique) : uint32 =
     | StaticPbr | StaticWindowPbr -> 4u
     | StaticTextureCel -> 3u
     | StaticTexturePbr -> 5u
+    | StaticLayeredCel -> 7u
+    | StaticLayeredPbr -> 11u
 
 /// Fixed conspicuous diagnostic material for the engine-owned missing-shader presentation.
 let diagnosticMaterial (material: Material) : Material =
@@ -94,6 +96,32 @@ let bind (renderPass: RenderPass) (technique: Technique) (material: Material) : 
 let bindTexture (renderPass: RenderPass) (technique: Technique) (bindings: SDL.GPUTextureSamplerBinding array) : unit =
     do SDL.BindGPUFragmentSamplers(renderPass, 0u, bindings, samplerCount technique)
 
+/// Pack the 272-byte layered uniform block (17 vec4s) and push it for one draw group.
+let pushLayered
+    (cmd: CommandBuffer)
+    (baseColor: Vector4)
+    (factors: Vector4)
+    (emissive: Vector4)
+    (baseMode: Vector4)
+    (baseInfo: Vector4)
+    (layerMode: Vector4 array)
+    (layerTile: Vector4 array)
+    (light: Light)
+    (cameraPos: Vector3) : unit =
+    let bytes = Array.zeroCreate<byte> 272
+    do writeVector4 bytes 0 baseColor
+    do writeVector4 bytes 16 factors
+    do writeVector4 bytes 32 emissive
+    do writeVector4 bytes 48 baseMode
+    do writeVector4 bytes 64 baseInfo
+    for i in 0..3 do writeVector4 bytes (80 + i * 16) layerMode.[i]
+    for i in 0..3 do writeVector4 bytes (144 + i * 16) layerTile.[i]
+    do writeVector4 bytes 208 (Vector4(light.Direction, 0.0f))
+    do writeVector4 bytes 224 (Vector4(light.Color, 0.0f))
+    do writeVector4 bytes 240 (Vector4(light.Ambient, 0.0f))
+    do writeVector4 bytes 256 (Vector4(cameraPos, 0.0f))
+    do SDL.PushGPUFragmentUniformData(cmd, 0u, bytes, 272u)
+
 // ── pipeline selection ──
 
 /// Select the static pipeline for a resolved technique, material alpha mode and facing class.
@@ -108,6 +136,8 @@ let staticPipeline (pipelines: StaticPipelineSet) (technique: Technique) (materi
         | StaticWindowCel -> pipelines.CelWindow
         | StaticTexturePbr -> pipelines.TexturePbrOpaque
         | StaticTextureCel -> pipelines.TextureCelOpaque
+        | StaticLayeredPbr -> pipelines.LayeredPbrOpaque
+        | StaticLayeredCel -> pipelines.LayeredCelOpaque
         | StaticDiagnostic -> pipelines.CelOpaque
         | ActorCel | ActorOutline ->
             invalidOp (sprintf "surface binding: technique %A is not a static technique" technique)

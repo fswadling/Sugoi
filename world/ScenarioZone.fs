@@ -72,6 +72,51 @@ let captureStaging (zone: Zone) : ZoneStaging =
       Skydome = zone.Skydome
       Props = Zone.captureProps zone |> Array.map snd }
 
+// ── Semantic staging equality (spec 127): a restored paint map may be a new instance with
+// identical pixels/layout, so staging comparisons use semantic paint equality rather than the
+// reference equality Map carries for runtime change detection. ──
+
+let private samePartPaints (a: SplatMap.PartPaint array) (b: SplatMap.PartPaint array) : bool =
+    a.Length = b.Length &&
+    Array.forall (fun (x: SplatMap.PartPaint) ->
+        match EnvironmentLayer.findPartPaint b x.Name x.SubmeshIndex x.SubmeshCount with
+        | ValueNone -> false
+        | ValueSome y -> SplatMap.samePaint x.Paint y.Paint) a
+
+let private sameLayerSettings (a: LayerSettings) (b: LayerSettings) : bool =
+    a.Visible = b.Visible
+    && a.Collision = b.Collision
+    && a.Streaming = b.Streaming
+    && a.Shader = b.Shader
+    && a.PartSurfaces = b.PartSurfaces
+    && samePartPaints a.PartPaints b.PartPaints
+
+let private samePropState (a: PropState) (b: PropState) : bool =
+    a.Base = b.Base
+    && a.AssetId = b.AssetId
+    && a.SubmeshIndex = b.SubmeshIndex
+    && a.SubmeshCount = b.SubmeshCount
+    && a.Surfaces = b.Surfaces
+    && SplatMap.samePaint a.Paint b.Paint
+
+let private sameLayerTemplate (a: LayerTemplate) (b: LayerTemplate) : bool =
+    a.Name = b.Name
+    && a.AssetId = b.AssetId
+    && a.Placement = b.Placement
+    && sameLayerSettings a.Settings b.Settings
+    && a.Link = b.Link
+    && a.PartMotions = b.PartMotions
+    && a.Parts.Length = b.Parts.Length
+    && Array.forall2 samePropState a.Parts b.Parts
+
+let sameStaging (a: ZoneStaging) (b: ZoneStaging) : bool =
+    a.Light = b.Light
+    && a.Skydome = b.Skydome
+    && a.Layers.Length = b.Layers.Length
+    && Array.forall2 sameLayerTemplate a.Layers b.Layers
+    && a.Props.Length = b.Props.Length
+    && Array.forall2 samePropState a.Props b.Props
+
 /// Take a zone as a scenario holds it: its staging (environment, light, placed props) and its actors, waypoints
 /// and triggers as arrays. Pure and device-free — it reads the live zone and nothing else — so it can be asserted
 /// with no window. De-refs every entity, and resolves the waypoint chains to indices.

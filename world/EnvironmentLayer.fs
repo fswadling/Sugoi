@@ -88,6 +88,58 @@ let assignmentsAt (lookup: PartLookup) (name: string) (submeshIndex: int) (subme
         | false, _ -> Surface.emptyAssignments
     | Missing | Ambiguous -> Surface.emptyAssignments
 
+let private samePartPaintKey (name: string) (submeshIndex: int) (submeshCount: int) (entry: SplatMap.PartPaint) : bool =
+    entry.SubmeshIndex = submeshIndex && entry.SubmeshCount = submeshCount && entry.Name = name
+
+let findPartPaint (paints: SplatMap.PartPaint array) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.PartPaint voption =
+    let mutable found = ValueNone
+    let mutable i = 0
+    while found.IsNone && i < paints.Length do
+        if samePartPaintKey name submeshIndex submeshCount paints.[i] then found <- ValueSome paints.[i]
+        i <- i + 1
+    found
+
+let private validatePartPaintsWith (validateEntry: SplatMap.PartPaint -> Result<unit, string>) (paints: SplatMap.PartPaint array) : Result<unit, string> =
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < paints.Length do
+        match validateEntry paints.[i] with
+        | Error reason -> failure <- Some reason
+        | Ok () ->
+            let mutable j = 0
+            while failure.IsNone && j < i do
+                let p = paints.[j]
+                if samePartPaintKey paints.[i].Name paints.[i].SubmeshIndex paints.[i].SubmeshCount p then
+                    failure <- Some (sprintf "part paint '%s' (%d..%d) is duplicated" paints.[i].Name paints.[i].SubmeshIndex (paints.[i].SubmeshIndex + paints.[i].SubmeshCount - 1))
+                j <- j + 1
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+let validatePartPaints (paints: SplatMap.PartPaint array) : Result<unit, string> =
+    validatePartPaintsWith SplatMap.validatePartPaint paints
+
+let validateRetainedPartPaints (paints: SplatMap.PartPaint array) : Result<unit, string> =
+    validatePartPaintsWith SplatMap.validateRetainedPartPaint paints
+
+let upsertPartPaint (paints: SplatMap.PartPaint array) (entry: SplatMap.PartPaint) : SplatMap.PartPaint array =
+    if findPartPaint paints entry.Name entry.SubmeshIndex entry.SubmeshCount |> ValueOption.isSome then
+        Array.map (fun current -> if samePartPaintKey entry.Name entry.SubmeshIndex entry.SubmeshCount current then entry else current) paints
+    else Array.append paints [| entry |]
+
+let removePartPaint (paints: SplatMap.PartPaint array) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.PartPaint array =
+    paints |> Array.filter (fun entry -> not (samePartPaintKey name submeshIndex submeshCount entry))
+
+let renamePartPaint (paints: SplatMap.PartPaint array) (oldName: string) (submeshIndex: int) (submeshCount: int) (newName: string) : Result<SplatMap.PartPaint array, string> =
+    match findPartPaint paints oldName submeshIndex submeshCount with
+    | ValueNone -> Ok paints
+    | ValueSome _ when oldName = newName -> Ok paints
+    | ValueSome _ when (findPartPaint paints newName submeshIndex submeshCount).IsSome ->
+        Error (sprintf "part paint '%s' (%d..%d) already exists" newName submeshIndex (submeshIndex + submeshCount - 1))
+    | ValueSome entry ->
+        Ok (Array.map (fun current -> if samePartPaintKey oldName submeshIndex submeshCount current then { current with Name = newName } else current) paints)
+
 /// Validate a layer placement: finite transform and positive uniform scale (FR-003).
 let validatePlacement (t: Transform) : Result<unit, string> =
     let finite (v: Vector3) =
