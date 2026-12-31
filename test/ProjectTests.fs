@@ -183,7 +183,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 10
+        { Version = 11
           Textures = None
           Shaders = [| { Name = "Cel"; Composition = { Lighting = Project.Cel; Surface = Project.Imported }; ActorSettings = Some { FaceLighting = None; Outlines = None } } |]
           DefaultActorShader = None
@@ -718,7 +718,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 10]", upgraded)
+    Assert.Contains("[Version 11]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -768,7 +768,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 10]", upgraded)
+    Assert.Contains("[Version 11]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -1242,7 +1242,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
         { Name = name; Composition = composition; ActorSettings = settings }
     let imported : Project.CompositionDto = { Lighting = Project.Cel; Surface = Project.Imported }
     let omitted : Project.Project =
-        { Version = 10
+        { Version = 11
           Textures = None
           Shaders = [| definitionDto "Cel" imported None |]
           DefaultActorShader = None
@@ -1252,7 +1252,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.Equal(Some Surface.defaultActorSettings, (ShaderLibrary.tryFind "Cel" omittedReloaded.Shaders).Value.ActorSettings)
     let partialSettings : Project.ActorSettingsDto = { FaceLighting = None; Outlines = Some false }
     let partial : Project.Project =
-        { Version = 10
+        { Version = 11
           Textures = None
           Shaders = [| definitionDto "Cel" imported (Some partialSettings) |]
           DefaultActorShader = None
@@ -1265,11 +1265,11 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.DoesNotContain("ActorSettings None", pbrText)
     let enabled : Project.ActorSettingsDto = { FaceLighting = Some true; Outlines = Some true }
     let pbrDto = definitionDto "Pbr" { Lighting = Project.Pbr; Surface = Project.Imported } (Some enabled)
-    let badPbr : Project.Project = { Version = 10; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badPbr : Project.Project = { Version = 11; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
     let pbrFailure = decodeFailure (PrettyPrinter.prettyPrintValue badPbr PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", pbrFailure)
     let fadeDto = definitionDto "Fade" { Lighting = Project.Cel; Surface = Project.WindowFade (Project.Imported, { X = 0.0f; Y = 0.0f; Z = -1.0f }) } (Some enabled)
-    let badFade : Project.Project = { Version = 10; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badFade : Project.Project = { Version = 11; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
     let fadeFailure = decodeFailure (PrettyPrinter.prettyPrintValue badFade PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", fadeFailure)
 
@@ -1283,7 +1283,7 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 10", oldFailure)
+    Assert.Contains("expected 11", oldFailure)
     let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
     Assert.Contains("default actor shader", missingDefault)
     let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))
@@ -1504,3 +1504,157 @@ let ``a local texture edit persisted before the poll wins the external reload ra
         Assert.Equal<TextureLibrary.TextureLibrary>(localTextures, state.Textures)
         Assert.True((ProjectTextures.status "Local" store).IsSome)
         Assert.True((ProjectTextures.status "Meadow" store).IsNone))
+
+// ── format 11 declarations, bindings, retained roles and validation (spec 128) ──
+
+let private spec128Fixture
+    (roles: SplatMap.ChannelRoles)
+    (weights: byte array) =
+    let grass : Surface.LayeredTexture = { Resource = "grass"; TileMetres = 1.0f }
+    let surface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ SplatMap.Red, grass ])
+            [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend;
+               TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (Surface.Constant 0.5f))
+    let library = TestSupport.addLayeredDefinition "Layered" (TestSupport.layeredComposition Surface.Pbr surface) testLibrary
+    let textures =
+        match TextureLibrary.tryCreate "grass" "textures/grass.png" None None None None TextureLibrary.empty with
+        | Ok value -> value
+        | Error reason -> failwith reason
+    let map = TestSupport.mapWith 1 1 weights roles
+    let propState : PropState =
+        { Base = entity "painted"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (Surface.shaderOnly "Layered"); Slots = [||] }
+          Paint = Some (SplatMap.Painted map) }
+    let zone : ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| propState |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
+    let registry = setContents "Intro" (Some contents) (create ())
+    textures, library, map, surface, Project.encodeWith textures library None registry
+
+[<Fact>]
+let ``format 11 round-trips layered declarations bindings and paint reference roles`` () =
+    let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Independent
+    let weights = [| 10uy; 20uy; 30uy; 40uy |]
+    let textures, _, map, surface, text = spec128Fixture roles weights
+    Assert.Contains("[Version 11]", text)
+    Assert.Contains("Channels", text)
+    Assert.Contains("Roughness", text)
+    Assert.Contains("Metallic", text)
+    Assert.Contains("Roles", text)
+    Assert.Contains("Independent", text)
+    let loader (_: SplatMap.Reference) = Ok map.Weights
+    let snapshot = Project.decodeWithLoader loader text
+    match ShaderLibrary.tryFind "Layered" snapshot.Shaders with
+    | None -> Assert.Fail "layered definition missing after decode"
+    | Some definition ->
+        match definition.Composition.Surface with
+        | Surface.Layered decoded ->
+            Assert.Equal<Surface.LayeredSurface>(surface, decoded)
+            Assert.Equal(2, decoded.Channels.Length)
+            Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), decoded.Roughness)
+            Assert.Equal(Some (Surface.Constant 0.5f), decoded.Metallic)
+        | _ -> Assert.Fail "expected a layered surface"
+    let contents = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
+    let prop = (Map.find "start" contents.Zones).Staging.Props.[0]
+    match prop.Paint with
+    | Some (SplatMap.Painted decoded) ->
+        Assert.Equal(roles, decoded.Roles)
+        Assert.Equal<byte array>(weights, decoded.Weights)
+    | _ -> Assert.Fail "expected the painted map with retained roles"
+    Assert.Equal(Ok (), ShaderLibrary.validateTextureReferences textures snapshot.Shaders)
+
+[<Fact>]
+let ``raw layered validation rejects duplicate unknown fifth and malformed declaration fields`` () =
+    let roles = SplatMap.allBlendRoles
+    let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
+    let declarationBlue = "[[Channel Blue] [Name Polish] [Role Independent]]"
+    let cases =
+        [ "duplicate layered field",
+          text.Replace("[Channels", "[Metallic [Some [Constant 0.5]]] [Channels");
+          "unknown layered field",
+          text.Replace("[Channels", "[Gloss [Some 0.5]] [Channels");
+          "fifth channel field",
+          text.Replace("[Alpha None]", "[Alpha None] [Purple None]");
+          "duplicate channel declaration",
+          text.Replace(declarationBlue, declarationBlue + " " + declarationBlue);
+          "unknown channel identity",
+          text.Replace("[Channel Blue]", "[Channel Purple]");
+          "duplicate declaration field",
+          text.Replace("[Name Polish]", "[Name Polish] [Name Other]");
+          "unknown declaration field",
+          text.Replace("[Role Independent]", "[Role Independent] [Extra 1]");
+          "unknown channel role",
+          text.Replace("[Role Independent]", "[Role Weird]");
+          "missing declaration role",
+          text.Replace(declarationBlue, "[[Channel Blue] [Name Polish]]") ]
+    for (label, candidate) in cases do
+        let message = decodeFailure candidate
+        Assert.True(message.IndexOf("layered surface", StringComparison.OrdinalIgnoreCase) >= 0, sprintf "%s: expected layered surface error, got %s" label message)
+    // The baseline text itself decodes (with the injected loader) to prove only the edits fail.
+    let _, _, map, _, baseline = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
+    ignore (Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok map.Weights) baseline)
+
+[<Fact>]
+let ``paint reference roles are required and invalid role budgets load as retained damage`` () =
+    let roles = SplatMap.allBlendRoles
+    let _, _, validMap, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
+    // Missing Roles on a paint reference fails typed decode.
+    let removeField (field: string) (source: string) : string =
+        let start = source.IndexOf("[" + field, StringComparison.Ordinal)
+        if start < 0 then source else
+        let mutable depth = 0
+        let mutable i = start
+        let mutable finish = start
+        let mutable scanning = true
+        while scanning && i < source.Length do
+            match source.[i] with
+            | '[' -> depth <- depth + 1
+            | ']' ->
+                depth <- depth - 1
+                if depth = 0 then
+                    finish <- i
+                    scanning <- false
+            | _ -> ()
+            i <- i + 1
+        source.Remove(start, finish - start + 1)
+    let noRoles = removeField "Roles" text
+    Assert.NotEqual(text, noRoles)
+    let message = decodeFailure noRoles
+    Assert.Contains("Roles", message)
+    // A payload whose bytes exceed the Blend budget is retained as damaged, never rescaled.
+    let _, _, overMap, _, overText = spec128Fixture roles [| 200uy; 200uy; 0uy; 0uy |]
+    let snapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok overMap.Weights) overText
+    let contents = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
+    let prop = (Map.find "start" contents.Zones).Staging.Props.[0]
+    match prop.Paint with
+    | Some (SplatMap.Damaged (reference, reason)) ->
+        Assert.Contains("Blend", reason)
+        Assert.Equal(roles, reference.Roles)
+    | _ -> Assert.Fail "an over-budget payload must be retained as damaged"
+    Assert.True(Project.hasDamagedPaint snapshot.Scenarios)
+    // The same bytes with an Independent role for the second channel load cleanly.
+    let independentRoles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Blend
+    let _, _, independentMap, _, independentText = spec128Fixture independentRoles [| 200uy; 200uy; 0uy; 0uy |]
+    let independentSnapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok independentMap.Weights) independentText
+    Assert.False(Project.hasDamagedPaint independentSnapshot.Scenarios)
+    // A valid map still round-trips through the loader.
+    let validSnapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok validMap.Weights) text
+    Assert.False(Project.hasDamagedPaint validSnapshot.Scenarios)
+
+[<Fact>]
+let ``format 10 projects are rejected and format 11 is required`` () =
+    let roles = SplatMap.allBlendRoles
+    let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
+    let old = text.Replace("[Version 11]", "[Version 10]")
+    Assert.NotEqual(text, old)
+    let message = decodeFailure old
+    Assert.Contains("unsupported version 10", message)
+    Assert.Contains("expected 11", message)

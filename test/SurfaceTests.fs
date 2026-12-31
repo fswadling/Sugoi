@@ -7,6 +7,7 @@ open System
 open System.IO
 open System.Numerics
 open Xunit
+open SplatMap
 open Surface
 
 let private inside = Vector3(0.0f, -1.0f, 0.0f)
@@ -200,3 +201,151 @@ let ``texture shader sources preserve rendering conventions`` () =
     let vert = read "shaders/texture.vert"
     Assert.Contains("aPosition.x * X + aPosition.z * Z", vert)
     Assert.Contains("aData0.x > 1e-6", vert)
+
+// ── spec 128 declarations, implicit textures and scalar bindings ──
+
+let private layeredTexture (resource: string) : LayeredTexture = { Resource = resource; TileMetres = 1.0f }
+
+[<Fact>]
+let ``effective declarations include implicit Blend names for textured channels`` () =
+    let redTexture = layeredTexture "grass"
+    let greenTexture = layeredTexture "moss"
+    let layered =
+        TestSupport.layeredSurface
+            (ProjectBase redTexture)
+            (Map.ofList [ Red, redTexture; Green, greenTexture ])
+            [||] None None
+    let declarations = effectiveDeclarations layered
+    Assert.Equal(2, declarations.Length)
+    let red = declarationFor layered Red |> Option.get
+    Assert.Equal("Red", red.Name)
+    Assert.Equal(Blend, red.Role)
+    Assert.False(red.Explicit)
+    let green = declarationFor layered Green |> Option.get
+    Assert.Equal("Green", green.Name)
+    Assert.Equal(Blend, green.Role)
+    Assert.False(green.Explicit)
+    Assert.True((declarationFor layered Blue).IsNone)
+    Assert.True((roleFor layered Blue).IsNone)
+    // An explicit declaration replaces the implicit texture declaration for its channel.
+    let declared = { layered with Channels = [| { Channel = Red; Name = "Dirt"; Role = Blend } |] }
+    let dirt = declarationFor declared Red |> Option.get
+    Assert.Equal("Dirt", dirt.Name)
+    Assert.True(dirt.Explicit)
+    Assert.Equal(1, (effectiveDeclarations declared |> Array.filter (fun declaration -> declaration.Channel = Red)).Length)
+    Assert.Equal(Ok (), validateLayeredSurface declared)
+
+[<Fact>]
+let ``declaration labels are trimmed unique case-insensitively and textures must be Blend`` () =
+    let grass = layeredTexture "grass"
+    let empty = TestSupport.noTextureLayered [||] None None
+    match validateLayeredSurface empty with
+    | Error reason -> Assert.Contains("at least one", reason)
+    | Ok () -> Assert.Fail "a layered surface needs a texture or declaration"
+    let valid = { empty with Channels = [| { Channel = Blue; Name = "Polish"; Role = Independent } |] }
+    Assert.Equal(Ok (), validateLayeredSurface valid)
+    let cases =
+        [ "blank", { valid with Channels = [| { Channel = Blue; Name = "  "; Role = Independent } |] }
+          "untrimmed", { valid with Channels = [| { Channel = Blue; Name = " Polish "; Role = Independent } |] }
+          "duplicate-channel", { valid with Channels = [| { Channel = Blue; Name = "One"; Role = Independent }
+                                                          { Channel = Blue; Name = "Two"; Role = Independent } |] } ]
+    for (label, bad) in cases do
+        Assert.True(validateLayeredSurface bad |> Result.isError, sprintf "%s declaration must be rejected" label)
+    let duplicateNames =
+        TestSupport.noTextureLayered
+            [| { Channel = Red; Name = "Dirt"; Role = Blend }
+               { Channel = Green; Name = "dirt"; Role = Blend } |]
+            None None
+    match validateLayeredSurface duplicateNames with
+    | Error reason -> Assert.Contains("duplicated", reason)
+    | Ok () -> Assert.Fail "case-insensitive duplicate labels must be rejected"
+    let implicitCollision =
+        TestSupport.layeredSurface
+            ImportedBase
+            (Map.ofList [ Red, grass ])
+            [| { Channel = Green; Name = "red"; Role = Blend } |]
+            None None
+    match validateLayeredSurface implicitCollision with
+    | Error reason -> Assert.Contains("duplicated", reason)
+    | Ok () -> Assert.Fail "explicit labels must not collide with implicit texture names"
+    let independentTexture =
+        TestSupport.layeredSurface
+            ImportedBase
+            (Map.ofList [ Red, grass ])
+            [| { Channel = Red; Name = "Dirt"; Role = Independent } |]
+            None None
+    match validateLayeredSurface independentTexture with
+    | Error reason -> Assert.Contains("Blend", reason)
+    | Ok () -> Assert.Fail "a textured channel must be Blend"
+    let blankTexture =
+        TestSupport.layeredSurface
+            ImportedBase
+            (Map.ofList [ Red, { Resource = " "; TileMetres = 1.0f } ])
+            [||] None None
+    match validateLayeredSurface blankTexture with
+    | Error reason -> Assert.Contains("nonblank", reason)
+    | Ok () -> Assert.Fail "an empty texture resource must be rejected"
+    let badTile =
+        TestSupport.layeredSurface
+            ImportedBase
+            (Map.ofList [ Red, { Resource = "grass"; TileMetres = 0.0f } ])
+            [||] None None
+    Assert.True(validateLayeredSurface badTile |> Result.isError)
+
+[<Fact>]
+let ``scalar bindings validate ranges channels endpoints and OriginalMaterial`` () =
+    let polish = { Channel = Blue; Name = "Polish"; Role = Independent }
+    let baseSurface = TestSupport.noTextureLayered [| polish |] None None
+    let valid =
+        { baseSurface with
+            Roughness = Some (Painted (Blue, Explicit 0.8f, 0.2f))
+            Metallic = Some (Painted (Blue, Explicit 0.0f, 1.0f)) }
+    Assert.Equal(Ok (), validateLayeredSurface valid)
+    let constantAndOriginal =
+        { baseSurface with
+            Roughness = Some (Constant 0.7f)
+            Metallic = Some (Painted (Blue, OriginalMaterial, 0.2f)) }
+    Assert.Equal(Ok (), validateLayeredSurface constantAndOriginal)
+    // Multiple settings may read one channel with different endpoints.
+    let twoSettings =
+        { baseSurface with
+            Roughness = Some (Painted (Blue, OriginalMaterial, 0.2f))
+            Metallic = Some (Painted (Blue, Explicit 0.0f, 1.0f)) }
+    Assert.Equal(Ok (), validateLayeredSurface twoSettings)
+    let badRoughness =
+        [ Constant 0.04f
+          Constant 1.1f
+          Constant System.Single.NaN
+          Constant System.Single.PositiveInfinity
+          Painted (Blue, Explicit 0.04f, 0.5f)
+          Painted (Blue, Explicit 0.5f, 1.2f)
+          Painted (Green, Explicit 0.5f, 0.5f) ]
+    for binding in badRoughness do
+        match validateLayeredSurface { baseSurface with Roughness = Some binding } with
+        | Error reason ->
+            Assert.Contains("roughness", reason)
+            if binding = Painted (Green, Explicit 0.5f, 0.5f) then Assert.Contains("undeclared", reason)
+        | Ok () -> Assert.Fail(sprintf "expected roughness binding %A to be rejected" binding)
+    let badMetallic =
+        [ Constant -0.1f
+          Constant 1.1f
+          Painted (Blue, Explicit -0.1f, 0.5f)
+          Painted (Blue, OriginalMaterial, 1.5f)
+          Painted (Red, OriginalMaterial, 0.5f) ]
+    for binding in badMetallic do
+        match validateLayeredSurface { baseSurface with Metallic = Some binding } with
+        | Error reason -> Assert.Contains("metallic", reason)
+        | Ok () -> Assert.Fail(sprintf "expected metallic binding %A to be rejected" binding)
+
+[<Fact>]
+let ``texture-only layered definitions keep implicit legacy Blend defaults`` () =
+    let grass = layeredTexture "grass"
+    let legacy = TestSupport.layeredSurface ImportedBase (Map.ofList [ Red, grass ]) [||] None None
+    Assert.Equal(Ok (), validateLayeredSurface legacy)
+    Assert.Equal(Some Blend, roleFor legacy Red)
+    let declaration = (declarationFor legacy Red).Value
+    Assert.Equal("Red", declaration.Name)
+    Assert.False(declaration.Explicit)
+    Assert.Equal(None, legacy.Roughness)
+    Assert.Equal(None, legacy.Metallic)
+    Assert.Equal(1, (effectiveDeclarations legacy).Length)

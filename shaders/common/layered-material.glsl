@@ -16,6 +16,9 @@ layout(set = 3, binding = 0) uniform LayeredMaterialUniform {
     vec4 uLightColor;
     vec4 uAmbient;
     vec4 uCameraPos;
+    vec4 uChannelRole;    // x/y/z/w = Red/Green/Blue/Alpha: 0 Blend, 1 Independent
+    vec4 uRoughBinding;   // x mode, y channel index, z explicit zero, w constant/full
+    vec4 uMetalBinding;   // x mode, y channel index, z explicit zero, w constant/full
 } mat;
 
 layout(set = 2, binding = 0) uniform sampler2D uBaseAlbedo;
@@ -37,17 +40,46 @@ layout(set = 2, binding = 5) uniform sampler2DArray uLayerEmissive;
 layout(set = 2, binding = 6) uniform sampler2D uSplatMap;
 #endif
 
-vec4 splatWeights(vec2 uv) {
+// Raw channel coverage at the clamped local-XZ UV; zero outside the paint footprint.
+vec4 splatCoverage(vec2 uv) {
     vec2 clamped = clamp(uv, vec2(0.0), vec2(1.0));
-    vec4 w = texture(uSplatMap, clamped);
-    w *= step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
-    w *= step(0.5, mat.uLayerTile[0].y) * vec4(1.0, 0.0, 0.0, 0.0)
-       + step(0.5, mat.uLayerTile[1].y) * vec4(0.0, 1.0, 0.0, 0.0)
-       + step(0.5, mat.uLayerTile[2].y) * vec4(0.0, 0.0, 1.0, 0.0)
-       + step(0.5, mat.uLayerTile[3].y) * vec4(0.0, 0.0, 0.0, 1.0);
+    vec4 coverage = texture(uSplatMap, clamped);
+    coverage *= step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    return coverage;
+}
+
+// Texture-blend weights use only channels that have an enabled texture layer and Blend role.
+vec4 splatWeights(vec4 coverage) {
+    vec4 enabled = vec4(
+        step(0.5, mat.uLayerTile[0].y),
+        step(0.5, mat.uLayerTile[1].y),
+        step(0.5, mat.uLayerTile[2].y),
+        step(0.5, mat.uLayerTile[3].y));
+    vec4 blend = vec4(
+        1.0 - clamp(mat.uChannelRole.x, 0.0, 1.0),
+        1.0 - clamp(mat.uChannelRole.y, 0.0, 1.0),
+        1.0 - clamp(mat.uChannelRole.z, 0.0, 1.0),
+        1.0 - clamp(mat.uChannelRole.w, 0.0, 1.0));
+    vec4 w = coverage * enabled * blend;
     float sum = w.r + w.g + w.b + w.a;
     if (sum > 1.0) w /= sum;
     return w;
+}
+
+vec4 splatWeights(vec2 uv) {
+    return splatWeights(splatCoverage(uv));
+}
+
+float evalBinding(vec4 binding, float underlying, vec4 coverage) {
+    int mode = int(binding.x + 0.5);
+    if (mode == 0) return underlying;
+    if (mode == 1) return binding.w;
+    int channel = int(binding.y + 0.5);
+    float w = clamp(channel == 0 ? coverage.r :
+                    channel == 1 ? coverage.g :
+                    channel == 2 ? coverage.b : coverage.a, 0.0, 1.0);
+    float zero = mode == 3 ? underlying : binding.z;
+    return mix(zero, binding.w, w);
 }
 
 vec2 baseUV(vec2 importedUV, vec2 metric) {

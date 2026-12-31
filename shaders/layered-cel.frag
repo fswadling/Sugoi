@@ -13,7 +13,9 @@ layout(location = 0) out vec4 outColor;
 #include "common/cel.glsl"
 
 void main() {
-    vec4 w = splatWeights(vSplatUV);
+    // Cel keeps Blend-only texture weighting and ignores the PBR roughness/metallic binding vectors.
+    vec4 coverage = splatCoverage(vSplatUV);
+    vec4 w = splatWeights(coverage);
     float baseWeight = max(0.0, 1.0 - (w.r + w.g + w.b + w.a));
     vec3 Ngeo = normalize(vWorldNormal);
     bool projectBase = mat.uBaseInfo.x > 0.5;

@@ -73,6 +73,14 @@ type Drag =
       Start : Transform
       Grab : Vector3 }
 
+// The Inspector's in-progress lighting edit (spec 043): the active zone's light as its numeric
+// controls currently show it. Retained across frames while a drag is live so ImGui's drag
+// accumulation is not reset from the committed light, then committed once on release.
+[<Struct>]
+type LightEdit =
+    { Zone : string
+      Working : Texture.LightSettings }
+
 // The Inspector's in-progress layer edit (spec 118): the selected layer's placement and settings
 // as its numeric controls currently show them. Retained across frames while a control is live so
 // ImGui's drag accumulation is not reset from the committed layer, then committed once on release.
@@ -182,14 +190,17 @@ type PaintBrush =
       Strength : float32
       Hardness : float32
       Channel : SplatMap.PaintChannel
-      Erase : bool }
+      Erase : bool
+      // Independent-channel paint target, 0..1 (spec 128). Ignored by Blend channels and erase.
+      TargetCoverage : float32 }
 
 let defaultPaintBrush : PaintBrush =
     { Radius = 1.0f
       Strength = 1.0f
       Hardness = 0.5f
       Channel = SplatMap.Red
-      Erase = false }
+      Erase = false
+      TargetCoverage = 1.0f }
 
 [<Struct>]
 type PaintPreview =
@@ -216,7 +227,11 @@ type PaintStrokeState =
       mutable PendingMaxX : int
       mutable PendingMaxZ : int
       mutable Changed : bool
-      Brush : PaintBrush }
+      Brush : PaintBrush
+      // Stroke-start target role vector and independent target coverage (spec 128); mid-stroke edits
+      // affect only the preview and the next stroke.
+      Roles : SplatMap.ChannelRoles
+      TargetCoverage : float32 }
 
 [<Struct>]
 type EditorState =
@@ -260,6 +275,7 @@ type EditorState =
       // over, seeded from the zone's colour while the picker is not live.
       LightColorBuffer : float32 array
       LightColorEditing : bool
+      LightEdit : LightEdit option
       // The Inspector's sky-colour pickers (spec 092): a reused `float[3]` per colour, seeded from the zone's
       // zenith/horizon colour while its picker is not live, exactly as the light-colour buffer above.
       ZenithColorBuffer : float32 array
@@ -320,6 +336,10 @@ type EditorState =
       ShaderUsageCache : ShaderUsageCache option
       ShaderNameBuffer : byte[]
       ShaderRenameBuffer : byte[]
+      // Reused buffers for the selected shader definition's channel-declaration label fields (spec 128).
+      ShaderDeclarationBuffers : byte[] array
+      ShaderDeclarationKey : string option
+      ShaderDeclarationEditing : bool
       // Textures panel selection, buffers and the live repeat-size gesture (spec 126).
       SelectedTexture : string option
       TextureTileEdit : TileEdit option
@@ -397,6 +417,7 @@ let create () : EditorState =
       DialogueTextEditing = false
       LightColorBuffer = Array.zeroCreate lightColorChannels
       LightColorEditing = false
+      LightEdit = None
       ZenithColorBuffer = Array.zeroCreate lightColorChannels
       ZenithColorEditing = false
       HorizonColorBuffer = Array.zeroCreate lightColorChannels
@@ -428,6 +449,9 @@ let create () : EditorState =
       ShaderUsageCache = None
       ShaderNameBuffer = Array.zeroCreate entityNameBufferSize
       ShaderRenameBuffer = Array.zeroCreate entityNameBufferSize
+      ShaderDeclarationBuffers = Array.init 4 (fun _ -> Array.zeroCreate entityNameBufferSize)
+      ShaderDeclarationKey = None
+      ShaderDeclarationEditing = false
       SelectedTexture = None
       TextureTileEdit = None
       TextureNameBuffer = Array.zeroCreate entityNameBufferSize

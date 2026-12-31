@@ -553,6 +553,35 @@ let ``the editor fork's one step round-trips a restage`` () =
     Assert.Equal(light, start.Light)
 
 [<Fact>]
+let ``forking restages retained paint roles and undo restores prior staging`` () =
+    let assets =
+        managerWith [] [ "crate", crateAsset () ] [ "island-env", residentAsset "island-env" [||] [||] ]
+    let shared = headlessSharedWith assets
+    let mutable state = newState ()
+    let start = GameplayState.activeZone state
+    let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Independent
+    let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
+    let propState : PropState =
+        { Base = entity "painted"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
+          Paint = Some (SplatMap.Painted map) }
+    let scenarioStaging = { ZoneTemplate.empty with Props = [| propState |] }
+    do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = scenarioStaging } ] Cue.Fin)
+    do ScenarioPanel.fork shared &state "Intro"
+    Assert.Equal<ZoneStaging>(scenarioStaging, ScenarioZone.captureStaging start)
+    let liveProp = start.Props.Get { Index = 0u; Generation = 0u }
+    match liveProp.State.Paint with
+    | Some (SplatMap.Painted live) ->
+        Assert.Equal(roles, live.Roles)
+        Assert.Equal<byte array>(map.Weights, live.Weights)
+    | _ -> Assert.Fail "expected the forked paint with retained roles"
+    do Undo.undoHistory shared &state
+    Assert.Empty((ScenarioZone.captureStaging start).Props)
+
+[<Fact>]
 let ``ZoneStage apply and undo round-trip a restage, detaching an inactive zone's bodies`` () =
     let shared = sharedState ()
     let mutable state = newState ()

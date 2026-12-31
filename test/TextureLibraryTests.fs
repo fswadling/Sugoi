@@ -61,7 +61,7 @@ let ``project format ten round-trips the texture library and texture surface`` (
         { Name = "Ground"; Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.5f) }; ActorSettings = None }
     let shaders = match ShaderLibrary.tryAddDefinition definition ShaderLibrary.empty with Ok value -> value | Error reason -> failwith reason
     let text = Project.encodeWith library shaders None (ScenarioRegistry.create ())
-    Assert.Contains("[Version 10]", text)
+    Assert.Contains("[Version 11]", text)
     Assert.Contains("Textures", text)
     let snapshot = Project.decode text
     Assert.Equal<TextureLibrary.TextureResource list>(TextureLibrary.definitions library, TextureLibrary.definitions snapshot.Textures)

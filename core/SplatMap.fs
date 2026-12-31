@@ -32,6 +32,41 @@ let tryChannel (name: string) : PaintChannel option =
     | "alpha" -> Some Alpha
     | _ -> None
 
+type ChannelRole =
+    | Blend
+    | Independent
+
+[<Struct>]
+type ChannelRoles =
+    { Red : ChannelRole
+      Green : ChannelRole
+      Blue : ChannelRole
+      Alpha : ChannelRole }
+
+let allBlendRoles : ChannelRoles =
+    { Red = Blend; Green = Blend; Blue = Blend; Alpha = Blend }
+
+let roleOf (channel: PaintChannel) (roles: ChannelRoles) : ChannelRole =
+    match channel with
+    | Red -> roles.Red
+    | Green -> roles.Green
+    | Blue -> roles.Blue
+    | Alpha -> roles.Alpha
+
+let withRole (channel: PaintChannel) (role: ChannelRole) (roles: ChannelRoles) : ChannelRoles =
+    match channel with
+    | Red -> { roles with Red = role }
+    | Green -> { roles with Green = role }
+    | Blue -> { roles with Blue = role }
+    | Alpha -> { roles with Alpha = role }
+
+let rolesOfArray (values: ChannelRole array) : ChannelRoles =
+    if values.Length <> 4 then invalidArg "values" "channel roles require four entries"
+    { Red = values.[0]; Green = values.[1]; Blue = values.[2]; Alpha = values.[3] }
+
+let roleArray (roles: ChannelRoles) : ChannelRole array =
+    [| roles.Red; roles.Green; roles.Blue; roles.Alpha |]
+
 [<Struct>]
 type MapLayout =
     { OriginX : float32
@@ -49,7 +84,8 @@ type Map =
       ExtentZ : float32
       Width : int
       Height : int
-      Weights : byte[] }
+      Weights : byte[]
+      Roles : ChannelRoles }
 
 type Reference =
     { Hash : string
@@ -58,7 +94,8 @@ type Reference =
       ExtentX : float32
       ExtentZ : float32
       Width : int
-      Height : int }
+      Height : int
+      Roles : ChannelRoles }
 
 type Paint =
     | Painted of Map
@@ -106,7 +143,8 @@ let referenceOf (map: Map) (hash: string) : Reference =
       ExtentX = map.ExtentX
       ExtentZ = map.ExtentZ
       Width = map.Width
-      Height = map.Height }
+      Height = map.Height
+      Roles = map.Roles }
 
 let isLowerHex64 (text: string) : bool =
     not (String.IsNullOrEmpty text) &&
@@ -131,13 +169,35 @@ let validateReference (reference: Reference) : Result<unit, string> =
     if not (isLowerHex64 reference.Hash) then Error "paint reference hash must be 64 lowercase hex characters"
     else Ok ()
 
+/// The first sample whose Blend-role bytes exceed the shared 255 budget. Allocation-free: this
+/// runs over every sample on validation and storage paths.
+let blendBudgetViolation (roles: ChannelRoles) (map: Map) : int option =
+    if isNull map.Weights then Some 0 else
+    let weights = map.Weights
+    let count = min (map.Width * map.Height) (weights.Length / 4)
+    let mutable failure = None
+    let mutable sample = 0
+    while failure.IsNone && sample < count do
+        let offset = sample * 4
+        let mutable blendSum = 0
+        if roles.Red = Blend then blendSum <- blendSum + int weights.[offset]
+        if roles.Green = Blend then blendSum <- blendSum + int weights.[offset + 1]
+        if roles.Blue = Blend then blendSum <- blendSum + int weights.[offset + 2]
+        if roles.Alpha = Blend then blendSum <- blendSum + int weights.[offset + 3]
+        if blendSum > 255 then failure <- Some sample
+        sample <- sample + 1
+    failure
+
 let validateMap (map: Map) : Result<unit, string> =
     match validateLayout map.OriginX map.OriginZ map.ExtentX map.ExtentZ map.Width map.Height with
     | Error reason -> Error reason
     | Ok () ->
     if isNull map.Weights then Error "paint weights are missing"
     elif map.Weights.Length <> map.Width * map.Height * 4 then Error "paint weights length does not match dimensions"
-    else Ok ()
+    else
+    match blendBudgetViolation map.Roles map with
+    | Some sample -> Error (sprintf "paint sample %d exceeds the Blend channel budget" sample)
+    | None -> Ok ()
 
 let encode (map: Map) : byte[] =
     map.Weights
@@ -165,7 +225,8 @@ let decode (reference: Reference) (bytes: byte[]) : Result<Map, string> =
               ExtentZ = reference.ExtentZ
               Width = reference.Width
               Height = reference.Height
-              Weights = bytes }
+              Weights = bytes
+              Roles = reference.Roles }
 
 let sameMap (a: Map) (b: Map) : bool =
     if obj.ReferenceEquals(a, b) then true
@@ -176,6 +237,7 @@ let sameMap (a: Map) (b: Map) : bool =
         a.ExtentZ = b.ExtentZ &&
         a.Width = b.Width &&
         a.Height = b.Height &&
+        a.Roles = b.Roles &&
         not (isNull a.Weights) &&
         not (isNull b.Weights) &&
         a.Weights.AsSpan().SequenceEqual(b.Weights.AsSpan())
@@ -238,7 +300,11 @@ let createMap (plan: MapPlan) : Map =
       ExtentZ = plan.ExtentZ
       Width = plan.Width
       Height = plan.Height
-      Weights = Array.zeroCreate (plan.Width * plan.Height * 4) }
+      Weights = Array.zeroCreate (plan.Width * plan.Height * 4)
+      Roles = allBlendRoles }
+
+let createMapWithRoles (plan: MapPlan) (roles: ChannelRoles) : Map =
+    { createMap plan with Roles = roles }
 
 let emptyMap (width: int) (height: int) : Map =
     { OriginX = 0.0f
@@ -247,7 +313,8 @@ let emptyMap (width: int) (height: int) : Map =
       ExtentZ = 1.0f
       Width = width
       Height = height
-      Weights = Array.zeroCreate (width * height * 4) }
+      Weights = Array.zeroCreate (width * height * 4)
+      Roles = allBlendRoles }
 
 /// Smoothstep brush falloff from normalized distance. `t <= hardness` is full strength and
 /// `t >= 1` is zero; hardness 1 is a hard edge.
@@ -336,10 +403,76 @@ let applyPackedSample (packed: uint32) (channel: PaintChannel) (erase: bool) (st
         uint32 q0 ||| (uint32 q1 <<< 8) ||| (uint32 q2 <<< 16) ||| (uint32 q3 <<< 24)
     struct (next, next <> packed)
 
-/// Paint or erase one sample in place. Returns true when any stored byte changed.
-let applySample (weights: byte[]) (sampleIndex: int) (channel: PaintChannel) (erase: bool) (strength: float32) : bool =
+/// Role-aware sample update. Blend paint scales only Blend bytes; Independent paint moves only the
+/// selected byte toward the target. Quantisation keeps the Blend budget invariant.
+let applyPackedSampleWithRoles (packed: uint32) (roles: ChannelRoles) (channel: PaintChannel) (erase: bool) (strength: float32) (targetCoverage: float32) : struct (uint32 * bool) =
+    let s = max 0.0f (min 1.0f strength)
+    if s <= 0.0f then struct (packed, false)
+    else
+    let c = channelIndex channel
+    let p0 = float32 (int (packed &&& 0xFFu)) / 255.0f
+    let p1 = float32 (int ((packed >>> 8) &&& 0xFFu)) / 255.0f
+    let p2 = float32 (int ((packed >>> 16) &&& 0xFFu)) / 255.0f
+    let p3 = float32 (int ((packed >>> 24) &&& 0xFFu)) / 255.0f
+    let mutable n0 = p0
+    let mutable n1 = p1
+    let mutable n2 = p2
+    let mutable n3 = p3
+    let scale = 1.0f - s
+    let role = roleOf channel roles
+    if erase then
+        match c with
+        | 0 -> n0 <- p0 * scale
+        | 1 -> n1 <- p1 * scale
+        | 2 -> n2 <- p2 * scale
+        | _ -> n3 <- p3 * scale
+    elif role = Independent then
+        let t = max 0.0f (min 1.0f targetCoverage)
+        match c with
+        | 0 -> n0 <- p0 + s * (t - p0)
+        | 1 -> n1 <- p1 + s * (t - p1)
+        | 2 -> n2 <- p2 + s * (t - p2)
+        | _ -> n3 <- p3 + s * (t - p3)
+    else
+        if roles.Red = Blend then n0 <- p0 * scale
+        if roles.Green = Blend then n1 <- p1 * scale
+        if roles.Blue = Blend then n2 <- p2 * scale
+        if roles.Alpha = Blend then n3 <- p3 * scale
+        match c with
+        | 0 -> n0 <- MathF.Min(1.0f, n0 + s)
+        | 1 -> n1 <- MathF.Min(1.0f, n1 + s)
+        | 2 -> n2 <- MathF.Min(1.0f, n2 + s)
+        | _ -> n3 <- MathF.Min(1.0f, n3 + s)
+    let mutable q0 = int (MathF.Round(max 0.0f (min 1.0f n0) * 255.0f))
+    let mutable q1 = int (MathF.Round(max 0.0f (min 1.0f n1) * 255.0f))
+    let mutable q2 = int (MathF.Round(max 0.0f (min 1.0f n2) * 255.0f))
+    let mutable q3 = int (MathF.Round(max 0.0f (min 1.0f n3) * 255.0f))
+    let mutable blendSum = 0
+    if roles.Red = Blend then blendSum <- blendSum + q0
+    if roles.Green = Blend then blendSum <- blendSum + q1
+    if roles.Blue = Blend then blendSum <- blendSum + q2
+    if roles.Alpha = Blend then blendSum <- blendSum + q3
+    while blendSum > 255 do
+        let mutable maxI = -1
+        let mutable maxV = 0
+        if roles.Red = Blend && q0 > maxV then maxV <- q0; maxI <- 0
+        if roles.Green = Blend && q1 > maxV then maxV <- q1; maxI <- 1
+        if roles.Blue = Blend && q2 > maxV then maxV <- q2; maxI <- 2
+        if roles.Alpha = Blend && q3 > maxV then maxV <- q3; maxI <- 3
+        if maxI < 0 then blendSum <- 0 else
+        match maxI with
+        | 0 -> q0 <- q0 - 1
+        | 1 -> q1 <- q1 - 1
+        | 2 -> q2 <- q2 - 1
+        | _ -> q3 <- q3 - 1
+        blendSum <- blendSum - 1
+    let next =
+        uint32 q0 ||| (uint32 q1 <<< 8) ||| (uint32 q2 <<< 16) ||| (uint32 q3 <<< 24)
+    struct (next, next <> packed)
+
+let applySampleWithRoles (weights: byte[]) (sampleIndex: int) (roles: ChannelRoles) (channel: PaintChannel) (erase: bool) (strength: float32) (targetCoverage: float32) : bool =
     let existing = sampleUInt32 weights sampleIndex
-    let struct (next, changed) = applyPackedSample existing channel erase strength
+    let struct (next, changed) = applyPackedSampleWithRoles existing roles channel erase strength targetCoverage
     if changed then
         let offset = sampleIndex * 4
         weights.[offset] <- byte (next &&& 0xFFu)
@@ -347,6 +480,10 @@ let applySample (weights: byte[]) (sampleIndex: int) (channel: PaintChannel) (er
         weights.[offset + 2] <- byte ((next >>> 16) &&& 0xFFu)
         weights.[offset + 3] <- byte ((next >>> 24) &&& 0xFFu)
     changed
+
+/// Paint or erase one sample in place. Returns true when any stored byte changed.
+let applySample (weights: byte[]) (sampleIndex: int) (channel: PaintChannel) (erase: bool) (strength: float32) : bool =
+    applySampleWithRoles weights sampleIndex allBlendRoles channel erase strength 1.0f
 
 let private writeSampleChanges (after: bool) (width: int) (height: int) (weights: byte[]) (changes: SampleChange array) : Result<unit, string> =
     let mutable failure = None
@@ -356,13 +493,13 @@ let private writeSampleChanges (after: bool) (width: int) (height: int) (weights
         if change.Index < 0 || change.Index >= width * height then
             failure <- Some "paint patch sample index is out of range"
         else
-            let offset = change.Index * 4
-            let value = if after then change.After else change.Before
-            weights.[offset + 0] <- byte (value &&& 0xFFu)
-            weights.[offset + 1] <- byte ((value >>> 8) &&& 0xFFu)
-            weights.[offset + 2] <- byte ((value >>> 16) &&& 0xFFu)
-            weights.[offset + 3] <- byte ((value >>> 24) &&& 0xFFu)
-            i <- i + 1
+        let offset = change.Index * 4
+        let value = if after then change.After else change.Before
+        weights.[offset + 0] <- byte (value &&& 0xFFu)
+        weights.[offset + 1] <- byte ((value >>> 8) &&& 0xFFu)
+        weights.[offset + 2] <- byte ((value >>> 16) &&& 0xFFu)
+        weights.[offset + 3] <- byte ((value >>> 24) &&& 0xFFu)
+        i <- i + 1
     match failure with
     | Some reason -> Error reason
     | None -> Ok ()
@@ -391,7 +528,7 @@ let applyChange (after: bool) (current: Paint option) (change: PaintChange) : Re
 /// Apply a stroke patch over an optional previous paint. A patch applied forward to an
 /// unpainted target creates the map from the layout; a reverse patch restores the previous
 /// pixels. This is the compact history representation for ordinary painted strokes.
-let applyStrokePatch (after: bool) (current: Paint option) (layout: MapLayout) (changes: SampleChange array) : Result<Paint option, string> =
+let applyStrokePatchWithRoles (after: bool) (current: Paint option) (layout: MapLayout) (roles: ChannelRoles) (changes: SampleChange array) : Result<Paint option, string> =
     match current with
     | None when after ->
         match validateLayout layout.OriginX layout.OriginZ layout.ExtentX layout.ExtentZ layout.Width layout.Height with
@@ -404,7 +541,8 @@ let applyStrokePatch (after: bool) (current: Paint option) (layout: MapLayout) (
               ExtentZ = layout.ExtentZ
               Width = layout.Width
               Height = layout.Height
-              Weights = Array.zeroCreate (layout.Width * layout.Height * 4) }
+              Weights = Array.zeroCreate (layout.Width * layout.Height * 4)
+              Roles = roles }
         match writeSampleChanges after layout.Width layout.Height map.Weights changes with
         | Error reason -> Error reason
         | Ok () -> Ok (Some (Painted map))
@@ -416,6 +554,9 @@ let applyStrokePatch (after: bool) (current: Paint option) (layout: MapLayout) (
         | Ok () -> Ok (Some (Painted { map with Weights = weights }))
     | Some (Damaged _) -> Error "cannot patch damaged paint"
     | None -> Error "cannot reverse a paint patch on an unpainted target"
+
+let applyStrokePatch (after: bool) (current: Paint option) (layout: MapLayout) (changes: SampleChange array) : Result<Paint option, string> =
+    applyStrokePatchWithRoles after current layout allBlendRoles changes
 
 let validatePartPaintIdentity (partPaint: PartPaint) : Result<unit, string> =
     if String.IsNullOrWhiteSpace partPaint.Name then Error "part paint name must be nonblank"

@@ -7,13 +7,13 @@ open SplatMap
 open TestSupport
 
 let private brush channel : EditorState.PaintBrush =
-    { Radius = 0.6f; Strength = 0.5f; Hardness = 0.5f; Channel = channel; Erase = false }
+    { Radius = 0.6f; Strength = 0.5f; Hardness = 0.5f; Channel = channel; Erase = false; TargetCoverage = 1.0f }
 
 let private layeredLibrary () : ShaderLibrary.ShaderLibrary =
     let texture : Surface.LayeredTexture = { Resource = "grass"; TileMetres = 1.0f }
     let composition : Surface.Composition =
         { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = Some texture; Blue = None; Alpha = None } }
+          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = Some texture; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
     match ShaderLibrary.tryCreate "LayeredGrass" composition testShaderLibrary with
     | Ok library -> library
     | Error reason -> failwith reason
@@ -138,7 +138,7 @@ let ``second stroke preserves existing channel coverage in the draft`` () =
     PaintTool.completeStroke shared &state
     Assert.True(state.Editor.PaintStroke.IsNone)
     match List.tryHead state.Editor.Undo.Applied with
-    | Some (Command.PropPaintPatch (_, _, _, _, changes)) ->
+    | Some (Command.PropPaintPatch (_, _, _, _, _, changes)) ->
         Assert.True(changes.Length > 0)
         Assert.True(changes.Length < 32 * 32)
     | Some (Command.PropPaintSet _) -> Assert.Fail "ordinary stroke history must use compact patches"
@@ -203,7 +203,7 @@ let ``damaged paint refuses painting and retry is refused for healthy paint`` ()
     let mutable state = initial
     let reference : Reference =
         { Hash = String.replicate 64 "a"
-          OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1 }
+          OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Roles = allBlendRoles }
     match Zone.setPropPaint zone ref (Some (Damaged (reference, "payload is missing"))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
@@ -225,7 +225,7 @@ let ``Retry Load restores damaged paint without changing either history stack`` 
         let mutable state = initial
         let map =
             { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
-              Width = 1; Height = 1; Weights = [| 40uy; 0uy; 0uy; 0uy |] }
+              Width = 1; Height = 1; Weights = [| 40uy; 0uy; 0uy; 0uy |]; Roles = allBlendRoles }
         match PaintStore.writeMap "." map with
         | Error reason -> Assert.Fail reason
         | Ok reference ->
@@ -243,6 +243,36 @@ let ``Retry Load restores damaged paint without changing either history stack`` 
                 match Zone.getPropPaint zone ref with
                 | Some (Painted restored) -> Assert.True(sameMap map restored)
                 | _ -> Assert.Fail "expected restored paint")
+
+[<Fact>]
+let ``Retry Load rejects recovered paint that exceeds the effective Blend budget`` () =
+    withTempDir (fun _ ->
+        let shared, initial, zone, ref = rig ()
+        let mutable state = initial
+        let surface =
+            TestSupport.noTextureLayered
+                [| TestSupport.declaration Blue "Polish" Blend |]
+                None None
+        let library = addLayeredDefinition "Conflict" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+        zone.Library <- library
+        state.Shaders <- library
+        do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "Conflict"); Slots = [||] }
+        let map =
+            { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
+              Width = 1; Height = 1
+              Weights = [| 255uy; 0uy; 204uy; 0uy |]
+              Roles = TestSupport.rolesOf Blend Blend Independent Blend }
+        match PaintStore.writeMap "." map with
+        | Error reason -> Assert.Fail reason
+        | Ok reference ->
+            ignore (Zone.setPropPaint zone ref (Some (Damaged (reference, "payload is missing"))))
+            match PaintTool.retryLoad shared &state with
+            | Error reason ->
+                Assert.Contains("Blend budget", reason)
+                match Zone.getPropPaint zone ref with
+                | Some (Damaged _) -> ()
+                | _ -> Assert.Fail "failed recovery must preserve the damaged reference"
+            | Ok () -> Assert.Fail "recovery exceeding the effective Blend budget must be rejected")
 
 [<Fact>]
 let ``unrelated layer edit undo and redo preserve recovered paint`` () =
@@ -525,12 +555,12 @@ let ``a failed paint upload cancels the stroke without history or stored paint``
 let ``brush settings are captured for the duration of a stroke`` () =
     let _, initial, zone, ref = rig ()
     let mutable state = initial
-    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 1.0f; Hardness = 1.0f; Channel = Red; Erase = false } }
+    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 1.0f; Hardness = 1.0f; Channel = Red; Erase = false; TargetCoverage = 1.0f } }
     do startTarget &state
     let resolved = target state
     let stroke = state.Editor.PaintStroke.Value
     // Mutating the editor brush mid-stroke changes preview/subsequent strokes only.
-    state.Editor <- { state.Editor with PaintBrush = { Radius = 5.0f; Strength = 1.0f; Hardness = 1.0f; Channel = Green; Erase = false } }
+    state.Editor <- { state.Editor with PaintBrush = { Radius = 5.0f; Strength = 1.0f; Hardness = 1.0f; Channel = Green; Erase = false; TargetCoverage = 1.0f } }
     do PaintTool.applyHitToStroke zone resolved stroke (Some (Vector3(0.5f, 0.5f, 0.5f)))
     let draft = stroke.Draft.Value
     let mutable red = 0
@@ -624,7 +654,7 @@ let ``ineffective strokes do not create or attach a paint map`` () =
     let _, initial, zone, ref = rig ()
     let mutable state = initial
     let resolved = target state
-    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 0.0f; Hardness = 0.5f; Channel = Red; Erase = false } }
+    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 0.0f; Hardness = 0.5f; Channel = Red; Erase = false; TargetCoverage = 1.0f } }
     do startTarget &state
     let zeroStrength = state.Editor.PaintStroke.Value
     do PaintTool.applyHitToStroke zone resolved zeroStrength (Some (Vector3(0.5f, 0.5f, 0.5f)))
@@ -632,7 +662,7 @@ let ``ineffective strokes do not create or attach a paint map`` () =
     Assert.True(zeroStrength.Draft.IsNone)
     Assert.True((Zone.getPropPaint zone ref).IsNone)
     PaintTool.cancelStroke &state
-    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 1.0f; Hardness = 0.5f; Channel = Red; Erase = true } }
+    state.Editor <- { state.Editor with PaintBrush = { Radius = 0.6f; Strength = 1.0f; Hardness = 0.5f; Channel = Red; Erase = true; TargetCoverage = 1.0f } }
     do startTarget &state
     let eraseEmpty = state.Editor.PaintStroke.Value
     do PaintTool.applyHitToStroke zone resolved eraseEmpty (Some (Vector3(0.5f, 0.5f, 0.5f)))
@@ -674,6 +704,112 @@ let ``ambiguous parts retain stored paint without rendering it`` () =
             Assert.Equal("LayeredGrass", slice.[0].LayeredKey)
             Assert.Equal("", slice.[0].PaintKey)
     Assert.Equal(2, seen)
+
+[<Fact>]
+let ``ambiguous live parts still validate stored paint against shared role edits`` () =
+    let assets =
+        managerWith [] [] [ "twins", residentAsset "twins" [| triangleSubmesh () |] [| environmentPart "wall" 0 1; environmentPart "wall" 0 1 |] ]
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let surface role =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" role |]
+            None None
+    let oldLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr (surface Independent)) ShaderLibrary.empty
+    let newLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr (surface Blend)) ShaderLibrary.empty
+    zone.Library <- oldLibrary
+    state.Shaders <- oldLibrary
+    let layerId = installLinked zone state.Physics assets "twins" "twins"
+    Zone.setLayerLink zone state.Physics layerId Editable
+    let layer = (Zone.tryLayer zone layerId).Value
+    let settings = { layer.Settings with Shader = testAssignment "L" }
+    do Zone.setLayerSettings zone state.Physics assets layerId settings
+    let map = mapWith 1 1 [| 255uy; 0uy; 204uy; 0uy |] (rolesOf Blend Blend Independent Blend)
+    match Zone.setPartPaint zone layerId "wall" 0 1 (Some (Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    match ShaderUses.planLiveRoleUpdates oldLibrary newLibrary [ GameplayState.startZone, zone ] with
+    | Error reason -> Assert.Contains("Blend budget", reason)
+    | Ok _ -> Assert.Fail "ambiguous stored paint must participate in shared role validation"
+
+[<Fact>]
+let ``Retry Load recovers stored paint for missing and ambiguous parts`` () =
+    withTempDir (fun _ ->
+        let assets =
+            managerWith [] []
+                [ "twins",
+                  residentAsset "twins" [| triangleSubmesh () |] [| environmentPart "wall" 0 1; environmentPart "wall" 0 1 |] ]
+        let shared = headlessSharedWith assets
+        let zone = newZone ()
+        let mutable state = stateWithZone zone
+        let library = layeredLibrary ()
+        zone.Library <- library
+        state.Shaders <- library
+        let layerId = installLinked zone state.Physics assets "twins" "twins"
+        Zone.setLayerLink zone state.Physics layerId Editable
+        let layer = (Zone.tryLayer zone layerId).Value
+        let settings = { layer.Settings with Shader = testAssignment "LayeredGrass" }
+        do Zone.setLayerSettings zone state.Physics assets layerId settings
+        let map = emptyMap 1 1
+        match PaintStore.writeMap "." map with
+        | Error reason -> Assert.Fail reason
+        | Ok reference ->
+            for name in [ "wall"; "ghost" ] do
+                match Zone.setPartPaint zone layerId name 0 1 (Some (Damaged (reference, "payload is missing"))) with
+                | Error reason -> Assert.Fail reason
+                | Ok () -> ()
+                match PaintTool.retryStoredPartPaint shared &state layerId name 0 1 with
+                | Error reason -> Assert.Fail (sprintf "%s: %s" name reason)
+                | Ok () ->
+                    Assert.True(samePaint (Some (Painted map)) (Zone.getPartPaint zone layerId name 0 1)))
+
+[<Fact>]
+let ``layer reassignment and override removal validate ambiguous stored paint`` () =
+    let assets =
+        managerWith [] []
+            [ "twins",
+              residentAsset "twins" [| triangleSubmesh () |] [| environmentPart "wall" 0 1; environmentPart "wall" 0 1 |] ]
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let surface role =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" role |]
+            None None
+    let library =
+        addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (surface Independent)) ShaderLibrary.empty
+        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr (surface Blend))
+    zone.Library <- library
+    state.Shaders <- library
+    let layerId = installLinked zone state.Physics assets "twins" "twins"
+    Zone.setLayerLink zone state.Physics layerId Editable
+    let baseSettings = { (Zone.tryLayer zone layerId).Value.Settings with Shader = testAssignment "Ind" }
+    do Zone.setLayerSettings zone state.Physics assets layerId baseSettings
+    let overBudget = mapWith 1 1 [| 255uy; 0uy; 204uy; 0uy |] (rolesOf Blend Blend Independent Blend)
+    do ignore (Zone.setPartPaint zone layerId "wall" 0 1 (Some (Painted overBudget)))
+    let depth = state.Editor.Undo.Applied.Length
+    do Diagnostics.clear ()
+    Selection.setLayerSettings shared &state layerId { baseSettings with Shader = testAssignment "Blend" }
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Contains("Blend budget", Diagnostics.lastMessage ())
+    Assert.True(samePaint (Some (Painted overBudget)) (Zone.getPartPaint zone layerId "wall" 0 1))
+    // A safe conversion within budget updates the retained role, including when removing a part override
+    // exposes a Blend parent.
+    let safeMap = mapWith 1 1 [| 0uy; 0uy; 204uy; 0uy |] (rolesOf Blend Blend Independent Blend)
+    do ignore (Zone.setPartPaint zone layerId "wall" 0 1 (Some (Painted safeMap)))
+    let overrideEntry : Surface.PartSurface =
+        { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = { Whole = Some (testAssignment "Ind"); Slots = [||] } }
+    let currentSettings = (Zone.tryLayer zone layerId).Value.Settings
+    let withOverride = { currentSettings with Shader = testAssignment "Blend"; PartSurfaces = [| overrideEntry |] }
+    let withoutOverride = { currentSettings with Shader = testAssignment "Blend"; PartSurfaces = [||] }
+    do Zone.setLayerSettings zone state.Physics assets layerId withOverride
+    Selection.setLayerSettings shared &state layerId withoutOverride
+    match Zone.getPartPaint zone layerId "wall" 0 1 with
+    | Some (Painted updated) ->
+        Assert.Equal(Blend, updated.Roles.Blue)
+        Assert.Equal<byte array>(safeMap.Weights, updated.Weights)
+    | _ -> Assert.Fail "safe override removal must preserve stored paint and update its retained role"
 
 [<Fact>]
 let ``paint GPU targets exclude orphaned and unloaded layer entries`` () =
@@ -737,3 +873,417 @@ let ``paint GPU targets exclude orphaned and unloaded layer entries`` () =
     let restored = PaintRequirements.cached zone
     Assert.Equal<string list>([ wallKey ], restored.Targets |> Array.map (fun target -> target.Key) |> Array.toList)
     Assert.Equal<struct (string * string) array>([| struct ("LayeredGrass", wallKey) |], restored.Pairs)
+
+// ── spec 128 target coverage, mixed roles, no-map bindings and requirements refresh ──
+
+let private brushWith (channel: PaintChannel) (erase: bool) (strength: float32) (targetCoverage: float32) : EditorState.PaintBrush =
+    { Radius = 0.6f; Strength = strength; Hardness = 0.5f; Channel = channel; Erase = erase; TargetCoverage = targetCoverage }
+
+let private libraryWithSurface (name: string) (surface: Surface.LayeredSurface) : ShaderLibrary.ShaderLibrary =
+    addLayeredDefinition name (TestSupport.layeredComposition Surface.Pbr surface) testShaderLibrary
+
+let private layeredRigWithProps
+    (library: ShaderLibrary.ShaderLibrary)
+    (shaderName: string)
+    (density: float32)
+    (count: int) : SharedState.SharedState * GameplayState.GameplayState * Zone.Zone * EntityRef array =
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    zone.Library <- library
+    state.Shaders <- library
+    let refs =
+        Array.init count (fun index ->
+            let ref = Zone.spawnProp zone state.Physics assets (entity (sprintf "crate%d" index)) "crate"
+            do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment shaderName); Slots = [||] }
+            ref)
+    state.Editor <- { state.Editor with Selection = Some refs.[0]; PaintBrush = brush Red; PaintDensity = density }
+    shared, state, zone, refs
+
+let private paintPoint (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (point: Vector3) : unit =
+    let target =
+        match PaintTool.resolveTarget state with
+        | Ok target -> target
+        | Error reason -> failwith reason
+    do PaintTool.applyHitToStroke zone target state.Editor.PaintStroke.Value (Some point)
+
+let private commitAt (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) (point: Vector3) : unit =
+    match PaintTool.startStroke &state with
+    | Error reason -> failwith reason
+    | Ok () -> ()
+    do paintPoint &state zone point
+    PaintTool.completeStroke shared &state
+
+let private center = Vector3(0.5f, 0.5f, 0.5f)
+
+let private propPaintOf (zone: Zone.Zone) (ref: EntityRef) : SplatMap.Map =
+    match Zone.getPropPaint zone ref with
+    | Some (Painted map) -> map
+    | other -> failwithf "expected painted map, got %A" other
+
+[<Fact>]
+let ``painting refuses declared-but-unused channels and conflicting slot role targets`` () =
+    let unused = TestSupport.noTextureLayered [| TestSupport.declaration Blue "Polish" Independent |] None None
+    let library = libraryWithSurface "L" unused
+    let _, initial, _, _ = layeredRigWithProps library "L" 1.0f 1
+    let mutable state = initial
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 1.0f }
+    match PaintTool.startStroke &state with
+    | Error reason ->
+        Assert.Contains("no consumer", reason)
+        Assert.Contains("Blue", reason)
+    | Ok () -> Assert.Fail "a declared-but-unused channel must not be paint-enabled"
+    // Two-slot targets with conflicting roles refuse target resolution and naming both slots.
+    let independent = TestSupport.noTextureLayered [| TestSupport.declaration Blue "Old" Independent |] None None
+    let blend = TestSupport.noTextureLayered [| TestSupport.declaration Blue "New" Blend |] None None
+    let conflictLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Old" (TestSupport.layeredComposition Surface.Pbr independent)
+        |> addLayeredDefinition "New" (TestSupport.layeredComposition Surface.Pbr blend)
+    let assets = managerWith [] [ "twin", residentAsset "twin" [| { triangleSubmesh () with MaterialIndex = 0 }; { triangleSubmesh () with MaterialIndex = 1 } |] [||] ] []
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    zone.Library <- conflictLibrary
+    state.Shaders <- conflictLibrary
+    let ref = Zone.spawnProp zone state.Physics assets (entity "twin") "twin"
+    do Zone.setPropSurfaces zone ref
+        { Whole = Some (testAssignment "Old")
+          Slots = [| { MaterialIndex = 1; Assignment = testAssignment "New" } |] }
+    state.Editor <- { state.Editor with Selection = Some ref; PaintBrush = brushWith Blue false 1.0f 1.0f }
+    match PaintTool.startStroke &state with
+    | Ok () -> Assert.Fail "a conflicting target must refuse to start a stroke"
+    | Error reason ->
+        Assert.Contains("Blue", reason)
+        Assert.Contains("slot 0", reason)
+        Assert.Contains("slot 1", reason)
+
+[<Fact>]
+let ``independent target coverage is captured per stroke and ignored by Blend and erase`` () =
+    let surface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" Independent |]
+            (Some (Surface.Painted (Blue, Surface.Explicit 0.8f, 0.2f)))
+            None
+    let library = libraryWithSurface "L" surface
+    let shared, initial, zone, refs = layeredRigWithProps library "L" 1.0f 1
+    let mutable state = initial
+    let ref = refs.[0]
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.2f }
+    do startTarget &state
+    Assert.Equal(0.2f, state.Editor.PaintStroke.Value.TargetCoverage)
+    Assert.Equal(Independent, roleOf Blue state.Editor.PaintStroke.Value.Roles)
+    // Mid-stroke brush changes update only the next stroke's captured target.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.9f }
+    do paintPoint &state zone center
+    let draft = state.Editor.PaintStroke.Value.Draft.Value
+    Assert.Equal(Independent, draft.Roles.Blue)
+    Assert.InRange(float32 draft.Weights.[2] / 255.0f, 0.19f, 0.21f)
+    PaintTool.completeStroke shared &state
+    let first = propPaintOf zone ref
+    Assert.InRange(float32 first.Weights.[2] / 255.0f, 0.19f, 0.21f)
+    // The next stroke uses the updated target 0.9.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.9f }
+    do startTarget &state
+    do paintPoint &state zone center
+    PaintTool.completeStroke shared &state
+    let second = propPaintOf zone ref
+    Assert.InRange(float32 second.Weights.[2] / 255.0f, 0.88f, 0.92f)
+    // Erase always targets zero regardless of the captured target coverage.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue true 0.5f 0.9f }
+    do startTarget &state
+    do paintPoint &state zone center
+    PaintTool.completeStroke shared &state
+    let erased = propPaintOf zone ref
+    Assert.InRange(float32 erased.Weights.[2] / 255.0f, 0.43f, 0.47f)
+    // Blend channels ignore TargetCoverage.
+    let dirt : Surface.LayeredTexture = { Resource = "dirt"; TileMetres = 1.0f }
+    let blendSurface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ Red, dirt ])
+            [| TestSupport.declaration Red "Dirt" Blend |]
+            None None
+    let blendLibrary = libraryWithSurface "L" blendSurface
+    let blendShared, blendInitial, blendZone, blendRefs = layeredRigWithProps blendLibrary "L" 1.0f 1
+    let mutable blendState = blendInitial
+    blendState.Editor <- { blendState.Editor with PaintBrush = brushWith Red false 1.0f 0.2f }
+    do commitAt blendShared &blendState blendZone center
+    let blendMap = propPaintOf blendZone blendRefs.[0]
+    Assert.Equal(255uy, blendMap.Weights.[0])
+
+[<Fact>]
+let ``mixed role strokes keep Blend shares and Independent values separate`` () =
+    let dirt : Surface.LayeredTexture = { Resource = "dirt"; TileMetres = 1.0f }
+    let moss : Surface.LayeredTexture = { Resource = "moss"; TileMetres = 1.0f }
+    let surface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ Red, dirt; Green, moss ])
+            [| TestSupport.declaration Red "Dirt" Blend
+               TestSupport.declaration Green "Moss" Blend
+               TestSupport.declaration Blue "Polish" Independent
+               TestSupport.declaration Alpha "Metallic" Independent |]
+            (Some (Surface.Painted (Blue, Surface.Explicit 0.8f, 0.2f)))
+            (Some (Surface.Painted (Alpha, Surface.Explicit 0.0f, 1.0f)))
+    let library = libraryWithSurface "L" surface
+    let shared, initial, zone, refs = layeredRigWithProps library "L" 1.0f 1
+    let mutable state = initial
+    let ref = refs.[0]
+    // Four-channel 100% independence.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 1.0f }
+    do commitAt shared &state zone center
+    state.Editor <- { state.Editor with PaintBrush = brushWith Alpha false 1.0f 1.0f }
+    do commitAt shared &state zone center
+    let independent = propPaintOf zone ref
+    Assert.Equal(255uy, independent.Weights.[2])
+    Assert.Equal(255uy, independent.Weights.[3])
+    Assert.Equal(0uy, independent.Weights.[0])
+    Assert.Equal(0uy, independent.Weights.[1])
+    // Painting Red fully then Green at half strength shares the budget near 50/50.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Red false 1.0f 1.0f }
+    do commitAt shared &state zone center
+    let redOnly = propPaintOf zone ref
+    Assert.Equal(255uy, redOnly.Weights.[0])
+    Assert.Equal(0uy, redOnly.Weights.[1])
+    state.Editor <- { state.Editor with PaintBrush = brushWith Green false 0.5f 1.0f }
+    do commitAt shared &state zone center
+    let sharedMap = propPaintOf zone ref
+    let redShare = float32 sharedMap.Weights.[0] / 255.0f
+    let greenShare = float32 sharedMap.Weights.[1] / 255.0f
+    Assert.InRange(redShare, 0.49f, 0.51f)
+    Assert.InRange(greenShare, 0.49f, 0.51f)
+    Assert.Equal(255uy, sharedMap.Weights.[2])
+    Assert.Equal(255uy, sharedMap.Weights.[3])
+    // Erasing an Independent channel changes no other byte.
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue true 0.5f 1.0f }
+    do startTarget &state
+    do paintPoint &state zone center
+    let erasedDraft = state.Editor.PaintStroke.Value.Draft.Value
+    Assert.Equal(sharedMap.Weights.[0], erasedDraft.Weights.[0])
+    Assert.Equal(sharedMap.Weights.[1], erasedDraft.Weights.[1])
+    Assert.InRange(erasedDraft.Weights.[2], 126uy, 129uy)
+    Assert.Equal(255uy, erasedDraft.Weights.[3])
+    PaintTool.cancelStroke &state
+    Assert.Equal(Some (Painted sharedMap), Zone.getPropPaint zone ref)
+
+[<Fact>]
+let ``independent target strokes move 20 and 80 percent to 30 and 60 percent and a full stroke is a no-op`` () =
+    let surface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" Independent |]
+            (Some (Surface.Painted (Blue, Surface.Explicit 0.8f, 0.2f)))
+            None
+    let library = libraryWithSurface "L" surface
+    let shared, initial, zone, refs = layeredRigWithProps library "L" 1.0f 2
+    let mutable state = initial
+    let select ref = state.Editor <- { state.Editor with Selection = Some ref }
+    // 20% patch on prop A and 80% patch on prop B.
+    select refs.[0]
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.2f }
+    do commitAt shared &state zone center
+    select refs.[1]
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.8f }
+    do commitAt shared &state zone center
+    Assert.InRange(float32 (propPaintOf zone refs.[0]).Weights.[2] / 255.0f, 0.19f, 0.21f)
+    Assert.InRange(float32 (propPaintOf zone refs.[1]).Weights.[2] / 255.0f, 0.79f, 0.81f)
+    // Target 40% at half strength over both: 20->30, 80->60; retracing does not compound.
+    for ref in refs do
+        select ref
+        state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 0.5f 0.4f }
+        do startTarget &state
+        do paintPoint &state zone center
+        let once = SplatMap.sampleUInt32 state.Editor.PaintStroke.Value.Draft.Value.Weights 0
+        do paintPoint &state zone center
+        Assert.Equal(once, SplatMap.sampleUInt32 state.Editor.PaintStroke.Value.Draft.Value.Weights 0)
+        PaintTool.completeStroke shared &state
+    Assert.InRange(float32 (propPaintOf zone refs.[0]).Weights.[2] / 255.0f, 0.29f, 0.31f)
+    Assert.InRange(float32 (propPaintOf zone refs.[1]).Weights.[2] / 255.0f, 0.59f, 0.61f)
+    // A new full-strength stroke with target 40% reaches 40%.
+    select refs.[0]
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 0.4f }
+    do commitAt shared &state zone center
+    Assert.InRange(float32 (propPaintOf zone refs.[0]).Weights.[2] / 255.0f, 0.39f, 0.41f)
+    // Painting full strength at the existing target creates no history entry.
+    let depth = state.Editor.Undo.Applied.Length
+    let before = Zone.getPropPaint zone refs.[0]
+    do startTarget &state
+    do paintPoint &state zone center
+    Assert.False(state.Editor.PaintStroke.Value.Changed)
+    PaintTool.completeStroke shared &state
+    Assert.True(state.Editor.PaintStroke.IsNone)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal(before, Zone.getPropPaint zone refs.[0])
+
+[<Fact>]
+let ``no-map binding painting undo redo and Reset Paint keep the layered zero-coverage path`` () =
+    let surface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" Independent |]
+            (Some (Surface.Painted (Blue, Surface.Explicit 0.8f, 0.2f)))
+            (Some (Surface.Painted (Blue, Surface.OriginalMaterial, 0.0f)))
+    let library = libraryWithSurface "L" surface
+    let shared, initial, zone, refs = layeredRigWithProps library "L" 1.0f 1
+    let mutable state = initial
+    let ref = refs.[0]
+    let slice () =
+        let prop = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
+        prop.Renderer.Slice.[0]
+    let sliceBefore = slice ()
+    Assert.Equal(Surface.StaticLayeredPbr, sliceBefore.Technique)
+    Assert.Equal("L", sliceBefore.LayeredKey)
+    Assert.Equal("", sliceBefore.PaintKey)
+    Assert.True((Zone.getPropPaint zone ref).IsNone)
+    state.Editor <- { state.Editor with PaintBrush = brushWith Blue false 1.0f 1.0f }
+    do startTarget &state
+    Assert.Equal(Independent, state.Editor.PaintStroke.Value.Roles.Blue)
+    do paintPoint &state zone center
+    let draft = state.Editor.PaintStroke.Value.Draft.Value
+    Assert.Equal(Independent, draft.Roles.Blue)
+    PaintTool.completeStroke shared &state
+    let painted = propPaintOf zone ref
+    Assert.Equal(Independent, painted.Roles.Blue)
+    Assert.Equal(255uy, painted.Weights.[2])
+    let slicePainted = slice ()
+    Assert.Equal(Surface.StaticLayeredPbr, slicePainted.Technique)
+    Assert.NotEqual("", slicePainted.PaintKey)
+    // Undo the first stroke: back to zero coverage with no map, still layered.
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected first-stroke undo, got %A" other)
+    Assert.True((Zone.getPropPaint zone ref).IsNone)
+    let sliceUndone = slice ()
+    Assert.Equal(Surface.StaticLayeredPbr, sliceUndone.Technique)
+    Assert.Equal("", sliceUndone.PaintKey)
+    // Redo restores paint and its paint key.
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected redo, got %A" other)
+    Assert.True(samePaint (Some (Painted painted)) (Zone.getPropPaint zone ref))
+    Assert.NotEqual("", (slice ()).PaintKey)
+    // Reset Paint removes the map and returns to zero coverage with no map.
+    match PaintTool.resetPaint shared &state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    Assert.True((Zone.getPropPaint zone ref).IsNone)
+    let sliceReset = slice ()
+    Assert.Equal(Surface.StaticLayeredPbr, sliceReset.Technique)
+    Assert.Equal("", sliceReset.PaintKey)
+
+[<Fact>]
+let ``requirements cache refreshes when a binding is added and removed on a never-painted layer`` () =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let inactive =
+        TestSupport.noTextureLayered [| TestSupport.declaration Blue "Polish" Independent |] None None
+    let active = { inactive with Roughness = Some (Surface.Constant 0.7f) }
+    let library = libraryWithSurface "L" inactive
+    zone.Library <- library
+    state.Shaders <- library
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    do Zone.setLayerSettings zone state.Physics assets layerId { layer.Settings with Shader = testAssignment "L" }
+    let layerAfter = (Zone.tryLayer zone layerId).Value
+    Assert.Empty(layerAfter.Settings.PartPaints)
+    let before = PaintRequirements.cached zone
+    Assert.DoesNotContain(struct ("L", ""), before.Pairs)
+    match Selection.editShaderDefinition shared &state "L" (TestSupport.layeredComposition Surface.Pbr active) with
+    | false -> Assert.Fail "adding a binding to a shared definition should succeed"
+    | true -> ()
+    let afterAdd = PaintRequirements.cached zone
+    Assert.False(obj.ReferenceEquals(before, afterAdd))
+    Assert.Contains(struct ("L", ""), afterAdd.Pairs)
+    // Removing the binding invalidates the cache again and drops the empty-key pair.
+    match Selection.editShaderDefinition shared &state "L" (TestSupport.layeredComposition Surface.Pbr inactive) with
+    | false -> Assert.Fail "removing the binding should succeed"
+    | true -> ()
+    let afterRemove = PaintRequirements.cached zone
+    Assert.False(obj.ReferenceEquals(afterAdd, afterRemove))
+    Assert.DoesNotContain(struct ("L", ""), afterRemove.Pairs)
+
+[<Fact>]
+let ``dormant Blend channels are replaced proportionally while dormant Independent values survive`` () =
+    let green : Surface.LayeredTexture = { Resource = "green"; TileMetres = 1.0f }
+    let dormantSurface =
+        TestSupport.layeredSurface Surface.ImportedBase (Map.ofList [ Green, green ]) [||] None None
+    let library = libraryWithSurface "L" dormantSurface
+    let shared, initial, zone, refs = layeredRigWithProps library "L" 1.0f 1
+    let mutable state = initial
+    let textures =
+        match TextureLibrary.tryCreate "green" "textures/green.png" None None None None TextureLibrary.empty with
+        | Ok value -> value
+        | Error reason -> failwith reason
+    state.Textures <- textures
+    let ref = refs.[0]
+    let map = mapWith 1 1 [| 255uy; 0uy; 255uy; 0uy |] (rolesOf Blend Blend Independent Blend)
+    match Zone.setPropPaint zone ref (Some (Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let initialTarget = target state
+    Assert.Equal<PaintChannel list>([ Green ], initialTarget.Channels)
+    Assert.Equal(Blend, initialTarget.RoleVector.Red)
+    Assert.Equal(Independent, initialTarget.RoleVector.Blue)
+    state.Editor <- { state.Editor with PaintBrush = brushWith Green false 1.0f 1.0f }
+    do commitAt shared &state zone center
+    let after = propPaintOf zone ref
+    Assert.Equal(0uy, after.Weights.[0])
+    Assert.Equal(255uy, after.Weights.[1])
+    Assert.Equal(255uy, after.Weights.[2])
+    // Restoring declarations and consumers exposes both dormant controls with retained values.
+    let restoredSurface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ Green, green ])
+            [| TestSupport.declaration Red "Dirt" Blend
+               TestSupport.declaration Blue "Polish" Independent |]
+            (Some (Surface.Painted (Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (Surface.Painted (Red, Surface.OriginalMaterial, 0.2f)))
+    match Selection.editShaderDefinition shared &state "L" (TestSupport.layeredComposition Surface.Pbr restoredSurface) with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()
+    let restoredTarget = target state
+    Assert.Equal<PaintChannel list>([ Red; Green; Blue ], restoredTarget.Channels)
+    let restored = propPaintOf zone ref
+    Assert.Equal(0uy, restored.Weights.[0])
+    Assert.Equal(255uy, restored.Weights.[2])
+    state.Editor <- { state.Editor with PaintBrush = brushWith Red false 1.0f 1.0f }
+    do commitAt shared &state zone center
+    let repainted = propPaintOf zone ref
+    Assert.Equal(255uy, repainted.Weights.[0])
+    Assert.Equal(0uy, repainted.Weights.[1])
+    Assert.Equal(255uy, repainted.Weights.[2])
+
+[<Fact>]
+let ``proposed-state requirements collect no-map bindings for candidate libraries assignments and paints`` () =
+    let active =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration Blue "Polish" Independent |]
+            (Some (Surface.Constant 0.7f))
+            None
+    let candidate = libraryWithSurface "L" active
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let inactive = { active with Roughness = None }
+    let library = libraryWithSurface "L" inactive
+    zone.Library <- library
+    state.Shaders <- library
+    let ref = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
+    do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "L"); Slots = [||] }
+    let requirements = PaintRequirements.collectWith candidate Map.empty Map.empty Map.empty zone
+    Assert.Equal<struct (string * string) array>([| struct ("L", "") |], requirements.Pairs)
+    Assert.Empty(requirements.Targets)
+    let assignment : Surface.Assignments = { Whole = Some (testAssignment "L"); Slots = [||] }
+    let assigned = PaintRequirements.collectWith candidate (Map.ofList [ ref, assignment ]) Map.empty Map.empty zone
+    Assert.Contains(struct ("L", ""), assigned.Pairs)
+    let map = mapWith 1 1 [| 0uy; 0uy; 40uy; 0uy |] allBlendRoles
+    let key = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref)
+    let painted =
+        PaintRequirements.collectWith candidate (Map.ofList [ ref, assignment ]) (Map.ofList [ ref, Some (Painted map) ]) Map.empty zone
+    Assert.Single(painted.Targets) |> ignore
+    Assert.Equal(key, painted.Targets.[0].Key)
+    Assert.Contains(struct ("L", key), painted.Pairs)

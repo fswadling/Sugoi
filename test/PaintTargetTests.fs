@@ -121,12 +121,12 @@ let ``prop target uses renderer world matrix including asset orientation`` () =
 let ``occlusion uses nearest surface distance and hidden targets are misses`` () =
     let map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
-          Width = 1; Height = 1; Weights = Array.zeroCreate 4 }
+          Width = 1; Height = 1; Weights = Array.zeroCreate 4; Roles = allBlendRoles }
     let target : PaintTarget =
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = crateAsset (); SubmeshIndex = 0; SubmeshCount = 1
-          Slots = [||]; Channels = []; Paint = Some (Painted map) }
+          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = Some (Painted map) }
     Assert.True(isOccluded target 2.0f (Some 1.0f))
     Assert.False(isOccluded target 1.0f (Some 2.0f))
     Assert.False(isOccluded target 1.0f None)
@@ -141,7 +141,7 @@ let ``rays ignore transparent geometry when testing occlusion`` () =
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = asset; SubmeshIndex = 0; SubmeshCount = 2
-          Slots = [||]; Channels = []; Paint = None }
+          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = None }
     // The transparent submesh sits in front of the opaque one; the hit must skip it.
     match rayHit target (System.Numerics.Vector3(0.25f, 0.25f, -1.0f)) (System.Numerics.Vector3.UnitZ) with
     | Some (_, distance) -> Assert.InRange(distance, 0.9f, 1.1f)
@@ -156,7 +156,7 @@ let ``ray hit returns local point and world distance`` () =
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = crateAsset (); SubmeshIndex = 0; SubmeshCount = 1
-          Slots = [||]; Channels = []; Paint = None }
+          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = None }
     // The shared crate fixture is a triangle on the XY plane at z = 0.
     match rayHit target (System.Numerics.Vector3(0.25f, 0.25f, -1.0f)) (System.Numerics.Vector3.UnitZ) with
     | Some (local, distance) ->
@@ -165,3 +165,94 @@ let ``ray hit returns local point and world distance`` () =
         Assert.InRange(distance, 0.9f, 1.1f)
     | None -> Assert.Fail "expected a hit on the triangle"
     Assert.True(rayHit target (System.Numerics.Vector3(-1.0f, -1.0f, -1.0f)) (System.Numerics.Vector3.UnitZ) = None)
+
+// ── spec 128 layered target summaries, roles and conflict refusal ──
+
+let private propTargetFor
+    (library: ShaderLibrary.ShaderLibrary)
+    (asset: EnvironmentAsset.EnvironmentAsset)
+    (assignments: Surface.Assignments)
+    (paint: Paint option) : Result<PaintTarget, string> =
+    let assets = managerWith [] [ "crate", asset ] []
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    zone.Library <- library
+    state.Shaders <- library
+    let ref = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
+    do Zone.setPropSurfaces zone ref assignments
+    match paint with
+    | Some value -> ignore (Zone.setPropPaint zone ref (Some value))
+    | None -> ()
+    let prop = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
+    PaintTarget.propTargetWith library zone.Instance ref prop
+
+let private grassTexture : Surface.LayeredTexture = { Resource = "grass"; TileMetres = 1.0f }
+
+[<Fact>]
+let ``target summarizes layered channels labels settings roles and excludes unused channels`` () =
+    let surface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ SplatMap.Red, grassTexture ])
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
+               TestSupport.declaration SplatMap.Green "Unused" SplatMap.Blend
+               TestSupport.declaration SplatMap.Alpha "Metal" SplatMap.Independent |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (Surface.Painted (SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)))
+    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+    match propTargetFor library (crateAsset ()) { Whole = Some (testAssignment "L"); Slots = [||] } None with
+    | Error reason -> Assert.Fail reason
+    | Ok target ->
+        Assert.Equal(1, target.Slots.Length)
+        let slot = target.Slots.[0]
+        Assert.Equal("L", slot.Definition)
+        Assert.Equal<Map<PaintChannel, string>>(Map.ofList [ SplatMap.Red, "grass" ], slot.ChannelTexture)
+        Assert.Equal<PaintChannel list>([ SplatMap.Red ], slot.EnabledChannels)
+        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), slot.Roughness)
+        Assert.Equal(Some (Surface.Painted (SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)), slot.Metallic)
+        Assert.Equal("Polish", Map.find SplatMap.Blue slot.Labels)
+        Assert.Equal(SplatMap.Independent, slot.Roles.Blue)
+        Assert.Equal(4, target.ChannelSummaries.Length)
+        let green = target.ChannelSummaries |> Array.find (fun summary -> summary.Channel = SplatMap.Green)
+        Assert.False(green.Used)
+        Assert.Equal<string list>([ "Unused" ], green.Names)
+        Assert.Equal<PaintChannel list>([ SplatMap.Red; SplatMap.Blue; SplatMap.Alpha ], target.Channels)
+        Assert.Equal(SplatMap.Independent, target.RoleVector.Blue)
+        Assert.Equal(SplatMap.Independent, target.RoleVector.Alpha)
+        Assert.Equal(SplatMap.Blend, target.RoleVector.Red)
+    // Declared-but-unused channels are not offered; retained dormant roles stay in the role vector.
+    let onlyRed = TestSupport.layeredSurface Surface.ImportedBase (Map.ofList [ SplatMap.Red, grassTexture ]) [||] None None
+    let dormantLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr onlyRed) ShaderLibrary.empty
+    let map = mapWith 1 1 [| 0uy; 0uy; 0uy; 0uy |] (rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    match propTargetFor dormantLibrary (crateAsset ()) { Whole = Some (testAssignment "L"); Slots = [||] } (Some (Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok target ->
+        Assert.Equal(SplatMap.Independent, target.RoleVector.Blue)
+        Assert.Equal(SplatMap.Independent, target.Roles.Blue)
+        Assert.Equal<PaintChannel list>([ SplatMap.Red ], target.Channels)
+        Assert.Equal(1, target.ChannelSummaries.Length)
+
+[<Fact>]
+let ``targets reject conflicting slot channel roles naming both slots`` () =
+    let old = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Old" SplatMap.Independent |] None None
+    let blend = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "New" SplatMap.Blend |] None None
+    let library =
+        ShaderLibrary.empty
+        |> addLayeredDefinition "Old" (TestSupport.layeredComposition Surface.Pbr old)
+        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blend)
+    let asset =
+        residentAsset "twin"
+            [| { triangleSubmesh () with MaterialIndex = 0 }
+               { triangleSubmesh () with MaterialIndex = 1 } |]
+            [||]
+    let assignments : Surface.Assignments =
+        { Whole = Some (testAssignment "Old")
+          Slots = [| { MaterialIndex = 1; Assignment = testAssignment "Blend" } |] }
+    match propTargetFor library asset assignments None with
+    | Ok _ -> Assert.Fail "conflicting slot roles must refuse the target"
+    | Error reason ->
+        Assert.Contains("Blue", reason)
+        Assert.Contains("slot 0", reason)
+        Assert.Contains("slot 1", reason)
+        Assert.Contains("conflicting roles", reason)

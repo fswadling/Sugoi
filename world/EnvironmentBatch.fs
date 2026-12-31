@@ -599,10 +599,10 @@ let render (batch: EnvironmentBatch) (renderPass: Gpu.RenderPass) (cmd: Gpu.Comm
                         | Surface.StaticLayeredPbr -> Vector4(normalMode, hasEmissive, hasRoughness, 0.0f)
                         | _ -> Vector4.Zero
                     let factors = Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, 0.0f)
-                    do SurfaceBinding.pushLayered cmd material.BaseColor factors (Vector4(material.Emissive, 0.0f)) baseMode Vector4.Zero binding.LayerMode binding.LayerTile light cameraPos
+                    do SurfaceBinding.pushLayered cmd material.BaseColor factors (Vector4(material.Emissive, 0.0f)) baseMode Vector4.Zero binding.LayerMode binding.LayerTile light cameraPos binding.ChannelRole binding.RoughBinding binding.MetalBinding
                     do SurfaceBinding.bindTexture renderPass effectiveTechnique batch.LayeredScratch
                 else
-                    do SurfaceBinding.pushLayered cmd binding.BaseColor binding.Factors binding.Emissive binding.BaseMode binding.BaseInfo binding.LayerMode binding.LayerTile light cameraPos
+                    do SurfaceBinding.pushLayered cmd binding.BaseColor binding.Factors binding.Emissive binding.BaseMode binding.BaseInfo binding.LayerMode binding.LayerTile light cameraPos binding.ChannelRole binding.RoughBinding binding.MetalBinding
                     do SurfaceBinding.bindTexture renderPass effectiveTechnique binding.Samplers
             | _ ->
                 do SurfaceBinding.push cmd effectiveTechnique sub.Material light cameraPos

@@ -91,18 +91,18 @@ let private textureUseFailure (shaders: ShaderLibrary.ShaderLibrary) (textures: 
         match ShaderLibrary.tryFind item.Definition shaders with
         | None -> None
         | Some definition ->
-            let context = useContext item
-            resourcesOf definition.Composition.Surface
-            |> List.tryPick (fun resource ->
-                match TextureLibrary.tryFind resource textures with
-                | None -> Some (sprintf "texture use %s: unknown texture resource '%s'" context resource)
-                | Some _ ->
-                    match ProjectTextures.status resource store with
-                    | Some (ProjectTextures.Ready _) -> None
-                    | Some (ProjectTextures.Unavailable failures) ->
-                        let (role, path, reason) = List.head failures
-                        Some (sprintf "texture use %s: texture '%s' %s '%s': %s" context resource (TextureLibrary.roleLabel role) path reason)
-                    | None -> Some (sprintf "texture use %s: texture '%s' is not ready" context resource)))
+        let context = useContext item
+        resourcesOf definition.Composition.Surface
+        |> List.tryPick (fun resource ->
+            match TextureLibrary.tryFind resource textures with
+            | None -> Some (sprintf "texture use %s: unknown texture resource '%s'" context resource)
+            | Some _ ->
+            match ProjectTextures.status resource store with
+            | Some (ProjectTextures.Ready _) -> None
+            | Some (ProjectTextures.Unavailable failures) ->
+                let (role, path, reason) = List.head failures
+                Some (sprintf "texture use %s: texture '%s' %s '%s': %s" context resource (TextureLibrary.roleLabel role) path reason)
+            | None -> Some (sprintf "texture use %s: texture '%s' is not ready" context resource)))
 
 /// Validate mandatory shader selections and references, then capture the live scene for registration.
 /// Temporarily unavailable geometry with valid references remains registrable.
@@ -130,14 +130,14 @@ let tryRegisterContents (state: GameplayState.GameplayState) : Result<ScenarioCo
     match textureUseFailure shaders state.Textures state.TextureStore liveUses with
     | Some reason -> Error reason
     | None ->
-        let contents = capture zones state.Cue
-        match Project.damagedPaintInContents contents with
-        | Some detail -> Error (sprintf "registration refused: damaged paint (%s); repair or reset it first" detail)
-        | None ->
-        let candidate = ScenarioRegistry.setContents "__registration__" (Some contents) (ScenarioRegistry.create ())
-        match Project.ensureRegisteredPaintsWritten candidate with
-        | Error reason -> Error (sprintf "registration refused: %s" reason)
-        | Ok () -> Ok contents
+    let contents = capture zones state.Cue
+    match Project.damagedPaintInContents contents with
+    | Some detail -> Error (sprintf "registration refused: damaged paint (%s); repair or reset it first" detail)
+    | None ->
+    let candidate = ScenarioRegistry.setContents "__registration__" (Some contents) (ScenarioRegistry.create ())
+    match Project.ensureRegisteredPaintsWritten candidate with
+    | Error reason -> Error (sprintf "registration refused: %s" reason)
+    | Ok () -> Ok contents
 
 /// Validate proposed scenario contents with the same shader, geometry eligibility and texture
 /// availability rules as registering the live scene, scoped to that scenario.
@@ -146,7 +146,7 @@ let validateScenarioContents (shared: SharedState.SharedState) (state: GameplayS
     | Some detail -> Error (sprintf "damaged paint (%s); repair or reset it first" detail)
     | None ->
     let registry = ScenarioRegistry.setContents name (Some contents) (ScenarioRegistry.create ())
-    match ShaderUses.validateRegistry state.Shaders registry with
+    match ShaderUses.validateRegistryWith state.Shaders registry shared.Assets with
     | Error reason -> Error reason
     | Ok () ->
     match ShaderUses.validateRegistryEligibility state.Shaders registry shared.Assets with
@@ -186,54 +186,54 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         if scenarioNames.IsEmpty then
             do ImGui.text "(none)"
         else
-            for name in scenarioNames do
-                do ImGui.pushId name
+        for name in scenarioNames do
+            do ImGui.pushId name
 
-                let registered = tryContents name state.Scenarios
+            let registered = tryContents name state.Scenarios
 
-                // What the row reports: the number of zones filed, or that nothing is (yet). The cue is the screen's,
-                // so it is the zone count that says a scenario is non-empty.
-                let preview =
-                    match registered with
-                    | Some contents -> sprintf "%d zone(s)" contents.Zones.Count
-                    | None -> "(none)"
+            // What the row reports: the number of zones filed, or that nothing is (yet). The cue is the screen's,
+            // so it is the zone count that says a scenario is non-empty.
+            let preview =
+                match registered with
+                | Some contents -> sprintf "%d zone(s)" contents.Zones.Count
+                | None -> "(none)"
 
-                do ImGui.textUnformatted name
-                do ImGui.sameLine(0.0f, 8.0f)
-                do ImGui.textUnformatted preview
+            do ImGui.textUnformatted name
+            do ImGui.sameLine(0.0f, 8.0f)
+            do ImGui.textUnformatted preview
 
-                // Register captures the current scene as the scenario's contents. Refused while the cue is still
-                // mid-run — it cannot round-trip through the project file — and the control says why (spec 095 FR-018).
-                do ImGui.sameLine(0.0f, 8.0f)
-                do ImGui.beginDisabled (not fileable)
-                if ImGui.smallButton "Register" then
-                    match tryRegisterContents state with
-                    | Ok contents -> do commit shared &state (setContents name (Some contents) state.Scenarios)
-                    | Error reason -> do Diagnostics.reportf "scenario registration refused: %s" reason
-                do ImGui.endDisabled()
-                if not fileable then
-                    do ImGui.setItemTooltip "The cue is still running — stop play first"
+            // Register captures the current scene as the scenario's contents. Refused while the cue is still
+            // mid-run — it cannot round-trip through the project file — and the control says why (spec 095 FR-018).
+            do ImGui.sameLine(0.0f, 8.0f)
+            do ImGui.beginDisabled (not fileable)
+            if ImGui.smallButton "Register" then
+                match tryRegisterContents state with
+                | Ok contents -> do commit shared &state (setContents name (Some contents) state.Scenarios)
+                | Error reason -> do Diagnostics.reportf "scenario registration refused: %s" reason
+            do ImGui.endDisabled()
+            if not fileable then
+                do ImGui.setItemTooltip "The cue is still running — stop play first"
 
-                // Clear empties a registered scenario, so it is offered only when there is something to clear; the
-                // affordance is drawn where it becomes usable, not hidden. The name is kept.
-                do ImGui.sameLine(0.0f, 8.0f)
-                do ImGui.beginDisabled (Option.isNone registered)
-                if ImGui.smallButton "Clear" then
-                    do commit shared &state (setContents name None state.Scenarios)
-                do ImGui.endDisabled()
+            // Clear empties a registered scenario, so it is offered only when there is something to clear; the
+            // affordance is drawn where it becomes usable, not hidden. The name is kept.
+            do ImGui.sameLine(0.0f, 8.0f)
+            do ImGui.beginDisabled (Option.isNone registered)
+            if ImGui.smallButton "Clear" then
+                do commit shared &state (setContents name None state.Scenarios)
+            do ImGui.endDisabled()
 
-                // Fork adds the scenario's entities to the scene and forks its cue, as one undoable step (spec 078).
-                do ImGui.sameLine(0.0f, 8.0f)
-                do ImGui.beginDisabled (Option.isNone registered)
-                if ImGui.smallButton "Fork" then
-                    do fork shared &state name
-                do ImGui.endDisabled()
+            // Fork adds the scenario's entities to the scene and forks its cue, as one undoable step (spec 078).
+            do ImGui.sameLine(0.0f, 8.0f)
+            do ImGui.beginDisabled (Option.isNone registered)
+            if ImGui.smallButton "Fork" then
+                do fork shared &state name
+            do ImGui.endDisabled()
 
-                // Delete removes the name and any contents filed under it, so the row leaves the list.
-                do ImGui.sameLine(0.0f, 8.0f)
-                if ImGui.smallButton "Delete" then
-                    do commit shared &state (remove name state.Scenarios)
+            // Delete removes the name and any contents filed under it, so the row leaves the list.
+            do ImGui.sameLine(0.0f, 8.0f)
+            if ImGui.smallButton "Delete" then
+                do commit shared &state (remove name state.Scenarios)
 
-                do ImGui.popId()
+            do ImGui.popId()
 
     do ImGui.endWindow()

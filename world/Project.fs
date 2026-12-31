@@ -93,12 +93,31 @@ type LayeredBaseDto =
     | ProjectBase of LayeredTextureDto
 
 [<SymbolicExpansion>]
+type ChannelDeclarationDto =
+    { Channel : SplatMap.PaintChannel
+      Name : string
+      Role : SplatMap.ChannelRole }
+
+[<SymbolicExpansion>]
+type ScalarEndpointDto =
+    | Explicit of float32
+    | OriginalMaterial
+
+[<SymbolicExpansion>]
+type ScalarBindingDto =
+    | Constant of float32
+    | Painted of PaintChannel : SplatMap.PaintChannel * Zero : ScalarEndpointDto * Full : float32
+
+[<SymbolicExpansion>]
 type LayeredSurfaceDto =
     { Base : LayeredBaseDto
       Red : LayeredTextureDto option
       Green : LayeredTextureDto option
       Blue : LayeredTextureDto option
-      Alpha : LayeredTextureDto option }
+      Alpha : LayeredTextureDto option
+      Channels : ChannelDeclarationDto array
+      Roughness : ScalarBindingDto option
+      Metallic : ScalarBindingDto option }
 
 [<SymbolicExpansion>]
 type ExpressionDto =
@@ -150,6 +169,13 @@ type PartSurfaceDto =
       Assignments : AssignmentsDto }
 
 [<SymbolicExpansion>]
+type ChannelRolesDto =
+    { Red : SplatMap.ChannelRole
+      Green : SplatMap.ChannelRole
+      Blue : SplatMap.ChannelRole
+      Alpha : SplatMap.ChannelRole }
+
+[<SymbolicExpansion>]
 type PaintRefDto =
     { Hash : string
       OriginX : float32
@@ -157,7 +183,8 @@ type PaintRefDto =
       ExtentX : float32
       ExtentZ : float32
       Width : int
-      Height : int }
+      Height : int
+      Roles : ChannelRolesDto }
 
 [<SymbolicExpansion>]
 type PartPaintDto =
@@ -275,7 +302,7 @@ let projectPath = "project.manifest"
 
 /// The current format version (FR-010; spec 125 actor shader integration).
 [<Literal>]
-let projectVersion = 10
+let projectVersion = 11
 
 // ── the boundary conversions ──
 
@@ -360,12 +387,47 @@ let private ofLayeredBaseDto (baseValue: LayeredBaseDto) : Surface.LayeredBase =
     | LayeredBaseDto.ImportedBase -> Surface.ImportedBase
     | LayeredBaseDto.ProjectBase texture -> Surface.ProjectBase (ofLayeredTextureDto texture)
 
+let private toChannelDeclarationDto (declaration: Surface.ChannelDeclaration) : ChannelDeclarationDto =
+    { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role }
+
+let private ofChannelDeclarationDto (declaration: ChannelDeclarationDto) : Surface.ChannelDeclaration =
+    { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role }
+
+let private toScalarEndpointDto (endpoint: Surface.ScalarEndpoint) : ScalarEndpointDto =
+    match endpoint with
+    | Surface.Explicit value -> ScalarEndpointDto.Explicit value
+    | Surface.OriginalMaterial -> ScalarEndpointDto.OriginalMaterial
+
+let private ofScalarEndpointDto (endpoint: ScalarEndpointDto) : Surface.ScalarEndpoint =
+    match endpoint with
+    | ScalarEndpointDto.Explicit value -> Surface.Explicit value
+    | ScalarEndpointDto.OriginalMaterial -> Surface.OriginalMaterial
+
+let private toScalarBindingDto (binding: Surface.ScalarBinding) : ScalarBindingDto =
+    match binding with
+    | Surface.Constant value -> ScalarBindingDto.Constant value
+    | Surface.Painted (channel, zero, full) -> ScalarBindingDto.Painted (channel, toScalarEndpointDto zero, full)
+
+let private ofScalarBindingDto (binding: ScalarBindingDto) : Surface.ScalarBinding =
+    match binding with
+    | ScalarBindingDto.Constant value -> Surface.Constant value
+    | ScalarBindingDto.Painted (channel, zero, full) -> Surface.Painted (channel, ofScalarEndpointDto zero, full)
+
 let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfaceDto =
+    let orderedChannels =
+        [ for channel in [| SplatMap.Red; SplatMap.Green; SplatMap.Blue; SplatMap.Alpha |] do
+            match layered.Channels |> Array.tryFind (fun declaration -> declaration.Channel = channel) with
+            | Some declaration -> yield toChannelDeclarationDto declaration
+            | None -> () ]
+        |> List.toArray
     { Base = toLayeredBaseDto layered.Base
       Red = Option.map toLayeredTextureDto layered.Red
       Green = Option.map toLayeredTextureDto layered.Green
       Blue = Option.map toLayeredTextureDto layered.Blue
-      Alpha = Option.map toLayeredTextureDto layered.Alpha }
+      Alpha = Option.map toLayeredTextureDto layered.Alpha
+      Channels = orderedChannels
+      Roughness = Option.map toScalarBindingDto layered.Roughness
+      Metallic = Option.map toScalarBindingDto layered.Metallic }
 
 let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
     let value : Surface.LayeredSurface =
@@ -373,7 +435,10 @@ let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSu
           Red = Option.map ofLayeredTextureDto layered.Red
           Green = Option.map ofLayeredTextureDto layered.Green
           Blue = Option.map ofLayeredTextureDto layered.Blue
-          Alpha = Option.map ofLayeredTextureDto layered.Alpha }
+          Alpha = Option.map ofLayeredTextureDto layered.Alpha
+          Channels = layered.Channels |> Array.map ofChannelDeclarationDto
+          Roughness = Option.map ofScalarBindingDto layered.Roughness
+          Metallic = Option.map ofScalarBindingDto layered.Metallic }
     match Surface.validateLayeredSurface value with
     | Ok () -> value
     | Error reason -> invalidArg "LayeredSurface" reason
@@ -416,7 +481,9 @@ let private toShaderDefinitionDto (definition: ShaderLibrary.ShaderDefinition) :
       ActorSettings = Option.map toActorSettingsDto definition.ActorSettings }
 
 let private ofShaderDefinitionDto (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
-    let composition = ofCompositionDto definition.Composition
+    let composition =
+        try ofCompositionDto definition.Composition
+        with ex -> invalidArg (sprintf "shader definition '%s'" (definition.Name.Trim())) ex.Message
     let actorSettings =
         if Surface.isActorEligible composition then
             match definition.ActorSettings with
@@ -475,6 +542,12 @@ let private ofAssignmentsDto (owner: string) (assignments: AssignmentsDto) : Sur
     | Ok () -> value
     | Error reason -> invalidArg owner reason
 
+let private toChannelRolesDto (roles: SplatMap.ChannelRoles) : ChannelRolesDto =
+    { Red = roles.Red; Green = roles.Green; Blue = roles.Blue; Alpha = roles.Alpha }
+
+let private ofChannelRolesDto (roles: ChannelRolesDto) : SplatMap.ChannelRoles =
+    { Red = roles.Red; Green = roles.Green; Blue = roles.Blue; Alpha = roles.Alpha }
+
 let private toPaintRefDto (reference: SplatMap.Reference) : PaintRefDto =
     { Hash = reference.Hash
       OriginX = reference.OriginX
@@ -482,16 +555,24 @@ let private toPaintRefDto (reference: SplatMap.Reference) : PaintRefDto =
       ExtentX = reference.ExtentX
       ExtentZ = reference.ExtentZ
       Width = reference.Width
-      Height = reference.Height }
+      Height = reference.Height
+      Roles = toChannelRolesDto reference.Roles }
 
 let private ofPaintRefDto (dto: PaintRefDto) : SplatMap.Reference =
+    if obj.ReferenceEquals(dto.Roles, null)
+       || obj.ReferenceEquals(dto.Roles.Red, null)
+       || obj.ReferenceEquals(dto.Roles.Green, null)
+       || obj.ReferenceEquals(dto.Roles.Blue, null)
+       || obj.ReferenceEquals(dto.Roles.Alpha, null) then
+        failwith "paint reference Roles must specify Red, Green, Blue and Alpha"
     { Hash = dto.Hash
       OriginX = dto.OriginX
       OriginZ = dto.OriginZ
       ExtentX = dto.ExtentX
       ExtentZ = dto.ExtentZ
       Width = dto.Width
-      Height = dto.Height }
+      Height = dto.Height
+      Roles = ofChannelRolesDto dto.Roles }
 
 /// Loader for paint payloads; replaced around decode/load calls with the project-rooted or injected loader.
 let mutable private paintLoader : SplatMap.Reference -> Result<byte[], string> = fun _ -> Error "paint payload was not loaded"
@@ -532,7 +613,10 @@ let private ofPaintDto (paint: PaintRefDto option) : SplatMap.Paint option =
             | Error reason -> Some (SplatMap.Damaged (reference, reason))
             | Ok bytes ->
                 match SplatMap.decode reference bytes with
-                | Ok map -> Some (SplatMap.Painted map)
+                | Error reason -> Some (SplatMap.Damaged (reference, reason))
+                | Ok map ->
+                match SplatMap.validateMap map with
+                | Ok () -> Some (SplatMap.Painted map)
                 | Error reason -> Some (SplatMap.Damaged (reference, reason))
 
 let private toPropDto (p: PropState) : PropDto =
@@ -1249,6 +1333,11 @@ let private symbolFieldName (node: Symbol) : string option =
 let private isSymbolField (node: Symbol) : bool =
     symbolFieldName node |> Option.isSome
 
+let private symbolFieldPayload (field: Symbol) : Symbol option =
+    match field with
+    | Symbol.Symbols ([ _; value ], _) -> Some value
+    | _ -> None
+
 let private symbolFieldValue (name: string) (node: Symbol) : Symbol option =
     match node with
     | Symbol.Symbols (items, _) ->
@@ -1265,8 +1354,18 @@ let rec private symbolItems (node: Symbol) : Symbol list =
     | Symbol.Quote (inner, _) -> symbolItems inner
     | _ -> []
 
+let private symbolAtomName (node: Symbol) : string option =
+    match node with
+    | Symbol.Atom (name, _) | Symbol.Text (name, _) -> Some name
+    | _ -> None
+
+let private symbolIsArray (node: Symbol) : bool =
+    match node with
+    | Symbol.Symbols _ | Symbol.Quote _ -> true
+    | _ -> false
+
 let private validateLayeredFields (fields: Symbol list) : unit =
-    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha" ]
+    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha"; "Channels"; "Roughness"; "Metallic" ]
     let seen = System.Collections.Generic.HashSet<string>()
     for field in fields do
         match symbolFieldName field with
@@ -1281,6 +1380,52 @@ let private validateLayeredFields (fields: Symbol list) : unit =
         |> List.countBy (fun field -> symbolFieldName field |> Option.defaultValue "")
         |> List.sumBy (fun (name, count) -> if name = "Red" || name = "Green" || name = "Blue" || name = "Alpha" then count else 0)
     if channelCount > 4 then failwith "layered surface: a fifth channel is not supported"
+    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Channels") with
+    | None -> ()
+    | Some channelsField ->
+        let declarations =
+            match symbolFieldPayload channelsField with
+            | None -> failwith "layered surface: Channels entry is missing its list"
+            | Some value when not (symbolIsArray value) -> failwith "layered surface: malformed Channels list"
+            | Some value -> symbolItems value
+        if declarations.Length > 4 then failwith "layered surface: a fifth channel is not supported"
+        let validChannels = Set.ofList [ "Red"; "Green"; "Blue"; "Alpha" ]
+        let validRoles = Set.ofList [ "Blend"; "Independent" ]
+        let mutable seenChannels = Set.empty
+        for declaration in declarations do
+            match declaration with
+            | Symbol.Symbols _ | Symbol.Quote _ -> ()
+            | _ -> failwith "layered surface: malformed Channels entry"
+            let declarationFields = symbolItems declaration
+            if declarationFields.IsEmpty then failwith "layered surface: malformed Channels entry"
+            let allowedDeclaration = Set.ofList [ "Channel"; "Name"; "Role" ]
+            let seenDeclarationFields = System.Collections.Generic.HashSet<string>()
+            for field in declarationFields do
+                match symbolFieldName field with
+                | Some name when allowedDeclaration.Contains name ->
+                    if not (seenDeclarationFields.Add name) then
+                        failwithf "layered surface: duplicate Channels field '%s'" name
+                | Some name -> failwithf "layered surface: unknown Channels field '%s'" name
+                | None -> failwith "layered surface: malformed Channels entry"
+            match symbolFieldValue "Channel" declaration with
+            | None -> failwith "layered surface: Channels entry is missing Channel"
+            | Some channel ->
+                match symbolAtomName channel with
+                | Some key when validChannels.Contains key ->
+                    if seenChannels.Contains key then failwithf "layered surface: duplicate channel '%s'" key
+                    seenChannels <- seenChannels.Add key
+                | Some key -> failwithf "layered surface: unknown channel '%s'" key
+                | None -> failwith "layered surface: malformed Channels Channel"
+            match symbolFieldValue "Name" declaration with
+            | None -> failwith "layered surface: Channels entry is missing Name"
+            | Some _ -> ()
+            match symbolFieldValue "Role" declaration with
+            | None -> failwith "layered surface: Channels entry is missing Role"
+            | Some role ->
+                match symbolAtomName role with
+                | Some key when validRoles.Contains key -> ()
+                | Some key -> failwithf "layered surface: unknown channel role '%s'" key
+                | None -> failwith "layered surface: malformed Channels Role"
 
 let rec private validateLayeredSymbolNode (node: Symbol) : unit =
     match node with

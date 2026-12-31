@@ -277,6 +277,55 @@ let testLayerSettings : Entity.LayerSettings =
 
 let testAssignment (name: string) : Surface.ShaderAssignment = Surface.shaderOnly name
 
+// ── spec 128 paint role, binding and layered shader fixtures ──
+
+let declaration (channel: SplatMap.PaintChannel) (name: string) (role: SplatMap.ChannelRole) : Surface.ChannelDeclaration =
+    { Channel = channel; Name = name; Role = role }
+
+let layeredSurface
+    (base': Surface.LayeredBase)
+    (textures: Map<SplatMap.PaintChannel, Surface.LayeredTexture>)
+    (declarations: Surface.ChannelDeclaration array)
+    (roughness: Surface.ScalarBinding option)
+    (metallic: Surface.ScalarBinding option) : Surface.LayeredSurface =
+    { Base = base'
+      Red = Map.tryFind SplatMap.Red textures
+      Green = Map.tryFind SplatMap.Green textures
+      Blue = Map.tryFind SplatMap.Blue textures
+      Alpha = Map.tryFind SplatMap.Alpha textures
+      Channels = declarations
+      Roughness = roughness
+      Metallic = metallic }
+
+/// A texture-free layered surface over an imported base with the given declarations/bindings.
+let noTextureLayered
+    (declarations: Surface.ChannelDeclaration array)
+    (roughness: Surface.ScalarBinding option)
+    (metallic: Surface.ScalarBinding option) : Surface.LayeredSurface =
+    layeredSurface Surface.ImportedBase Map.empty declarations roughness metallic
+
+let layeredComposition (lighting: Surface.Lighting) (surface: Surface.LayeredSurface) : Surface.Composition =
+    { Lighting = lighting; Surface = Surface.Layered surface }
+
+let addLayeredDefinition (name: string) (composition: Surface.Composition) (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderLibrary =
+    match ShaderLibrary.tryCreate name composition library with
+    | Ok value -> value
+    | Error reason -> failwith reason
+
+let rolesOf
+    (red: SplatMap.ChannelRole)
+    (green: SplatMap.ChannelRole)
+    (blue: SplatMap.ChannelRole)
+    (alpha: SplatMap.ChannelRole) : SplatMap.ChannelRoles =
+    { Red = red; Green = green; Blue = blue; Alpha = alpha }
+
+let mapWith (width: int) (height: int) (weights: byte array) (roles: SplatMap.ChannelRoles) : SplatMap.Map =
+    { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
+      Width = width; Height = height; Weights = weights; Roles = roles }
+
+let paintMap (width: int) (height: int) (weights: byte array) : SplatMap.Map =
+    mapWith width height weights SplatMap.allBlendRoles
+
 let withInside (inside: Vector3) (assignment: Surface.ShaderAssignment) : Surface.ShaderAssignment =
     { assignment with Overrides = { Inside = Some inside } }
 

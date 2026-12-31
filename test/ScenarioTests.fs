@@ -442,3 +442,45 @@ let ``trigger capture preserves all three event cues and never occupancy`` () =
     Assert.Equal("Wait 3", describe c.Interact)
     // Capture does not carry occupancy and leaves the live flag where it was.
     Assert.True((Zone.tryTriggerAt zone ref).Value.Triggered)
+
+// ── spec 128 retained roles in scenario capture/registration ──
+
+[<Fact>]
+let ``registration captures dormant paint roles and staging equality compares them`` () =
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let zone = TestSupport.newZone ()
+    let mutable state = newState ()
+    state.Zones.[GameplayState.startZone] <- zone
+    let ref = Zone.spawnProp zone state.Physics assets (entity "painted") "crate"
+    do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "Standard"); Slots = [||] }
+    let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Independent SplatMap.Blend
+    let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    do register shared &state
+    let captured = (tryContents "Intro" state.Scenarios).Value
+    let capturedProp = (Map.find GameplayState.startZone captured.Zones).Staging.Props.[0]
+    match capturedProp.Paint with
+    | Some (SplatMap.Painted capturedMap) ->
+        Assert.Equal(roles, capturedMap.Roles)
+        Assert.Equal<byte array>(map.Weights, capturedMap.Weights)
+    | _ -> Assert.Fail "registration must capture the retained paint roles"
+    // Staging equality distinguishes retained roles while keeping bytes/layout equal.
+    let withOtherRoles =
+        { ZoneTemplate.empty with
+            Props = [| { capturedProp with Paint = Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles }) } |] }
+    let withRoles = { ZoneTemplate.empty with Props = [| capturedProp |] }
+    Assert.True(ScenarioZone.sameStaging withRoles { ZoneTemplate.empty with Props = [| { capturedProp with Paint = Some (SplatMap.Painted map) } |] })
+    Assert.False(ScenarioZone.sameStaging withRoles withOtherRoles)
+    // A new registration captures the current live retained roles.
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles })) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    do register shared &state
+    let reRegistered = (tryContents "Intro" state.Scenarios).Value
+    let reProp = (Map.find GameplayState.startZone reRegistered.Zones).Staging.Props.[0]
+    match reProp.Paint with
+    | Some (SplatMap.Painted updated) -> Assert.Equal(SplatMap.allBlendRoles, updated.Roles)
+    | _ -> Assert.Fail "re-registration must capture updated roles"

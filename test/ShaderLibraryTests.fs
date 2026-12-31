@@ -265,3 +265,110 @@ let ``required programs cover static cel plus actor cel and conditional outline`
         |> ShaderLibrary.tryDuplicate "Cel" "CelCopy"
         |> function Ok l -> l | Error r -> failwith r
     Assert.Equal<Set<Technique>>(ShaderLibrary.requiredPrograms mixed, ShaderLibrary.requiredPrograms duplicated)
+
+// ── spec 128 layered declarations, bindings and texture references ──
+
+let private layeredTexture (resource: string) : Surface.LayeredTexture = { Resource = resource; TileMetres = 1.0f }
+
+[<Fact>]
+let ``texture-free layered creation succeeds with an empty texture library`` () =
+    let polish = TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
+    let surface =
+        TestSupport.noTextureLayered
+            [| polish |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.2f)))
+            (Some (Surface.Constant 0.5f))
+    let composition = TestSupport.layeredComposition Surface.Pbr surface
+    let definition : ShaderLibrary.ShaderDefinition = { Name = "NoTex"; Composition = composition; ActorSettings = None }
+    Assert.Equal(Ok (), ShaderLibrary.validateDefinitionWith TextureLibrary.empty definition)
+    let created = ShaderLibrary.tryCreate "NoTex" composition ShaderLibrary.empty
+    match created with
+    | Error reason -> Assert.Fail reason
+    | Ok lib ->
+        Assert.True((ShaderLibrary.tryFind "NoTex" lib).IsSome)
+        Assert.Equal(Ok (), ShaderLibrary.validateTextureReferences TextureLibrary.empty lib)
+
+[<Fact>]
+let ``layered definition validation rejects invalid declarations bindings and textures with context`` () =
+    let valid = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] None None
+    let badSurfaces =
+        [ "duplicate labels", { valid with Channels = [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend;
+                                                           TestSupport.declaration SplatMap.Green "dirt" SplatMap.Blend |] }
+          "untrimmed label", { valid with Channels = [| TestSupport.declaration SplatMap.Blue " Polish " SplatMap.Independent |] }
+          "independent texture",
+            TestSupport.layeredSurface
+                Surface.ImportedBase
+                (Map.ofList [ SplatMap.Red, layeredTexture "grass" ])
+                [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Independent |]
+                None None
+          "undeclared binding",
+            { valid with Roughness = Some (Surface.Painted (SplatMap.Green, Surface.OriginalMaterial, 0.5f)) }
+          "out of range roughness", { valid with Roughness = Some (Surface.Constant 0.02f) }
+          "out of range metallic", { valid with Metallic = Some (Surface.Constant 1.2f) } ]
+    for (label, surface) in badSurfaces do
+        let composition = TestSupport.layeredComposition Surface.Pbr surface
+        match ShaderLibrary.tryCreate "Bad" composition ShaderLibrary.empty with
+        | Error reason -> Assert.Contains("Bad", reason)
+        | Ok _ -> Assert.Fail(sprintf "%s must fail definition validation" label)
+    let unknownLayer =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ SplatMap.Red, layeredTexture "grass" ])
+            [||] None None
+    let unknownDefinition : ShaderLibrary.ShaderDefinition =
+        { Name = "Grass"; Composition = TestSupport.layeredComposition Surface.Pbr unknownLayer; ActorSettings = None }
+    match ShaderLibrary.validateDefinitionWith TextureLibrary.empty unknownDefinition with
+    | Error reason ->
+        Assert.Contains("Grass", reason)
+        Assert.Contains("unknown texture resource", reason)
+        Assert.Contains("grass", reason)
+    | Ok () -> Assert.Fail "an unknown layer texture must be rejected with definition context"
+    let unknownBase =
+        TestSupport.layeredSurface
+            (Surface.ProjectBase (layeredTexture "stone"))
+            Map.empty
+            [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend |]
+            None None
+    let baseDefinition : ShaderLibrary.ShaderDefinition =
+        { Name = "Stone"; Composition = TestSupport.layeredComposition Surface.Pbr unknownBase; ActorSettings = None }
+    match ShaderLibrary.validateDefinitionWith TextureLibrary.empty baseDefinition with
+    | Error reason -> Assert.Contains("stone", reason)
+    | Ok () -> Assert.Fail "an unknown base texture must be rejected"
+
+[<Fact>]
+let ``layered edit and texture rewrite preserve declarations and bindings`` () =
+    let grass = TextureLibrary.tryCreate "grass" "textures/grass.png" None None None None TextureLibrary.empty |> function Ok l -> l | Error r -> failwith r
+    let moss = TextureLibrary.tryCreate "moss" "textures/moss.png" None None None None grass |> function Ok l -> l | Error r -> failwith r
+    let surface =
+        TestSupport.layeredSurface
+            Surface.ImportedBase
+            (Map.ofList [ SplatMap.Red, layeredTexture "grass" ])
+            [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend;
+               TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (Surface.Constant 0.5f))
+    let lib = ShaderLibrary.tryCreate "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty |> function Ok l -> l | Error r -> failwith r
+    Assert.Equal(Ok (), ShaderLibrary.validateTextureReferences moss lib)
+    Assert.Equal<string list>([ "L" ], ShaderLibrary.definitionsUsingTexture "grass" lib)
+    Assert.Contains(("grass", "L"), ShaderLibrary.textureUses lib)
+    let rewritten = ShaderLibrary.rewriteTextureName "grass" "moss" lib
+    let definition = (ShaderLibrary.tryFind "L" rewritten).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        Assert.Equal(Some "moss", layered.Red |> Option.map (fun texture -> texture.Resource))
+        Assert.Equal(2, layered.Channels.Length)
+        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), layered.Roughness)
+        Assert.Equal(Some (Surface.Constant 0.5f), layered.Metallic)
+    | _ -> Assert.Fail "expected the rewritten definition to remain layered"
+    let edited = ShaderLibrary.tryEdit "L" (TestSupport.layeredComposition Surface.Pbr { surface with Roughness = Some (Surface.Constant 0.9f) }) lib
+    match edited with
+    | Error reason -> Assert.Fail reason
+    | Ok editedLib ->
+        match (ShaderLibrary.tryFind "L" editedLib).Value.Composition.Surface with
+        | Surface.Layered layered -> Assert.Equal(Some (Surface.Constant 0.9f), layered.Roughness)
+        | _ -> Assert.Fail "expected layered"
+    let invalid =
+        ShaderLibrary.tryEdit "L" (TestSupport.layeredComposition Surface.Pbr { surface with Roughness = Some (Surface.Painted (SplatMap.Green, Surface.OriginalMaterial, 0.5f)) }) lib
+    match invalid with
+    | Error reason -> Assert.Contains("undeclared", reason)
+    | Ok _ -> Assert.Fail "an edit with an undeclared binding channel must be rejected"

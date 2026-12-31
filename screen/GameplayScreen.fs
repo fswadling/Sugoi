@@ -230,7 +230,7 @@ let private syncPaintStore (state: byref<GameplayState.GameplayState>) (zone: Zo
         for KeyValue (key, _) in store.Paints do
             if not (live.Contains key) then stale.Add key
         for key in stale do PaintStore.removePaint store key
-        match PaintStore.refreshLayered store state.Shaders state.Textures state.TextureStore requirements.Pairs with
+        match PaintStore.refreshLayered store zone.Library state.Textures state.TextureStore requirements.Pairs with
         | Ok () -> ()
         | Error reasons ->
             for reason in reasons do

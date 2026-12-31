@@ -2495,3 +2495,39 @@ let ``setting an actor's shader updates its appearance in place without touching
     Assert.Equal(None, reset.State.Shader)
     Assert.True reset.Renderer.Appearance.Diagnostic
     Assert.Equal(body, actorBody zone ref)
+
+[<Fact>]
+let ``assignment preview and refresh preserve stored paint roles and layer resolution`` () =
+    let zone = TestSupport.newZone ()
+    let world = Physics.create ()
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let independent =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] None None
+    let blend =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Moss" SplatMap.Blend |] None None
+    let library =
+        zone.Library
+        |> TestSupport.addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr independent)
+        |> TestSupport.addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blend)
+    zone.Library <- library
+    let ref = Zone.spawnProp zone world assets (entity "painted") "crate"
+    do Zone.setPropSurfaces zone ref { Whole = Some (TestSupport.testAssignment "Ind"); Slots = [||] }
+    let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend
+    let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let previewAssignments : Surface.Assignments = { Whole = Some (TestSupport.testAssignment "Blend"); Slots = [||] }
+    do Zone.previewPropAssignments zone ref previewAssignments
+    let prop = zone.Props.Get(handleOf ref)
+    match prop.State.Paint with
+    | Some (SplatMap.Painted paint) -> Assert.Equal(roles, paint.Roles)
+    | _ -> Assert.Fail "preview must not alter stored paint roles"
+    Assert.Equal("Blend", prop.Renderer.Slice.[0].LayeredKey)
+    Assert.Equal(Some (TestSupport.testAssignment "Ind"), prop.State.Surfaces.Whole)
+    do Zone.refreshSurfaces zone
+    let refreshed = zone.Props.Get(handleOf ref)
+    Assert.Equal("Ind", refreshed.Renderer.Slice.[0].LayeredKey)
+    match refreshed.State.Paint with
+    | Some (SplatMap.Painted paint) -> Assert.Equal(roles, paint.Roles)
+    | _ -> Assert.Fail "refresh must preserve stored paint roles"

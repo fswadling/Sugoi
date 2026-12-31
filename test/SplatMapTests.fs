@@ -3,6 +3,7 @@ module SplatMapTests
 open System
 open Xunit
 open SplatMap
+open TestSupport
 
 [<Fact>]
 let ``planMap derives dimensions from local extents and physical scale`` () =
@@ -72,6 +73,14 @@ let ``applySample allocates nothing in the paint loop`` () =
     TestSupport.assertAllocatesNothing 100 10000 (fun () -> ignore (applySample weights 0 Red false 0.5f))
 
 [<Fact>]
+let ``validateMap scans the Blend budget without allocating`` () =
+    let map = emptyMap 64 64
+    TestSupport.assertAllocatesNothing 100 10000 (fun () ->
+        match validateMap map with
+        | Ok () -> ()
+        | Error reason -> failwith reason)
+
+[<Fact>]
 let ``erase halves coverage on each retrace and preserves other channels`` () =
     let weights = [| 200uy; 55uy; 0uy; 0uy |]
     ignore (applySample weights 0 Red true 0.5f)
@@ -97,7 +106,7 @@ let ``distanceToSegment handles endpoints and segment interior`` () =
 [<Fact>]
 let ``samePaint compares mapping and payload semantically with reference fast path`` () =
     let weights = [| 10uy; 20uy; 30uy; 40uy |]
-    let a = { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Weights = weights }
+    let a = { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Weights = weights; Roles = allBlendRoles }
     let b = { a with Weights = Array.copy weights }
     Assert.True(sameMap a b)
     Assert.False(sameMap a { b with OriginX = 1.0f })
@@ -109,7 +118,7 @@ let ``samePaint compares mapping and payload semantically with reference fast pa
 let ``payload hash and decode validate dimensions and bytes`` () =
     let map =
         { OriginX = 1.0f; OriginZ = 2.0f; ExtentX = 3.0f; ExtentZ = 4.0f
-          Width = 2; Height = 2; Weights = Array.init 16 byte }
+          Width = 2; Height = 2; Weights = Array.init 16 byte; Roles = allBlendRoles }
     let hash = hashMap map
     Assert.True(isLowerHex64 hash)
     let reference = referenceOf map hash
@@ -146,7 +155,7 @@ let ``stroke patch creates a map from nothing and reverses without retaining ver
 let ``paint patch apply and reverse restore sample words`` () =
     let map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
-          Width = 1; Height = 1; Weights = [| 1uy; 2uy; 3uy; 4uy |] }
+          Width = 1; Height = 1; Weights = [| 1uy; 2uy; 3uy; 4uy |]; Roles = allBlendRoles }
     let change = PaintPatch (layoutOf map, [| { Index = 0; Before = sampleUInt32 map.Weights 0; After = sampleUInt32 [| 9uy; 8uy; 7uy; 6uy |] 0 } |])
     let after = applyChange true (Some (Painted map)) change |> Result.toOption |> Option.get
     match after with
@@ -156,3 +165,150 @@ let ``paint patch apply and reverse restore sample words`` () =
     match before with
     | Some (Painted restored) -> Assert.True(sameMap map restored)
     | _ -> Assert.Fail "expected the original map"
+
+// ── spec 128 mixed roles and independent targets ──
+
+let private unpack (packed: uint32) : byte array =
+    [| byte (packed &&& 0xFFu)
+       byte ((packed >>> 8) &&& 0xFFu)
+       byte ((packed >>> 16) &&& 0xFFu)
+       byte ((packed >>> 24) &&& 0xFFu) |]
+
+let private pack (red: byte) (green: byte) (blue: byte) (alpha: byte) : uint32 =
+    uint32 red ||| (uint32 green <<< 8) ||| (uint32 blue <<< 16) ||| (uint32 alpha <<< 24)
+
+[<Fact>]
+let ``role vectors default all Blend and update channels independently`` () =
+    Assert.Equal(allBlendRoles, { Red = Blend; Green = Blend; Blue = Blend; Alpha = Blend })
+    let roles = allBlendRoles |> withRole Blue Independent |> withRole Alpha Independent
+    Assert.Equal(Independent, roleOf Blue roles)
+    Assert.Equal(Independent, roleOf Alpha roles)
+    Assert.Equal(Blend, roleOf Red roles)
+    Assert.Equal(Blend, roleOf Green roles)
+    Assert.Equal<ChannelRoles>(roles, rolesOfArray (roleArray roles))
+    let plan = planMap 0.0f 0.0f 1.0f 1.0f 1.0f 1.0f 1.0f |> Result.toOption |> Option.get
+    Assert.Equal(roles, (createMapWithRoles plan roles).Roles)
+    Assert.Equal(allBlendRoles, (createMap plan).Roles)
+    Assert.Throws<ArgumentException>(fun () -> rolesOfArray [| Blend; Blend |] |> ignore) |> ignore
+
+[<Fact>]
+let ``mixed role Blend paint scales only Blend bytes and leaves Independent bytes`` () =
+    let roles = rolesOf Blend Blend Independent Independent
+    let packed = pack 10uy 20uy 30uy 40uy
+    let struct (next, changed) = applyPackedSampleWithRoles packed roles Red false 0.5f 1.0f
+    Assert.True(changed)
+    let bytes = unpack next
+    // Selected Red blends toward 1, Green scales down, Independent Blue/Alpha are untouched.
+    Assert.InRange(bytes.[0], 131uy, 133uy)
+    Assert.InRange(bytes.[1], 9uy, 11uy)
+    Assert.Equal(30uy, bytes.[2])
+    Assert.Equal(40uy, bytes.[3])
+    let struct (_, noChange) = applyPackedSampleWithRoles packed roles Red false 0.0f 1.0f
+    Assert.False(noChange)
+
+[<Fact>]
+let ``independent target coverage moves 20 and 80 percent to 30 and 60 percent at half strength`` () =
+    let roles = rolesOf Blend Blend Independent Independent
+    let coverage (packed: uint32) : float32 = float32 ((packed >>> 16) &&& 0xFFu) / 255.0f
+    let start20 = pack 0uy 0uy 51uy 0uy
+    let start80 = pack 0uy 0uy 204uy 0uy
+    let struct (from20, changed20) = applyPackedSampleWithRoles start20 roles Blue false 0.5f 0.4f
+    let struct (from80, changed80) = applyPackedSampleWithRoles start80 roles Blue false 0.5f 0.4f
+    Assert.True(changed20 && changed80)
+    Assert.InRange(coverage from20, 0.28f, 0.32f)
+    Assert.InRange(coverage from80, 0.58f, 0.62f)
+    // A full-strength stroke reaches the requested target directly.
+    let struct (full, _) = applyPackedSampleWithRoles start20 roles Blue false 1.0f 0.4f
+    Assert.InRange(coverage full, 0.39f, 0.41f)
+    // Repeating the same independent update from the same stroke-start value is identical (no compounding).
+    let struct (repeat20, _) = applyPackedSampleWithRoles start20 roles Blue false 0.5f 0.4f
+    Assert.Equal(from20, repeat20)
+    // Painting a full-strength stroke at the existing target is a no-op.
+    let atTarget = pack 0uy 0uy 102uy 0uy
+    let struct (_, atTargetChanged) = applyPackedSampleWithRoles atTarget roles Blue false 1.0f 0.4f
+    Assert.False(atTargetChanged)
+    // Painting a fully covered Blend channel at full strength is also a no-op.
+    let struct (_, blendNoop) = applyPackedSampleWithRoles (pack 255uy 0uy 0uy 0uy) allBlendRoles Red false 1.0f 1.0f
+    Assert.False(blendNoop)
+
+[<Fact>]
+let ``erase scales only the selected channel regardless of role`` () =
+    let roles = rolesOf Blend Blend Independent Independent
+    let packed = pack 200uy 55uy 100uy 80uy
+    let struct (next, changed) = applyPackedSampleWithRoles packed roles Blue true 0.5f 1.0f
+    Assert.True(changed)
+    let bytes = unpack next
+    Assert.Equal(200uy, bytes.[0])
+    Assert.Equal(55uy, bytes.[1])
+    Assert.InRange(bytes.[2], 49uy, 51uy)
+    Assert.Equal(80uy, bytes.[3])
+    let struct (blendErase, _) = applyPackedSampleWithRoles packed roles Red true 0.5f 1.0f
+    let blendBytes = unpack blendErase
+    Assert.InRange(blendBytes.[0], 99uy, 101uy)
+    Assert.Equal(55uy, blendBytes.[1])
+    Assert.Equal(100uy, blendBytes.[2])
+    Assert.Equal(80uy, blendBytes.[3])
+
+[<Fact>]
+let ``mix of Blend and Independent strokes keeps the Blend budget`` () =
+    let roles = rolesOf Blend Blend Independent Blend
+    let weights = Array.zeroCreate<byte> 4
+    let channels = [| Red; Green; Blue; Alpha |]
+    for step in 0 .. 80 do
+        let channel = channels.[step % channels.Length]
+        let strength = 0.03f + float32 (step % 7) * 0.07f
+        ignore (applySampleWithRoles weights 0 roles channel false strength 0.65f)
+        Assert.True(int weights.[0] + int weights.[1] + int weights.[3] <= 255)
+    // Independent blue may hold 255 without consuming any Blend budget.
+    let map = mapWith 1 1 [| 255uy; 255uy; 255uy; 255uy |] (rolesOf Independent Independent Independent Blend)
+    Assert.True(validateMap map |> Result.isOk)
+
+[<Fact>]
+let ``validateMap enforces the Blend budget using the stored roles`` () =
+    let valid = mapWith 1 1 [| 255uy; 255uy; 255uy; 0uy |] (rolesOf Independent Independent Independent Blend)
+    Assert.True(validateMap valid |> Result.isOk)
+    let invalid = mapWith 1 1 [| 200uy; 200uy; 0uy; 0uy |] allBlendRoles
+    match validateMap invalid with
+    | Error reason -> Assert.Contains("Blend", reason)
+    | Ok () -> Assert.Fail "a sample exceeding the Blend budget must be rejected"
+    let blendedAsWell = { invalid with Roles = rolesOf Blend Blend Blend Blend }
+    Assert.True(validateMap blendedAsWell |> Result.isError)
+    // Independent bytes do not participate in the budget.
+    Assert.True(validateMap { invalid with Roles = rolesOf Independent Independent Blend Blend } |> Result.isOk)
+
+[<Fact>]
+let ``roles round-trip through reference decode payload patch and equality`` () =
+    let roles = rolesOf Blend Independent Blend Independent
+    let map = mapWith 2 1 [| 10uy; 20uy; 30uy; 40uy; 50uy; 60uy; 70uy; 80uy |] roles
+    let hash = hashMap map
+    // Roles are metadata: the payload hash is over raw bytes only.
+    Assert.Equal(hash, hashMap { map with Roles = allBlendRoles })
+    let reference = referenceOf map hash
+    Assert.Equal(roles, reference.Roles)
+    match decode reference (encode map) with
+    | Error reason -> Assert.Fail reason
+    | Ok decoded ->
+        Assert.Equal(roles, decoded.Roles)
+        Assert.True(sameMap map decoded)
+    Assert.False(sameMap map { map with Roles = allBlendRoles })
+    Assert.True(samePaint (Some (Painted map)) (Some (Painted { map with Weights = Array.copy map.Weights })))
+    Assert.False(samePaint (Some (Painted map)) (Some (Painted { map with Roles = allBlendRoles })))
+    // Patches preserve the map's retained roles.
+    let layout = layoutOf map
+    let change = PaintPatch (layout, [| { Index = 0; Before = sampleUInt32 map.Weights 0; After = pack 1uy 2uy 3uy 4uy } |])
+    match applyChange true (Some (Painted map)) change with
+    | Error reason -> Assert.Fail reason
+    | Ok (Some (Painted patched)) ->
+        Assert.Equal(roles, patched.Roles)
+        Assert.Equal<uint32>(pack 1uy 2uy 3uy 4uy, sampleUInt32 patched.Weights 0)
+    | _ -> Assert.Fail "expected a patched map"
+    let changes = [| { Index = 1; Before = 0u; After = pack 5uy 6uy 7uy 8uy } |]
+    match applyStrokePatchWithRoles true None layout roles changes with
+    | Error reason -> Assert.Fail reason
+    | Ok (Some (Painted created)) ->
+        Assert.Equal(roles, created.Roles)
+        Assert.Equal<uint32>(pack 5uy 6uy 7uy 8uy, sampleUInt32 created.Weights 1)
+        match applyStrokePatchWithRoles false (Some (Painted created)) layout roles changes with
+        | Ok (Some (Painted reversed)) -> Assert.Equal(roles, reversed.Roles)
+        | _ -> Assert.Fail "expected a reversed patch"
+    | _ -> Assert.Fail "expected a created map"

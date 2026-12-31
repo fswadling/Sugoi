@@ -2066,3 +2066,351 @@ let ``history refuses shader assignment undo and redo when the actor is gone`` (
     Assert.Equal<Command.Command list>(appliedSecond, second.Editor.Undo.Applied)
     Assert.Equal<Command.Command list>(redoSecond, second.Editor.Undo.Redo)
     Assert.False(Zone.isAlive secondZone secondRef)
+
+// ── spec 128 role validation, retained-role ownership and history ──
+
+let private roleTestLibrary () : ShaderLibrary.ShaderLibrary =
+    let makeSurface name role =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue name role |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            None
+    testShaderLibrary
+    |> TestSupport.addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Polish" SplatMap.Independent))
+    |> TestSupport.addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Moss" SplatMap.Blend))
+    |> TestSupport.addLayeredDefinition "Ind2" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Other" SplatMap.Independent))
+
+let private roleTestPropRig () =
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    let library = roleTestLibrary ()
+    zone.Library <- library
+    state.Shaders <- library
+    let ref = Zone.spawnProp zone state.Physics assets (entity "painted") "crate"
+    do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "Ind"); Slots = [||] }
+    shared, state, zone, ref
+
+let private roleRegisteredPaint (state: GameplayState.GameplayState) (name: string) : SplatMap.Paint option =
+    let contents = (ScenarioRegistry.tryContents "Intro" state.Scenarios).Value
+    let prop =
+        (Map.find GameplayState.startZone contents.Zones).Staging.Props
+        |> Array.find (fun prop -> prop.Base.Name = name)
+    prop.Paint
+
+let private roleRegisterScene (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    let contents = ScenarioRegistry.capture state.Zones state.Cue
+    ScenarioPanel.commit shared &state (ScenarioRegistry.setContents "Intro" (Some contents) state.Scenarios)
+
+let private roleWithBlue (role: SplatMap.ChannelRole) (state: GameplayState.GameplayState) (name: string) : Surface.Composition =
+    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        let channels =
+            layered.Channels
+            |> Array.map (fun declaration -> if declaration.Channel = SplatMap.Blue then { declaration with Role = role } else declaration)
+        TestSupport.layeredComposition definition.Composition.Lighting { layered with Channels = channels }
+    | _ -> failwith "expected a layered definition"
+
+let private roleWithLabelAndEndpoint (state: GameplayState.GameplayState) (name: string) : Surface.Composition =
+    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        let channels =
+            layered.Channels
+            |> Array.map (fun declaration -> if declaration.Channel = SplatMap.Blue then { declaration with Name = "Dossier" } else declaration)
+        let roughness = Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.1f))
+        TestSupport.layeredComposition definition.Composition.Lighting { layered with Channels = channels; Roughness = roughness }
+    | _ -> failwith "expected a layered definition"
+
+let private roleMap (weights: byte array) : SplatMap.Map =
+    TestSupport.mapWith 1 1 weights (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+
+[<Fact>]
+let ``shared role edit updates live and registered retained roles in one undoable step`` () =
+    let shared, initial, zone, ref = roleTestPropRig ()
+    let mutable state = initial
+    let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    roleRegisterScene shared &state
+    let depth = state.Editor.Undo.Applied.Length
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithBlue SplatMap.Blend state "Ind") with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) ->
+        Assert.Equal(SplatMap.Blend, live.Roles.Blue)
+        Assert.Equal<byte array>(map.Weights, live.Weights)
+    | _ -> Assert.Fail "expected live painted roles updated"
+    match roleRegisteredPaint state "painted" with
+    | Some (SplatMap.Painted registered) ->
+        Assert.Equal(SplatMap.Blend, registered.Roles.Blue)
+        Assert.Equal<byte array>(map.Weights, registered.Weights)
+    | _ -> Assert.Fail "expected registered painted roles updated"
+    // Undo restores both the library role and the live/registered retained roles, bytes untouched.
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected undo, got %A" other)
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Independent, live.Roles.Blue)
+    | _ -> Assert.Fail "expected live paint after undo"
+    match roleRegisteredPaint state "painted" with
+    | Some (SplatMap.Painted registered) -> Assert.Equal(SplatMap.Independent, registered.Roles.Blue)
+    | _ -> Assert.Fail "expected registered paint after undo"
+    match Undo.tryRedoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected redo, got %A" other)
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Blend, live.Roles.Blue)
+    | _ -> Assert.Fail "expected live paint after redo"
+
+[<Fact>]
+let ``over-budget role conversion rejects naming live and registered placements without changing state`` () =
+    let shared, initial, zone, ref = roleTestPropRig ()
+    let mutable state = initial
+    let map = roleMap [| 150uy; 0uy; 150uy; 0uy |]
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    roleRegisterScene shared &state
+    let libraryBefore = state.Shaders
+    let scenariosBefore = state.Scenarios
+    let paintBefore = Zone.getPropPaint zone ref
+    let depth = state.Editor.Undo.Applied.Length
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithBlue SplatMap.Blend state "Ind") with
+    | true -> Assert.Fail "an over-budget Independent->Blend conversion must be rejected"
+    | false -> ()
+    let message = Diagnostics.lastMessage ()
+    Assert.Contains("Blue", message)
+    Assert.Contains("Blend budget", message)
+    Assert.Contains("zone 'start' prop 'painted'", message)
+    Assert.Contains("scenario 'Intro' zone 'start' prop 'painted'", message)
+    Assert.True(obj.ReferenceEquals(libraryBefore, state.Shaders))
+    Assert.True(obj.ReferenceEquals(scenariosBefore, state.Scenarios))
+    Assert.Equal(paintBefore, Zone.getPropPaint zone ref)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``non-role label and binding edits succeed with damaged paint while role changes are refused`` () =
+    let shared, initial, zone, ref = roleTestPropRig ()
+    let mutable state = initial
+    let reference : SplatMap.Reference =
+        { Hash = String.replicate 64 "a"
+          OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
+          Width = 1; Height = 1
+          Roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend }
+    match Zone.setPropPaint zone ref (Some (SplatMap.Damaged (reference, "payload is missing"))) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithLabelAndEndpoint state "Ind") with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()
+    let definition = (ShaderLibrary.tryFind "Ind" state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        Assert.Equal(Some "Dossier", layered.Channels |> Array.find (fun d -> d.Channel = SplatMap.Blue) |> fun d -> Some d.Name)
+        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.1f)), layered.Roughness)
+    | _ -> Assert.Fail "expected layered definition"
+    Assert.True(SplatMap.samePaint (Some (SplatMap.Damaged (reference, "payload is missing"))) (Zone.getPropPaint zone ref))
+    // A role-changing edit is refused because the stored paint is damaged.
+    let libraryBefore = state.Shaders
+    let depth = state.Editor.Undo.Applied.Length
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithBlue SplatMap.Blend state "Ind") with
+    | true -> Assert.Fail "a role change on damaged paint must be refused"
+    | false -> ()
+    let message = Diagnostics.lastMessage ()
+    Assert.Contains("damaged", message)
+    Assert.Contains("Blue", message)
+    Assert.True(obj.ReferenceEquals(libraryBefore, state.Shaders))
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``prop assignment updates only live roles and undo restores them while registered metadata stays`` () =
+    let shared, initial, zone, ref = roleTestPropRig ()
+    let mutable state = initial
+    let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    roleRegisterScene shared &state
+    do Selection.setPropAssignments shared &state ref { Whole = Some (testAssignment "Blend"); Slots = [||] }
+    let prop = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
+    Assert.Equal(Some "Blend", prop.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) ->
+        Assert.Equal(SplatMap.Blend, live.Roles.Blue)
+        Assert.Equal<byte array>(map.Weights, live.Weights)
+    | _ -> Assert.Fail "expected live roles updated"
+    match roleRegisteredPaint state "painted" with
+    | Some (SplatMap.Painted registered) -> Assert.Equal(SplatMap.Independent, registered.Roles.Blue)
+    | _ -> Assert.Fail "registered role metadata must stay isolated from assignment changes"
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected undo, got %A" other)
+    let restored = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
+    Assert.Equal(Some "Ind", restored.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Independent, live.Roles.Blue)
+    | _ -> Assert.Fail "expected live roles restored by undo"
+    match roleRegisteredPaint state "painted" with
+    | Some (SplatMap.Painted registered) -> Assert.Equal(SplatMap.Independent, registered.Roles.Blue)
+    | _ -> Assert.Fail "registered role metadata unchanged"
+
+[<Fact>]
+let ``label rename and binding rebind undo without moving any sample bytes`` () =
+    let shared, initial, zone, ref = roleTestPropRig ()
+    let mutable state = initial
+    let map = roleMap [| 10uy; 20uy; 30uy; 40uy |]
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    roleRegisterScene shared &state
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithLabelAndEndpoint state "Ind") with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) -> Assert.Equal<byte array>(map.Weights, live.Weights)
+    | _ -> Assert.Fail "live paint must retain bytes"
+    match roleRegisteredPaint state "painted" with
+    | Some (SplatMap.Painted registered) -> Assert.Equal<byte array>(map.Weights, registered.Weights)
+    | _ -> Assert.Fail "registered paint must retain bytes"
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected undo, got %A" other)
+    let definition = (ShaderLibrary.tryFind "Ind" state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        Assert.Equal("Polish", (layered.Channels |> Array.find (fun d -> d.Channel = SplatMap.Blue)).Name)
+        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), layered.Roughness)
+    | _ -> Assert.Fail "expected the prior layered definition"
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted live) -> Assert.Equal<byte array>(map.Weights, live.Weights)
+    | _ -> Assert.Fail "undo must not move live sample bytes"
+
+let private layerRoleRig () =
+    let assets =
+        managerWith [] []
+            [ "room", residentAsset "room" [| triangleSubmesh (); triangleSubmesh () |] [| environmentPart "a" 0 1; environmentPart "b" 1 1 |] ]
+    let shared = headlessSharedWith assets
+    let zone = TestSupport.newZone ()
+    let mutable state = gameplayState zone
+    let library = roleTestLibrary ()
+    zone.Library <- library
+    state.Shaders <- library
+    let layerId = installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    let overrideEntry : Surface.PartSurface =
+        { Name = "b"; SubmeshIndex = 1; SubmeshCount = 1; Assignments = { Whole = Some (testAssignment "Ind"); Slots = [||] } }
+    do Zone.setLayerSettings zone state.Physics assets layerId { layer.Settings with Shader = testAssignment "Ind"; PartSurfaces = [| overrideEntry |] }
+    shared, state, zone, layerId
+
+[<Fact>]
+let ``whole-layer reassignment updates inheriting roles once leaves overrides and rejects atomically`` () =
+    let shared, initial, zone, layerId = layerRoleRig ()
+    let mutable state = initial
+    let mapA = roleMap [| 100uy; 0uy; 50uy; 0uy |]
+    let mapB = roleMap [| 100uy; 0uy; 60uy; 0uy |]
+    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted mapA)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    match Zone.setPartPaint zone layerId "b" 1 1 (Some (SplatMap.Painted mapB)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let layer = (Zone.tryLayer zone layerId).Value
+    let depth = state.Editor.Undo.Applied.Length
+    do Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = testAssignment "Blend" }
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    let updated = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Some "Blend", updated.Settings.Shader.Shader)
+    match Zone.getPartPaint zone layerId "a" 0 1 with
+    | Some (SplatMap.Painted paint) ->
+        Assert.Equal(SplatMap.Blend, paint.Roles.Blue)
+        Assert.Equal<byte array>(mapA.Weights, paint.Weights)
+    | _ -> Assert.Fail "inheriting part role metadata should update"
+    match Zone.getPartPaint zone layerId "b" 1 1 with
+    | Some (SplatMap.Painted paint) ->
+        Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
+        Assert.Equal<byte array>(mapB.Weights, paint.Weights)
+    | _ -> Assert.Fail "explicit override part role metadata should stay unchanged"
+    match Undo.tryUndoHistory shared &state with
+    | Undo.HistoryChange -> ()
+    | other -> Assert.Fail (sprintf "expected undo, got %A" other)
+    let restored = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(Some "Ind", restored.Settings.Shader.Shader)
+    match Zone.getPartPaint zone layerId "a" 0 1 with
+    | Some (SplatMap.Painted paint) -> Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
+    | _ -> Assert.Fail "expected inherited role restored"
+    // Atomic rejection when any inheriting part would exceed the budget.
+    let overMap = roleMap [| 150uy; 0uy; 150uy; 0uy |]
+    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted overMap)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let beforeSettings = (Zone.tryLayer zone layerId).Value.Settings
+    let beforeDepth = state.Editor.Undo.Applied.Length
+    do Selection.setLayerSettings shared &state layerId { beforeSettings with Shader = testAssignment "Blend" }
+    let message = Diagnostics.lastMessage ()
+    Assert.Contains("Blend budget", message)
+    Assert.Contains("Blue", message)
+    let after = (Zone.tryLayer zone layerId).Value
+    Assert.Equal(beforeSettings, after.Settings)
+    Assert.Equal(beforeDepth, state.Editor.Undo.Applied.Length)
+    match Zone.getPartPaint zone layerId "a" 0 1 with
+    | Some (SplatMap.Painted paint) -> Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
+    | _ -> Assert.Fail "no part role may change on rejection"
+
+[<Fact>]
+let ``unloaded layer role edits use stored metadata and reject unresolved candidate membership`` () =
+    let shared, initial, zone, layerId = layerRoleRig ()
+    let mutable state = initial
+    // Make the layer unloaded while retaining its authored paint and settings.
+    let layer = (Zone.tryLayer zone layerId).Value
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Streaming = Manual false }
+    do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
+    Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
+    let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
+    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    // A role-changing shared edit updates stored retained roles without residency.
+    match Selection.editShaderDefinition shared &state "Ind" (roleWithBlue SplatMap.Blend state "Ind") with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()
+    match Zone.getPartPaint zone layerId "a" 0 1 with
+    | Some (SplatMap.Painted paint) ->
+        Assert.Equal(SplatMap.Blend, paint.Roles.Blue)
+        Assert.Equal<byte array>(map.Weights, paint.Weights)
+    | _ -> Assert.Fail "expected stored roles updated on the unloaded layer"
+    // Candidate membership disagreement rejects a role change but allows a non-role edit.
+    let shared2, initial2, zone2, layerId2 = layerRoleRig ()
+    let mutable state2 = initial2
+    let layer2 = (Zone.tryLayer zone2 layerId2).Value
+    let entry : Surface.PartSurface =
+        { Name = "a"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Assignments =
+            { Whole = None
+              Slots = [| { MaterialIndex = 0; Assignment = testAssignment "Ind2" } |] } }
+    do Zone.setLayerSettings zone2 state2.Physics shared2.Assets layerId2 { layer2.Settings with Shader = testAssignment "Ind"; PartSurfaces = [| entry |] }
+    let layer3 = (Zone.tryLayer zone2 layerId2).Value
+    do Zone.setLayerSettings zone2 state2.Physics shared2.Assets layerId2 { layer3.Settings with Streaming = Manual false }
+    do Zone.reconcileLayers GameplayState.startZone zone2 state2.Physics shared2.Assets
+    match Zone.setPartPaint zone2 layerId2 "a" 0 1 (Some (SplatMap.Painted map)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let libraryBefore = state2.Shaders
+    match Selection.editShaderDefinition shared2 &state2 "Ind" (roleWithBlue SplatMap.Blend state2 "Ind") with
+    | true -> Assert.Fail "unresolved candidate membership must reject the role change"
+    | false -> ()
+    let message = Diagnostics.lastMessage ()
+    Assert.Contains("material-membership-unavailable", message)
+    Assert.Contains("Blue", message)
+    Assert.True(obj.ReferenceEquals(libraryBefore, state2.Shaders))
+    // A label-only edit remains accepted on the same unloaded target.
+    match Selection.editShaderDefinition shared2 &state2 "Ind" (roleWithLabelAndEndpoint state2 "Ind") with
+    | false -> Assert.Fail (Diagnostics.lastMessage ())
+    | true -> ()

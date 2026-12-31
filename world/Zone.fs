@@ -2278,7 +2278,15 @@ let getPropPaint (zone: Zone) (ref: EntityRef) : SplatMap.Paint option =
         prop.State.Paint
     else None
 
-let setPropPaint (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : Result<unit, string> =
+let private validateStoredPaint (paint: SplatMap.Paint option) : Result<unit, string> =
+    match paint with
+    | Some (SplatMap.Painted map) ->
+        match SplatMap.validateMap map with
+        | Ok () -> Ok ()
+        | Error reason -> Error (sprintf "paint map is invalid: %s" reason)
+    | Some (SplatMap.Damaged _) | None -> Ok ()
+
+let private setPropPaintCore (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : Result<unit, string> =
     if ref.Kind <> EntityKind.Prop || not (zone.Props.IsAlive(handleOf ref)) then
         Error "prop paint target is missing"
     else
@@ -2290,12 +2298,17 @@ let setPropPaint (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : 
     do EnvironmentBatch.markDirty zone.Batch
     Ok ()
 
+let setPropPaint (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : Result<unit, string> =
+    match validateStoredPaint paint with
+    | Error reason -> Error reason
+    | Ok () -> setPropPaintCore zone ref paint
+
 let getPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.Paint option =
     match tryLayerIndex zone layerId with
     | None -> None
     | Some i -> PaintTarget.paintOfPart zone.Layers.[i].Settings name submeshIndex submeshCount
 
-let setPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : Result<unit, string> =
+let private setPartPaintCore (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : Result<unit, string> =
     match tryLayerIndex zone layerId with
     | None -> Error "paint target layer is missing"
     | Some index ->
@@ -2318,6 +2331,11 @@ let setPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: in
     do EnvironmentBatch.markDirty zone.Batch
     Ok ()
 
+let setPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : Result<unit, string> =
+    match validateStoredPaint paint with
+    | Error reason -> Error reason
+    | Ok () -> setPartPaintCore zone layerId name submeshIndex submeshCount paint
+
 let getPaint (zone: Zone) (scope: PaintTargetScope) : SplatMap.Paint option =
     match scope with
     | PropPaintTarget ref -> getPropPaint zone ref
@@ -2327,3 +2345,10 @@ let setPaint (zone: Zone) (scope: PaintTargetScope) (paint: SplatMap.Paint optio
     match scope with
     | PropPaintTarget ref -> setPropPaint zone ref paint
     | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaint zone layerId name submeshIndex submeshCount paint
+
+/// Set paint already guaranteed valid by its producer (live brush drafts, or restoring a previously
+/// accepted value). Avoids the full-map budget scan on the interactive stroke hot path.
+let setPaintUnchecked (zone: Zone) (scope: PaintTargetScope) (paint: SplatMap.Paint option) : Result<unit, string> =
+    match scope with
+    | PropPaintTarget ref -> setPropPaintCore zone ref paint
+    | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaintCore zone layerId name submeshIndex submeshCount paint

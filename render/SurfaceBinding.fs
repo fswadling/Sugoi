@@ -14,7 +14,7 @@ open Surface
 // ── fragment uniform packing ──
 
 // Reusable fragment-uniform staging for one draw; a single render thread writes and pushes it.
-let private staging = Array.zeroCreate<byte> 144
+let private staging = Array.zeroCreate<byte> 320
 
 let private alphaModeCode (mode: Gltf.AlphaMode) : float32 =
     match mode with
@@ -96,7 +96,8 @@ let bind (renderPass: RenderPass) (technique: Technique) (material: Material) : 
 let bindTexture (renderPass: RenderPass) (technique: Technique) (bindings: SDL.GPUTextureSamplerBinding array) : unit =
     do SDL.BindGPUFragmentSamplers(renderPass, 0u, bindings, samplerCount technique)
 
-/// Pack the 272-byte layered uniform block (17 vec4s) and push it for one draw group.
+/// Pack the 320-byte layered uniform block (20 vec4s) and push it for one draw group. Offsets
+/// 0–271 are preserved; channel roles and PBR roughness/metallic bindings append at 272/288/304.
 let pushLayered
     (cmd: CommandBuffer)
     (baseColor: Vector4)
@@ -107,8 +108,11 @@ let pushLayered
     (layerMode: Vector4 array)
     (layerTile: Vector4 array)
     (light: Light)
-    (cameraPos: Vector3) : unit =
-    let bytes = Array.zeroCreate<byte> 272
+    (cameraPos: Vector3)
+    (channelRole: Vector4)
+    (roughBinding: Vector4)
+    (metalBinding: Vector4) : unit =
+    let bytes = staging
     do writeVector4 bytes 0 baseColor
     do writeVector4 bytes 16 factors
     do writeVector4 bytes 32 emissive
@@ -120,7 +124,10 @@ let pushLayered
     do writeVector4 bytes 224 (Vector4(light.Color, 0.0f))
     do writeVector4 bytes 240 (Vector4(light.Ambient, 0.0f))
     do writeVector4 bytes 256 (Vector4(cameraPos, 0.0f))
-    do SDL.PushGPUFragmentUniformData(cmd, 0u, bytes, 272u)
+    do writeVector4 bytes 272 channelRole
+    do writeVector4 bytes 288 roughBinding
+    do writeVector4 bytes 304 metalBinding
+    do SDL.PushGPUFragmentUniformData(cmd, 0u, bytes, 320u)
 
 // ── pipeline selection ──
 

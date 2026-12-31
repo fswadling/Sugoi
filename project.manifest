@@ -1,4 +1,4 @@
-[[Version 10]
+[[Version 11]
  [Textures
   [Some
    [[[Name grass]
@@ -26,7 +26,12 @@
            [[Resource grass] [TileMetres 1]]]]
          [Green None]
          [Blue None]
-         [Alpha None]]]]]]]
+         [Alpha None]
+         [Channels
+          [[[Channel Green] [Name Green] [Role Independent]]]]
+         [Roughness
+          [Some [Painted Green OriginalMaterial 0.1]]]
+         [Metallic None]]]]]]]
    [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]

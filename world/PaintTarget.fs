@@ -15,11 +15,20 @@ type TargetScope =
     | PropScope of EntityRef
     | PartScope of LayerId : uint32 * PartName : string * SubmeshIndex : int * SubmeshCount : int
 
+type ChannelConsumer = PaintRoles.ChannelConsumer
+
+type TargetChannel = PaintRoles.TargetChannel
+
 type SlotSummary =
     { SubmeshIndex : int
       Definition : string
       EnabledChannels : PaintChannel list
-      ChannelTexture : Map<PaintChannel, string> }
+      ChannelTexture : Map<PaintChannel, string>
+      Channels : TargetChannel array
+      Roles : ChannelRoles
+      Labels : Map<PaintChannel, string>
+      Roughness : ScalarBinding option
+      Metallic : ScalarBinding option }
 
 type PaintTarget =
     { Key : string
@@ -33,9 +42,12 @@ type PaintTarget =
       SubmeshCount : int
       Slots : SlotSummary array
       Channels : PaintChannel list
+      ChannelSummaries : TargetChannel array
+      Roles : ChannelRoles
+      RoleVector : ChannelRoles
       Paint : Paint option }
 
-let private channelOrder = [| Red; Green; Blue; Alpha |]
+let private channelOrder = PaintRoles.channelOrder
 
 let targetKey (zoneInstance: uint64) (scope: TargetScope) : string =
     match scope with
@@ -44,44 +56,88 @@ let targetKey (zoneInstance: uint64) (scope: TargetScope) : string =
     | PartScope (layerId, name, submeshIndex, submeshCount) ->
         sprintf "e|%d|%d|%d:%s|%d|%d" zoneInstance layerId name.Length name submeshIndex submeshCount
 
-let private channelsOfDefinition (definition: ShaderLibrary.ShaderDefinition) : PaintChannel list * Map<PaintChannel, string> =
-    match definition.Composition.Surface with
-    | Layered layered ->
-        let enabled = ResizeArray<PaintChannel>()
-        let textures = ResizeArray<PaintChannel * string>()
-        for channel in channelOrder do
-            let texture =
-                match channel with
-                | Red -> layered.Red
-                | Green -> layered.Green
-                | Blue -> layered.Blue
-                | Alpha -> layered.Alpha
-            match texture with
-            | Some value ->
-                enabled.Add channel
-                textures.Add (channel, value.Resource.Trim())
-            | None -> ()
-        List.ofSeq enabled, Map.ofSeq textures
-    | _ -> [], Map.empty
+type private SlotData =
+    { Summary : SlotSummary
+      Layered : LayeredSurface
+      Lighting : Surface.Lighting }
 
-let private slotSummaries (library: ShaderLibrary.ShaderLibrary) (slice: ResolvedEntry array) (baseSubmesh: int) : SlotSummary array =
-    let summaries = ResizeArray<SlotSummary>()
+let private channelsOfDefinition (layered: LayeredSurface) : PaintChannel list * Map<PaintChannel, string> =
+    let enabled = ResizeArray<PaintChannel>()
+    let textures = ResizeArray<PaintChannel * string>()
+    for channel, texture in Surface.layeredChannels layered do
+        enabled.Add channel
+        textures.Add (channel, texture.Resource.Trim())
+    List.ofSeq enabled, Map.ofSeq textures
+
+let private slotData (library: ShaderLibrary.ShaderLibrary) (slice: ResolvedEntry array) (baseSubmesh: int) : Result<SlotData array, string> =
+    let collected = ResizeArray<SlotData>()
+    let mutable failure = None
     let mutable i = 0
     for entry in slice do
-        if not (String.IsNullOrWhiteSpace entry.LayeredKey) then
-            let definition = ShaderLibrary.tryFind entry.LayeredKey library
-            match definition with
+        if failure.IsNone && not (String.IsNullOrWhiteSpace entry.LayeredKey) then
+            match ShaderLibrary.tryFind entry.LayeredKey library with
+            | None -> failure <- Some (sprintf "shader definition '%s' is missing" entry.LayeredKey)
             | Some definition ->
-                let enabled, textures = channelsOfDefinition definition
-                if not (List.isEmpty enabled) then
-                    summaries.Add
-                        { SubmeshIndex = baseSubmesh + i
+            match definition.Composition.Surface with
+            | Layered layered ->
+                match Surface.validateLayeredSurface layered with
+                | Error reason ->
+                    failure <- Some (sprintf "shader definition '%s': %s" definition.Name reason)
+                | Ok () ->
+                let submeshIndex = baseSubmesh + i
+                let enabled, textures = channelsOfDefinition layered
+                let labels = Surface.effectiveDeclarations layered |> Array.map (fun d -> d.Channel, d.Name) |> Map.ofArray
+                let channels =
+                    match PaintRoles.targetChannelsWith [ submeshIndex, layered, definition.Composition.Lighting ] with
+                    | Ok values -> values
+                    | Error _ -> [||]
+                let roles =
+                    match PaintRoles.targetRoles [ submeshIndex, layered ] with
+                    | Ok value -> value
+                    | Error _ -> allBlendRoles
+                collected.Add
+                    { Summary =
+                        { SubmeshIndex = submeshIndex
                           Definition = definition.Name
                           EnabledChannels = enabled
-                          ChannelTexture = textures }
-            | None -> ()
+                          ChannelTexture = textures
+                          Channels = channels
+                          Roles = roles
+                          Labels = labels
+                          Roughness = layered.Roughness
+                          Metallic = layered.Metallic }
+                      Layered = layered
+                      Lighting = definition.Composition.Lighting }
+            | _ -> ()
         i <- i + 1
-    summaries.ToArray()
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok (collected.ToArray())
+
+let private targetSummaries (data: SlotData array) : Result<TargetChannel array, string> =
+    let slots = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Layered, item.Lighting) |> Array.toList
+    match PaintRoles.targetChannelsWith slots with
+    | Ok channels -> Ok channels
+    | Error reason ->
+        let detailed =
+            PaintRoles.channelOrder
+            |> Array.tryPick (fun channel ->
+                let rows =
+                    data
+                    |> Array.choose (fun item ->
+                        match Surface.declarationFor item.Layered channel with
+                        | Some declaration -> Some (item.Summary.SubmeshIndex, item.Summary.Definition, declaration.Role)
+                        | None -> None)
+                if rows.Length = 0 then None else
+                    let (firstSlot, firstDefinition, firstRole) = rows.[0]
+                    match rows |> Array.tryFind (fun (_, _, role) -> role <> firstRole) with
+                    | None -> None
+                    | Some (slot, definition, role) ->
+                        Some (sprintf "channel %s has conflicting roles across slot %d ('%s': %s) and slot %d ('%s': %s)"
+                                (SplatMap.channelName channel) firstSlot firstDefinition (PaintRoles.roleName firstRole) slot definition (PaintRoles.roleName role)))
+        match detailed with
+        | Some message -> Error message
+        | None -> Error reason
 
 let unionChannels (slots: SlotSummary array) : PaintChannel list =
     let present = System.Collections.Generic.HashSet<PaintChannel>()
@@ -90,6 +146,52 @@ let unionChannels (slots: SlotSummary array) : PaintChannel list =
             present.Add channel |> ignore
     [ for channel in channelOrder do
           if present.Contains channel then yield channel ]
+
+let private buildTarget
+    (library: ShaderLibrary.ShaderLibrary)
+    (zoneInstance: uint64)
+    (scope: TargetScope)
+    (name: string)
+    (bounds: Gltf.Bounds)
+    (worldTransform: Matrix4x4)
+    (asset: EnvironmentAsset.EnvironmentAsset)
+    (submeshIndex: int)
+    (submeshCount: int)
+    (slice: ResolvedEntry array)
+    (baseSubmesh: int)
+    (paint: Paint option) : Result<PaintTarget, string> =
+    match slotData library slice baseSubmesh with
+    | Error reason -> Error reason
+    | Ok data ->
+    let summaries = data |> Array.map (fun item -> item.Summary)
+    let targetSlots = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Layered) |> Array.toList
+    match targetSummaries data with
+    | Error reason -> Error (sprintf "target '%s': %s" name reason)
+    | Ok channelSummaries ->
+    match PaintRoles.targetRoleVector targetSlots (PaintRoles.tryRolesOfPaint paint) with
+    | Error reason -> Error (sprintf "target '%s': %s" name reason)
+    | Ok roles ->
+    let channels =
+        channelSummaries
+        |> Array.filter (fun summary -> summary.Used)
+        |> Array.map (fun summary -> summary.Channel)
+        |> Array.toList
+    Ok
+        { Key = targetKey zoneInstance scope
+          ZoneInstance = zoneInstance
+          Scope = scope
+          Name = name
+          Bounds = bounds
+          WorldTransform = worldTransform
+          Asset = asset
+          SubmeshIndex = submeshIndex
+          SubmeshCount = submeshCount
+          Slots = summaries
+          Channels = channels
+          ChannelSummaries = channelSummaries
+          Roles = roles
+          RoleVector = roles
+          Paint = paint }
 
 let private transformScale (t: Transform) : Vector3 * Vector3 =
     let sx = abs t.Scale.X
@@ -100,40 +202,17 @@ let propTarget (zoneInstance: uint64) (ref: EntityRef) (prop: Prop) : Result<Pai
     if not prop.State.Base.Visible then Error "target is hidden"
     elif not (EnvironmentAsset.isResident prop.Renderer.Asset) then Error "target geometry is not resident"
     else
-        let slots = slotSummaries (ShaderLibrary.empty) prop.Renderer.Slice prop.Renderer.SubmeshIndex
-        // The caller's library is applied by the editor overload; this basic constructor is for direct tests.
-        Ok
-            { Key = targetKey zoneInstance (PropScope ref)
-              ZoneInstance = zoneInstance
-              Scope = PropScope ref
-              Name = prop.State.Base.Name
-              Bounds = prop.Renderer.Bounds
-              WorldTransform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
-              Asset = prop.Renderer.Asset
-              SubmeshIndex = prop.Renderer.SubmeshIndex
-              SubmeshCount = prop.Renderer.SubmeshCount
-              Slots = slots
-              Channels = unionChannels slots
-              Paint = prop.State.Paint }
+    let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
+    let scope = PropScope ref
+    buildTarget ShaderLibrary.empty zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paint
 
 let propTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64) (ref: EntityRef) (prop: Prop) : Result<PaintTarget, string> =
     if not prop.State.Base.Visible then Error "target is hidden"
     elif not (EnvironmentAsset.isResident prop.Renderer.Asset) then Error "target geometry is not resident"
     else
-        let slots = slotSummaries library prop.Renderer.Slice prop.Renderer.SubmeshIndex
-        Ok
-            { Key = targetKey zoneInstance (PropScope ref)
-              ZoneInstance = zoneInstance
-              Scope = PropScope ref
-              Name = prop.State.Base.Name
-              Bounds = prop.Renderer.Bounds
-              WorldTransform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
-              Asset = prop.Renderer.Asset
-              SubmeshIndex = prop.Renderer.SubmeshIndex
-              SubmeshCount = prop.Renderer.SubmeshCount
-              Slots = slots
-              Channels = unionChannels slots
-              Paint = prop.State.Paint }
+    let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
+    let scope = PropScope ref
+    buildTarget library zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paint
 
 let partTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64) (layer: EnvironmentLayer) (part: Prop) : Result<PaintTarget, string> =
     let state = part.State
@@ -146,22 +225,10 @@ let partTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64)
     elif layer.State <> Active then Error "target environment layer is not loaded"
     elif not (EnvironmentAsset.isResident part.Renderer.Asset) then Error "target geometry is not resident"
     else
-        let slots = slotSummaries library part.Renderer.Slice part.Renderer.SubmeshIndex
-        let scope = PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount)
-        let paint = findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount |> ValueOption.toOption |> Option.bind (fun entry -> entry.Paint)
-        Ok
-            { Key = targetKey zoneInstance scope
-              ZoneInstance = zoneInstance
-              Scope = scope
-              Name = state.Base.Name
-              Bounds = part.Renderer.Bounds
-              WorldTransform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform part)) part.Renderer (modelMatrix layer.Placement)
-              Asset = part.Renderer.Asset
-              SubmeshIndex = part.Renderer.SubmeshIndex
-              SubmeshCount = part.Renderer.SubmeshCount
-              Slots = slots
-              Channels = unionChannels slots
-              Paint = paint }
+    let scope = PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount)
+    let paint = findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount |> ValueOption.toOption |> Option.bind (fun entry -> entry.Paint)
+    let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform part)) part.Renderer (modelMatrix layer.Placement)
+    buildTarget library zoneInstance scope state.Base.Name part.Renderer.Bounds transform part.Renderer.Asset part.Renderer.SubmeshIndex part.Renderer.SubmeshCount part.Renderer.Slice part.Renderer.SubmeshIndex paint
 
 // ── ownership helpers ──
 

@@ -2383,7 +2383,7 @@ let ``painted scenario contents round-trip through get and set without becoming 
         let mutable state = initial
         let map : SplatMap.Map =
             { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
-              Width = 1; Height = 1; Weights = [| 40uy; 0uy; 0uy; 0uy |] }
+              Width = 1; Height = 1; Weights = [| 40uy; 0uy; 0uy; 0uy |]; Roles = SplatMap.allBlendRoles }
         let reference =
             match PaintStore.writeMap "." map with
             | Ok reference -> reference
@@ -2422,7 +2422,7 @@ let ``painted scenario contents round-trip through get and set without becoming 
         // An unresolved reference is rejected with its target identity, leaving the library intact.
         let missing : SplatMap.Reference =
             { Hash = String.replicate 64 "f"
-              OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1 }
+              OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Roles = SplatMap.allBlendRoles }
         let damagedProp = { prop with Paint = Some (SplatMap.Damaged (missing, "payload is missing")) }
         let damagedContents =
             { baseContents with
@@ -2800,3 +2800,59 @@ let ``MCP undo and redo refuse a shader assignment whose actor no longer exists`
     Assert.Equal(applied2, undoDepth second)
     Assert.Equal(redo2, redoDepth second)
     Assert.False(Zone.isAlive zone2 actorRef2)
+
+// ── spec 128 retained roles through MCP scenario contents ──
+
+[<Fact>]
+let ``set_scenario_contents preserves paint reference roles and rejects invalid role budgets`` () =
+    withTempDir (fun _ ->
+        let shared, initial = fixture ()
+        let mutable state = initial
+        let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Blend
+        let validMap =
+            TestSupport.mapWith 1 1 [| 40uy; 0uy; 60uy; 0uy |] roles
+        let validReference =
+            match PaintStore.writeMap "." validMap with
+            | Ok reference -> reference
+            | Error reason -> failwith reason
+        Assert.Equal(roles, validReference.Roles)
+        let baseContents = scenarioContents ()
+        let zone = Map.find "start" baseContents.Zones
+        let prop : PropState =
+            { Base = entity "PaintedRoles"
+              AssetId = Some "crate"
+              SubmeshIndex = 0
+              SubmeshCount = 1
+              Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
+              Paint = Some (SplatMap.Painted validMap) }
+        let contents =
+            { baseContents with
+                Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| prop |] } } baseContents.Zones }
+        do ignore (callOk shared &state "set_scenario_contents" (setContentsArgs "PaintedRoles" (Project.encodeContents contents)))
+        let read = callOk shared &state "get_scenario" """{"name":"PaintedRoles"}"""
+        let decoded = Project.tryDecodeContents (str read "contents") |> expectOk
+        let decodedProp = (Map.find "start" decoded.Zones).Staging.Props.[0]
+        match decodedProp.Paint with
+        | Some (SplatMap.Painted decodedMap) ->
+            Assert.Equal(roles, decodedMap.Roles)
+            Assert.Equal<byte array>(validMap.Weights, decodedMap.Weights)
+        | _ -> Assert.Fail "expected the mixed-role paint to round-trip through MCP contents"
+        let stored = (ScenarioRegistry.tryContents "PaintedRoles" state.Scenarios).Value
+        let depth = undoDepth state
+        // An over-budget payload is rejected and leaves the accepted scenario and history intact.
+        let overMap = TestSupport.mapWith 1 1 [| 200uy; 200uy; 0uy; 0uy |] SplatMap.allBlendRoles
+        // The bytes are invalid under all-Blend roles, so write the payload directly for the
+        // decoder to retain as damaged rather than letting PaintStore validate the map first.
+        let overBytes = overMap.Weights
+        let overHash = SplatMap.hashBytes overBytes
+        do System.IO.Directory.CreateDirectory "paint" |> ignore
+        do System.IO.File.WriteAllBytes(PaintStore.blobPath "." overHash, overBytes)
+        let overProp = { prop with Paint = Some (SplatMap.Painted overMap) }
+        let overContents =
+            { baseContents with
+                Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| overProp |] } } baseContents.Zones }
+        let error = callErr shared &state "set_scenario_contents" (setContentsArgs "PaintedRoles" (Project.encodeContents overContents))
+        Assert.Contains("invalid scenario contents", error)
+        Assert.Contains("Blend", error)
+        Assert.Equal(Some stored, ScenarioRegistry.tryContents "PaintedRoles" state.Scenarios)
+        Assert.Equal(depth, undoDepth state))

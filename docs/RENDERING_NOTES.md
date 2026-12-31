@@ -612,6 +612,23 @@ the signed-determinant `texture-material.glsl` frame. Paint maps are mesh-local 
 RGBA8 linear no-mip textures; cancellation restores the pre-stroke map and the next displayed frame
 restores or releases the GPU binding.
 
+## Generalised painted shader parameters (spec 128)
+
+Layered PBR definitions now carry optional roughness/metallic scalar bindings (Constant or Painted through
+a declared channel with explicit/OriginalMaterial zero endpoints) and per-channel Blend/Independent roles
+stored on the paint map/reference metadata. The paint uniform block grows from 272 to 320 bytes: offsets
+0–271 are unchanged and `uChannelRole`, `uRoughBinding`, `uMetalBinding` occupy offsets 272/288/304. The
+fragment shaders sample raw channel coverage, use only enabled Blend texture channels for base/texture
+mixing, and evaluate scalar bindings after texture blending and before lighting (cel ignores bindings).
+Sampler counts stay 11 PBR / 7 cel. A layered PBR definition with any active parameter binding resolves to
+`StaticLayeredPbr` even with no paint map, binding a shared zero-coverage splat sampler under an empty
+paint key and neutral 1×1 layer arrays; the base-technique shortcut remains only when no active binding
+(or cel). `PaintRequirements` emits empty-key pairs for map-less parameterized targets and fingerprints
+all active environment-part slices regardless of paint entries. Paint store refreshes are transactional:
+preflight stages missing/stale resident paint textures (including restored cancelled drafts), verifies
+every required binding, and rolls back on failure. `project.manifest` format 11 persists declarations,
+bindings and per-paint-reference retained roles; format 10 is rejected.
+
 ## Known follow-ups
 
 - Two benign build warnings in `Shell.fs` (`FS0009`/`FS0051`) from the

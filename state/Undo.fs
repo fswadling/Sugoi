@@ -605,40 +605,181 @@ let rec private validateHistoryStep (shared: SharedState.SharedState) (state: Ga
         | true, zone -> requireZoneInstance name expectedInstance zone
     | _ -> Ok ()
 
-let private preflightCandidate (store: PaintStore.PaintStore) (assets: Assets.AssetManager) (projectTextures: ProjectTextures.Store) (textures: TextureLibrary.TextureLibrary) (shaders: ShaderLibrary.ShaderLibrary) (reconcileTextures: bool) (pairs: struct (string * string) array) : Result<unit, string> =
-    let snapshot = if reconcileTextures then Some (ProjectTextures.snapshot projectTextures) else None
+type private PreflightState =
+    { mutable Library : ShaderLibrary.ShaderLibrary
+      mutable Textures : TextureLibrary.TextureLibrary
+      mutable ReconcileTextures : bool
+      mutable Rename : (string * string) option
+      PropAssignments : Dictionary<string, Dictionary<EntityRef, Surface.Assignments>>
+      PropPaints : Dictionary<string, Dictionary<EntityRef, SplatMap.Paint option>>
+      LayerSettings : Dictionary<string, Dictionary<uint32, LayerSettings>> }
+
+let private setZoneOverride (table: Dictionary<string, Dictionary<'K, 'V>>) (zoneName: string) (key: 'K) (value: 'V) : unit =
+    let inner =
+        match table.TryGetValue zoneName with
+        | true, existing -> existing
+        | false, _ ->
+            let created = Dictionary<'K, 'V>()
+            table.[zoneName] <- created
+            created
+    inner.[key] <- value
+
+let private getZoneOverride (table: Dictionary<string, Dictionary<'K, 'V>>) (zoneName: string) (key: 'K) : 'V option =
+    match table.TryGetValue zoneName with
+    | true, inner ->
+        match inner.TryGetValue key with
+        | true, value -> Some value
+        | false, _ -> None
+    | false, _ -> None
+
+let private lookupZoneMap (table: Dictionary<string, Dictionary<'K, 'V>>) (zoneName: string) : Map<'K, 'V> =
+    match table.TryGetValue zoneName with
+    | true, inner -> inner |> Seq.map (fun pair -> pair.Key, pair.Value) |> Map.ofSeq
+    | false, _ -> Map.empty
+
+let private currentPropState (state: GameplayState.GameplayState) (zoneName: string) (ref: EntityRef) : PropState option =
+    match state.Zones.TryGetValue zoneName with
+    | true, zone when ref.Kind = EntityKind.Prop && zone.Props.IsAlive(Entity.handleOf ref) -> Some (zone.Props.Get(Entity.handleOf ref)).State
+    | _ -> None
+
+let private currentLayerSettings (state: GameplayState.GameplayState) (zoneName: string) (layerId: uint32) : LayerSettings option =
+    match state.Zones.TryGetValue zoneName with
+    | true, zone ->
+        match Zone.tryLayer zone layerId with
+        | ValueSome layer -> Some layer.Settings
+        | ValueNone -> None
+    | false, _ -> None
+
+let rec private collectPreflightState (state: GameplayState.GameplayState) (undoing: bool) (pending: PreflightState) (cmd: Command) : unit =
+    let candidate before after = if undoing then before else after
+    match cmd with
+    | Batch commands ->
+        let ordered = if undoing then List.rev commands else commands
+        for item in ordered do collectPreflightState state undoing pending item
+    | SetShaderLibrary (previous, next) ->
+        pending.Library <- candidate previous next
+    | SetTextureLibrary (previous, next) ->
+        pending.Textures <- candidate previous next
+        pending.ReconcileTextures <- true
+    | TextureRename (_, _, previousTextures, nextTextures, previousShaders, nextShaders) ->
+        pending.Textures <- candidate previousTextures nextTextures
+        pending.Library <- candidate previousShaders nextShaders
+        pending.ReconcileTextures <- true
+    | ShaderRename (oldName, newName, previousLibrary, nextLibrary, _, _, _, _) ->
+        pending.Library <- candidate previousLibrary nextLibrary
+        pending.Rename <- if undoing then Some (newName, oldName) else Some (oldName, newName)
+    | PropSurfacesSet (place, r, before, after) ->
+        setZoneOverride pending.PropAssignments place r (candidate before after)
+    | PropPaintSet (place, r, before, after) ->
+        setZoneOverride pending.PropPaints place r (candidate before after)
+    | PropPaintPatch (place, r, hadPaint, layout, roles, changes) ->
+        let current =
+            match getZoneOverride pending.PropPaints place r with
+            | Some value -> value
+            | None ->
+                match currentPropState state place r with
+                | Some propState -> propState.Paint
+                | None -> None
+        let result =
+            if undoing then
+                if not hadPaint then Ok None
+                else SplatMap.applyStrokePatchWithRoles false current layout roles changes
+            else
+                if hadPaint then SplatMap.applyStrokePatchWithRoles true current layout roles changes
+                elif current.IsNone then SplatMap.applyStrokePatchWithRoles true None layout roles changes
+                else Error "paint patch expected an unpainted prop"
+        match result with
+        | Ok paint -> setZoneOverride pending.PropPaints place r paint
+        | Error _ -> ()
+    | PartPaintSet (place, layerId, name, submeshIndex, submeshCount, before, after) ->
+        let baseSettings =
+            match getZoneOverride pending.LayerSettings place layerId with
+            | Some settings -> settings
+            | None ->
+                match currentLayerSettings state place layerId with
+                | Some settings -> settings
+                | None -> defaultLayerSettings
+        let paint = candidate before after
+        let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paint baseSettings
+        setZoneOverride pending.LayerSettings place layerId settings
+    | PartPaintPatch (place, layerId, name, submeshIndex, submeshCount, hadPaint, layout, roles, changes) ->
+        let baseSettings =
+            match getZoneOverride pending.LayerSettings place layerId with
+            | Some settings -> settings
+            | None ->
+                match currentLayerSettings state place layerId with
+                | Some settings -> settings
+                | None -> defaultLayerSettings
+        let current = PaintTarget.paintOfPart baseSettings name submeshIndex submeshCount
+        let result =
+            if undoing then
+                if not hadPaint then Ok None
+                else SplatMap.applyStrokePatchWithRoles false current layout roles changes
+            else
+                if hadPaint then SplatMap.applyStrokePatchWithRoles true current layout roles changes
+                elif current.IsNone then SplatMap.applyStrokePatchWithRoles true None layout roles changes
+                else Error "paint patch expected an unpainted part"
+        match result with
+        | Ok paint ->
+            let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paint baseSettings
+            setZoneOverride pending.LayerSettings place layerId settings
+        | Error _ -> ()
+    | LayerSettingsSet (place, layerId, before, after) ->
+        setZoneOverride pending.LayerSettings place layerId (candidate before after)
+    | _ -> ()
+
+let private preflightProposed (store: PaintStore.PaintStore) (assets: Assets.AssetManager) (projectTextures: ProjectTextures.Store) (state: GameplayState.GameplayState) (undoing: bool) (cmd: Command) : Result<unit, string> =
+    let pending =
+        { Library = state.Shaders
+          Textures = state.Textures
+          ReconcileTextures = false
+          Rename = None
+          PropAssignments = Dictionary()
+          PropPaints = Dictionary()
+          LayerSettings = Dictionary() }
+    collectPreflightState state undoing pending cmd
+    let snapshot = if pending.ReconcileTextures then Some (ProjectTextures.snapshot projectTextures) else None
     let reconciled =
-        if reconcileTextures then
-            match ProjectTextures.reconcileTransactional assets projectTextures textures with
+        if pending.ReconcileTextures then
+            match ProjectTextures.reconcileTransactional assets projectTextures pending.Textures with
             | Ok () -> Ok ()
             | Error errors -> Error (List.head errors)
         else Ok ()
     match reconciled with
     | Error reason -> Error reason
     | Ok () ->
-    match PaintStore.refreshLayered store shaders textures projectTextures pairs with
+    let dedupePairs (pairs: struct (string * string) seq) =
+        let seen = HashSet<struct (string * string)>()
+        pairs |> Seq.filter (fun pair -> seen.Add pair) |> Seq.toArray
+    let dedupePaints (paints: struct (string * SplatMap.Map) seq) =
+        let seen = HashSet<string>()
+        paints |> Seq.filter (fun (struct (key, _)) -> seen.Add key) |> Seq.toArray
+    let requirements =
+        match pending.Rename with
+        | Some (oldName, newName) ->
+            let baseRequirements = [ for KeyValue (_, zone) in state.Zones -> PaintRequirements.collectWithLibrary state.Shaders zone ]
+            let basePairs = baseRequirements |> Seq.collect (fun r -> r.Pairs) |> dedupePairs
+            let pairs = PaintRequirements.renamePairs oldName newName basePairs
+            let paints = baseRequirements |> Seq.collect (fun r -> PaintRequirements.requiredPaintMaps r) |> dedupePaints
+            [| pairs, paints |]
+        | None ->
+            [| for KeyValue (zoneName, zone) in state.Zones ->
+                let propAssignments = lookupZoneMap pending.PropAssignments zoneName
+                let propPaints = lookupZoneMap pending.PropPaints zoneName
+                let layerSettings = lookupZoneMap pending.LayerSettings zoneName
+                let reqs = PaintRequirements.collectWith pending.Library propAssignments propPaints layerSettings zone
+                let pairs = reqs.Pairs
+                let paints = PaintRequirements.requiredPaintMaps reqs
+                pairs, paints |]
+    let pairs = requirements |> Seq.collect fst |> dedupePairs
+    let paints = requirements |> Seq.collect snd |> dedupePaints
+    match PaintStore.preflightLayeredWithPaints store pending.Library pending.Textures projectTextures pairs paints with
     | Ok () -> Ok ()
     | Error reasons ->
         match snapshot with
         | Some previous -> ProjectTextures.rollback assets projectTextures previous
         | None -> ()
         Error (String.concat "; " reasons)
-
-// Preflight fallible layer-array and texture-store replacements for a library/texture history step
-// so a failure refuses the step before either history stack changes or working bindings are replaced.
-let private preflightLayeredStep (store: PaintStore.PaintStore) (assets: Assets.AssetManager) (projectTextures: ProjectTextures.Store) (currentTextures: TextureLibrary.TextureLibrary) (currentShaders: ShaderLibrary.ShaderLibrary) (undoing: bool) (cmd: Command) (pairs: struct (string * string) array) : Result<unit, string> =
-    match cmd with
-    | SetTextureLibrary (previous, next) ->
-        preflightCandidate store assets projectTextures (if undoing then previous else next) currentShaders true pairs
-    | TextureRename (_, _, previousTextures, nextTextures, previousShaders, nextShaders) ->
-        preflightCandidate store assets projectTextures (if undoing then previousTextures else nextTextures) (if undoing then previousShaders else nextShaders) true pairs
-    | SetShaderLibrary (previous, next) ->
-        preflightCandidate store assets projectTextures currentTextures (if undoing then previous else next) false pairs
-    | ShaderRename (oldName, newName, previousLibrary, nextLibrary, _, _, _, _) ->
-        let candidate = if undoing then previousLibrary else nextLibrary
-        let projected = if undoing then PaintRequirements.renamePairs newName oldName pairs else PaintRequirements.renamePairs oldName newName pairs
-        preflightCandidate store assets projectTextures currentTextures candidate false projected
-    | _ -> Ok ()
 
 /// Step history back with an explicit outcome; an invalidating step is refused and both stacks stay intact.
 let tryUndoHistory (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : HistoryOutcome =
@@ -650,9 +791,7 @@ let tryUndoHistory (shared: SharedState.SharedState) (state: byref<GameplayState
     | Ok () ->
     let preflight =
         match state.PaintStore with
-        | Some store ->
-            let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
-            preflightLayeredStep store shared.Assets state.TextureStore state.Textures state.Shaders true cmd pairs
+        | Some store -> preflightProposed store shared.Assets state.TextureStore state true cmd
         | _ -> Ok ()
     match preflight with
     | Error reason -> HistoryRefused reason
@@ -671,9 +810,7 @@ let tryRedoHistory (shared: SharedState.SharedState) (state: byref<GameplayState
     | Ok () ->
     let preflight =
         match state.PaintStore with
-        | Some store ->
-            let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
-            preflightLayeredStep store shared.Assets state.TextureStore state.Textures state.Shaders false cmd pairs
+        | Some store -> preflightProposed store shared.Assets state.TextureStore state false cmd
         | _ -> Ok ()
     match preflight with
     | Error reason -> HistoryRefused reason

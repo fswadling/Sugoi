@@ -1405,3 +1405,36 @@ let ``switching zones retains textured layer bindings and appearance`` () =
     Assert.True(returned.Batch.Lookup.ContainsKey key)
     assertTexturedGroup returned returned.Batch.Lookup.[key]
     assertTextureTile returned.Batch 0 1.5f
+
+[<Fact>]
+let ``no-map layered bindings group on the layered technique while inactive definitions use the base shortcut`` () =
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let inactive =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            None None
+    let active = { inactive with Roughness = Some (Surface.Constant 0.7f) }
+    let library =
+        TestSupport.addLayeredDefinition "Active" (TestSupport.layeredComposition Surface.Pbr active) ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "Inactive" (TestSupport.layeredComposition Surface.Pbr inactive)
+    zone.Library <- library
+    state.Shaders <- library
+    let activeRef = Zone.spawnProp zone state.Physics assets (entity "active") "crate"
+    do Zone.setPropSurfaces zone activeRef { Whole = Some (testAssignment "Active"); Slots = [||] }
+    let inactiveRef = Zone.spawnProp zone state.Physics assets (entity "inactive") "crate"
+    do Zone.setPropSurfaces zone inactiveRef { Whole = Some (testAssignment "Inactive"); Slots = [||] }
+    Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(zone.Batch.Registry |> Seq.exists (fun group ->
+        group.Technique = Surface.StaticLayeredPbr && group.LayeredKey = "Active" && group.PaintKey = ""))
+    Assert.True(zone.Batch.Registry |> Seq.exists (fun group ->
+        group.Technique = Surface.StaticPbr && group.LayeredKey = "Inactive" && group.PaintKey = ""))
+    Assert.False(zone.Batch.Registry |> Seq.exists (fun group -> group.LayeredKey = "Inactive" && group.Technique = Surface.StaticLayeredPbr))
+    let activeProp = zone.Props.Get { Index = activeRef.Index; Generation = activeRef.Generation }
+    let inactiveProp = zone.Props.Get { Index = inactiveRef.Index; Generation = inactiveRef.Generation }
+    Assert.Equal(Surface.StaticLayeredPbr, activeProp.Renderer.Slice.[0].Technique)
+    Assert.Equal("", activeProp.Renderer.Slice.[0].PaintKey)
+    Assert.Equal(Surface.StaticPbr, inactiveProp.Renderer.Slice.[0].Technique)
+    Assert.Equal("", inactiveProp.Renderer.Slice.[0].PaintKey)

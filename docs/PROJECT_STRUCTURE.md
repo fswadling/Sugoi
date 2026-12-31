@@ -67,6 +67,8 @@ The `.fsproj` compile list is ordered like this (abridged):
   <Compile Include="world/Entity.fs" />
   <!-- pure layer helpers: placement validation/composition, part validation, status aggregation (spec 114) -->
   <Compile Include="world/EnvironmentLayer.fs" />
+  <!-- channel declarations, roles, consumers and stored-metadata validation (spec 128) -->
+  <Compile Include="world/PaintRoles.fs" />
   <Compile Include="world/ZoneTemplate.fs" />
   <Compile Include="world/Zone.fs" />
   <Compile Include="world/PaintRequirements.fs" />
@@ -164,15 +166,16 @@ Sugoi/
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
 │   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
 │   ├── ProjectTextures.fs      #   project texture source snapshot, role representations and transactional bindings (spec 126)
-│   ├── PaintStore.fs           #   paint payload blobs, GPU paint textures, four-slice layer arrays and transactional layered bindings (spec 127)
-│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124/127)
+│   ├── PaintStore.fs           #   paint payload blobs, GPU paint textures, four-slice layer arrays and transactional layered bindings (spec 127/128)
+│   ├── PaintRoles.fs           #   channel declarations/roles/consumers, material-membership and stored-metadata role validation (spec 128)
+│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124/127/128)
 │   ├── PaintTarget.fs          #   paint target identity, footprint/visibility helpers, slot summaries and ownership helpers (spec 127)
 │   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, actor/default validation, atomic reference rewriting and library-change policy (specs 124/125)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
 │   │                           #     active-motion array, effective-pose body sync, owns its batch; zone incarnation id;
 │   │                           #     the authored contents a delete carries, `ZoneContents` (specs 048/114/122/125)
-│   ├── PaintRequirements.fs    #   one O(n) traversal of resolved slices collecting live GPU paint targets and (LayeredKey, PaintKey) binding pairs (spec 127)
+│   ├── PaintRequirements.fs    #   one O(n) traversal of resolved slices collecting live GPU paint targets and (LayeredKey, PaintKey) binding pairs, including no-map parameterized bindings (spec 127/128)
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state

@@ -178,88 +178,6 @@ let private validateLiveAssignments (library: ShaderLibrary.ShaderLibrary) (cont
     | Some reason -> Error reason
     | None -> Ok ()
 
-/// Validate live mandatory selections and references before scenario registration or an external reload.
-/// `requireSelections` is true for registration (every layer/prop must select) and false for reload
-/// (which validates references/overrides against the incoming library).
-let validateLive (library: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (requireSelections: bool) : Result<unit, string> =
-    let mutable failure = None
-    let check (result: Result<unit, string>) =
-        if failure.IsNone then
-            match result with
-            | Ok () -> ()
-            | Error reason -> failure <- Some reason
-    for zoneName, zone in regions do
-        for layer in Zone.captureLayers zone do
-            let layerContext = sprintf "zone '%s' layer '%s'" zoneName layer.Name
-            if requireSelections && layer.Settings.Shader.Shader.IsNone then
-                check (Error (sprintf "%s: no shader definition selected" layerContext))
-            elif layer.Settings.Shader.Shader.IsSome || layer.Settings.Shader.Overrides.Inside.IsSome then
-                match ShaderLibrary.resolveLayer library layer.Settings.Shader with
-                | Ok _ -> ()
-                | Error reason -> check (Error (sprintf "%s: %s" layerContext reason))
-            for part in layer.Settings.PartSurfaces do
-                let partContext = sprintf "%s part '%s' (submeshes %d..%d)" layerContext part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
-                check (validateLiveAssignments library partContext (Some layer.Settings.Shader) false part.Assignments)
-        for _, prop in Zone.captureProps zone do
-            let propContext = sprintf "zone '%s' prop '%s'" zoneName prop.Base.Name
-            check (validateLiveAssignments library propContext None requireSelections prop.Surfaces)
-        let actorSlots = zone.Actors.Slots
-        for i in 0 .. actorSlots.Length - 1 do
-            let slot = &actorSlots.[i]
-            if slot.Alive then
-                let actor = slot.Value.State
-                let actorContext = sprintf "zone '%s' actor '%s' (placement %d)" zoneName actor.Base.Name i
-                match actor.Shader with
-                | None when requireSelections -> check (Error (sprintf "%s: no shader definition selected" actorContext))
-                | None -> ()
-                | Some name ->
-                    match ShaderLibrary.resolveActor library (Some name) with
-                    | Ok _ -> ()
-                    | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
-    match failure with
-    | Some reason -> Error reason
-    | None -> Ok ()
-
-/// Validate references/overrides in a registered scenario set (already structurally decoded).
-let validateRegistry (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Result<unit, string> =
-    let mutable failure = None
-    let check (result: Result<unit, string>) =
-        if failure.IsNone then
-            match result with
-            | Ok () -> ()
-            | Error reason -> failure <- Some reason
-    for scenario in ScenarioRegistry.names registry do
-        match ScenarioRegistry.tryContents scenario registry with
-        | None -> ()
-        | Some contents ->
-            for KeyValue (zoneName, zone) in contents.Zones do
-                for layer in zone.Staging.Layers do
-                    let layerContext = sprintf "scenario '%s' zone '%s' layer '%s'" scenario zoneName layer.Name
-                    if layer.Settings.Shader.Shader.IsNone then
-                        check (Error (sprintf "%s: no shader definition selected" layerContext))
-                    else
-                        match ShaderLibrary.resolveLayer library layer.Settings.Shader with
-                        | Ok _ -> ()
-                        | Error reason -> check (Error (sprintf "%s: %s" layerContext reason))
-                    for part in layer.Settings.PartSurfaces do
-                        let partContext = sprintf "%s part '%s' (submeshes %d..%d)" layerContext part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
-                        check (validateLiveAssignments library partContext (Some layer.Settings.Shader) false part.Assignments)
-                for prop in zone.Staging.Props do
-                    let propContext = sprintf "scenario '%s' zone '%s' prop '%s'" scenario zoneName prop.Base.Name
-                    check (validateLiveAssignments library propContext None true prop.Surfaces)
-                for i in 0 .. zone.Actors.Length - 1 do
-                    let actor = zone.Actors.[i]
-                    let actorContext = sprintf "scenario '%s' zone '%s' actor '%s' (placement %d)" scenario zoneName actor.Base.Name i
-                    match actor.Shader with
-                    | None -> check (Error (sprintf "%s: no shader definition selected" actorContext))
-                    | Some name ->
-                        match ShaderLibrary.resolveActor library (Some name) with
-                        | Ok _ -> ()
-                        | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
-    match failure with
-    | Some reason -> Error reason
-    | None -> Ok ()
-
 /// Whether a scope's effective definition changed between two libraries. An independent child
 /// (explicit shader selection) stops inheritance, so an unrelated parent change does not mark it.
 let private chainAffected (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (changed: Set<string>) (chain: Surface.ShaderAssignment option list) : bool =
@@ -512,8 +430,7 @@ let private validateRegistryChange (previousLibrary: ShaderLibrary.ShaderLibrary
                                         match assetSubmeshes with
                                         | None -> ()
                                         | Some subs ->
-                                            let count = if prop.SubmeshCount <= 0 then max 0 (subs.Length - prop.SubmeshIndex) else prop.SubmeshCount
-                                            match SurfaceResolver.validateWholeTargetEligibilityForRange newLibrary None subs prop.SubmeshIndex count assignments with
+                                            match SurfaceResolver.validateWholeTargetEligibilityForRange newLibrary None subs 0 subs.Length assignments with
                                             | Ok () -> ()
                                             | Error reason -> record (sprintf "%s: %s" context reason)
                                     for propSlot in assignments.Slots do
@@ -524,8 +441,7 @@ let private validateRegistryChange (previousLibrary: ShaderLibrary.ShaderLibrary
                                                 match assetSubmeshes with
                                                 | None -> ()
                                                 | Some subs ->
-                                                    let count = if prop.SubmeshCount <= 0 then max 0 (subs.Length - prop.SubmeshIndex) else prop.SubmeshCount
-                                                    match SurfaceResolver.validateSlotTargetEligibilityForRange newLibrary None subs prop.SubmeshIndex count assignments propSlot.MaterialIndex with
+                                                    match SurfaceResolver.validateSlotTargetEligibilityForRange newLibrary None subs 0 subs.Length assignments propSlot.MaterialIndex with
                                                     | Ok () -> ()
                                                     | Error reason -> record (sprintf "%s: %s" context reason)
     match failure with
@@ -587,13 +503,631 @@ let validateRegistryEligibility (library: ShaderLibrary.ShaderLibrary) (registry
                                         | None -> ()
                                         | Some asset ->
                                             let subs = EnvironmentAsset.submeshes asset
-                                            let count = if prop.SubmeshCount <= 0 then max 0 (subs.Length - prop.SubmeshIndex) else prop.SubmeshCount
-                                            match SurfaceResolver.validateTargetEligibilityForRange library None false subs prop.SubmeshIndex count prop.Surfaces with
+                                            match SurfaceResolver.validateTargetEligibilityForRange library None false subs 0 subs.Length prop.Surfaces with
                                             | Ok () -> ()
                                             | Error reason -> record (sprintf "scenario '%s' zone '%s' prop '%s': %s" scenario zoneName prop.Base.Name reason)
     match failure with
     | Some reason -> Error reason
     | None -> Ok ()
+
+// ── Stored-metadata paint role validation and retained-role planning (spec 128) ──
+
+/// One live retained-role update produced by a shared library change.
+type LiveRoleUpdate =
+    | PropRoleUpdate of ZoneName : string * Ref : EntityRef * Before : SplatMap.Paint option * After : SplatMap.Paint option
+    | PartRoleUpdate of ZoneName : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * Before : SplatMap.Paint option * After : SplatMap.Paint option
+
+type LibraryRolePlan =
+    { LiveUpdates : LiveRoleUpdate list
+      Scenarios : Registry
+      ScenariosChanged : bool }
+
+type private LiveLocator =
+    | PropLocator of ZoneName : string * Ref : EntityRef
+    | PartLocator of ZoneName : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * EntryBefore : SplatMap.Paint option
+
+type private LiveTarget =
+    { Target : PaintRoles.RoleTarget
+      Locator : LiveLocator }
+
+let private propMembership (prop: Prop) : PaintRoles.MaterialMembership =
+    let r = prop.Renderer
+    if not (isNull (box r.Asset)) && EnvironmentAsset.isResident r.Asset then
+        PaintRoles.Resident(EnvironmentAsset.submeshes r.Asset, r.SubmeshIndex, r.SubmeshCount)
+    else PaintRoles.Unavailable "target geometry is not resident"
+
+let private partMembership (layer: EnvironmentLayer) (part: Prop) : PaintRoles.MaterialMembership =
+    let r = part.Renderer
+    if layer.State = Active && not (isNull (box r.Asset)) && EnvironmentAsset.isResident r.Asset then
+        PaintRoles.Resident(EnvironmentAsset.submeshes r.Asset, r.SubmeshIndex, r.SubmeshCount)
+    else PaintRoles.Unavailable (sprintf "layer '%s' is not loaded" layer.Name)
+
+let private livePartPaint (layer: EnvironmentLayer) (state: PropState) : SplatMap.Paint option * SplatMap.Paint option =
+    let entry = EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount
+    let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
+    let paint =
+        match resolution with
+        | EnvironmentLayer.Unique ->
+            match entry with
+            | ValueSome found -> found.Paint
+            | ValueNone -> state.Paint
+        | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paint
+    let entryBefore =
+        match entry with
+        | ValueSome found -> found.Paint
+        | ValueNone -> None
+    paint, entryBefore
+
+let private liveTargets (regions: (string * Zone.Zone) seq) : LiveTarget list =
+    let collected = ResizeArray<LiveTarget>()
+    for zoneName, zone in regions do
+        let propSlots = zone.Props.Slots
+        let mutable i = 0
+        while i < propSlots.Length do
+            let slot = &propSlots.[i]
+            if slot.Alive then
+                let prop = slot.Value
+                let state = prop.State
+                collected.Add
+                    { Target =
+                        { Context = sprintf "zone '%s' prop '%s'" zoneName state.Base.Name
+                          Parent = None
+                          Assignments = state.Surfaces
+                          Paint = state.Paint
+                          Membership = propMembership prop }
+                      Locator = PropLocator (zoneName, propRef (uint32 i) slot.Generation) }
+            i <- i + 1
+        for layer in Zone.captureLayers zone do
+            let lookup = EnvironmentLayer.buildPartLookup layer
+            let seen = System.Collections.Generic.HashSet<struct (string * int * int)>()
+            let slots = layer.Parts.Slots
+            let mutable k = 0
+            while k < slots.Length do
+                let slot = &slots.[k]
+                if slot.Alive then
+                    let part = slot.Value
+                    let state = part.State
+                    let key = struct (state.Base.Name, state.SubmeshIndex, state.SubmeshCount)
+                    let resolution =
+                        match EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount with
+                        | EnvironmentLayer.Unique -> true
+                        | EnvironmentLayer.Ambiguous | EnvironmentLayer.Missing -> false
+                    if resolution && seen.Add key then
+                        let assignments = EnvironmentLayer.assignmentsAt lookup state.Base.Name state.SubmeshIndex state.SubmeshCount
+                        let paint, entryBefore = livePartPaint layer state
+                        let context = sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d)" zoneName layer.Name state.Base.Name state.SubmeshIndex (state.SubmeshIndex + state.SubmeshCount - 1)
+                        collected.Add
+                            { Target =
+                                { Context = context
+                                  Parent = Some layer.Settings.Shader
+                                  Assignments = assignments
+                                  Paint = paint
+                                  Membership = partMembership layer part }
+                              Locator = PartLocator (zoneName, layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount, entryBefore) }
+                k <- k + 1
+            let unavailable = PaintRoles.Unavailable (sprintf "layer '%s' is not loaded" layer.Name)
+            let addStored (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (entryPaint: SplatMap.Paint option) =
+                if seen.Add (struct (name, submeshIndex, submeshCount)) then
+                    let assignments =
+                        match Surface.findPart layer.Settings.PartSurfaces name submeshIndex submeshCount with
+                        | ValueSome entry -> entry.Assignments
+                        | ValueNone -> Surface.emptyAssignments
+                    collected.Add
+                        { Target =
+                            { Context = sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d)" zoneName layer.Name name submeshIndex (submeshIndex + submeshCount - 1)
+                              Parent = Some layer.Settings.Shader
+                              Assignments = assignments
+                              Paint = paint
+                              Membership = unavailable }
+                          Locator = PartLocator (zoneName, layer.Id, name, submeshIndex, submeshCount, entryPaint) }
+            for entry in layer.Settings.PartPaints do
+                addStored entry.Name entry.SubmeshIndex entry.SubmeshCount entry.Paint entry.Paint
+            for entry in layer.Settings.PartSurfaces do
+                addStored entry.Name entry.SubmeshIndex entry.SubmeshCount None None
+    List.ofSeq collected
+
+let private scenarioAssetSubmeshes (assets: Assets.AssetManager) (assetId: string) : EnvironmentAsset.EnvironmentAsset option =
+    match assets.Environments.TryGetValue assetId with
+    | true, asset when EnvironmentAsset.isResident asset -> Some asset
+    | _ -> None
+
+let private scenarioPartMembership
+    (layer: LayerTemplate)
+    (assets: Assets.AssetManager option)
+    (name: string)
+    (submeshIndex: int)
+    (submeshCount: int) : PaintRoles.MaterialMembership =
+    let assetOpt = assets |> Option.bind (fun manager -> scenarioAssetSubmeshes manager layer.AssetId)
+    let validRange (asset: EnvironmentAsset.EnvironmentAsset) =
+        submeshIndex >= 0 && submeshCount > 0 && submeshIndex + submeshCount <= (EnvironmentAsset.submeshes asset).Length
+    let residentOrUnavailable (asset: EnvironmentAsset.EnvironmentAsset) =
+        if validRange asset && (EnvironmentAsset.tryPart asset submeshIndex submeshCount).IsSome then
+            PaintRoles.Resident(EnvironmentAsset.submeshes asset, submeshIndex, submeshCount)
+        else
+            PaintRoles.Unavailable
+                (sprintf "layer '%s' part '%s' (submeshes %d..%d) does not resolve to a part in asset '%s'"
+                    layer.Name name submeshIndex (submeshIndex + submeshCount - 1) layer.AssetId)
+    match layer.Link, assetOpt with
+    | Linked, Some asset ->
+        let matches =
+            EnvironmentAsset.parts asset
+            |> Array.filter (fun part -> part.Name = name && part.SubmeshIndex = submeshIndex && part.SubmeshCount = submeshCount)
+        if matches.Length = 1 then residentOrUnavailable asset
+        else
+            PaintRoles.Unavailable
+                (sprintf "layer '%s' part '%s' (submeshes %d..%d) is not uniquely present in asset '%s'"
+                    layer.Name name submeshIndex (submeshIndex + submeshCount - 1) layer.AssetId)
+    | Editable, Some asset ->
+        let matches =
+            layer.Parts
+            |> Array.filter (fun part -> part.Base.Name = name && part.SubmeshIndex = submeshIndex && part.SubmeshCount = submeshCount)
+        if matches.Length = 1 then residentOrUnavailable asset
+        else
+            PaintRoles.Unavailable
+                (sprintf "layer '%s' part '%s' (submeshes %d..%d) is not uniquely present in the editable layer"
+                    layer.Name name submeshIndex (submeshIndex + submeshCount - 1))
+    | _, _ -> PaintRoles.Unavailable (sprintf "layer '%s' part geometry is not resident" layer.Name)
+
+let private scenarioPropAsset (assets: Assets.AssetManager) (assetId: string option) : EnvironmentAsset.EnvironmentAsset option =
+    match assetId with
+    | None -> None
+    | Some id ->
+    match assets.Props.TryGetValue id with
+    | true, asset when EnvironmentAsset.isResident asset -> Some asset
+    | _ -> None
+
+let private scenarioPartIdentities (layer: LayerTemplate) (assetOpt: EnvironmentAsset.EnvironmentAsset option) : (string * int * int) list =
+    let collected = ResizeArray<string * int * int>()
+    let seen = System.Collections.Generic.HashSet<struct (string * int * int)>()
+    let add (name: string) (submeshIndex: int) (submeshCount: int) =
+        if seen.Add (struct (name, submeshIndex, submeshCount)) then collected.Add(name, submeshIndex, submeshCount)
+    match layer.Link with
+    | Linked ->
+        match assetOpt with
+        | Some asset ->
+            for part in EnvironmentAsset.parts asset do add part.Name part.SubmeshIndex part.SubmeshCount
+        | None -> ()
+    | Editable -> ()
+    for state in layer.Parts do add state.Base.Name state.SubmeshIndex state.SubmeshCount
+    for entry in layer.Settings.PartSurfaces do add entry.Name entry.SubmeshIndex entry.SubmeshCount
+    for entry in layer.Settings.PartPaints do add entry.Name entry.SubmeshIndex entry.SubmeshCount
+    List.ofSeq collected
+
+let private samePropIdentity (a: PropState) (b: PropState) : bool =
+    a.Base.Name = b.Base.Name && a.AssetId = b.AssetId
+
+let private sameLayerIdentity (a: LayerTemplate) (b: LayerTemplate) : bool =
+    a.Name = b.Name && a.AssetId = b.AssetId
+
+let private sameLayerSurfaceSignature (a: LayerTemplate) (b: LayerTemplate) : bool =
+    a.Settings.Shader = b.Settings.Shader
+    && a.Settings.PartSurfaces = b.Settings.PartSurfaces
+    && a.Settings.PartPaints = b.Settings.PartPaints
+
+/// Match current placements to previous placements one-to-one: first by identity plus unchanged
+/// content signature, then by occurrence order among remaining same-identity placements.
+let private matchPreviousPlacements
+    (sameIdentity: 'a -> 'a -> bool)
+    (sameSignature: 'a -> 'a -> bool)
+    (previous: 'a array)
+    (current: 'a array) : 'a option array =
+    let used = Array.zeroCreate<bool> previous.Length
+    let matches = Array.create current.Length None
+    for i in 0 .. current.Length - 1 do
+        let currentItem = current.[i]
+        let mutable j = 0
+        let mutable found = false
+        while not found && j < previous.Length do
+            if not used.[j] && sameIdentity previous.[j] currentItem && sameSignature previous.[j] currentItem then
+                matches.[i] <- Some previous.[j]
+                used.[j] <- true
+                found <- true
+            j <- j + 1
+    for i in 0 .. current.Length - 1 do
+        if matches.[i].IsNone then
+            let currentItem = current.[i]
+            let mutable j = 0
+            let mutable found = false
+            while not found && j < previous.Length do
+                if not used.[j] && sameIdentity previous.[j] currentItem then
+                    matches.[i] <- Some previous.[j]
+                    used.[j] <- true
+                    found <- true
+                j <- j + 1
+    matches
+
+let private matchPreviousProps (previous: PropState array) (current: PropState array) : PropState option array =
+    matchPreviousPlacements samePropIdentity (fun a b -> a.Surfaces = b.Surfaces && a.Paint = b.Paint) previous current
+
+let private matchPreviousLayers (previous: LayerTemplate array) (current: LayerTemplate array) : LayerTemplate option array =
+    matchPreviousPlacements sameLayerIdentity sameLayerSurfaceSignature previous current
+
+let private validateLiveRoleTargets (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) : LiveRoleUpdate list * string list =
+    let errors = ResizeArray<string>()
+    let updates = ResizeArray<LiveRoleUpdate>()
+    for item in liveTargets regions do
+        match PaintRoles.validateLibraryRoleChange previousLibrary nextLibrary item.Target with
+        | Error reason -> errors.Add reason
+        | Ok result when result.Changed ->
+            match result.UpdatedPaint with
+            | Some updated ->
+                match item.Locator with
+                | PropLocator (zoneName, ref) ->
+                    updates.Add(PropRoleUpdate (zoneName, ref, item.Target.Paint, Some updated))
+                | PartLocator (zoneName, layerId, name, submeshIndex, submeshCount, entryBefore) ->
+                    updates.Add(PartRoleUpdate (zoneName, layerId, name, submeshIndex, submeshCount, entryBefore, Some updated))
+            | None -> ()
+        | Ok _ -> ()
+    List.ofSeq updates, List.ofSeq errors
+
+let private replacePartPaint (layer: LayerTemplate) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : LayerTemplate =
+    let entry =
+        match EnvironmentLayer.findPartPaint layer.Settings.PartPaints name submeshIndex submeshCount with
+        | ValueSome current -> { current with Paint = paint }
+        | ValueNone -> { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Paint = paint }
+    let paints = EnvironmentLayer.upsertPartPaint layer.Settings.PartPaints entry
+    { layer with Settings = { layer.Settings with PartPaints = paints } }
+
+let private planScenarioContents
+    (previousLibrary: ShaderLibrary.ShaderLibrary)
+    (nextLibrary: ShaderLibrary.ShaderLibrary)
+    (assets: Assets.AssetManager option)
+    (scenarioName: string)
+    (previousContents: ScenarioContents option)
+    (contents: ScenarioContents) : ScenarioContents * bool * string list =
+    let errors = ResizeArray<string>()
+    let mutable changed = false
+
+    let planProp (zoneName: string) (previousProp: PropState option) (prop: PropState) : PropState =
+        let membership =
+            match assets |> Option.bind (fun manager -> scenarioPropAsset manager prop.AssetId) with
+            | Some asset -> PaintRoles.Resident(EnvironmentAsset.submeshes asset, 0, (EnvironmentAsset.submeshes asset).Length)
+            | None -> PaintRoles.Unavailable "target geometry is not resident"
+        let target : PaintRoles.RoleTarget =
+            { Context = sprintf "scenario '%s' zone '%s' prop '%s'" scenarioName zoneName prop.Base.Name
+              Parent = None
+              Assignments = prop.Surfaces
+              Paint = prop.Paint
+              Membership = membership }
+        let previousTarget : PaintRoles.RoleTarget option =
+            previousProp
+            |> Option.map (fun previousProp ->
+                let previousMembership =
+                    match assets |> Option.bind (fun manager -> scenarioPropAsset manager previousProp.AssetId) with
+                    | Some asset -> PaintRoles.Resident(EnvironmentAsset.submeshes asset, 0, (EnvironmentAsset.submeshes asset).Length)
+                    | None -> PaintRoles.Unavailable "target geometry is not resident"
+                { Context = target.Context
+                  Parent = None
+                  Assignments = previousProp.Surfaces
+                  Paint = previousProp.Paint
+                  Membership = previousMembership })
+        let result =
+            match previousTarget with
+            | Some before ->
+                let sameTarget = before.Assignments = target.Assignments && before.Paint = target.Paint
+                PaintRoles.validateTargetTransition previousLibrary nextLibrary sameTarget before target
+            | None -> PaintRoles.validateTargetTransition nextLibrary nextLibrary false target target
+        match result with
+        | Error reason -> errors.Add reason; prop
+        | Ok result when result.Changed ->
+            changed <- true
+            match result.UpdatedPaint with
+            | Some updated -> { prop with Paint = Some updated }
+            | None -> prop
+        | Ok _ -> prop
+
+    let planLayer (zoneName: string) (previousLayer: LayerTemplate option) (layer: LayerTemplate) : LayerTemplate =
+        let assetOpt = assets |> Option.bind (fun manager -> scenarioAssetSubmeshes manager layer.AssetId)
+        let mutable current = layer
+        for (name, submeshIndex, submeshCount) in scenarioPartIdentities layer assetOpt do
+            let assignments =
+                match Surface.findPart current.Settings.PartSurfaces name submeshIndex submeshCount with
+                | ValueSome entry -> entry.Assignments
+                | ValueNone -> Surface.emptyAssignments
+            let stateOpt = current.Parts |> Array.tryFind (fun state -> state.Base.Name = name && state.SubmeshIndex = submeshIndex && state.SubmeshCount = submeshCount)
+            let paint =
+                match EnvironmentLayer.findPartPaint current.Settings.PartPaints name submeshIndex submeshCount with
+                | ValueSome entry -> entry.Paint
+                | ValueNone -> stateOpt |> Option.bind (fun state -> state.Paint)
+            let membership = scenarioPartMembership layer assets name submeshIndex submeshCount
+            let target : PaintRoles.RoleTarget =
+                { Context = sprintf "scenario '%s' zone '%s' layer '%s' part '%s' (submeshes %d..%d)" scenarioName zoneName layer.Name name submeshIndex (submeshIndex + submeshCount - 1)
+                  Parent = Some layer.Settings.Shader
+                  Assignments = assignments
+                  Paint = paint
+                  Membership = membership }
+            let previousTarget : PaintRoles.RoleTarget option =
+                previousLayer
+                |> Option.bind (fun prev ->
+                    let previousAssignments =
+                        match Surface.findPart prev.Settings.PartSurfaces name submeshIndex submeshCount with
+                        | ValueSome entry -> Some entry.Assignments
+                        | ValueNone -> None
+                    let previousPaint =
+                        match EnvironmentLayer.findPartPaint prev.Settings.PartPaints name submeshIndex submeshCount with
+                        | ValueSome entry -> entry.Paint
+                        | ValueNone ->
+                            prev.Parts
+                            |> Array.tryFind (fun state -> state.Base.Name = name && state.SubmeshIndex = submeshIndex && state.SubmeshCount = submeshCount)
+                            |> Option.bind (fun state -> state.Paint)
+                    let previousMembership = scenarioPartMembership prev assets name submeshIndex submeshCount
+                    previousAssignments
+                    |> Option.map (fun previousAssignments ->
+                        { Context = target.Context
+                          Parent = Some prev.Settings.Shader
+                          Assignments = previousAssignments
+                          Paint = previousPaint
+                          Membership = previousMembership }))
+            let result =
+                match previousTarget with
+                | Some before ->
+                    let sameTarget = before.Assignments = target.Assignments && before.Paint = target.Paint && before.Parent = target.Parent
+                    PaintRoles.validateTargetTransition previousLibrary nextLibrary sameTarget before target
+                | None -> PaintRoles.validateTargetTransition nextLibrary nextLibrary false target target
+            match result with
+            | Error reason -> errors.Add reason
+            | Ok result when result.Changed ->
+                changed <- true
+                current <- replacePartPaint current name submeshIndex submeshCount result.UpdatedPaint
+            | Ok _ -> ()
+        current
+
+    let planZone (zoneName: string) (zone: ScenarioZone) : ScenarioZone =
+        let previousZone = previousContents |> Option.bind (fun prev -> match prev.Zones.TryGetValue zoneName with | true, value -> Some value | _ -> None)
+        let previousProps = previousZone |> Option.map (fun prev -> prev.Staging.Props) |> Option.defaultValue [||]
+        let propMatches = matchPreviousProps previousProps zone.Staging.Props
+        let props = zone.Staging.Props |> Array.mapi (fun index prop -> planProp zoneName propMatches.[index] prop)
+        let previousLayers = previousZone |> Option.map (fun prev -> prev.Staging.Layers) |> Option.defaultValue [||]
+        let layerMatches = matchPreviousLayers previousLayers zone.Staging.Layers
+        let layers = zone.Staging.Layers |> Array.mapi (fun index layer -> planLayer zoneName layerMatches.[index] layer)
+        { zone with Staging = { zone.Staging with Props = props; Layers = layers } }
+
+    let zones = contents.Zones |> Map.map (fun zoneName zone -> planZone zoneName zone)
+    ({ contents with Zones = zones }, changed, List.ofSeq errors)
+
+let private validateScenarioRoleTargets
+    (previousLibrary: ShaderLibrary.ShaderLibrary)
+    (nextLibrary: ShaderLibrary.ShaderLibrary)
+    (previousRegistry: Registry)
+    (registry: Registry)
+    (assets: Assets.AssetManager option) : Registry * bool * string list =
+    let errors = ResizeArray<string>()
+    let mutable changed = false
+    let mutable planned = registry
+    for scenario in ScenarioRegistry.names registry do
+        match ScenarioRegistry.tryContents scenario registry with
+        | None -> ()
+        | Some contents ->
+        let previousContents = ScenarioRegistry.tryContents scenario previousRegistry
+        let updated, scenarioChanged, scenarioErrors = planScenarioContents previousLibrary nextLibrary assets scenario previousContents contents
+        for error in scenarioErrors do errors.Add error
+        if scenarioChanged then
+            changed <- true
+            planned <- ScenarioRegistry.setContents scenario (Some updated) planned
+    planned, changed, List.ofSeq errors
+
+let private validateLiveTargetStates (library: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) : Result<unit, string> =
+    let mutable failure = None
+    for item in liveTargets regions do
+        if failure.IsNone then
+            match PaintRoles.validateTarget library item.Target with
+            | Error reason -> failure <- Some reason
+            | Ok () -> ()
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+let private validateScenarioTargetStates (previousLibrary: ShaderLibrary.ShaderLibrary option) (previousRegistry: Registry option) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) (assets: Assets.AssetManager option) : Result<unit, string> =
+    let mutable failure = None
+    for scenario in ScenarioRegistry.names registry do
+        if failure.IsNone then
+            match ScenarioRegistry.tryContents scenario registry with
+            | None -> ()
+            | Some contents ->
+            let previousContents = previousRegistry |> Option.bind (fun reg -> ScenarioRegistry.tryContents scenario reg)
+            for KeyValue (zoneName, zone) in contents.Zones do
+                let previousZone =
+                    previousContents
+                    |> Option.bind (fun prev -> match prev.Zones.TryGetValue zoneName with | true, value -> Some value | _ -> None)
+                if failure.IsNone then
+                    let previousProps = previousZone |> Option.map (fun prev -> prev.Staging.Props) |> Option.defaultValue [||]
+                    let propMatches = matchPreviousProps previousProps zone.Staging.Props
+                    for index in 0 .. zone.Staging.Props.Length - 1 do
+                        let prop = zone.Staging.Props.[index]
+                        if failure.IsNone then
+                            let membership =
+                                match assets |> Option.bind (fun manager -> scenarioPropAsset manager prop.AssetId) with
+                                | Some asset -> PaintRoles.Resident(EnvironmentAsset.submeshes asset, 0, (EnvironmentAsset.submeshes asset).Length)
+                                | None -> PaintRoles.Unavailable "target geometry is not resident"
+                            let target : PaintRoles.RoleTarget =
+                                { Context = sprintf "scenario '%s' zone '%s' prop '%s'" scenario zoneName prop.Base.Name
+                                  Parent = None
+                                  Assignments = prop.Surfaces
+                                  Paint = prop.Paint
+                                  Membership = membership }
+                            let previousTarget = propMatches.[index]
+                            let result =
+                                match previousLibrary, previousTarget with
+                                | Some prevLibrary, Some prev when prev.Surfaces = prop.Surfaces && prev.Paint = prop.Paint ->
+                                    PaintRoles.validateLibraryRoleChange prevLibrary library target |> Result.map ignore
+                                | _ -> PaintRoles.validateTarget library target
+                            match result with
+                            | Error reason -> failure <- Some reason
+                            | Ok () -> ()
+                    let previousLayers = previousZone |> Option.map (fun prev -> prev.Staging.Layers) |> Option.defaultValue [||]
+                    let layerMatches = matchPreviousLayers previousLayers zone.Staging.Layers
+                    for layerIndex in 0 .. zone.Staging.Layers.Length - 1 do
+                        let layer = zone.Staging.Layers.[layerIndex]
+                        if failure.IsNone then
+                            let assetOpt = assets |> Option.bind (fun manager -> scenarioAssetSubmeshes manager layer.AssetId)
+                            let previousLayer = layerMatches.[layerIndex]
+                            for (name, submeshIndex, submeshCount) in scenarioPartIdentities layer assetOpt do
+                                if failure.IsNone then
+                                    let assignments =
+                                        match Surface.findPart layer.Settings.PartSurfaces name submeshIndex submeshCount with
+                                        | ValueSome entry -> entry.Assignments
+                                        | ValueNone -> Surface.emptyAssignments
+                                    let stateOpt = layer.Parts |> Array.tryFind (fun state -> state.Base.Name = name && state.SubmeshIndex = submeshIndex && state.SubmeshCount = submeshCount)
+                                    let paint =
+                                        match EnvironmentLayer.findPartPaint layer.Settings.PartPaints name submeshIndex submeshCount with
+                                        | ValueSome entry -> entry.Paint
+                                        | ValueNone -> stateOpt |> Option.bind (fun state -> state.Paint)
+                                    let membership = scenarioPartMembership layer assets name submeshIndex submeshCount
+                                    let target : PaintRoles.RoleTarget =
+                                        { Context = sprintf "scenario '%s' zone '%s' layer '%s' part '%s' (submeshes %d..%d)" scenario zoneName layer.Name name submeshIndex (submeshIndex + submeshCount - 1)
+                                          Parent = Some layer.Settings.Shader
+                                          Assignments = assignments
+                                          Paint = paint
+                                          Membership = membership }
+                                    let previousPart =
+                                        previousLayer
+                                        |> Option.bind (fun prev ->
+                                            let prevAssignments =
+                                                match Surface.findPart prev.Settings.PartSurfaces name submeshIndex submeshCount with
+                                                | ValueSome entry -> Some entry.Assignments
+                                                | ValueNone -> None
+                                            let prevPaint =
+                                                match EnvironmentLayer.findPartPaint prev.Settings.PartPaints name submeshIndex submeshCount with
+                                                | ValueSome entry -> entry.Paint
+                                                | ValueNone ->
+                                                    prev.Parts
+                                                    |> Array.tryFind (fun state -> state.Base.Name = name && state.SubmeshIndex = submeshIndex && state.SubmeshCount = submeshCount)
+                                                    |> Option.bind (fun state -> state.Paint)
+                                            prevAssignments
+                                            |> Option.map (fun pa -> pa, prevPaint, prev.Settings.Shader))
+                                    let result =
+                                        match previousLibrary, previousPart with
+                                        | Some prevLibrary, Some (prevAssignments, prevPaint, prevShader)
+                                            when prevAssignments = assignments && prevPaint = paint && prevShader = layer.Settings.Shader ->
+                                            PaintRoles.validateLibraryRoleChange prevLibrary library target |> Result.map ignore
+                                        | _ -> PaintRoles.validateTarget library target
+                                    match result with
+                                    | Error reason -> failure <- Some reason
+                                    | Ok () -> ()
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+let planLibraryChangeWithPrevious (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (previousRegistry: Registry) (registry: Registry) (assets: Assets.AssetManager option) : Result<LibraryRolePlan, string> =
+    let liveUpdates, liveErrors = validateLiveRoleTargets previousLibrary nextLibrary regions
+    let scenarios, scenariosChanged, scenarioErrors = validateScenarioRoleTargets previousLibrary nextLibrary previousRegistry registry assets
+    let errors = liveErrors @ scenarioErrors
+    match errors with
+    | [] ->
+        Ok { LiveUpdates = liveUpdates; Scenarios = scenarios; ScenariosChanged = scenariosChanged }
+    | _ -> Error (String.concat "; " errors)
+
+/// Validate shared-edit role transitions and plan retained-role updates for live targets and
+/// registered scenarios. Uses stored metadata; resident geometry narrows material membership.
+let planLibraryChangeWith (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager option) : Result<LibraryRolePlan, string> =
+    planLibraryChangeWithPrevious previousLibrary nextLibrary regions registry registry assets
+
+let planLibraryChange (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager) : Result<LibraryRolePlan, string> =
+    planLibraryChangeWith previousLibrary nextLibrary regions registry (Some assets)
+
+/// Validate and plan live-target retained-role updates alone (no scenario templates).
+let planLiveRoleUpdates (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) : Result<LiveRoleUpdate list, string> =
+    let updates, errors = validateLiveRoleTargets previousLibrary nextLibrary regions
+    match errors with
+    | [] -> Ok updates
+    | _ -> Error (String.concat "; " errors)
+
+/// Validate live mandatory selections and references before scenario registration or an external reload.
+/// `requireSelections` is true for registration (every layer/prop must select) and false for reload
+/// (which validates references/overrides against the incoming library).
+let validateLive (library: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (requireSelections: bool) : Result<unit, string> =
+    let mutable failure = None
+    let check (result: Result<unit, string>) =
+        if failure.IsNone then
+            match result with
+            | Ok () -> ()
+            | Error reason -> failure <- Some reason
+    for zoneName, zone in regions do
+        for layer in Zone.captureLayers zone do
+            let layerContext = sprintf "zone '%s' layer '%s'" zoneName layer.Name
+            if requireSelections && layer.Settings.Shader.Shader.IsNone then
+                check (Error (sprintf "%s: no shader definition selected" layerContext))
+            elif layer.Settings.Shader.Shader.IsSome || layer.Settings.Shader.Overrides.Inside.IsSome then
+                match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+                | Ok _ -> ()
+                | Error reason -> check (Error (sprintf "%s: %s" layerContext reason))
+            for part in layer.Settings.PartSurfaces do
+                let partContext = sprintf "%s part '%s' (submeshes %d..%d)" layerContext part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
+                check (validateLiveAssignments library partContext (Some layer.Settings.Shader) false part.Assignments)
+        for _, prop in Zone.captureProps zone do
+            let propContext = sprintf "zone '%s' prop '%s'" zoneName prop.Base.Name
+            check (validateLiveAssignments library propContext None requireSelections prop.Surfaces)
+        let actorSlots = zone.Actors.Slots
+        for i in 0 .. actorSlots.Length - 1 do
+            let slot = &actorSlots.[i]
+            if slot.Alive then
+                let actor = slot.Value.State
+                let actorContext = sprintf "zone '%s' actor '%s' (placement %d)" zoneName actor.Base.Name i
+                match actor.Shader with
+                | None when requireSelections -> check (Error (sprintf "%s: no shader definition selected" actorContext))
+                | None -> ()
+                | Some name ->
+                    match ShaderLibrary.resolveActor library (Some name) with
+                    | Ok _ -> ()
+                    | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
+    if failure.IsNone then check (validateLiveTargetStates library regions)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// Validate references/overrides in a registered scenario set (already structurally decoded).
+let private validateRegistryCore (previousLibrary: ShaderLibrary.ShaderLibrary option) (previousRegistry: Registry option) (library: ShaderLibrary.ShaderLibrary) (registry: Registry) (assets: Assets.AssetManager option) : Result<unit, string> =
+    let mutable failure = None
+    let check (result: Result<unit, string>) =
+        if failure.IsNone then
+            match result with
+            | Ok () -> ()
+            | Error reason -> failure <- Some reason
+    for scenario in ScenarioRegistry.names registry do
+        match ScenarioRegistry.tryContents scenario registry with
+        | None -> ()
+        | Some contents ->
+            for KeyValue (zoneName, zone) in contents.Zones do
+                for layer in zone.Staging.Layers do
+                    let layerContext = sprintf "scenario '%s' zone '%s' layer '%s'" scenario zoneName layer.Name
+                    if layer.Settings.Shader.Shader.IsNone then
+                        check (Error (sprintf "%s: no shader definition selected" layerContext))
+                    else
+                        match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+                        | Ok _ -> ()
+                        | Error reason -> check (Error (sprintf "%s: %s" layerContext reason))
+                    for part in layer.Settings.PartSurfaces do
+                        let partContext = sprintf "%s part '%s' (submeshes %d..%d)" layerContext part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
+                        check (validateLiveAssignments library partContext (Some layer.Settings.Shader) false part.Assignments)
+                for prop in zone.Staging.Props do
+                    let propContext = sprintf "scenario '%s' zone '%s' prop '%s'" scenario zoneName prop.Base.Name
+                    check (validateLiveAssignments library propContext None true prop.Surfaces)
+                for i in 0 .. zone.Actors.Length - 1 do
+                    let actor = zone.Actors.[i]
+                    let actorContext = sprintf "scenario '%s' zone '%s' actor '%s' (placement %d)" scenario zoneName actor.Base.Name i
+                    match actor.Shader with
+                    | None -> check (Error (sprintf "%s: no shader definition selected" actorContext))
+                    | Some name ->
+                        match ShaderLibrary.resolveActor library (Some name) with
+                        | Ok _ -> ()
+                        | Error reason -> check (Error (sprintf "%s: %s" actorContext reason))
+    if failure.IsNone then check (validateScenarioTargetStates previousLibrary previousRegistry library registry assets)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// Validate references/overrides in a registered scenario set (already structurally decoded).
+let validateRegistry (library: ShaderLibrary.ShaderLibrary) (registry: Registry) : Result<unit, string> =
+    validateRegistryCore None None library registry None
+
+/// Validate registered scenarios including resident source-asset material membership.
+let validateRegistryWith (library: ShaderLibrary.ShaderLibrary) (registry: Registry) (assets: Assets.AssetManager) : Result<unit, string> =
+    validateRegistryCore None None library registry (Some assets)
+
+/// Validate an external reload's registry against the previously accepted library/assignments while
+/// keeping strict validation for newly added or changed assignments.
+let validateRegistryWithPrevious (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (previousRegistry: Registry) (registry: Registry) (assets: Assets.AssetManager) : Result<unit, string> =
+    validateRegistryCore (Some previousLibrary) (Some previousRegistry) nextLibrary registry (Some assets)
 
 /// Validate actor and project-default references against a candidate library. Unassigned live actors are
 /// allowed; saved actors and an explicit default must resolve to a compatible definition.
@@ -634,20 +1168,34 @@ let validateActorUses (library: ShaderLibrary.ShaderLibrary) (defaultActorShader
     | Some reason -> Error reason
     | None -> Ok ()
 
-/// Validate a shared library change (edit or external reload) with one policy: only affected uses are
-/// checked for references, overrides and parameter compatibility, known-target fade eligibility is
-/// evaluated for live and registered resident targets, and actor/default references are checked whole.
-/// Settings-only changes do not invalidate static eligibility and skip static resolution.
-let validateLibraryChange (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager) (defaultActorShader: string option) : Result<unit, string> =
+let private validateLibraryChangeCore (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (previousRegistry: Registry) (registry: Registry) (assets: Assets.AssetManager) (defaultActorShader: string option) : Result<unit, string> =
     let changed = ShaderLibrary.changedDefinitions previousLibrary nextLibrary
-    if changed.IsEmpty then Ok () else
+    let planCheck () =
+        match planLibraryChangeWithPrevious previousLibrary nextLibrary regions previousRegistry registry (Some assets) with
+        | Error reason -> Error reason
+        | Ok _ -> Ok ()
+    if changed.IsEmpty then planCheck () else
     let changedCompositions = ShaderLibrary.changedCompositions previousLibrary nextLibrary
     match validateActorUses nextLibrary defaultActorShader regions registry with
     | Error reason -> Error reason
     | Ok () ->
     match validateLiveChange previousLibrary nextLibrary changedCompositions regions with
     | Error reason -> Error reason
-    | Ok () -> validateRegistryChange previousLibrary nextLibrary changedCompositions registry assets
+    | Ok () ->
+    match validateRegistryChange previousLibrary nextLibrary changedCompositions registry assets with
+    | Error reason -> Error reason
+    | Ok () -> planCheck ()
+
+/// Validate a shared library change (edit or external reload) with one policy: only affected uses are
+/// checked for references, overrides and parameter compatibility, known-target fade eligibility is
+/// evaluated for live and registered resident targets, and actor/default references are checked whole.
+/// Settings-only changes do not invalidate static eligibility and skip static resolution.
+let validateLibraryChange (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (registry: Registry) (assets: Assets.AssetManager) (defaultActorShader: string option) : Result<unit, string> =
+    validateLibraryChangeCore previousLibrary nextLibrary regions registry registry assets defaultActorShader
+
+/// Validate an external reload comparing the previous accepted registry/assignments with the incoming ones.
+let validateLibraryChangeWithPrevious (previousLibrary: ShaderLibrary.ShaderLibrary) (nextLibrary: ShaderLibrary.ShaderLibrary) (regions: (string * Zone.Zone) seq) (previousRegistry: Registry) (registry: Registry) (assets: Assets.AssetManager) (defaultActorShader: string option) : Result<unit, string> =
+    validateLibraryChangeCore previousLibrary nextLibrary regions previousRegistry registry assets defaultActorShader
 
 // ── reference rewriting ──
 

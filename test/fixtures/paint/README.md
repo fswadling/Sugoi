@@ -1,8 +1,19 @@
-# Paint fixtures (spec 127)
+# Paint fixtures (spec 127, extended spec 128)
 
 The paint fixtures are deliberately **disposable**: tests create their projects, maps, blobs and
 corrupt/missing payload files under temporary directories so no checked-in binary fixture can go
 stale or collide between parallel test runs. This file records the generated inventory:
+
+- layered shader declarations and scalar bindings (Roughness/Metallic Constant and Painted with
+  Explicit or OriginalMaterial zero, decreasing/equal/range-validated endpoints);
+- mixed-role two-slot targets and four-channel Red/Green Blend plus Blue/Alpha Independent maps;
+- no-texture imported-base layered PBR targets with and without active bindings (empty texture
+  library), and project-texture-base layered PBR targets with no added texture layer;
+- registered scenario paint references carrying retained/disarmed channel roles and format 11
+  manifests with declarations, bindings and paint-reference roles;
+- staged/stale/cancelled-draft paint textures and preflight rollback/eviction fixtures;
+- role-change refusal fixtures across live, registered, unloaded, inactive and damaged targets,
+  including material-membership candidate disagreement;
 
 - isolated and duplicated opaque props, two adjacent environment parts sharing a layered shader,
   and a non-uniformly scaled copy;

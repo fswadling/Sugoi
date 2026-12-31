@@ -169,6 +169,7 @@ let private enterZone (state: byref<GameplayState>) : unit =
             NudgeBefore = None
             LayerNameEditing = false
             LayerNameEditLayer = None
+            LightEdit = None
             SkyGesture = None
             SkyUiZone = None
             SkyPickError = None
@@ -404,7 +405,7 @@ let cancelPaintStroke (state: byref<GameplayState>) : unit =
     match state.Editor.PaintStroke with
     | None -> ()
     | Some stroke ->
-        ignore (Zone.setPaint (activeZone state) stroke.Scope stroke.StartPaint)
+        ignore (Zone.setPaintUnchecked (activeZone state) stroke.Scope stroke.StartPaint)
         state.Editor <- { state.Editor with PaintStroke = None }
 
 /// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
@@ -441,6 +442,32 @@ let cancelShaderPreviews (state: byref<GameplayState>) : unit =
             LayerShaderEdit = None
             TextureTileEdit = None }
 
+let private dedupePairs (pairs: struct (string * string) seq) : struct (string * string) array =
+    let seen = System.Collections.Generic.HashSet<struct (string * string)>()
+    pairs |> Seq.filter (fun pair -> seen.Add pair) |> Seq.toArray
+
+let private dedupePaints (paints: struct (string * SplatMap.Map) seq) : struct (string * SplatMap.Map) array =
+    let seen = System.Collections.Generic.HashSet<string>()
+    paints |> Seq.filter (fun (struct (key, _)) -> seen.Add key) |> Seq.toArray
+
+let private proposedRequirements (library: ShaderLibrary.ShaderLibrary) (state: GameplayState) : PaintRequirements.Requirements list =
+    [ for KeyValue (_, zone) in state.Zones do yield PaintRequirements.collectWithLibrary library zone ]
+
+let private applyLiveRoleUpdates (plan: ShaderUses.LibraryRolePlan) (state: byref<GameplayState>) : unit =
+    for update in plan.LiveUpdates do
+        match update with
+        | ShaderUses.PropRoleUpdate (zoneName, ref, _, after) ->
+            match state.Zones.TryGetValue zoneName with
+            | true, zone -> ignore (Zone.setPropPaint zone ref after)
+            | _ -> ()
+        | ShaderUses.PartRoleUpdate (zoneName, layerId, name, submeshIndex, submeshCount, _, after) ->
+            match state.Zones.TryGetValue zoneName with
+            | true, zone ->
+                match Zone.setPartPaint zone layerId name submeshIndex submeshCount after with
+                | Ok () -> ()
+                | Error reason -> do Diagnostics.reportf "external reload: %s" reason
+            | _ -> ()
+
 /// Validate an incoming external project snapshot: texture references/availability, default actor
 /// shader, registry and shared-edit eligibility.
 let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
@@ -468,13 +495,13 @@ let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (librar
     match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
     | Error reason -> Error reason
     | Ok () ->
-    match ShaderUses.validateRegistry library registry with
+    match ShaderUses.validateRegistryWithPrevious state.Shaders library state.Scenarios registry assets with
     | Error reason -> Error reason
     | Ok () ->
     match ShaderUses.validateRegistryEligibility library registry assets with
     | Error reason -> Error reason
     | Ok () ->
-    match ShaderUses.validateLibraryChange state.Shaders library regions registry assets defaultActorShader with
+    match ShaderUses.validateLibraryChangeWithPrevious state.Shaders library regions state.Scenarios registry assets defaultActorShader with
     | Error reason -> Error reason
     | Ok () ->
     let snapshot = ProjectTextures.snapshot state.TextureStore
@@ -483,8 +510,10 @@ let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (librar
     | Ok () ->
     match state.PaintStore with
     | Some store ->
-        let pairs = PaintRequirements.collectPairs (state.Zones |> Seq.map (fun pair -> pair.Value))
-        match PaintStore.refreshLayered store library textures state.TextureStore pairs with
+        let requirements = proposedRequirements library state
+        let pairs = requirements |> Seq.collect (fun r -> r.Pairs) |> dedupePairs
+        let paints = requirements |> Seq.collect (fun r -> PaintRequirements.requiredPaintMaps r) |> dedupePaints
+        match PaintStore.preflightLayeredWithPaints store library textures state.TextureStore pairs paints with
         | Ok () -> Ok ()
         | Error reasons ->
             ProjectTextures.rollback assets state.TextureStore snapshot
@@ -499,16 +528,22 @@ let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorS
 /// preview/draft that must be cancelled.
 let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
     let hadStaticPreview = hasShaderPreviews state
+    let zones = state.Zones
+    let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
+    match ShaderUses.planLibraryChangeWithPrevious state.Shaders library regions state.Scenarios registry (Some assets) with
+    | Error reason -> do Diagnostics.reportf "external reload refused: %s" reason
+    | Ok plan ->
     do ImGui.cancelActiveInteraction()
     state.Textures <- textures
     if not (Map.isEmpty textures) || not (Map.isEmpty state.TextureStore.Statuses) then
         ignore (ProjectTextures.reconcile assets state.TextureStore textures)
+    do applyLiveRoleUpdates plan &state
     do setShaderLibrary library &state
     state.DefaultActorShader <- defaultActorShader
     if hadStaticPreview then
         for KeyValue (_, zone) in state.Zones do
             do Zone.refreshSurfaces zone
-    state.Scenarios <- registry
+    state.Scenarios <- plan.Scenarios
     state.Editor <-
         { state.Editor with
             Undo = UndoStack.create ()
@@ -523,6 +558,7 @@ let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLib
             NudgeBefore = None
             LayerNameEditing = false
             LayerNameEditLayer = None
+            LightEdit = None
             SkyGesture = None
             SkyUiZone = None
             SkyPickError = None
@@ -530,12 +566,34 @@ let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLib
 
 let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
     let hadStaticPreview = hasShaderPreviews state
+    let zones = state.Zones
+    let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
+    let planned =
+        match ShaderUses.planLibraryChangeWithPrevious state.Shaders library regions state.Scenarios registry None with
+        | Ok plan -> Ok (plan.LiveUpdates, plan.Scenarios)
+        | Error reason ->
+            match ShaderUses.planLiveRoleUpdates state.Shaders library regions with
+            | Ok updates -> Ok (updates, registry)
+            | Error liveReason -> Error (sprintf "%s; %s" reason liveReason)
+    match planned with
+    | Error reason -> do Diagnostics.reportf "external reload refused: %s" reason
+    | Ok (liveUpdates, scenarios) ->
     do ImGui.cancelActiveInteraction()
+    for update in liveUpdates do
+        match update with
+        | ShaderUses.PropRoleUpdate (zoneName, ref, _, after) ->
+            match state.Zones.TryGetValue zoneName with
+            | true, zone -> ignore (Zone.setPropPaint zone ref after)
+            | _ -> ()
+        | ShaderUses.PartRoleUpdate (zoneName, layerId, name, submeshIndex, submeshCount, _, after) ->
+            match state.Zones.TryGetValue zoneName with
+            | true, zone -> ignore (Zone.setPartPaint zone layerId name submeshIndex submeshCount after)
+            | _ -> ()
     do setShaderLibrary library &state
     state.DefaultActorShader <- defaultActorShader
     if hadStaticPreview then
         for KeyValue (_, zone) in state.Zones do do Zone.refreshSurfaces zone
-    state.Scenarios <- registry
+    state.Scenarios <- scenarios
     state.Editor <-
         { state.Editor with
             Undo = UndoStack.create ()
@@ -550,6 +608,7 @@ let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorSha
             NudgeBefore = None
             LayerNameEditing = false
             LayerNameEditLayer = None
+            LightEdit = None
             SkyGesture = None
             SkyUiZone = None
             SkyPickError = None

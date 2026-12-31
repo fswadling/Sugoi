@@ -72,6 +72,7 @@
     <Compile Include="SplatMapTests.fs" />
     <Compile Include="PaintStoreTests.fs" />
     <Compile Include="PaintTargetTests.fs" />
+    <Compile Include="PaintRolesTests.fs" />
     <Compile Include="PaintToolTests.fs" />
     <Compile Include="CullingTests.fs" />
     <Compile Include="ActorBoundsTests.fs" />

@@ -786,3 +786,38 @@ let ``texture layer resolution retains resource and tile across visibility and s
     match SurfaceResolver.validateLayerEligibilityWith library parked.Shader [ (blended, 0, 1, Surface.emptyAssignments) ] with
     | Error reason -> Assert.Contains("opaque static geometry", reason)
     | Ok () -> Assert.Fail "expected a texture layer on blended geometry to be rejected"
+
+[<Fact>]
+let ``cel no-map binding stays on the base shortcut and emits no empty-key requirement`` () =
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let shared = headlessSharedWith assets
+    let zone = newZone ()
+    let mutable state = stateWithZone zone
+    let surface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (Surface.Constant 0.7f))
+            None
+    let library =
+        TestSupport.addLayeredDefinition "PbrL" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "CelL" (TestSupport.layeredComposition Surface.Cel surface)
+    zone.Library <- library
+    state.Shaders <- library
+    let layerId = TestSupport.installLinked zone state.Physics assets "room" "room"
+    let layer = (Zone.tryLayer zone layerId).Value
+    do Zone.setLayerSettings zone state.Physics assets layerId { layer.Settings with Shader = testAssignment "CelL" }
+    let requirements = PaintRequirements.cached zone
+    Assert.Empty(requirements.Pairs)
+    let celLayer = (Zone.tryLayer zone layerId).Value
+    let mutable found = false
+    celLayer.Parts.IteriAlive (fun _ _ part ->
+        if not found then
+            found <- true
+            Assert.Equal(Surface.StaticCel, part.Renderer.Slice.[0].Technique)
+            Assert.Equal("CelL", part.Renderer.Slice.[0].LayeredKey))
+    Assert.True(found)
+    // Switching to PBR with the active binding creates the empty-key requirement and refreshes.
+    do Zone.setLayerSettings zone state.Physics assets layerId { celLayer.Settings with Shader = testAssignment "PbrL" }
+    let after = PaintRequirements.cached zone
+    Assert.False(obj.ReferenceEquals(requirements, after))
+    Assert.Contains(struct ("PbrL", ""), after.Pairs)

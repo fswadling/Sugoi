@@ -2758,3 +2758,479 @@ let ``a play/edit mode transition resets trigger occupancy silently and resuming
     do GameplayScreen.applyModeTransition false &state
     Assert.True((Zone.tryTriggerAt zone trigger).Value.Triggered)
     Assert.Equal(ValueSome trigger, state.InteractableTrigger)
+
+// ── spec 128 external reload role validation and accepted reload ──
+
+let private roleExternalFixture () =
+    let assets = managerWith [] [ "crate", crateAsset () ] []
+    let shared = headlessSharedWith assets
+    let mutable state = newState ()
+    let zone = GameplayState.activeZone state
+    let independentSurface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            None
+    let blendSurface =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Moss" SplatMap.Blend |]
+            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            None
+    let baseLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr independentSurface)
+        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blendSurface)
+    let candidate =
+        testShaderLibrary
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr blendSurface)
+        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blendSurface)
+    zone.Library <- baseLibrary
+    state.Shaders <- baseLibrary
+    let ref = Zone.spawnProp zone state.Physics assets (entity "live") "crate"
+    do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "Ind"); Slots = [||] }
+    shared, state, zone, ref, baseLibrary, candidate
+
+let private roleScenarioContents (name: string) (map: SplatMap.Map) : ScenarioRegistry.ScenarioContents =
+    let propState : PropState =
+        { Base = entity name
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (testAssignment "Ind"); Slots = [||] }
+          Paint = Some (SplatMap.Painted map) }
+    let zone : ScenarioZone.ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| propState |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+
+[<Fact>]
+let ``external reload rejects over-budget role changes across live and registered paint`` () =
+    let shared, initial, zone, ref, baseLibrary, candidate = roleExternalFixture ()
+    let mutable state = initial
+    let liveMap =
+        TestSupport.mapWith 1 1 [| 100uy; 0uy; 50uy; 0uy |]
+            (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    match Zone.setPropPaint zone ref (Some (SplatMap.Painted liveMap)) with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let overMap =
+        TestSupport.mapWith 1 1 [| 150uy; 0uy; 150uy; 0uy |]
+            (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    let registry = ScenarioRegistry.setContents "Intro" (Some (roleScenarioContents "registered" overMap)) (ScenarioRegistry.create ())
+    match GameplayState.validateExternalReloadWith state.Textures candidate None registry shared.Assets state with
+    | Ok () -> Assert.Fail "an over-budget role change in a registered scenario must reject the reload"
+    | Error reason ->
+        Assert.Contains("scenario 'Intro'", reason)
+        Assert.Contains("Blue", reason)
+        Assert.Contains("Blend budget", reason)
+    Assert.True(obj.ReferenceEquals(baseLibrary, state.Shaders))
+    Assert.Equal(Some (SplatMap.Painted liveMap), Zone.getPropPaint zone ref)
+    // With a within-budget registered paint the reload succeeds and updates both retained roles.
+    let validMap =
+        TestSupport.mapWith 1 1 [| 100uy; 0uy; 40uy; 0uy |]
+            (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    let validRegistry = ScenarioRegistry.setContents "Intro" (Some (roleScenarioContents "registered" validMap)) (ScenarioRegistry.create ())
+    match GameplayState.validateExternalReloadWith state.Textures candidate None validRegistry shared.Assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    GameplayState.acceptExternalReloadWith shared.Assets state.Textures candidate None validRegistry &state
+    match Zone.getPropPaint zone ref with
+    | Some (SplatMap.Painted updated) ->
+        Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
+        Assert.Equal<byte array>(liveMap.Weights, updated.Weights)
+    | _ -> Assert.Fail "expected live roles updated on accepted reload"
+    let registeredProp =
+        (Map.find GameplayState.startZone ((ScenarioRegistry.tryContents "Intro" state.Scenarios).Value).Zones).Staging.Props.[0]
+    match registeredProp.Paint with
+    | Some (SplatMap.Painted updated) ->
+        Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
+        Assert.Equal<byte array>(validMap.Weights, updated.Weights)
+    | _ -> Assert.Fail "expected registered roles updated on accepted reload"
+
+[<Fact>]
+let ``external reload accepts label-only changes for unloaded scenario candidates`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let oldLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "SlotA" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "SlotB" (TestSupport.layeredComposition Surface.Pbr (red "Polish2" SplatMap.Independent))
+    let newLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "SlotA" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+        |> addLayeredDefinition "SlotB" (TestSupport.layeredComposition Surface.Pbr (red "Polish2" SplatMap.Independent))
+    let assignments : Surface.Assignments =
+        { Whole = Some (testAssignment "Whole")
+          Slots =
+            [| { MaterialIndex = 0; Assignment = testAssignment "SlotA" }
+               { MaterialIndex = 1; Assignment = testAssignment "SlotB" } |] }
+    let prop : PropState =
+        { Base = entity "unloaded"
+          AssetId = None
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = assignments
+          Paint = None }
+    let zone : ScenarioZone.ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| prop |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let previousRegistry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- oldLibrary
+    state.Scenarios <- previousRegistry
+    let assets = managerWith [] [] []
+    match GameplayState.validateExternalReloadWith state.Textures newLibrary None previousRegistry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``external reload accepts simultaneous shader and scenario assignment changes`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let previousLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "A" (TestSupport.layeredComposition Surface.Pbr (red "A" SplatMap.Blend))
+        |> addLayeredDefinition "C" (TestSupport.layeredComposition Surface.Pbr (red "C" SplatMap.Independent))
+    let nextLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "A" (TestSupport.layeredComposition Surface.Pbr (red "A" SplatMap.Independent))
+        |> addLayeredDefinition "C" (TestSupport.layeredComposition Surface.Pbr (red "C" SplatMap.Independent))
+    let assignments (whole: string) (slots: (int * string) array) : Surface.Assignments =
+        { Whole = Some (testAssignment whole)
+          Slots = slots |> Array.map (fun (index, name) -> { MaterialIndex = index; Assignment = testAssignment name }) }
+    let contents (a: Surface.Assignments) : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging =
+                { ZoneTemplate.empty with
+                    Props =
+                        [| { Base = entity "p"
+                             AssetId = None
+                             SubmeshIndex = 0
+                             SubmeshCount = 1
+                             Surfaces = a
+                             Paint = None } |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let previousRegistry = ScenarioRegistry.setContents "Intro" (Some (contents (assignments "A" [| 0, "A"; 1, "A" |]))) (ScenarioRegistry.create ())
+    let nextRegistry = ScenarioRegistry.setContents "Intro" (Some (contents (assignments "A" [| 0, "A"; 1, "C" |]))) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- previousLibrary
+    state.Scenarios <- previousRegistry
+    let assets = managerWith [] [] []
+    match GameplayState.validateExternalReloadWith state.Textures nextLibrary None nextRegistry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``scenario prop role validation uses the whole prop asset material membership`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let library =
+        testShaderLibrary
+        |> addLayeredDefinition "BlendRole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "IndRole" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let asset =
+        TestSupport.residentAsset "twoslot"
+            [| { TestSupport.triangleSubmesh () with MaterialIndex = 0 }
+               { TestSupport.triangleSubmesh () with MaterialIndex = 1 } |]
+            [||]
+    let assets = managerWith [] [ "twoslot", asset ] []
+    let assignments : Surface.Assignments =
+        { Whole = Some (testAssignment "BlendRole")
+          Slots = [| { MaterialIndex = 1; Assignment = testAssignment "IndRole" } |] }
+    let prop : PropState =
+        { Base = entity "p"
+          AssetId = Some "twoslot"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = assignments
+          Paint = None }
+    let zone : ScenarioZone.ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| prop |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- library
+    state.Scenarios <- registry
+    match GameplayState.validateExternalReloadWith state.Textures library None registry assets state with
+    | Ok () -> Assert.Fail "stored prop submesh range must not hide a conflicting material slot"
+    | Error reason ->
+        Assert.Contains("conflicting roles", reason)
+        Assert.Contains("Red", reason)
+
+[<Fact>]
+let ``duplicate scenario prop names match previous instances by occurrence`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let previousLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let nextLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+    let makeProp (surfaces: Surface.Assignments) : PropState =
+        { Base = entity "duplicate"
+          AssetId = None
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = surfaces
+          Paint = None }
+    let firstAssignments =
+        { Whole = Some (testAssignment "Whole"); Slots = [||] } : Surface.Assignments
+    let secondAssignments : Surface.Assignments =
+        { Whole = Some (testAssignment "Whole")
+          Slots = [| { MaterialIndex = 0; Assignment = testAssignment "Ind" } |] }
+    let contents : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Props = [| makeProp firstAssignments; makeProp secondAssignments |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- previousLibrary
+    state.Scenarios <- registry
+    let assets = managerWith [] [] []
+    match GameplayState.validateExternalReloadWith state.Textures nextLibrary None registry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``duplicate scenario layer names match previous instances by content signature`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let previousLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let nextLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+    let assignments (whole: string) (slots: (int * string) array) : Surface.Assignments =
+        { Whole = Some (testAssignment whole)
+          Slots = slots |> Array.map (fun (index, name) -> { MaterialIndex = index; Assignment = testAssignment name }) }
+    let layerWith (a: Surface.Assignments) (x: float32) : ZoneTemplate.LayerTemplate =
+        let partSurface : Surface.PartSurface = { Name = "p"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = a }
+        { Name = "dupe"
+          AssetId = "missing"
+          Placement = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) }
+          Settings = { TestSupport.testLayerSettings with PartSurfaces = [| partSurface |] }
+          Link = Editable
+          Parts = [||]
+          PartMotions = Map.empty }
+    let contents : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Layers = [| layerWith (assignments "Whole" [||]) 0.0f; layerWith (assignments "Whole" [| 0, "Ind" |]) 1.0f |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- previousLibrary
+    state.Scenarios <- registry
+    let assets = managerWith [] [] []
+    match GameplayState.validateExternalReloadWith state.Textures nextLibrary None registry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``removing the first duplicate scenario prop still matches the remaining prop`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let previousLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let nextLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+    let makeProp (a: Surface.Assignments) : PropState =
+        { Base = entity "duplicate"
+          AssetId = None
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = a
+          Paint = None }
+    let first : Surface.Assignments = { Whole = Some (testAssignment "Whole"); Slots = [||] }
+    let second : Surface.Assignments =
+        { Whole = Some (testAssignment "Whole")
+          Slots = [| { MaterialIndex = 0; Assignment = testAssignment "Ind" } |] }
+    let contents (props: PropState array) : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Props = props }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let previousRegistry = ScenarioRegistry.setContents "Intro" (Some (contents [| makeProp first; makeProp second |])) (ScenarioRegistry.create ())
+    let nextRegistry = ScenarioRegistry.setContents "Intro" (Some (contents [| makeProp second |])) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- previousLibrary
+    state.Scenarios <- previousRegistry
+    let assets = managerWith [] [] []
+    match GameplayState.validateExternalReloadWith state.Textures nextLibrary None nextRegistry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``registered scenario missing part uses conservative stored role validation`` () =
+    let blue role =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" role |]
+            None None
+    let previousLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (blue SplatMap.Independent))
+    let nextLibrary =
+        testShaderLibrary
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (blue SplatMap.Blend))
+    let assets = managerWith [] [] [ "room", roomAsset () ]
+    let overBudget =
+        TestSupport.mapWith 1 1 [| 255uy; 0uy; 204uy; 0uy |]
+            (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    let safe =
+        TestSupport.mapWith 1 1 [| 0uy; 0uy; 204uy; 0uy |]
+            (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
+    let contents (map: SplatMap.Map) : ScenarioRegistry.ScenarioContents =
+        let layer : ZoneTemplate.LayerTemplate =
+            { Name = "room"
+              AssetId = "room"
+              Placement = transformIdentity
+              Settings =
+                { TestSupport.testLayerSettings with
+                    Shader = testAssignment "Ind"
+                    PartPaints = [| { Name = "ghost"; SubmeshIndex = 5; SubmeshCount = 1; Paint = Some (SplatMap.Painted map) } |] }
+              Link = Linked
+              Parts = [||]
+              PartMotions = Map.empty }
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let overRegistry = ScenarioRegistry.setContents "Intro" (Some (contents overBudget)) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- previousLibrary
+    state.Scenarios <- overRegistry
+    match GameplayState.validateExternalReloadWith state.Textures nextLibrary None overRegistry assets state with
+    | Error reason -> Assert.Contains("Blend budget", reason)
+    | Ok () -> Assert.Fail "missing stored part must use conservative role validation"
+    // A safe conversion updates the missing part's retained role even with a resident asset.
+    let safeRegistry = ScenarioRegistry.setContents "Intro" (Some (contents safe)) (ScenarioRegistry.create ())
+    let mutable safeState = newState ()
+    safeState.Shaders <- previousLibrary
+    safeState.Scenarios <- safeRegistry
+    match GameplayState.validateExternalReloadWith safeState.Textures nextLibrary None safeRegistry assets safeState with
+    | Error reason -> Assert.Fail reason
+    | Ok () ->
+        GameplayState.acceptExternalReloadWith assets safeState.Textures nextLibrary None safeRegistry &safeState
+        let layer = (Map.find GameplayState.startZone ((ScenarioRegistry.tryContents "Intro" safeState.Scenarios).Value).Zones).Staging.Layers.[0]
+        match EnvironmentLayer.findPartPaint layer.Settings.PartPaints "ghost" 5 1 with
+        | ValueSome entry ->
+            match entry.Paint with
+            | Some (SplatMap.Painted updated) ->
+                Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
+                Assert.Equal<byte array>(safe.Weights, updated.Weights)
+            | _ -> Assert.Fail "missing part paint was not retained"
+        | ValueNone -> Assert.Fail "missing part paint entry disappeared"
+
+[<Fact>]
+let ``editable scenario layer parts resolve exact material membership from resident geometry`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let library =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let assets =
+        managerWith [] []
+            [ "two",
+              TestSupport.residentAsset "two" [| TestSupport.triangleSubmesh (); TestSupport.triangleSubmesh () |]
+                  [| TestSupport.environmentPart "p0" 0 1; TestSupport.environmentPart "p1" 1 1 |] ]
+    let makePart (name: string) (index: int) : PropState =
+        { Base = entity name
+          AssetId = Some "two"
+          SubmeshIndex = index
+          SubmeshCount = 1
+          Surfaces = Surface.emptyAssignments
+          Paint = None }
+    let overrideFor (name: string) (index: int) : Surface.PartSurface =
+        { Name = name
+          SubmeshIndex = index
+          SubmeshCount = 1
+          Assignments = { Whole = None; Slots = [| { MaterialIndex = index; Assignment = testAssignment "Ind" } |] } }
+    let layer : ZoneTemplate.LayerTemplate =
+        { Name = "two"
+          AssetId = "two"
+          Placement = transformIdentity
+          Settings =
+            { TestSupport.testLayerSettings with
+                Shader = testAssignment "Whole"
+                PartSurfaces = [| overrideFor "p0" 0; overrideFor "p1" 1 |] }
+          Link = Editable
+          Parts = [| makePart "p0" 0; makePart "p1" 1 |]
+          PartMotions = Map.empty }
+    let contents : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- library
+    match GameplayState.validateExternalReloadWith state.Textures library None registry assets state with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+
+[<Fact>]
+let ``editable scenario layer rejects stored parts missing from the asset part table`` () =
+    let red name role =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
+    let library =
+        testShaderLibrary
+        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+    let assets =
+        managerWith [] []
+            [ "two",
+              TestSupport.residentAsset "two" [| TestSupport.triangleSubmesh (); TestSupport.triangleSubmesh () |]
+                  [| TestSupport.environmentPart "left" 0 1; TestSupport.environmentPart "right" 1 1 |] ]
+    let storedPart : PropState =
+        { Base = entity "whole"
+          AssetId = Some "two"
+          SubmeshIndex = 0
+          SubmeshCount = 2
+          Surfaces = Surface.emptyAssignments
+          Paint = None }
+    let assignments =
+        { Whole = None
+          Slots =
+            [| { MaterialIndex = 0; Assignment = testAssignment "Ind" }
+               { MaterialIndex = 1; Assignment = testAssignment "Ind" } |] } : Surface.Assignments
+    let partSurface : Surface.PartSurface =
+        { Name = "whole"; SubmeshIndex = 0; SubmeshCount = 2; Assignments = assignments }
+    let layer : ZoneTemplate.LayerTemplate =
+        { Name = "two"
+          AssetId = "two"
+          Placement = transformIdentity
+          Settings =
+            { TestSupport.testLayerSettings with
+                Shader = testAssignment "Whole"
+                PartSurfaces = [| partSurface |] }
+          Link = Editable
+          Parts = [| storedPart |]
+          PartMotions = Map.empty }
+    let contents : ScenarioRegistry.ScenarioContents =
+        let zone : ScenarioZone.ScenarioZone =
+            { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
+              Actors = [||]; Waypoints = [||]; Triggers = [||] }
+        { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
+    let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
+    let mutable state = newState ()
+    state.Shaders <- library
+    match GameplayState.validateExternalReloadWith state.Textures library None registry assets state with
+    | Ok () -> Assert.Fail "stored part range must resolve in the asset part table"
+    | Error reason -> Assert.Contains("material-membership-unavailable", reason)

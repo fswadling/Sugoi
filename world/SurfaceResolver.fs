@@ -23,6 +23,13 @@ let private textureTechnique (lighting: Surface.Lighting) : Surface.Technique =
     | Surface.Pbr -> Surface.StaticTexturePbr
     | Surface.Cel -> Surface.StaticTextureCel
 
+/// Layered PBR definitions carrying any active roughness/metallic binding must stay on the
+/// layered technique even before a paint map exists (empty paint key / shared zero sampler).
+let hasActiveParameterBinding (composition: Surface.Composition) : bool =
+    match composition.Lighting, composition.Surface with
+    | Surface.Pbr, Surface.Layered layered -> layered.Roughness.IsSome || layered.Metallic.IsSome
+    | _ -> false
+
 let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry =
     let composition = resolved.Effective
     match composition.Surface, sub.Material.AlphaMode with
@@ -38,6 +45,11 @@ let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.
                 PaintKey = paintKey
                 InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(map.OriginX, map.OriginZ, map.ExtentX, map.ExtentZ) } }
         | None ->
+            if hasActiveParameterBinding composition then
+                { Surface.emptyResolved with
+                    Technique = Surface.StaticLayeredPbr
+                    LayeredKey = layeredKey }
+            else
             match layered.Base with
             | Surface.ImportedBase ->
                 { Surface.emptyResolved with Technique = baseTechnique composition.Lighting; LayeredKey = layeredKey }

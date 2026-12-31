@@ -12,7 +12,8 @@ layout(location = 0) out vec4 outColor;
 #include "common/pbr.glsl"
 
 void main() {
-    vec4 w = splatWeights(vSplatUV);
+    vec4 coverage = splatCoverage(vSplatUV);
+    vec4 w = splatWeights(coverage);
     float baseWeight = max(0.0, 1.0 - (w.r + w.g + w.b + w.a));
     vec3 Ngeo = normalize(vWorldNormal);
 
@@ -58,6 +59,11 @@ void main() {
     float total = max(baseWeight + w.r + w.g + w.b + w.a, 1e-5);
     roughness = clamp(roughness / total, 0.05, 1.0);
     metallic = clamp(metallic / total, 0.0, 1.0);
+
+    // PBR scalar parameter bindings evaluate after texture blending and before lighting, including
+    // at zero coverage without a paint map (constants, explicit zero, OriginalMaterial).
+    roughness = clamp(evalBinding(mat.uRoughBinding, roughness, coverage), 0.05, 1.0);
+    metallic = clamp(evalBinding(mat.uMetalBinding, metallic, coverage), 0.0, 1.0);
 
     vec3 color = pbrLighting(albedo, N, roughness, metallic, emissive, vWorldPos);
     color = pow(color, vec3(1.0 / 2.2));

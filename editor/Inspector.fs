@@ -607,28 +607,53 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
 let private drawLighting (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) : unit =
     if not (ImGui.collapsingHeader("Lighting", 0)) then () else
 
-    // ── the sun's angles: bounded, so the derived direction is never degenerate (FR-009) ──
-    let mutable pitch = zone.Light.Pitch
-    do ImGui.dragFloat("Sun Pitch", &pitch, 0.5f, 10.0f, 90.0f, "%.1f", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() then
-        do Selection.setLight shared &state (fun light -> { light with Pitch = pitch })
+    // ── Bind the numeric controls to one retained working light so an active drag accumulates
+    // before the single commit on release (the same pattern as the Layer Inspector). ──
+    let zoneName = state.ActiveZone
+    let prior =
+        match state.Editor.LightEdit with
+        | Some edit when edit.Zone = zoneName -> Some edit
+        | Some _ ->
+            state.Editor <- { state.Editor with LightEdit = None }
+            None
+        | None -> None
+    let mutable working =
+        match prior with
+        | Some edit -> edit.Working
+        | None -> zone.Light
+    let mutable live = false
+    let drag (label: string) (get: Texture.LightSettings -> float32) (set: Texture.LightSettings -> float32 -> Texture.LightSettings) (speed: float32) (minimum: float32) (maximum: float32) (format: string) : bool =
+        let mutable value = get working
+        do ImGui.dragFloat(label, &value, speed, minimum, maximum, format, 0) |> ignore
+        let active = ImGui.isItemActive()
+        let committed = ImGui.isItemDeactivatedAfterEdit()
+        if active then live <- true
+        if active || committed then working <- set working value
+        committed
 
-    let mutable yaw = zone.Light.Yaw
-    do ImGui.dragFloat("Sun Yaw", &yaw, 1.0f, 0.0f, 360.0f, "%.1f", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() then
-        do Selection.setLight shared &state (fun light -> { light with Yaw = yaw })
+    // ── the sun's angles: bounded, so the derived direction is never degenerate (FR-009) ──
+    if drag "Sun Pitch" (fun light -> light.Pitch) (fun light value -> { light with Pitch = value }) 0.5f 10.0f 90.0f "%.1f" then
+        do Selection.setLight shared &state (fun _ -> working)
+
+    if drag "Sun Yaw" (fun light -> light.Yaw) (fun light value -> { light with Yaw = value }) 1.0f 0.0f 360.0f "%.1f" then
+        do Selection.setLight shared &state (fun _ -> working)
 
     // ── the light colour: a shared picker over the reused buffer ──
-    let committed, live = colourPicker "Light Colour" state.Editor.LightColorBuffer state.Editor.LightColorEditing zone.Light.Color
+    let committed, colourLive = colourPicker "Light Colour" state.Editor.LightColorBuffer state.Editor.LightColorEditing zone.Light.Color
     if committed then
         let buffer = state.Editor.LightColorBuffer
         do Selection.setLight shared &state (fun light -> { light with Color = Vector3(buffer.[0], buffer.[1], buffer.[2]) })
-    state.Editor <- { state.Editor with LightColorEditing = live }
+    state.Editor <- { state.Editor with LightColorEditing = colourLive }
 
-    let mutable ambient = zone.Light.Ambient
-    do ImGui.dragFloat("Ambient", &ambient, 0.01f, 0.1f, 1.5f, "%.2f", 0) |> ignore
-    if ImGui.isItemDeactivatedAfterEdit() then
-        do Selection.setLight shared &state (fun light -> { light with Ambient = ambient })
+    if drag "Ambient" (fun light -> light.Ambient) (fun light value -> { light with Ambient = value }) 0.01f 0.1f 1.5f "%.2f" then
+        do Selection.setLight shared &state (fun _ -> working)
+
+    if live then
+        state.Editor <- { state.Editor with LightEdit = Some { Zone = zoneName; Working = working } }
+    else
+        match state.Editor.LightEdit with
+        | Some edit when edit.Zone = zoneName -> state.Editor <- { state.Editor with LightEdit = None }
+        | _ -> ()
 
 // The active zone's sky (spec 092, spec 112): the Inspector's fallback subject, beside the lighting.
 // The mode combo commits one `SetSkydome` step; procedural colours use the shared scaffold and its
@@ -1235,6 +1260,14 @@ let private drawSurfaces (shared: SharedState.SharedState) (state: byref<Gamepla
 
 let private channelLabel (channel : SplatMap.PaintChannel) : string = SplatMap.channelName channel
 
+let private paintEndpointText (endpoint: Surface.ScalarEndpoint) : string =
+    match endpoint with
+    | Surface.OriginalMaterial -> "OriginalMaterial"
+    | Surface.Explicit value -> sprintf "%.2f" value
+
+let private scalarSettingRange (setting: string) : string =
+    if setting = "Roughness" then "0.05..1" else "0..1"
+
 let private drawPaintSection (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     do ImGui.separator()
     do ImGui.textUnformatted "Paint"
@@ -1267,17 +1300,49 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         | _ -> ()
     | Ok target ->
         do ImGui.textUnformatted (sprintf "Target: %s" target.Name)
-        let channelText =
-            target.Channels
-            |> List.map channelLabel
+        let summaries = target.ChannelSummaries
+        let summaryFor channel = summaries |> Array.tryFind (fun summary -> summary.Channel = channel)
+        // The role vector includes retained (possibly dormant) channels not present in the summaries.
+        let roleText =
+            PaintRoles.channelOrder
+            |> Array.map (fun channel -> sprintf "%s %s" (channelLabel channel) (PaintRoles.roleName (SplatMap.roleOf channel target.RoleVector)))
+            |> Array.toList
             |> String.concat ", "
-        do ImGui.textUnformatted (sprintf "Channels: %s" (if channelText = "" then "(none)" else channelText))
+        do ImGui.textUnformatted (sprintf "Target roles: %s" roleText)
+        if summaries.Length = 0 then
+            do ImGui.textUnformatted "Channels: (none)"
+        else
+            do ImGui.textUnformatted "Channels:"
+            for summary in summaries do
+                let names =
+                    match summary.Names with
+                    | [] -> channelLabel summary.Channel
+                    | values -> String.concat " / " values
+                let offered = if summary.Used then "" else " (declared, unused - not offered)"
+                do ImGui.textUnformatted (sprintf "  %s '%s' [%s]%s" (channelLabel summary.Channel) names (PaintRoles.roleName summary.Role) offered)
+                for consumer in summary.Consumers do
+                    match consumer with
+                    | PaintRoles.TextureLayer (slot, resource) ->
+                        do ImGui.textUnformatted (sprintf "    Slot %d texture '%s'" slot resource)
+                    | PaintRoles.ScalarSetting (slot, setting, zero, full) ->
+                        do ImGui.textUnformatted (sprintf "    Slot %d %s zero %s full %.2f (range %s)" slot setting (paintEndpointText zero) full (scalarSettingRange setting))
+        let selectedChannel = state.Editor.PaintBrush.Channel
         for slot in target.Slots do
+            let consumers =
+                target.ChannelSummaries
+                |> Array.tryFind (fun summary -> summary.Channel = selectedChannel)
+                |> Option.map (fun summary -> summary.Consumers |> List.filter (function | PaintRoles.TextureLayer (s, _) | PaintRoles.ScalarSetting (s, _, _, _) -> s = slot.SubmeshIndex))
+                |> Option.defaultValue []
             let uses =
-                match Map.tryFind state.Editor.PaintBrush.Channel slot.ChannelTexture with
-                | Some resource -> resource
-                | None -> "does not use this channel"
-            do ImGui.textUnformatted (sprintf "  Slot %d [%s]: %s (can lose other enabled coverage)" slot.SubmeshIndex slot.Definition uses)
+                match consumers with
+                | [] -> "does not use this channel"
+                | values ->
+                    values
+                    |> List.map (function
+                        | PaintRoles.TextureLayer (_, resource) -> sprintf "texture '%s'" resource
+                        | PaintRoles.ScalarSetting (_, setting, zero, full) -> sprintf "%s %s..%.2f" setting (paintEndpointText zero) full)
+                    |> String.concat ", "
+            do ImGui.textUnformatted (sprintf "  Slot %d [%s]: %s" slot.SubmeshIndex slot.Definition uses)
         match target.Paint with
         | None -> do ImGui.textUnformatted "Status: unpainted"
         | Some (SplatMap.Painted map) ->
@@ -1313,6 +1378,7 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
             brush <- { brush with Hardness = hardness }; changed <- true
         let currentChannel = channelLabel brush.Channel
         if ImGui.beginCombo("Channel", currentChannel, 0) then
+            // Only channels with a consumer are offered as brush choices.
             for channel in target.Channels do
                 if ImGui.selectable(channelLabel channel) (channel = brush.Channel) then
                     brush <- { brush with Channel = channel }; changed <- true
@@ -1321,6 +1387,29 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         let mutable erase = brush.Erase
         if ImGui.checkbox("Erase", &erase) then
             brush <- { brush with Erase = erase }; changed <- true
+        let selectedRole = SplatMap.roleOf brush.Channel target.RoleVector
+        if selectedRole = SplatMap.Independent && List.contains brush.Channel target.Channels then
+            let mutable coverage = brush.TargetCoverage * 100.0f
+            if ImGui.dragFloat("Target coverage", &coverage, 1.0f, 0.0f, 100.0f, "%.0f%%", 0) then
+                brush <- { brush with TargetCoverage = max 0.0f (min 1.0f (coverage / 100.0f)) }; changed <- true
+            if brush.Erase then
+                do ImGui.textUnformatted "Erase targets zero; target coverage is ignored while erasing."
+        elif selectedRole = SplatMap.Blend then
+            // Name the other Blend weights (including dormant retained Blend channels) that can decrease.
+            let decreased =
+                PaintRoles.channelOrder
+                |> Array.filter (fun channel -> channel <> brush.Channel && SplatMap.roleOf channel target.RoleVector = SplatMap.Blend)
+                |> Array.map (fun channel ->
+                    match summaryFor channel with
+                    | Some summary when summary.Used ->
+                        let name = match summary.Names with name :: _ -> name | [] -> channelLabel channel
+                        sprintf "%s '%s'" (channelLabel channel) name
+                    | Some summary ->
+                        let name = match summary.Names with name :: _ -> name | [] -> channelLabel channel
+                        sprintf "%s '%s' (dormant)" (channelLabel channel) name
+                    | None -> sprintf "%s (dormant)" (channelLabel channel))
+            if decreased.Length > 0 then
+                do ImGui.textUnformatted (sprintf "Blend stroke can decrease other Blend weights: %s" (String.concat ", " (Array.toList decreased)))
         if changed then state.Editor <- { state.Editor with PaintBrush = brush }
         match target.Paint with
         | Some (SplatMap.Painted map) ->

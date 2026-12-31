@@ -23,12 +23,29 @@ type LayeredBase =
     | ImportedBase
     | ProjectBase of LayeredTexture
 
+[<Struct>]
+type ChannelDeclaration =
+    { Channel : PaintChannel
+      Name : string
+      Role : ChannelRole }
+
+type ScalarEndpoint =
+    | Explicit of float32
+    | OriginalMaterial
+
+type ScalarBinding =
+    | Constant of float32
+    | Painted of PaintChannel * ScalarEndpoint * float32
+
 type LayeredSurface =
     { Base : LayeredBase
       Red : LayeredTexture option
       Green : LayeredTexture option
       Blue : LayeredTexture option
-      Alpha : LayeredTexture option }
+      Alpha : LayeredTexture option
+      Channels : ChannelDeclaration array
+      Roughness : ScalarBinding option
+      Metallic : ScalarBinding option }
 
 type Expression =
     | Imported
@@ -62,6 +79,26 @@ let layeredChannels (layered: LayeredSurface) : (PaintChannel * LayeredTexture) 
         match value with
         | Some texture -> yield channel, texture
         | None -> () ]
+
+type EffectiveDeclaration =
+    { Channel : PaintChannel
+      Name : string
+      Role : ChannelRole
+      Explicit : bool }
+
+let effectiveDeclarations (layered: LayeredSurface) : EffectiveDeclaration array =
+    let explicit = layered.Channels |> Array.map (fun declaration -> { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role; Explicit = true })
+    let implicitDeclarations =
+        [ for channel, _ in layeredChannels layered do
+            if explicit |> Array.exists (fun declaration -> declaration.Channel = channel) |> not then
+                yield { Channel = channel; Name = SplatMap.channelName channel; Role = ChannelRole.Blend; Explicit = false } ]
+    Array.append explicit (List.toArray implicitDeclarations)
+
+let declarationFor (layered: LayeredSurface) (channel: PaintChannel) : EffectiveDeclaration option =
+    effectiveDeclarations layered |> Array.tryFind (fun declaration -> declaration.Channel = channel)
+
+let roleFor (layered: LayeredSurface) (channel: PaintChannel) : ChannelRole option =
+    declarationFor layered channel |> Option.map (fun declaration -> declaration.Role)
 
 let layeredBaseTexture (layered: LayeredSurface) : LayeredTexture option =
     match layered.Base with
@@ -243,6 +280,33 @@ let private validateLayeredTexture (texture: LayeredTexture) : Result<unit, stri
     | Error reason -> Error reason
     | Ok () -> validateTileMetres texture.TileMetres
 
+let private bindingRange (binding: ScalarBinding) : float32 * float32 =
+    match binding with
+    | Constant _ -> 0.05f, 1.0f
+    | Painted _ -> 0.05f, 1.0f
+
+let validateScalarValue (minimum: float32) (maximum: float32) (value: float32) : Result<unit, string> =
+    if Single.IsFinite value && value >= minimum && value <= maximum then Ok ()
+    else Error (sprintf "value %.4f must be finite and within %.2f..%.2f" value minimum maximum)
+
+let validateScalarBinding (range: float32 * float32) (declarations: EffectiveDeclaration array) (binding: ScalarBinding) : Result<unit, string> =
+    let minimum, maximum = range
+    match binding with
+    | Constant value -> validateScalarValue minimum maximum value
+    | Painted (channel, zero, full) ->
+    match validateScalarValue minimum maximum full with
+    | Error reason -> Error (sprintf "full endpoint: %s" reason)
+    | Ok () ->
+    match declarations |> Array.exists (fun declaration -> declaration.Channel = channel) with
+    | false -> Error (sprintf "binding references undeclared channel %s" (SplatMap.channelName channel))
+    | true ->
+    match zero with
+    | OriginalMaterial -> Ok ()
+    | Explicit value ->
+    match validateScalarValue minimum maximum value with
+    | Error reason -> Error (sprintf "zero endpoint: %s" reason)
+    | Ok () -> Ok ()
+
 let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
     let baseResult =
         match layered.Base with
@@ -251,19 +315,69 @@ let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
     match baseResult with
     | Error reason -> Error reason
     | Ok () ->
-    let channels = layeredChannels layered
-    if channels.IsEmpty then Error "a layered surface requires at least one enabled channel" else
+    let explicit = layered.Channels
     let mutable failure = None
     let mutable i = 0
-    while failure.IsNone && i < channels.Length do
-        let channel, texture = channels.[i]
-        match validateLayeredTexture texture with
-        | Error reason -> failure <- Some (sprintf "%s layer: %s" (channelName channel) reason)
-        | Ok () -> ()
+    while failure.IsNone && i < explicit.Length do
+        let declaration = explicit.[i]
+        do
+            let seen = explicit.[0 .. i - 1] |> Array.exists (fun other -> other.Channel = declaration.Channel)
+            if seen then failure <- Some (sprintf "%s declaration is duplicated" (SplatMap.channelName declaration.Channel))
+            elif String.IsNullOrWhiteSpace declaration.Name then
+                failure <- Some (sprintf "%s declaration name must be nonblank" (SplatMap.channelName declaration.Channel))
+            elif not (String.Equals(declaration.Name, declaration.Name.Trim(), StringComparison.Ordinal)) then
+                failure <- Some (sprintf "%s declaration name '%s' must be trimmed" (SplatMap.channelName declaration.Channel) declaration.Name)
+            elif declaration.Name |> Seq.exists Char.IsControl then
+                failure <- Some (sprintf "%s declaration name contains control characters" (SplatMap.channelName declaration.Channel))
         i <- i + 1
     match failure with
     | Some reason -> Error reason
-    | None -> Ok ()
+    | None ->
+    let channels = layeredChannels layered
+    let declarations = effectiveDeclarations layered
+    let mutable duplicateFailure = None
+    let mutable j = 0
+    while duplicateFailure.IsNone && j < declarations.Length do
+        let declaration = declarations.[j]
+        let duplicate =
+            declarations
+            |> Array.tryFind (fun other -> other.Name.Trim().ToLowerInvariant() = declaration.Name.Trim().ToLowerInvariant() && other.Channel <> declaration.Channel)
+        match duplicate with
+        | Some _ -> duplicateFailure <- Some (sprintf "channel declaration name '%s' is duplicated" declaration.Name)
+        | None -> ()
+        j <- j + 1
+    match duplicateFailure with
+    | Some reason -> Error reason
+    | None ->
+    if channels.IsEmpty && explicit.Length = 0 then Error "a layered surface requires at least one texture layer or declaration" else
+    let mutable textureFailure = None
+    let mutable k = 0
+    while textureFailure.IsNone && k < channels.Length do
+        let channel, texture = channels.[k]
+        match validateLayeredTexture texture with
+        | Error reason -> textureFailure <- Some (sprintf "%s layer: %s" (SplatMap.channelName channel) reason)
+        | Ok () ->
+            match declarationFor layered channel with
+            | Some declaration when declaration.Role = ChannelRole.Blend -> ()
+            | _ -> textureFailure <- Some (sprintf "%s layer requires a Blend declaration (set %s to Blend or disable its texture layer)" (SplatMap.channelName channel) (SplatMap.channelName channel))
+        k <- k + 1
+    match textureFailure with
+    | Some reason -> Error reason
+    | None ->
+    let roughnessResult =
+        match layered.Roughness with
+        | None -> Ok ()
+        | Some binding -> validateScalarBinding (0.05f, 1.0f) declarations binding
+    match roughnessResult with
+    | Error reason -> Error (sprintf "roughness: %s" reason)
+    | Ok () ->
+    let metallicResult =
+        match layered.Metallic with
+        | None -> Ok ()
+        | Some binding -> validateScalarBinding (0.0f, 1.0f) declarations binding
+    match metallicResult with
+    | Error reason -> Error (sprintf "metallic: %s" reason)
+    | Ok () -> Ok ()
 
 let validateExpression (expression: Expression) : Result<unit, string> =
     match expression with
