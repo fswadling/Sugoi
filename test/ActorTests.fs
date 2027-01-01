@@ -1322,16 +1322,16 @@ let ``culled actors skip upload and draw while simulation continues and re-entry
     Assert.Equal(live.AnimationSlots.Slots.[0].Value.Frame, culled.AnimationSlots.Slots.[0].Value.Frame)
     Assert.Equal(live.AutomaticWeights.[0], culled.AutomaticWeights.[0])
 
-// ── actor appearance resolution (spec 125) ──
+// ── actor appearance resolution (spec 132) ──
 
-let private actorLibrary (settings: Surface.ActorSettings) : ShaderLibrary.ShaderLibrary =
+let private actorLibrary () : ShaderLibrary.ShaderLibrary =
     ShaderLibrary.empty
-    |> ShaderLibrary.tryCreate "Cel" Surface.actorDefault
-    |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "Cel" settings library)
+    |> ShaderLibrary.tryCreate "Anime" Surface.defaultActor
+    |> Result.bind (fun library -> ShaderLibrary.tryCreate "Other" Surface.defaultActor library)
     |> function Ok library -> library | Error reason -> failwith reason
 
 [<Fact>]
-let ``all face and outline combinations select the actor appearance without resetting runtime state`` () =
+let ``an anime actor reference selects the actor appearance without resetting runtime state`` () =
     let asset = mixedAsset ()
     let mutable r = ActorRender.create 0n asset
     ActorRender.setMorphWeight &r "Smile" 0.7f
@@ -1344,28 +1344,25 @@ let ``all face and outline combinations select the actor appearance without rese
     let smile = ActorRender.tryMorphWeight &r "Smile"
     r.LocomotionClip <- "Idle"
     Assert.Equal(Some 0.7f, smile)
-    for faceLighting in [ true; false ] do
-        for outlines in [ true; false ] do
-            let settings : Surface.ActorSettings = { FaceLighting = faceLighting; Outlines = outlines }
-            ActorRender.applyShader (actorLibrary settings) (Some "Cel") &r
-            let appearance = r.Appearance
-            Assert.False appearance.Diagnostic
-            Assert.Equal(Surface.actorDefault, appearance.Composition)
-            Assert.Equal(faceLighting, appearance.FaceLighting)
-            Assert.Equal(outlines, appearance.Outlines)
-            Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique r)
-            Assert.Equal(faceLighting, ActorRender.faceLightingEnabled appearance)
-            Assert.Equal(outlines, ActorRender.outlineEnabled appearance)
-            Assert.Equal(frame, r.AnimationSlots.Slots.[0].Value.Frame)
-            Assert.Equal<Matrix4x4 array>(local, r.Pose.Local)
-            Assert.Equal<Matrix4x4 array>(world, r.Pose.World)
-            Assert.Equal(posedModel, r.PosedModel)
-            Assert.Equal(normalMatrix, r.NormalMatrix)
-            Assert.Equal(smile, ActorRender.tryMorphWeight &r "Smile")
-            Assert.Equal("Idle", r.LocomotionClip)
-            Assert.True(obj.ReferenceEquals(asset, r.Asset))
+    let library = actorLibrary ()
+    ActorRender.applyShader library (Some (Surface.ActorShaderReference "Anime")) &r
+    let appearance = r.Appearance
+    Assert.False appearance.Diagnostic
+    Assert.True appearance.FaceLighting
+    Assert.True appearance.Outlines
+    Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique r)
+    Assert.True(ActorRender.faceLightingEnabled appearance)
+    Assert.True(ActorRender.outlineEnabled appearance)
+    Assert.Equal(frame, r.AnimationSlots.Slots.[0].Value.Frame)
+    Assert.Equal<Matrix4x4 array>(local, r.Pose.Local)
+    Assert.Equal<Matrix4x4 array>(world, r.Pose.World)
+    Assert.Equal(posedModel, r.PosedModel)
+    Assert.Equal(normalMatrix, r.NormalMatrix)
+    Assert.Equal(smile, ActorRender.tryMorphWeight &r "Smile")
+    Assert.Equal("Idle", r.LocomotionClip)
+    Assert.True(obj.ReferenceEquals(asset, r.Asset))
     // The unassigned diagnostic presentation never draws outlines or face lighting and keeps runtime state.
-    ActorRender.applyShader (actorLibrary Surface.defaultActorSettings) None &r
+    ActorRender.applyShader library None &r
     Assert.True r.Appearance.Diagnostic
     Assert.False r.Appearance.FaceLighting
     Assert.False r.Appearance.Outlines
@@ -1375,52 +1372,63 @@ let ``all face and outline combinations select the actor appearance without rese
     Assert.Equal(frame, r.AnimationSlots.Slots.[0].Value.Frame)
     Assert.Equal<Matrix4x4 array>(local, r.Pose.Local)
     Assert.Equal(smile, ActorRender.tryMorphWeight &r "Smile")
-    // An actor model without a face region still carries the shared settings independently.
+    // A static definition does not resolve for an actor and keeps the diagnostic appearance.
+    ActorRender.applyShader library (Some (Surface.ActorShaderReference "Missing")) &r
+    Assert.True r.Appearance.Diagnostic
+    let staticLibrary =
+        ShaderLibrary.empty
+        |> ShaderLibrary.tryCreate "Standard" Surface.defaultStandard
+        |> function Ok library -> library | Error reason -> failwith reason
+    ActorRender.applyShader staticLibrary (Some (Surface.ActorShaderReference "Standard")) &r
+    Assert.True r.Appearance.Diagnostic
+    // An actor model without a face region still carries the same assignment appearance independently.
     let faceLess = actorAsset "aiko"
     let mutable noFace = ActorRender.create 0n faceLess
-    let settings : Surface.ActorSettings = { FaceLighting = false; Outlines = true }
-    ActorRender.applyShader (actorLibrary settings) (Some "Cel") &noFace
+    ActorRender.applyShader library (Some (Surface.ActorShaderReference "Other")) &noFace
     Assert.False noFace.Appearance.Diagnostic
-    Assert.False noFace.Appearance.FaceLighting
+    Assert.True noFace.Appearance.FaceLighting
     Assert.True noFace.Appearance.Outlines
     Assert.True(ActorRender.outlineEnabled noFace.Appearance)
-    Assert.False(ActorRender.faceLightingEnabled noFace.Appearance)
+    Assert.True(ActorRender.faceLightingEnabled noFace.Appearance)
     Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique noFace)
 
 [<Fact>]
 let ``appearance-only refresh updates sharing actors in place without rebuilding runtime state`` () =
-    let addDefinition name library =
-        ShaderLibrary.tryCreate name Surface.actorDefault library
+    let previous =
+        ShaderLibrary.empty
+        |> ShaderLibrary.tryCreate "Other" Surface.defaultActor
         |> function Ok library -> library | Error reason -> failwith reason
-    let previous = actorLibrary Surface.defaultActorSettings |> addDefinition "Other"
-    let off : Surface.ActorSettings = { FaceLighting = false; Outlines = false }
     let next =
-        ShaderLibrary.trySetActorSettings "Cel" off previous
+        previous
+        |> ShaderLibrary.tryCreate "Anime" Surface.defaultActor
         |> function Ok library -> library | Error reason -> failwith reason
     let zone = Zone.create ()
     zone.Library <- previous
     let asset = mixedAsset ()
     let addActor (name: string) (shader: string) =
         let mutable renderer = ActorRender.create 0n asset
+        do ActorRender.applyShader zone.Library (Some (Surface.ActorShaderReference shader)) &renderer
         ActorRender.setMorphWeight &renderer "Smile" 0.5f
         ActorRender.simulate &renderer (1.0f / 24.0f) true (Matrix4x4.CreateTranslation(2.0f, 0.0f, 0.0f)) Quaternion.Identity
         let handle = zone.Actors.Add { State = actorStateWithShader name (Some shader); Physics = None; Renderer = renderer }
         Entity.actorRef handle.Index handle.Generation
-    let affected = addActor "Affected" "Cel"
+    let affected = addActor "Affected" "Anime"
     let inherited = addActor "Inherited" "Other"
     let mutable before = (zone.Actors.Get(Entity.handleOf affected)).Renderer
     let otherBefore = (zone.Actors.Get(Entity.handleOf inherited)).Renderer
     let frame = before.AnimationSlots.Slots.[0].Value.Frame
     let local = Array.copy before.Pose.Local
     let smile = ActorRender.tryMorphWeight &before "Smile"
+    // Adding the actor definition updates only the actor that references it.
+    Assert.True before.Appearance.Diagnostic
     zone.Library <- next
     Zone.refreshActorsChanged zone previous next
     let mutable after = (zone.Actors.Get(Entity.handleOf affected)).Renderer
     let otherAfter = (zone.Actors.Get(Entity.handleOf inherited)).Renderer
-    Assert.False after.Appearance.FaceLighting
-    Assert.False after.Appearance.Outlines
     Assert.False after.Appearance.Diagnostic
-    Assert.False(ActorRender.outlineEnabled after.Appearance)
+    Assert.True after.Appearance.FaceLighting
+    Assert.True after.Appearance.Outlines
+    Assert.True(ActorRender.outlineEnabled after.Appearance)
     Assert.True(obj.ReferenceEquals(before.Asset, after.Asset))
     Assert.Equal<Gpu.Buffer>(before.BoneBuffer, after.BoneBuffer)
     Assert.Equal<Gpu.Buffer array>(before.BoneStorageBuffers, after.BoneStorageBuffers)

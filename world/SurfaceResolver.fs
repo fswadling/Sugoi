@@ -13,95 +13,89 @@ open EnvironmentRender
 open SlotMap
 open Surface
 
-let private baseTechnique (lighting: Surface.Lighting) : Surface.Technique =
-    match lighting with
-    | Surface.Pbr -> Surface.StaticPbr
-    | Surface.Cel -> Surface.StaticCel
+/// Whether a ground uses the layered path (a textured Blend channel or a roughness/metallic
+/// binding). A plain ground never binds a paint array.
+let hasActiveParameterBinding (ground: Surface.Ground) : bool =
+    Surface.groundIsLayered ground
 
-let private textureTechnique (lighting: Surface.Lighting) : Surface.Technique =
-    match lighting with
-    | Surface.Pbr -> Surface.StaticTexturePbr
-    | Surface.Cel -> Surface.StaticTextureCel
-
-/// Layered definitions carrying any active roughness/metallic binding or a grass effect must
-/// stay on the layered technique even before a paint map exists (empty paint key/shared zero
-/// sampler).
-let hasActiveParameterBinding (composition: Surface.Composition) : bool =
-    match composition.Lighting, composition.Surface with
-    | Surface.Pbr, Surface.Layered layered -> layered.Roughness.IsSome || layered.Metallic.IsSome || layered.Grass.IsSome
-    | Surface.Cel, Surface.Layered layered -> layered.Grass.IsSome
-    | _ -> false
-
-let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry =
-    let composition = resolved.Effective
-    match composition.Surface, sub.Material.AlphaMode with
-    | Surface.Layered layered, Gltf.Opaque ->
-        let layeredKey = resolved.Definition.Name
-        match paint with
-        | Some (SplatMap.Damaged _) ->
-            { Surface.emptyResolved with Technique = Surface.StaticDiagnostic; LayeredKey = layeredKey }
-        | Some (SplatMap.Painted map) ->
+let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) (paints: SplatMap.PaintSet) (paintKey: string) : ResolvedEntry =
+    let program = resolved.Effective
+    let damagedConsumed =
+        Surface.consumedMaps program
+        |> List.exists (fun map ->
+            match Map.tryFind map paints with
+            | Some (SplatMap.Damaged _) -> true
+            | _ -> false)
+    if damagedConsumed then
+        { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+    else
+    let layeredEntryFor () =
+        let hasPaint =
+            Surface.consumedMaps program
+            |> List.exists (fun map ->
+                match Map.tryFind map paints with
+                | Some (SplatMap.Painted _) -> true
+                | _ -> false)
+        let footprint =
+            // Every map of a target shares one footprint, so any painted consumed map supplies the
+            // sampling frame: an extra-only paint must render without waiting for the primary map.
+            let painted (map: SplatMap.PaintMapId) =
+                match Map.tryFind map paints with
+                | Some (SplatMap.Painted value) -> Some value
+                | _ -> None
+            match Surface.consumedMaps program |> List.tryPick painted with
+            | Some map -> Vector4(map.OriginX, map.OriginZ, map.ExtentX, map.ExtentZ)
+            | None -> Vector4.Zero
+        { Surface.emptyResolved with
+            Technique = Surface.StaticLayeredPbr
+            LayeredKey = resolved.Definition.Name
+            PaintKey = if hasPaint then paintKey else ""
+            InstanceData = { Surface.emptyInstanceData with Data0 = footprint } }
+    match program with
+    | Surface.Static (Surface.Standard ground) ->
+        match ground.Base, sub.Material.AlphaMode with
+        | Surface.ImportedBase, _ when not (Surface.groundIsLayered ground) ->
+            { Surface.emptyResolved with Technique = Surface.StaticPbr }
+        | Surface.ImportedBase, _ -> layeredEntryFor ()
+        | Surface.ProjectBase _, Gltf.Opaque when Surface.groundIsLayered ground -> layeredEntryFor ()
+        | Surface.ProjectBase texture, Gltf.Opaque ->
             { Surface.emptyResolved with
-                Technique = Surface.staticTechnique composition
-                LayeredKey = layeredKey
-                PaintKey = paintKey
-                InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(map.OriginX, map.OriginZ, map.ExtentX, map.ExtentZ) } }
-        | None ->
-            if hasActiveParameterBinding composition then
-                { Surface.emptyResolved with
-                    Technique = Surface.staticTechnique composition
-                    LayeredKey = layeredKey }
-            else
-            match layered.Base with
-            | Surface.ImportedBase ->
-                { Surface.emptyResolved with Technique = baseTechnique composition.Lighting; LayeredKey = layeredKey }
-            | Surface.ProjectBase texture ->
-                { Surface.emptyResolved with
-                    Technique = textureTechnique composition.Lighting
-                    LayeredKey = layeredKey
-                    Resource = texture.Resource
-                    InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(texture.TileMetres, 0.0f, 0.0f, 0.0f) } }
-    | Surface.Layered _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-    | _ ->
-        match composition.Surface, sub.Material.AlphaMode with
-        | Surface.Texture (resource, tileMetres), Gltf.Opaque ->
+                Technique = Surface.StaticTexturePbr
+                Resource = texture.Resource
+                InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(texture.TileMetres, 0.0f, 0.0f, 0.0f) } }
+        | Surface.ProjectBase _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+    | Surface.Static (Surface.Window inside) ->
+        match sub.Material.AlphaMode with
+        | Gltf.Blend when Gltf.boundsValid bounds ->
             { Surface.emptyResolved with
-                Technique = textureTechnique composition.Lighting
-                Resource = resource
-                InstanceData = { Surface.emptyInstanceData with Data0 = Vector4(tileMetres, 0.0f, 0.0f, 0.0f) } }
-        | Surface.Texture _, _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-        | Surface.WindowFade (_, inside), alpha ->
-            let effective = match alpha with Gltf.Blend -> composition | _ -> { composition with Surface = Imported }
-            let technique = Surface.staticTechnique effective
-            match alpha with
-            | Gltf.Blend when Gltf.boundsValid bounds ->
-                { Surface.emptyResolved with
-                    Technique = technique
-                    InstanceData =
-                        { Data0 = Vector4(bounds.Min, 1.0f)
-                          Data1 = Vector4(bounds.Max, 0.0f)
-                          Data2 = Vector4(inside, 0.0f) } }
-            | _ -> { Surface.emptyResolved with Technique = technique }
-        | Surface.Imported, _ ->
-            { Surface.emptyResolved with Technique = baseTechnique composition.Lighting }
-        | Surface.Layered _, _ ->
-            { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+                Technique = Surface.StaticWindowPbr
+                InstanceData =
+                    { Data0 = Vector4(bounds.Min, 1.0f)
+                      Data1 = Vector4(bounds.Max, 0.0f)
+                      Data2 = Vector4(inside, 0.0f) } }
+        | Gltf.Blend -> { Surface.emptyResolved with Technique = Surface.StaticWindowPbr }
+        | _ -> { Surface.emptyResolved with Technique = Surface.StaticPbr }
+    | Surface.Static (Surface.Grass _) ->
+        match sub.Material.AlphaMode with
+        | Gltf.Opaque -> layeredEntryFor ()
+        | _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
+    | Surface.Actor Surface.AnimeActor -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
 
 let private entryFor (resolved: Result<ShaderLibrary.ResolvedShader, string>) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) : ResolvedEntry =
     match resolved with
     | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-    | Ok resolved -> layeredEntry resolved bounds sub None ""
+    | Ok resolved -> layeredEntry resolved bounds sub Map.empty ""
 
 let private resolveSliceWith
     (library: ShaderLibrary.ShaderLibrary)
-    (parent: Surface.ShaderAssignment option)
-    (part: Surface.ShaderAssignment option)
+    (parent: Surface.StaticAssignment option)
+    (part: Surface.StaticAssignment option)
     (assignments: Surface.Assignments)
     (bounds: Gltf.Bounds)
     (subs: LoadedSubmesh array)
     (submeshIndex: int)
     (submeshCount: int)
-    (paint: SplatMap.Paint option)
+    (paints: SplatMap.PaintSet)
     (paintKey: string) : ResolvedEntry array =
     if submeshCount <= 0 then Array.empty
     elif not (Surface.hasAssignments assignments) && parent.IsNone then Array.empty
@@ -122,25 +116,25 @@ let private resolveSliceWith
             entries.[i - submeshIndex] <-
                 match resolved with
                 | Error _ -> { Surface.emptyResolved with Technique = Surface.StaticDiagnostic }
-                | Ok resolved -> layeredEntry resolved bounds sub paint paintKey
+                | Ok resolved -> layeredEntry resolved bounds sub paints paintKey
     entries
 
-let private resolvePropSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry array =
-    resolveSliceWith library None assignments.Whole assignments bounds subs submeshIndex submeshCount paint paintKey
+let private resolvePropSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paints: SplatMap.PaintSet) (paintKey: string) : ResolvedEntry array =
+    resolveSliceWith library None assignments.Whole assignments bounds subs submeshIndex submeshCount paints paintKey
 
 /// Resolve the submesh slice `[submeshIndex .. submeshIndex + submeshCount - 1]` for a standalone prop.
 let resolvePropSlice (library: ShaderLibrary.ShaderLibrary) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
-    resolvePropSliceWithPaint library assignments bounds subs submeshIndex submeshCount None ""
+    resolvePropSliceWithPaint library assignments bounds subs submeshIndex submeshCount Map.empty ""
 
-let private resolvePartSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry array =
-    resolveSliceWith library (Some layerShader) partAssignment assignments bounds subs submeshIndex submeshCount paint paintKey
+let private resolvePartSliceWithPaint (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.StaticAssignment) (partAssignment: Surface.StaticAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) (paints: SplatMap.PaintSet) (paintKey: string) : ResolvedEntry array =
+    resolveSliceWith library (Some layerShader) partAssignment assignments bounds subs submeshIndex submeshCount paints paintKey
 
 /// Resolve the submesh slice for an environment part under its layer selection.
-let resolvePartSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
-    resolvePartSliceWithPaint library layerShader partAssignment assignments bounds subs submeshIndex submeshCount None ""
+let resolvePartSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.StaticAssignment) (partAssignment: Surface.StaticAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
+    resolvePartSliceWithPaint library layerShader partAssignment assignments bounds subs submeshIndex submeshCount Map.empty ""
 
 /// Keep the previous name for callers that resolve an explicit slice.
-let resolveSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.ShaderAssignment) (partAssignment: Surface.ShaderAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
+let resolveSlice (library: ShaderLibrary.ShaderLibrary) (layerShader: Surface.StaticAssignment) (partAssignment: Surface.StaticAssignment option) (assignments: Surface.Assignments) (bounds: Gltf.Bounds) (subs: LoadedSubmesh array) (submeshIndex: int) (submeshCount: int) : ResolvedEntry array =
     resolvePartSlice library layerShader partAssignment assignments bounds subs submeshIndex submeshCount
 
 /// Assignments from a prebuilt layer lookup (missing or ambiguous entries inherit the layer).
@@ -160,13 +154,13 @@ let partAssignments (layer: EnvironmentLayer) (name: string) (submeshIndex: int)
 /// Stored paint resolves only for a unique live part identity, matching surface assignments.
 /// Ambiguous/missing parts keep their local state (normally unpainted) without consuming the
 /// stored entry, which remains available for recovery through the layer Inspector.
-let private resolvedPartPaint (layer: EnvironmentLayer) (resolution: EnvironmentLayer.PartResolution) (state: PropState) : SplatMap.Paint option =
+let private resolvedPartPaints (layer: EnvironmentLayer) (resolution: EnvironmentLayer.PartResolution) (state: PropState) : SplatMap.PaintSet =
     match resolution with
     | EnvironmentLayer.Unique ->
         match EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
-        | ValueSome entry -> entry.Paint
-        | ValueNone -> state.Paint
-    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paint
+        | ValueSome entry -> entry.Paints
+        | ValueNone -> state.Paints
+    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paints
 
 let private submeshesIfResident (r: EnvironmentRender) : LoadedSubmesh array voption =
     if isNull (box r.Asset) || not (EnvironmentAsset.isResident r.Asset) then ValueNone
@@ -176,12 +170,12 @@ let private submeshesIfResident (r: EnvironmentRender) : LoadedSubmesh array vop
 let propSlice (library: ShaderLibrary.ShaderLibrary) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
     match submeshesIfResident r with
     | ValueNone -> Array.empty
-    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paint ""
+    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paints ""
 
 let propSliceWithKey (library: ShaderLibrary.ShaderLibrary) (state: PropState) (r: EnvironmentRender) (paintKey: string) : ResolvedEntry array =
     match submeshesIfResident r with
     | ValueNone -> Array.empty
-    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paint paintKey
+    | ValueSome subs -> resolvePropSliceWithPaint library state.Surfaces r.Bounds subs r.SubmeshIndex r.SubmeshCount state.Paints paintKey
 
 /// Resolve an environment part's slice using a prebuilt layer lookup.
 let partSliceWith (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (lookup: EnvironmentLayer.PartLookup) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
@@ -190,8 +184,8 @@ let partSliceWith (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLaye
     | ValueSome subs ->
         let assignments = partAssignmentsWith lookup state.Base.Name state.SubmeshIndex state.SubmeshCount
         let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-        let paint = resolvedPartPaint layer resolution state
-        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint ""
+        let paints = resolvedPartPaints layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paints ""
 
 let partSliceWithKey (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (lookup: EnvironmentLayer.PartLookup) (state: PropState) (r: EnvironmentRender) (paintKey: string) : ResolvedEntry array =
     match submeshesIfResident r with
@@ -199,8 +193,8 @@ let partSliceWithKey (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentL
     | ValueSome subs ->
         let assignments = partAssignmentsWith lookup state.Base.Name state.SubmeshIndex state.SubmeshCount
         let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-        let paint = resolvedPartPaint layer resolution state
-        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint paintKey
+        let paints = resolvedPartPaints layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paints paintKey
 
 /// Resolve an environment part's slice with explicit preview assignments, keeping its paint key.
 let partSlicePreviewWithKey (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (state: PropState) (r: EnvironmentRender) (assignments: Surface.Assignments) (paintKey: string) : ResolvedEntry array =
@@ -208,8 +202,8 @@ let partSlicePreviewWithKey (library: ShaderLibrary.ShaderLibrary) (layer: Envir
     | ValueNone -> Array.empty
     | ValueSome subs ->
         let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-        let paint = resolvedPartPaint layer resolution state
-        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint paintKey
+        let paints = resolvedPartPaints layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paints paintKey
 
 /// Resolve an environment part's slice from its layer's part surfaces (one-off lookup).
 let partSlice (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (state: PropState) (r: EnvironmentRender) : ResolvedEntry array =
@@ -218,14 +212,14 @@ let partSlice (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (
     | ValueSome subs ->
         let assignments = partAssignments layer state.Base.Name state.SubmeshIndex state.SubmeshCount
         let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-        let paint = resolvedPartPaint layer resolution state
-        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paint ""
+        let paints = resolvedPartPaints layer resolution state
+        resolvePartSliceWithPaint library layer.Settings.Shader assignments.Whole assignments r.Bounds subs r.SubmeshIndex r.SubmeshCount paints ""
 
 // ── eligibility ──
 
-/// The composition actually rendered for one scope: a fade is omitted when the scope has no
-/// blended glass submesh. The authored composition is left for the editor to display separately.
-let effectiveComposition (scope: int option) (r: EnvironmentRender) (composition: Surface.Composition) : Surface.Composition =
+/// The program actually rendered for one scope: a window is omitted when the scope has no blended
+/// glass submesh. The authored program is left for the editor to display separately.
+let effectiveProgram (scope: int option) (r: EnvironmentRender) (program: Surface.Program) : Surface.Program =
     let subs = EnvironmentAsset.submeshes r.Asset
     let blended =
         match scope with
@@ -233,12 +227,12 @@ let effectiveComposition (scope: int option) (r: EnvironmentRender) (composition
         | Some materialIndex ->
             EnvironmentLayer.rangeHasMaterial subs r.SubmeshIndex r.SubmeshCount materialIndex
             && EnvironmentLayer.rangeHasBlended subs r.SubmeshIndex r.SubmeshCount (Some materialIndex)
-    if blended then composition else
-    match composition.Surface with
-    | Surface.WindowFade _ -> { composition with Surface = Surface.Imported }
-    | Surface.Imported | Surface.Texture _ | Surface.Layered _ -> composition
+    if blended then program else
+    match program with
+    | Surface.Static (Surface.Window _) -> Surface.Static (Surface.Standard Surface.defaultGround)
+    | other -> other
 
-let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : bool =
+let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (whole: Surface.StaticAssignment option) (slot: Surface.StaticAssignment option) : bool =
     let resolved =
         match parent with
         | Some _ -> ShaderLibrary.resolveChain library [ slot; whole; parent ]
@@ -247,16 +241,16 @@ let private hasEffectiveFade (library: ShaderLibrary.ShaderLibrary) (parent: Sur
     | Ok resolved -> (Surface.windowInside resolved.Effective).IsSome
     | Error _ -> false
 
-let private hasEffectiveTexture (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : bool =
+let private hasEffectiveTexture (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (whole: Surface.StaticAssignment option) (slot: Surface.StaticAssignment option) : bool =
     let resolved =
         match parent with
         | Some _ -> ShaderLibrary.resolveChain library [ slot; whole; parent ]
         | None -> ShaderLibrary.resolveChain library [ slot; whole ]
     match resolved with
-    | Ok resolved -> Surface.isTextureEligible resolved.Effective
+    | Ok resolved -> Surface.requiresOpaqueGeometry resolved.Effective
     | Error _ -> false
 
-let private scopeAssignment (assignments: Surface.Assignments) (scope: int option) : Surface.ShaderAssignment option =
+let private scopeAssignment (assignments: Surface.Assignments) (scope: int option) : Surface.StaticAssignment option =
     match scope with
     | None -> assignments.Whole
     | Some materialIndex ->
@@ -293,7 +287,7 @@ let private independentSlotShaders (assignments: Surface.Assignments) : Map<int,
     assignments.Slots
     |> Array.choose (fun slot ->
         match slot.Assignment.Shader with
-        | Some name -> Some (slot.MaterialIndex, ShaderLibrary.trimName name)
+        | Some (Surface.StaticShaderReference name) -> Some (slot.MaterialIndex, ShaderLibrary.trimName name)
         | None -> None)
     |> Map.ofArray
 
@@ -324,42 +318,42 @@ let private slotNonOpaqueCount (subs: LoadedSubmesh array) (start: int) (count: 
     struct (present, nonOpaque)
 
 /// Validate one explicit whole target (window fade or texture surface).
-let private validateWholeFadeTarget (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
+let private validateWholeFadeTarget (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
     match assignments.Whole with
     | Some assignment when assignment.Shader.IsSome ->
         match ShaderLibrary.resolveChain library [ Some assignment; parent ] with
         | Ok resolved when (Surface.windowInside resolved.Effective).IsSome ->
             let struct (covered, blended) = inheritingCounts subs start count assignments
             if inheritingScopeEligible covered blended then Ok ()
-            else Error (Surface.assignmentIssueLabel ValueNone assignment "window fade target has no blended glass submesh")
-        | Ok resolved when Surface.isTextureEligible resolved.Effective ->
+            else Error (Surface.staticAssignmentIssueLabel ValueNone assignment "window fade target has no blended glass submesh")
+        | Ok resolved when Surface.requiresOpaqueGeometry resolved.Effective ->
             let struct (covered, nonOpaque) = inheritingNonOpaqueCount subs start count assignments
             if covered = 0 || nonOpaque = 0 then Ok ()
-            else Error (Surface.assignmentIssueLabel ValueNone assignment "texture surface target must be opaque static geometry")
+            else Error (Surface.staticAssignmentIssueLabel ValueNone assignment "texture surface target must be opaque static geometry")
         | _ -> Ok ()
     | _ -> Ok ()
 
 /// Validate one explicit slot fade target. A parameter-only override inherits the parent scope and is
 /// not its own fade target; an unavailable material slot defers until its geometry exists.
-let private validateSlotFadeTarget (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
+let private validateSlotFadeTarget (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
     match Surface.findSlot assignments materialIndex with
     | ValueSome slot when slot.Assignment.Shader.IsSome ->
         match ShaderLibrary.resolveChain library [ Some slot.Assignment; assignments.Whole; parent ] with
         | Ok resolved when (Surface.windowInside resolved.Effective).IsSome ->
             if not (EnvironmentLayer.rangeHasMaterial subs start count materialIndex) then Ok ()
             elif EnvironmentLayer.rangeHasBlended subs start count (Some materialIndex) then Ok ()
-            else Error (Surface.assignmentIssueLabel (ValueSome materialIndex) slot.Assignment "window fade target has no blended glass submesh")
-        | Ok resolved when Surface.isTextureEligible resolved.Effective ->
+            else Error (Surface.staticAssignmentIssueLabel (ValueSome materialIndex) slot.Assignment "window fade target has no blended glass submesh")
+        | Ok resolved when Surface.requiresOpaqueGeometry resolved.Effective ->
             let struct (present, nonOpaque) = slotNonOpaqueCount subs start count materialIndex
             if present = 0 || nonOpaque = 0 then Ok ()
-            else Error (Surface.assignmentIssueLabel (ValueSome materialIndex) slot.Assignment "texture surface target must be opaque static geometry")
+            else Error (Surface.staticAssignmentIssueLabel (ValueSome materialIndex) slot.Assignment "texture surface target must be opaque static geometry")
         | _ -> Ok ()
     | _ -> Ok ()
 
 /// Whether a fade newly introduced or made explicit by the edit has an eligible blended submesh.
 /// Existing independent fades are retained even when their target is unresolved, so unrelated edits
 /// and removal are not blocked; parent scopes are rechecked when child shader ownership changes.
-let validateEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (r: EnvironmentRender) (previous: Surface.Assignments) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (r: EnvironmentRender) (previous: Surface.Assignments) (assignments: Surface.Assignments) : Result<unit, string> =
     match submeshesIfResident r with
     | ValueNone -> Ok ()
     | ValueSome subs ->
@@ -402,21 +396,21 @@ let validateEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.
 /// Validate a local assignment edit: structure, references/overrides against the current library and
 /// inheritance chain, then fade eligibility on the target. `requireSelection` enforces a mandatory
 /// whole selection for standalone props.
-let validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (r: EnvironmentRender) (previous: Surface.Assignments) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (requireSelection: bool) (r: EnvironmentRender) (previous: Surface.Assignments) (assignments: Surface.Assignments) : Result<unit, string> =
     match Surface.validateAssignments assignments with
     | Error reason -> Error reason
     | Ok () ->
     let wholeResult =
         match assignments.Whole with
-        | None when requireSelection -> Error (Surface.assignmentIssueLabel ValueNone Surface.emptyShaderAssignment "no shader definition selected")
+        | None when requireSelection -> Error (Surface.staticAssignmentIssueLabel ValueNone Surface.emptyStaticAssignment "no shader definition selected")
         | None -> Ok ()
         | Some assignment ->
             if requireSelection && assignment.Shader.IsNone then
-                Error (Surface.assignmentIssueLabel ValueNone assignment "no shader definition selected")
+                Error (Surface.staticAssignmentIssueLabel ValueNone assignment "no shader definition selected")
             else
                 match ShaderLibrary.resolveChain library [ Some assignment; parent ] with
                 | Ok _ -> Ok ()
-                | Error reason -> Error (Surface.assignmentIssueLabel ValueNone assignment reason)
+                | Error reason -> Error (Surface.staticAssignmentIssueLabel ValueNone assignment reason)
     match wholeResult with
     | Error reason -> Error reason
     | Ok () ->
@@ -424,10 +418,10 @@ let validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (parent: Surfa
     let mutable i = 0
     while failure.IsNone && i < assignments.Slots.Length do
         let slot = assignments.Slots.[i]
-        if Surface.hasAssignment slot.Assignment then
+        if Surface.hasStaticAssignment slot.Assignment then
             match ShaderLibrary.resolveChain library [ Some slot.Assignment; assignments.Whole; parent ] with
             | Ok _ -> ()
-            | Error reason -> failure <- Some (Surface.assignmentIssueLabel (ValueSome slot.MaterialIndex) slot.Assignment reason)
+            | Error reason -> failure <- Some (Surface.staticAssignmentIssueLabel (ValueSome slot.MaterialIndex) slot.Assignment reason)
         i <- i + 1
     match failure with
     | Some reason -> Error reason
@@ -435,8 +429,8 @@ let validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (parent: Surfa
 
 /// Flip the effective inside direction on the scopes present (and, for a part, the inherited whole
 /// scope when it has no explicit selection yet), creating or updating local overrides only.
-let flipAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (wholeRequired: bool) (assignments: Surface.Assignments) : Surface.Assignments =
-    let flipFor (assignment: Surface.ShaderAssignment) (chain: Surface.ShaderAssignment option list) : Surface.ShaderAssignment =
+let flipAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (wholeRequired: bool) (assignments: Surface.Assignments) : Surface.Assignments =
+    let flipFor (assignment: Surface.StaticAssignment) (chain: Surface.StaticAssignment option list) : Surface.StaticAssignment =
         match ShaderLibrary.resolveChain library chain with
         | Ok resolved ->
             match Surface.windowInside resolved.Effective with
@@ -449,7 +443,7 @@ let flipAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.Shad
             let flipped = flipFor assignment [ Some assignment; parent ]
             if flipped = assignment then None else Some flipped
         | None when not wholeRequired ->
-            let baseAssignment = Surface.emptyShaderAssignment
+            let baseAssignment = Surface.emptyStaticAssignment
             let flipped = flipFor baseAssignment [ None; parent ]
             if flipped = baseAssignment then None else Some flipped
         | None -> None
@@ -460,12 +454,12 @@ let flipAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.Shad
             { slot with Assignment = flipped })
     { Whole = whole; Slots = slots }
 
-let private validateTargetRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
+let private validateTargetRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (requireSelection: bool) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
     let wholeResult =
         match assignments.Whole with
-        | None when requireSelection -> Error (Surface.assignmentIssueLabel ValueNone Surface.emptyShaderAssignment "no shader definition selected")
+        | None when requireSelection -> Error (Surface.staticAssignmentIssueLabel ValueNone Surface.emptyStaticAssignment "no shader definition selected")
         | None -> Ok ()
-        | Some assignment when requireSelection && assignment.Shader.IsNone -> Error (Surface.assignmentIssueLabel ValueNone assignment "no shader definition selected")
+        | Some assignment when requireSelection && assignment.Shader.IsNone -> Error (Surface.staticAssignmentIssueLabel ValueNone assignment "no shader definition selected")
         | Some _ -> validateWholeFadeTarget library parent subs start count assignments
     match wholeResult with
     | Error reason -> Error reason
@@ -485,40 +479,40 @@ let private validateTargetRange (library: ShaderLibrary.ShaderLibrary) (parent: 
 
 /// Check that every explicit fade scope on a known target has a blended submesh; unavailable
 /// geometry and missing material slots defer to when their layout loads.
-let validateTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (r: EnvironmentRender) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (requireSelection: bool) (r: EnvironmentRender) (assignments: Surface.Assignments) : Result<unit, string> =
     match submeshesIfResident r with
     | ValueNone -> Ok ()
     | ValueSome subs -> validateTargetRange library parent requireSelection subs r.SubmeshIndex r.SubmeshCount assignments
 
 /// Check a known target range directly from its submeshes (registered-scenario templates).
-let validateTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (requireSelection: bool) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
     validateTargetRange library parent requireSelection subs start count assignments
 
 /// Scope-specific target checks used when only one child/parent scope was affected by a change.
-let validateWholeTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (r: EnvironmentRender) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateWholeTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (r: EnvironmentRender) (assignments: Surface.Assignments) : Result<unit, string> =
     match submeshesIfResident r with
     | ValueNone -> Ok ()
     | ValueSome subs -> validateWholeFadeTarget library parent subs r.SubmeshIndex r.SubmeshCount assignments
 
-let validateSlotTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (r: EnvironmentRender) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
+let validateSlotTargetEligibility (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (r: EnvironmentRender) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
     match submeshesIfResident r with
     | ValueNone -> Ok ()
     | ValueSome subs -> validateSlotFadeTarget library parent subs r.SubmeshIndex r.SubmeshCount assignments materialIndex
 
-let validateWholeTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
+let validateWholeTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) : Result<unit, string> =
     validateWholeFadeTarget library parent subs start count assignments
 
-let validateSlotTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
+let validateSlotTargetEligibilityForRange (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (subs: LoadedSubmesh array) (start: int) (count: int) (assignments: Surface.Assignments) (materialIndex: int) : Result<unit, string> =
     validateSlotFadeTarget library parent subs start count assignments materialIndex
 
 /// Layer-scope eligibility (FR-003): evaluate the effective inheriting submeshes. A mixed scope is
 /// eligible when at least one inheriting submesh supports the fade; independently selected children
 /// (parts or material slots) are excluded; an entirely opaque inheriting scope rejects the fade.
-let validateLayerEligibilityWith (library: ShaderLibrary.ShaderLibrary) (nextShader: Surface.ShaderAssignment) (ranges: (LoadedSubmesh array * int * int * Surface.Assignments) seq) : Result<unit, string> =
+let validateLayerEligibilityWith (library: ShaderLibrary.ShaderLibrary) (nextShader: Surface.StaticAssignment) (ranges: (LoadedSubmesh array * int * int * Surface.Assignments) seq) : Result<unit, string> =
     match ShaderLibrary.resolveLayer library nextShader with
-    | Error reason -> Error (Surface.assignmentIssueLabel ValueNone nextShader reason)
+    | Error reason -> Error (Surface.staticAssignmentIssueLabel ValueNone nextShader reason)
     | Ok resolved ->
-        if Surface.isTextureEligible resolved.Effective then
+        if Surface.requiresOpaqueGeometry resolved.Effective then
             let mutable nonOpaque = 0
             for (subs, start, count, assignments) in ranges do
                 let partSelectsOwn = match assignments.Whole with Some assignment -> assignment.Shader.IsSome | None -> false
@@ -526,7 +520,7 @@ let validateLayerEligibilityWith (library: ShaderLibrary.ShaderLibrary) (nextSha
                     let struct (_, n) = inheritingNonOpaqueCount subs start count assignments
                     nonOpaque <- nonOpaque + n
             if nonOpaque = 0 then Ok ()
-            else Error (Surface.assignmentIssueLabel ValueNone nextShader "texture surface target must be opaque static geometry")
+            else Error (Surface.staticAssignmentIssueLabel ValueNone nextShader "texture surface target must be opaque static geometry")
         elif (Surface.windowInside resolved.Effective).IsNone then Ok () else
         let mutable covered = 0
         let mutable blended = 0
@@ -540,7 +534,7 @@ let validateLayerEligibilityWith (library: ShaderLibrary.ShaderLibrary) (nextSha
                 covered <- covered + c
                 blended <- blended + b
         if covered > 0 && blended = 0 then
-            Error (Surface.assignmentIssueLabel ValueNone nextShader "window fade target has no blended glass submesh")
+            Error (Surface.staticAssignmentIssueLabel ValueNone nextShader "window fade target has no blended glass submesh")
         else Ok ()
 
 let private liveLayerRangesFor (layer: EnvironmentLayer) (partSurfaces: Surface.PartSurface array) : ResizeArray<LoadedSubmesh array * int * int * Surface.Assignments> =
@@ -569,9 +563,9 @@ let private liveLayerRanges (layer: EnvironmentLayer) : ResizeArray<LoadedSubmes
 /// renderers defer.
 let validateLayerEligibilityFor (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (settings: LayerSettings) : Result<unit, string> =
     match ShaderLibrary.resolveLayer library settings.Shader with
-    | Error reason -> Error (Surface.assignmentIssueLabel ValueNone settings.Shader reason)
+    | Error reason -> Error (Surface.staticAssignmentIssueLabel ValueNone settings.Shader reason)
     | Ok resolved ->
-        if (Surface.windowInside resolved.Effective).IsNone && not (Surface.isTextureEligible resolved.Effective) then Ok () else
+        if (Surface.windowInside resolved.Effective).IsNone && not (Surface.requiresOpaqueGeometry resolved.Effective) then Ok () else
         let shaderChanged = settings.Shader <> layer.Settings.Shader
         // Only an override edit to the same accepted fade definition is exempt; selecting a
         // different fading definition must still prove the geometry is eligible.
@@ -589,24 +583,24 @@ let validateLayerEligibilityCurrent (library: ShaderLibrary.ShaderLibrary) (laye
 
 /// Evaluate a live layer's fade eligibility across its active renderers; unavailable renderers
 /// (unloaded layers) defer until their layout loads.
-let validateLayerEligibility (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (nextShader: Surface.ShaderAssignment) : Result<unit, string> =
+let validateLayerEligibility (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) (nextShader: Surface.StaticAssignment) : Result<unit, string> =
     validateLayerEligibilityFor library layer { layer.Settings with Shader = nextShader }
 
 /// Diagnostics for one target range using the same eligibility rule as editing and reload. A
 /// parameter-only override inherits its parent scope and is not a geometry target; missing material
 /// slots are reported as unavailable rather than failing blended-geometry eligibility.
-let unresolvedAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (asset: EnvironmentAsset.EnvironmentAsset) (start: int) (count: int) (bounds: Gltf.Bounds) (assignments: Surface.Assignments) : string array =
+let unresolvedAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (asset: EnvironmentAsset.EnvironmentAsset) (start: int) (count: int) (bounds: Gltf.Bounds) (assignments: Surface.Assignments) : string array =
     let subs = EnvironmentAsset.submeshes asset
     let issues = ResizeArray<string>()
     let boundsValid = Gltf.boundsValid bounds
-    let checkWhole (assignment: Surface.ShaderAssignment) =
+    let checkWhole (assignment: Surface.StaticAssignment) =
         match ShaderLibrary.resolveChain library [ Some assignment; parent ] with
-        | Error reason -> do issues.Add (Surface.assignmentIssueLabel ValueNone assignment reason)
+        | Error reason -> do issues.Add (Surface.staticAssignmentIssueLabel ValueNone assignment reason)
         | Ok resolved ->
             if assignment.Shader.IsSome then
                 match Surface.windowInside resolved.Effective with
                 | ValueSome _ ->
-                    if not boundsValid then do issues.Add (Surface.assignmentIssueLabel ValueNone assignment "has invalid bounds")
+                    if not boundsValid then do issues.Add (Surface.staticAssignmentIssueLabel ValueNone assignment "has invalid bounds")
                     match validateWholeFadeTarget library parent subs start count assignments with
                     | Ok () -> ()
                     | Error reason -> do issues.Add reason
@@ -614,28 +608,28 @@ let unresolvedAssignments (library: ShaderLibrary.ShaderLibrary) (parent: Surfac
     let checkSlot (slot: Surface.SlotAssignment) =
         let scope = ValueSome slot.MaterialIndex
         if not (EnvironmentLayer.rangeHasMaterial subs start count slot.MaterialIndex) then
-            do issues.Add (Surface.assignmentIssueLabel scope slot.Assignment (sprintf "slot material %d is not present" slot.MaterialIndex))
+            do issues.Add (Surface.staticAssignmentIssueLabel scope slot.Assignment (sprintf "slot material %d is not present" slot.MaterialIndex))
         else
             match ShaderLibrary.resolveChain library [ Some slot.Assignment; assignments.Whole; parent ] with
-            | Error reason -> do issues.Add (Surface.assignmentIssueLabel scope slot.Assignment reason)
+            | Error reason -> do issues.Add (Surface.staticAssignmentIssueLabel scope slot.Assignment reason)
             | Ok resolved ->
                 if slot.Assignment.Shader.IsSome then
                     match Surface.windowInside resolved.Effective with
                     | ValueSome _ ->
-                        if not boundsValid then do issues.Add (Surface.assignmentIssueLabel scope slot.Assignment "has invalid bounds")
+                        if not boundsValid then do issues.Add (Surface.staticAssignmentIssueLabel scope slot.Assignment "has invalid bounds")
                         match validateSlotFadeTarget library parent subs start count assignments slot.MaterialIndex with
                         | Ok () -> ()
                         | Error reason -> do issues.Add reason
                     | ValueNone -> ()
     match assignments.Whole with
-    | Some assignment when Surface.hasAssignment assignment -> checkWhole assignment
+    | Some assignment when Surface.hasStaticAssignment assignment -> checkWhole assignment
     | Some assignment ->
-        if parent.IsNone then do issues.Add (Surface.assignmentIssueLabel ValueNone assignment "no shader definition selected")
+        if parent.IsNone then do issues.Add (Surface.staticAssignmentIssueLabel ValueNone assignment "no shader definition selected")
     | None ->
         if parent.IsNone then
-            do issues.Add (Surface.assignmentIssueLabel ValueNone Surface.emptyShaderAssignment "no shader definition selected")
+            do issues.Add (Surface.staticAssignmentIssueLabel ValueNone Surface.emptyStaticAssignment "no shader definition selected")
     for slot in assignments.Slots do
-        if Surface.hasAssignment slot.Assignment then checkSlot slot
+        if Surface.hasStaticAssignment slot.Assignment then checkSlot slot
     issues.ToArray()
 
 /// Part surfaces that no longer resolve to a live part, or whose assignment is unresolved in its target.
@@ -657,10 +651,10 @@ let unresolvedPartSurfaces (library: ShaderLibrary.ShaderLibrary) (layer: Enviro
         match targetReason with
         | Some reason ->
             match entry.Assignments.Whole with
-            | Some assignment -> do issues.Add(entry, Surface.assignmentIssueLabel ValueNone assignment reason)
+            | Some assignment -> do issues.Add(entry, Surface.staticAssignmentIssueLabel ValueNone assignment reason)
             | None -> ()
             for slot in entry.Assignments.Slots do
-                do issues.Add(entry, Surface.assignmentIssueLabel (ValueSome slot.MaterialIndex) slot.Assignment reason)
+                do issues.Add(entry, Surface.staticAssignmentIssueLabel (ValueSome slot.MaterialIndex) slot.Assignment reason)
         | None ->
             let handle = index.[EnvironmentLayer.partKey entry.Name entry.SubmeshIndex entry.SubmeshCount].First
             let bounds = (parts.Get handle).Renderer.Bounds
@@ -675,11 +669,8 @@ let unresolvedPartSurfaces (library: ShaderLibrary.ShaderLibrary) (layer: Enviro
 let grassEffectIncludingDisabled (library: ShaderLibrary.ShaderLibrary) (entry: ResolvedEntry) : Grass.GrassEffect voption =
     if entry.Technique = Surface.StaticDiagnostic || String.IsNullOrEmpty entry.LayeredKey || not (Map.containsKey entry.LayeredKey library) then ValueNone else
     let definition = library.[entry.LayeredKey]
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        match layered.Grass with
-        | Some grass -> ValueSome grass
-        | None -> ValueNone
+    match definition.Program with
+    | Surface.Static (Surface.Grass (_, grass)) -> ValueSome grass
     | _ -> ValueNone
 
 /// The enabled grass effect carried by a resolved slice entry, when it draws grass:

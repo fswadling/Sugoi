@@ -19,10 +19,10 @@ open Screen
 /// Build the deterministic benchmark fixture: a fresh benchmark zone holding a synthetic 100 × 100 m
 /// meadow prop assigned the 400 blades/m² fixture shader. Returns the updated gameplay state and the
 /// fixture placement's grass source key (for verifying the expected workload at completion).
-let private installBenchmarkFixture (shared: SharedState.SharedState) (gameplay: GameplayState.GameplayState) (preset: Benchmark.Preset) : GameplayState.GameplayState * string =
+let private installBenchmarkFixture (shared: SharedState.SharedState) (gameplay: GameplayState.GameplayState) (preset: Benchmark.Preset) (fixture: Benchmark.Fixture) : GameplayState.GameplayState * string =
     let mutable state = gameplay
     let library =
-        match Benchmark.fixtureLibrary state.Shaders with
+        match Benchmark.fixtureLibraryFor state.Shaders fixture with
         | Ok library -> library
         | Error reason -> failwithf "benchmark: fixture shader failed: %s" reason
     do GameplayState.previewShaderLibrary library &state
@@ -70,8 +70,8 @@ let private installBenchmarkFixture (shared: SharedState.SharedState) (gameplay:
           AssetId = Some "benchmark-meadow"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = Surface.withWhole (Some (Surface.shaderOnly Benchmark.fixtureShaderName)) Surface.emptyAssignments
-          Paint = Option.None }
+          Surfaces = Surface.withWhole (Some (Surface.staticShaderOnly (Benchmark.fixtureShaderNameFor fixture))) Surface.emptyAssignments
+          Paints = Benchmark.fixturePaints bounds.Min.X bounds.Min.Z bounds.Max.X bounds.Max.Z fixture }
     let ref = Zone.spawnPropState zone state.Physics assets propState
     let sourceKey = sprintf "%s|0" (PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref))
     state, sourceKey
@@ -85,11 +85,13 @@ let run (args: string array) : int =
 
     let benchmark : Benchmark.Preset option = Benchmark.parseArgs args
     let qualitySelection = Benchmark.parseQuality args
-    match qualitySelection with
-    | Error message ->
+    let fixtureSelection = Benchmark.parseFixture args
+    match qualitySelection, fixtureSelection with
+    | Error message, _
+    | _, Error message ->
         do Diagnostics.reportf "benchmark: %s" message
         1
-    | Ok qualityOverride ->
+    | Ok qualityOverride, Ok fixtureChoice ->
     let windowW, windowH = match benchmark with | Some _ -> int Benchmark.ReferenceWidth, int Benchmark.ReferenceHeight | _ -> 1280, 720
     let window = SDL.CreateWindow("Sugoi", windowW, windowH, SDL.WindowFlags.Resizable)
 
@@ -213,6 +215,9 @@ let run (args: string array) : int =
     let mutable benchmarkFinished = false
     let mutable benchmarkFixtureKey : string option = Option.None
     let mutable benchmarkQuality = Grass.High
+    let mutable benchmarkFixture = Benchmark.Standard
+    let mutable benchmarkPeakPaintLayers = 0
+    let mutable benchmarkPeakPaintBytes = 0L
     let mutable benchmarkPeakResidentPatches = 0
     let mutable benchmarkPeakGrassDraws = 0
     let mutable benchmarkPeakResidentBytes = 0L
@@ -228,7 +233,8 @@ let run (args: string array) : int =
         manager.Gameplay.GrassBenchmark <- Some preset
         manager.Gameplay.Editing <- false
         manager.Active <- ScreenKind.Gameplay
-        let installed, sourceKey = installBenchmarkFixture manager.Shared manager.Gameplay preset
+        benchmarkFixture <- fixtureChoice
+        let installed, sourceKey = installBenchmarkFixture manager.Shared manager.Gameplay preset fixtureChoice
         manager.Gameplay <- installed
         benchmarkFixtureKey <- Some sourceKey
     | _ -> ()
@@ -428,6 +434,12 @@ let run (args: string array) : int =
                 benchmarkPeakResidentPatches <- max benchmarkPeakResidentPatches zone.Grass.ResidentPatches
                 benchmarkPeakGrassDraws <- max benchmarkPeakGrassDraws zone.Grass.DrawCalls
                 benchmarkPeakResidentBytes <- max benchmarkPeakResidentBytes zone.Grass.ZoneBytes
+                match manager.Gameplay.PaintStore with
+                | Some store ->
+                    let struct (paintLayers, paintBytes) = PaintStore.residency store
+                    benchmarkPeakPaintLayers <- max benchmarkPeakPaintLayers paintLayers
+                    benchmarkPeakPaintBytes <- max benchmarkPeakPaintBytes paintBytes
+                | Option.None -> ()
                 if not benchmarkFinished then
                     if not benchmarkColdRecorded && Benchmark.coldInWarmUp completedElapsed zone.Grass.DesiredCount zone.Grass.ResidentDesiredCount then
                         benchmarkColdMs <- completedElapsed * 1000.0f
@@ -457,6 +469,9 @@ let run (args: string array) : int =
                               Benchmark.DirectoryBuildMs = zone.Grass.DirectoryBuildMs
                               Benchmark.PatchBuildMs = zone.Grass.PatchBuildMs
                               Benchmark.Quality = benchmarkQuality
+                              Benchmark.Fixture = benchmarkFixture
+                              Benchmark.PaintLayers = benchmarkPeakPaintLayers
+                              Benchmark.PaintBytes = benchmarkPeakPaintBytes
                               Benchmark.ResidentBytes = benchmarkPeakResidentBytes
                               Benchmark.Evictions = zone.Grass.Evictions
                               Benchmark.DrawCalls = benchmarkPeakGrassDraws
@@ -464,9 +479,10 @@ let run (args: string array) : int =
                               Benchmark.FixtureValid = fixtureValid
                               Benchmark.TraversalError = benchmarkTraversalError
                               Benchmark.Hardware = benchmarkHardware }
+                        let fixtureSuffix = if benchmarkFixture = Benchmark.Standard then "" else sprintf "-%s" (Benchmark.fixtureName benchmarkFixture)
                         let path =
-                            if benchmarkQuality = Grass.High then sprintf "benchmark-%s.txt" (Benchmark.presetName preset)
-                            else sprintf "benchmark-%s-%s.txt" (Benchmark.presetName preset) ((Benchmark.qualityLabel benchmarkQuality).ToLowerInvariant())
+                            if benchmarkQuality = Grass.High then sprintf "benchmark-%s%s.txt" (Benchmark.presetName preset) fixtureSuffix
+                            else sprintf "benchmark-%s%s-%s.txt" (Benchmark.presetName preset) fixtureSuffix ((Benchmark.qualityLabel benchmarkQuality).ToLowerInvariant())
                         Benchmark.writeReport path preset sample
                         do printfn "%s" (Benchmark.report preset sample)
                         benchmarkExitCode <- Benchmark.exitCode preset sample

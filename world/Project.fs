@@ -18,6 +18,7 @@ module Project
 open System
 open System.IO
 open System.Numerics
+open SplatMap
 open System.Runtime.CompilerServices
 open Prime
 open Entity
@@ -69,11 +70,6 @@ type ActorPhysicsDto =
 type ActorDto = { Base : EntityDto; AssetId : string; ShowCollider : bool; Physics : ActorPhysicsDto option; Shader : string option }
 
 [<SymbolicExpansion>]
-type LightingDto =
-    | Pbr
-    | Cel
-
-[<SymbolicExpansion>]
 type TextureResourceDto =
     { Name : string
       Albedo : string
@@ -88,15 +84,45 @@ type LayeredTextureDto =
       TileMetres : float32 }
 
 [<SymbolicExpansion>]
-type LayeredBaseDto =
+type GroundBaseDto =
     | ImportedBase
     | ProjectBase of LayeredTextureDto
 
 [<SymbolicExpansion>]
-type ChannelDeclarationDto =
-    { Channel : SplatMap.PaintChannel
+type ChannelDefinitionDto =
+    | Unused
+    | Blend of Name : string * Texture : LayeredTextureDto option
+    | Independent of Name : string
+
+[<SymbolicExpansion>]
+type GroundChannelsDto =
+    { Red : ChannelDefinitionDto
+      Green : ChannelDefinitionDto
+      Blue : ChannelDefinitionDto
+      Alpha : ChannelDefinitionDto }
+
+[<SymbolicExpansion>]
+type PaintMapIdDto =
+    | Primary
+    | Extra of Id : string
+
+[<SymbolicExpansion>]
+type PaintSourceDto =
+    { Map : PaintMapIdDto
+      Channel : SplatMap.PaintChannel }
+
+[<SymbolicExpansion>]
+type ExtraChannelsDto =
+    { Red : string option
+      Green : string option
+      Blue : string option
+      Alpha : string option }
+
+[<SymbolicExpansion>]
+type ExtraMapDto =
+    { Id : string
       Name : string
-      Role : SplatMap.ChannelRole }
+      Channels : ExtraChannelsDto }
 
 [<SymbolicExpansion>]
 type ScalarEndpointDto =
@@ -106,12 +132,12 @@ type ScalarEndpointDto =
 [<SymbolicExpansion>]
 type ScalarBindingDto =
     | Constant of float32
-    | Painted of PaintChannel : SplatMap.PaintChannel * Zero : ScalarEndpointDto * Full : float32
+    | Painted of PaintSourceDto * ScalarEndpointDto * float32
 
 [<SymbolicExpansion>]
 type GrassBindingDto =
-    | Constant of Value : float32
-    | Painted of Channel : SplatMap.PaintChannel * Zero : float32 * Full : float32
+    | Constant of float32
+    | Painted of PaintSourceDto * float32 * float32
 
 [<SymbolicExpansion>]
 type GrassColourModeDto =
@@ -121,26 +147,23 @@ type GrassColourModeDto =
 
 [<SymbolicExpansion>]
 type GrassShadingDto =
-    { RootShadeSparse : float32
-      RootShadeDense : float32
-      TipLighten : float32
-      Transmission : float32
-      LeafGain : float32
-      PerBladeLean : float32
-      CurvatureLean : float32
-      ClumpLean : float32
-      BandLow : float32
-      BandHigh : float32
-      BandSoftness : float32
-      DiffuseFloor : float32
-      SlopeBias : float32 }
+    { RootShadeSparse : GrassBindingDto
+      RootShadeDense : GrassBindingDto
+      TipLighten : GrassBindingDto
+      Transmission : GrassBindingDto
+      LeafGain : GrassBindingDto
+      PerBladeLean : GrassBindingDto
+      CurvatureLean : GrassBindingDto
+      ClumpLean : GrassBindingDto
+      DiffuseFloor : GrassBindingDto
+      SlopeBias : GrassBindingDto }
 
 [<SymbolicExpansion>]
 type GrassContrastDto =
-    { ClumpBrightness : float32
-      ClumpContrast : float32
-      ColourGrouping : float32
-      ColourPatchScale : float32
+    { ClumpBrightness : GrassBindingDto
+      ClumpContrast : GrassBindingDto
+      ColourGrouping : GrassBindingDto
+      ColourPatchScale : GrassBindingDto
       WarmTint : Vec3Dto
       Shading : GrassShadingDto }
 
@@ -153,46 +176,32 @@ type GrassDto =
       Curvature : GrassBindingDto
       Variation : GrassBindingDto
       WindResponse : GrassBindingDto
-      MaxSlopeDegrees : float32
+      MaxSlopeDegrees : GrassBindingDto
       ColourMode : GrassColourModeDto
       Tint : Vec3Dto
       Custom : Vec3Dto
-      Contrast : GrassContrastDto option }
+      Contrast : GrassContrastDto }
 
 [<SymbolicExpansion>]
-type LayeredSurfaceDto =
-    { Base : LayeredBaseDto
-      Red : LayeredTextureDto option
-      Green : LayeredTextureDto option
-      Blue : LayeredTextureDto option
-      Alpha : LayeredTextureDto option
-      Channels : ChannelDeclarationDto array
+type GroundDto =
+    { Base : GroundBaseDto
+      PrimaryName : string
+      ExtraMaps : ExtraMapDto array
+      Channels : GroundChannelsDto
       Roughness : ScalarBindingDto option
-      Metallic : ScalarBindingDto option
-      Grass : GrassDto option }
+      Metallic : ScalarBindingDto option }
 
 [<SymbolicExpansion>]
-type ExpressionDto =
-    | Imported
-    | WindowFade of ExpressionDto * Vec3Dto
-    | Texture of string * float32
-    | Layered of LayeredSurfaceDto
-
-[<SymbolicExpansion>]
-type CompositionDto =
-    { Lighting : LightingDto
-      Surface : ExpressionDto }
-
-[<SymbolicExpansion>]
-type ActorSettingsDto =
-    { FaceLighting : bool option
-      Outlines : bool option }
+type ProgramDto =
+    | Standard of GroundDto
+    | Window of Vec3Dto
+    | Grass of GroundDto * GrassDto
+    | AnimeActor
 
 [<SymbolicExpansion>]
 type ShaderDefinitionDto =
     { Name : string
-      Composition : CompositionDto
-      ActorSettings : ActorSettingsDto option }
+      Program : ProgramDto }
 
 [<SymbolicExpansion>]
 type ParameterOverridesDto =
@@ -239,11 +248,16 @@ type PaintRefDto =
       Roles : ChannelRolesDto }
 
 [<SymbolicExpansion>]
+type MapPaintDto =
+    { Map : PaintMapIdDto
+      Reference : PaintRefDto }
+
+[<SymbolicExpansion>]
 type PartPaintDto =
     { Name : string
       SubmeshIndex : int
       SubmeshCount : int
-      Paint : PaintRefDto option }
+      Paints : MapPaintDto array }
 
 [<SymbolicExpansion>]
 type PropDto =
@@ -252,7 +266,7 @@ type PropDto =
       SubmeshIndex : int
       SubmeshCount : int
       Surfaces : AssignmentsDto
-      Paint : PaintRefDto option }
+      Paints : MapPaintDto array }
 
 [<SymbolicExpansion>]
 type TriggerCuesDto =
@@ -359,13 +373,9 @@ type Project = { Version : int; Textures : TextureResourceDto array option; Shad
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 131 grass colour contrast).
+/// The current format version (FR-010; spec 132 simplified shader programs).
 [<Literal>]
-let projectVersion = 13
-
-/// The previous format still loads: it has no grass contrast block, so the defaults apply.
-[<Literal>]
-let previousProjectVersion = 12
+let projectVersion = 14
 
 // ── the boundary conversions ──
 
@@ -424,15 +434,15 @@ let private ofEntityDto (e: EntityDto) : Entity =
       Selectable = e.Selectable
       Draggable = e.Draggable }
 
-let private toLightingDto (lighting: Surface.Lighting) : LightingDto =
-    match lighting with
-    | Surface.Pbr -> LightingDto.Pbr
-    | Surface.Cel -> LightingDto.Cel
+let private parseGuidText (text: string) : Guid option =
+    match Guid.TryParseExact(text, "D") with
+    | true, value when value <> Guid.Empty && String.Equals(text, value.ToString("D"), StringComparison.Ordinal) -> Some value
+    | _ -> None
 
-let private ofLightingDto (lighting: LightingDto) : Surface.Lighting =
-    match lighting with
-    | LightingDto.Pbr -> Surface.Pbr
-    | LightingDto.Cel -> Surface.Cel
+let private parseMapIdText (context: string) (text: string) : Guid =
+    match parseGuidText text with
+    | Some value -> value
+    | None -> invalidArg context (sprintf "malformed map id '%s'" text)
 
 let private toLayeredTextureDto (texture: Surface.LayeredTexture) : LayeredTextureDto =
     { Resource = texture.Resource; TileMetres = texture.TileMetres }
@@ -440,21 +450,55 @@ let private toLayeredTextureDto (texture: Surface.LayeredTexture) : LayeredTextu
 let private ofLayeredTextureDto (texture: LayeredTextureDto) : Surface.LayeredTexture =
     { Resource = texture.Resource.Trim(); TileMetres = texture.TileMetres }
 
-let private toLayeredBaseDto (baseValue: Surface.LayeredBase) : LayeredBaseDto =
+let private toGroundBaseDto (baseValue: Surface.GroundBase) : GroundBaseDto =
     match baseValue with
-    | Surface.ImportedBase -> LayeredBaseDto.ImportedBase
-    | Surface.ProjectBase texture -> LayeredBaseDto.ProjectBase (toLayeredTextureDto texture)
+    | Surface.ImportedBase -> GroundBaseDto.ImportedBase
+    | Surface.ProjectBase texture -> GroundBaseDto.ProjectBase (toLayeredTextureDto texture)
 
-let private ofLayeredBaseDto (baseValue: LayeredBaseDto) : Surface.LayeredBase =
+let private ofGroundBaseDto (baseValue: GroundBaseDto) : Surface.GroundBase =
     match baseValue with
-    | LayeredBaseDto.ImportedBase -> Surface.ImportedBase
-    | LayeredBaseDto.ProjectBase texture -> Surface.ProjectBase (ofLayeredTextureDto texture)
+    | GroundBaseDto.ImportedBase -> Surface.ImportedBase
+    | GroundBaseDto.ProjectBase texture -> Surface.ProjectBase (ofLayeredTextureDto texture)
 
-let private toChannelDeclarationDto (declaration: Surface.ChannelDeclaration) : ChannelDeclarationDto =
-    { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role }
+let private toChannelDefinitionDto (definition: Surface.ChannelDefinition) : ChannelDefinitionDto =
+    match definition with
+    | Surface.ChannelDefinition.Unused -> ChannelDefinitionDto.Unused
+    | Surface.ChannelDefinition.Blend (name, texture) -> ChannelDefinitionDto.Blend (name, Option.map toLayeredTextureDto texture)
+    | Surface.ChannelDefinition.Independent name -> ChannelDefinitionDto.Independent name
 
-let private ofChannelDeclarationDto (declaration: ChannelDeclarationDto) : Surface.ChannelDeclaration =
-    { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role }
+let private ofChannelDefinitionDto (definition: ChannelDefinitionDto) : Surface.ChannelDefinition =
+    match definition with
+    | ChannelDefinitionDto.Unused -> Surface.ChannelDefinition.Unused
+    | ChannelDefinitionDto.Blend (name, texture) -> Surface.ChannelDefinition.Blend (name, Option.map ofLayeredTextureDto texture)
+    | ChannelDefinitionDto.Independent name -> Surface.ChannelDefinition.Independent name
+
+let private toGroundChannelsDto (channels: Surface.GroundChannels) : GroundChannelsDto =
+    { Red = toChannelDefinitionDto channels.Red
+      Green = toChannelDefinitionDto channels.Green
+      Blue = toChannelDefinitionDto channels.Blue
+      Alpha = toChannelDefinitionDto channels.Alpha }
+
+let private ofGroundChannelsDto (channels: GroundChannelsDto) : Surface.GroundChannels =
+    { Red = ofChannelDefinitionDto channels.Red
+      Green = ofChannelDefinitionDto channels.Green
+      Blue = ofChannelDefinitionDto channels.Blue
+      Alpha = ofChannelDefinitionDto channels.Alpha }
+
+let private toPaintMapIdDto (id: SplatMap.PaintMapId) : PaintMapIdDto =
+    match id with
+    | SplatMap.Primary -> PaintMapIdDto.Primary
+    | SplatMap.Extra guid -> PaintMapIdDto.Extra (guid.ToString("D"))
+
+let private ofPaintMapIdDto (context: string) (id: PaintMapIdDto) : SplatMap.PaintMapId =
+    match id with
+    | PaintMapIdDto.Primary -> SplatMap.Primary
+    | PaintMapIdDto.Extra text -> SplatMap.Extra (parseMapIdText context text)
+
+let private toPaintSourceDto (source: SplatMap.PaintSource) : PaintSourceDto =
+    { Map = toPaintMapIdDto source.Map; Channel = source.Channel }
+
+let private ofPaintSourceDto (context: string) (source: PaintSourceDto) : SplatMap.PaintSource =
+    { Map = ofPaintMapIdDto (context + " map") source.Map; Channel = source.Channel }
 
 let private toScalarEndpointDto (endpoint: Surface.ScalarEndpoint) : ScalarEndpointDto =
     match endpoint with
@@ -468,23 +512,23 @@ let private ofScalarEndpointDto (endpoint: ScalarEndpointDto) : Surface.ScalarEn
 
 let private toScalarBindingDto (binding: Surface.ScalarBinding) : ScalarBindingDto =
     match binding with
-    | Surface.Constant value -> ScalarBindingDto.Constant value
-    | Surface.Painted (channel, zero, full) -> ScalarBindingDto.Painted (channel, toScalarEndpointDto zero, full)
+    | ConstantValue value -> ScalarBindingDto.Constant value
+    | PaintedValue (source, zero, full) -> ScalarBindingDto.Painted (toPaintSourceDto source, toScalarEndpointDto zero, full)
 
-let private ofScalarBindingDto (binding: ScalarBindingDto) : Surface.ScalarBinding =
+let private ofScalarBindingDto (context: string) (binding: ScalarBindingDto) : Surface.ScalarBinding =
     match binding with
-    | ScalarBindingDto.Constant value -> Surface.Constant value
-    | ScalarBindingDto.Painted (channel, zero, full) -> Surface.Painted (channel, ofScalarEndpointDto zero, full)
+    | ScalarBindingDto.Constant value -> ConstantValue value
+    | ScalarBindingDto.Painted (source, zero, full) -> PaintedValue (ofPaintSourceDto context source, ofScalarEndpointDto zero, full)
 
 let private toGrassBindingDto (binding: Grass.GrassBinding) : GrassBindingDto =
     match binding with
-    | Grass.Constant value -> GrassBindingDto.Constant value
-    | Grass.Painted (channel, zero, full) -> GrassBindingDto.Painted (channel, zero, full)
+    | ConstantValue value -> GrassBindingDto.Constant value
+    | PaintedValue (source, zero, full) -> GrassBindingDto.Painted (toPaintSourceDto source, zero, full)
 
-let private ofGrassBindingDto (binding: GrassBindingDto) : Grass.GrassBinding =
+let private ofGrassBindingDto (context: string) (binding: GrassBindingDto) : Grass.GrassBinding =
     match binding with
-    | GrassBindingDto.Constant value -> Grass.Constant value
-    | GrassBindingDto.Painted (channel, zero, full) -> Grass.Painted (channel, zero, full)
+    | GrassBindingDto.Constant value -> ConstantValue value
+    | GrassBindingDto.Painted (source, zero, full) -> PaintedValue (ofPaintSourceDto context source, zero, full)
 
 let private toGrassColourModeDto (mode: Grass.GrassColourMode) : GrassColourModeDto =
     match mode with
@@ -499,50 +543,44 @@ let private ofGrassColourModeDto (mode: GrassColourModeDto) : Grass.GrassColourM
     | GrassColourModeDto.Custom -> Grass.Custom
 
 let private toGrassShadingDto (shading: Grass.GrassShading) : GrassShadingDto =
-    { RootShadeSparse = shading.RootShadeSparse
-      RootShadeDense = shading.RootShadeDense
-      TipLighten = shading.TipLighten
-      Transmission = shading.Transmission
-      LeafGain = shading.LeafGain
-      PerBladeLean = shading.PerBladeLean
-      CurvatureLean = shading.CurvatureLean
-      ClumpLean = shading.ClumpLean
-      BandLow = shading.BandLow
-      BandHigh = shading.BandHigh
-      BandSoftness = shading.BandSoftness
-      DiffuseFloor = shading.DiffuseFloor
-      SlopeBias = shading.SlopeBias }
+    { RootShadeSparse = toGrassBindingDto shading.RootShadeSparse
+      RootShadeDense = toGrassBindingDto shading.RootShadeDense
+      TipLighten = toGrassBindingDto shading.TipLighten
+      Transmission = toGrassBindingDto shading.Transmission
+      LeafGain = toGrassBindingDto shading.LeafGain
+      PerBladeLean = toGrassBindingDto shading.PerBladeLean
+      CurvatureLean = toGrassBindingDto shading.CurvatureLean
+      ClumpLean = toGrassBindingDto shading.ClumpLean
+      DiffuseFloor = toGrassBindingDto shading.DiffuseFloor
+      SlopeBias = toGrassBindingDto shading.SlopeBias }
 
-let private ofGrassShadingDto (shading: GrassShadingDto) : Grass.GrassShading =
-    { RootShadeSparse = shading.RootShadeSparse
-      RootShadeDense = shading.RootShadeDense
-      TipLighten = shading.TipLighten
-      Transmission = shading.Transmission
-      LeafGain = shading.LeafGain
-      PerBladeLean = shading.PerBladeLean
-      CurvatureLean = shading.CurvatureLean
-      ClumpLean = shading.ClumpLean
-      BandLow = shading.BandLow
-      BandHigh = shading.BandHigh
-      BandSoftness = shading.BandSoftness
-      DiffuseFloor = shading.DiffuseFloor
-      SlopeBias = shading.SlopeBias }
+let private ofGrassShadingDto (context: string) (shading: GrassShadingDto) : Grass.GrassShading =
+    { RootShadeSparse = ofGrassBindingDto (context + " shading RootShadeSparse") shading.RootShadeSparse
+      RootShadeDense = ofGrassBindingDto (context + " shading RootShadeDense") shading.RootShadeDense
+      TipLighten = ofGrassBindingDto (context + " shading TipLighten") shading.TipLighten
+      Transmission = ofGrassBindingDto (context + " shading Transmission") shading.Transmission
+      LeafGain = ofGrassBindingDto (context + " shading LeafGain") shading.LeafGain
+      PerBladeLean = ofGrassBindingDto (context + " shading PerBladeLean") shading.PerBladeLean
+      CurvatureLean = ofGrassBindingDto (context + " shading CurvatureLean") shading.CurvatureLean
+      ClumpLean = ofGrassBindingDto (context + " shading ClumpLean") shading.ClumpLean
+      DiffuseFloor = ofGrassBindingDto (context + " shading DiffuseFloor") shading.DiffuseFloor
+      SlopeBias = ofGrassBindingDto (context + " shading SlopeBias") shading.SlopeBias }
 
 let private toGrassContrastDto (contrast: Grass.GrassContrast) : GrassContrastDto =
-    { ClumpBrightness = contrast.ClumpBrightness
-      ClumpContrast = contrast.ClumpContrast
-      ColourGrouping = contrast.ColourGrouping
-      ColourPatchScale = contrast.ColourPatchScale
+    { ClumpBrightness = toGrassBindingDto contrast.ClumpBrightness
+      ClumpContrast = toGrassBindingDto contrast.ClumpContrast
+      ColourGrouping = toGrassBindingDto contrast.ColourGrouping
+      ColourPatchScale = toGrassBindingDto contrast.ColourPatchScale
       WarmTint = toVec3 contrast.WarmTint
       Shading = toGrassShadingDto contrast.Shading }
 
-let private ofGrassContrastDto (contrast: GrassContrastDto) : Grass.GrassContrast =
-    { ClumpBrightness = contrast.ClumpBrightness
-      ClumpContrast = contrast.ClumpContrast
-      ColourGrouping = contrast.ColourGrouping
-      ColourPatchScale = contrast.ColourPatchScale
+let private ofGrassContrastDto (context: string) (contrast: GrassContrastDto) : Grass.GrassContrast =
+    { ClumpBrightness = ofGrassBindingDto (context + " contrast ClumpBrightness") contrast.ClumpBrightness
+      ClumpContrast = ofGrassBindingDto (context + " contrast ClumpContrast") contrast.ClumpContrast
+      ColourGrouping = ofGrassBindingDto (context + " contrast ColourGrouping") contrast.ColourGrouping
+      ColourPatchScale = ofGrassBindingDto (context + " contrast ColourPatchScale") contrast.ColourPatchScale
       WarmTint = ofVec3 contrast.WarmTint
-      Shading = ofGrassShadingDto contrast.Shading }
+      Shading = ofGrassShadingDto context contrast.Shading }
 
 let private toGrassDto (grass: Grass.GrassEffect) : GrassDto =
     { Enabled = grass.Enabled
@@ -552,30 +590,25 @@ let private toGrassDto (grass: Grass.GrassEffect) : GrassDto =
       Curvature = toGrassBindingDto grass.Curvature
       Variation = toGrassBindingDto grass.Variation
       WindResponse = toGrassBindingDto grass.WindResponse
-      MaxSlopeDegrees = grass.MaxSlopeDegrees
+      MaxSlopeDegrees = toGrassBindingDto grass.MaxSlopeDegrees
       ColourMode = toGrassColourModeDto grass.ColourMode
       Tint = toVec3 grass.Tint
       Custom = toVec3 grass.Custom
-      Contrast = Some (toGrassContrastDto grass.Contrast) }
+      Contrast = toGrassContrastDto grass.Contrast }
 
-let private ofGrassDto (version: int) (grass: GrassDto) : Grass.GrassEffect =
-    let contrast =
-        match grass.Contrast with
-        | None when version >= projectVersion -> invalidArg "Grass.Contrast" "grass contrast is required in this format"
-        | None -> Grass.defaultContrast
-        | Some dto -> ofGrassContrastDto dto
+let private ofGrassDto (context: string) (grass: GrassDto) : Grass.GrassEffect =
     { Enabled = grass.Enabled
-      Density = ofGrassBindingDto grass.Density
-      Height = ofGrassBindingDto grass.Height
-      Width = ofGrassBindingDto grass.Width
-      Curvature = ofGrassBindingDto grass.Curvature
-      Variation = ofGrassBindingDto grass.Variation
-      WindResponse = ofGrassBindingDto grass.WindResponse
-      MaxSlopeDegrees = grass.MaxSlopeDegrees
+      Density = ofGrassBindingDto (context + " density") grass.Density
+      Height = ofGrassBindingDto (context + " height") grass.Height
+      Width = ofGrassBindingDto (context + " width") grass.Width
+      Curvature = ofGrassBindingDto (context + " curvature") grass.Curvature
+      Variation = ofGrassBindingDto (context + " variation") grass.Variation
+      WindResponse = ofGrassBindingDto (context + " wind response") grass.WindResponse
+      MaxSlopeDegrees = ofGrassBindingDto (context + " max slope") grass.MaxSlopeDegrees
       ColourMode = ofGrassColourModeDto grass.ColourMode
       Tint = ofVec3 grass.Tint
       Custom = ofVec3 grass.Custom
-      Contrast = contrast }
+      Contrast = ofGrassContrastDto context grass.Contrast }
 
 let private toWindDto (wind: Grass.WindSettings) : WindDto =
     { DirectionDegrees = wind.DirectionDegrees
@@ -591,51 +624,54 @@ let private ofWindDto (wind: WindDto) : Grass.WindSettings =
     | Ok () -> value
     | Error reason -> invalidArg "Wind" reason
 
-let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfaceDto =
-    let orderedChannels =
-        [ for channel in [| SplatMap.Red; SplatMap.Green; SplatMap.Blue; SplatMap.Alpha |] do
-            match layered.Channels |> Array.tryFind (fun declaration -> declaration.Channel = channel) with
-            | Some declaration -> yield toChannelDeclarationDto declaration
-            | None -> () ]
-        |> List.toArray
-    { Base = toLayeredBaseDto layered.Base
-      Red = Option.map toLayeredTextureDto layered.Red
-      Green = Option.map toLayeredTextureDto layered.Green
-      Blue = Option.map toLayeredTextureDto layered.Blue
-      Alpha = Option.map toLayeredTextureDto layered.Alpha
-      Channels = orderedChannels
-      Roughness = Option.map toScalarBindingDto layered.Roughness
-      Metallic = Option.map toScalarBindingDto layered.Metallic
-      Grass = Option.map toGrassDto layered.Grass }
+let private toExtraMapDto (map: SplatMap.ExtraMap) : ExtraMapDto =
+    { Id = map.Id.ToString("D")
+      Name = map.Name
+      Channels =
+        { Red = map.Channels.Red
+          Green = map.Channels.Green
+          Blue = map.Channels.Blue
+          Alpha = map.Channels.Alpha } }
 
-let private ofLayeredSurfaceDto (version: int) (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
-    let value : Surface.LayeredSurface =
-        { Base = ofLayeredBaseDto layered.Base
-          Red = Option.map ofLayeredTextureDto layered.Red
-          Green = Option.map ofLayeredTextureDto layered.Green
-          Blue = Option.map ofLayeredTextureDto layered.Blue
-          Alpha = Option.map ofLayeredTextureDto layered.Alpha
-          Channels = layered.Channels |> Array.map ofChannelDeclarationDto
-          Roughness = Option.map ofScalarBindingDto layered.Roughness
-          Metallic = Option.map ofScalarBindingDto layered.Metallic
-          Grass = Option.map (ofGrassDto version) layered.Grass }
-    match Surface.validateLayeredSurface value with
-    | Ok () -> value
-    | Error reason -> invalidArg "LayeredSurface" reason
+let private ofExtraMapDto (context: string) (dto: ExtraMapDto) : SplatMap.ExtraMap =
+    { Id = parseMapIdText context dto.Id
+      Name = dto.Name
+      Channels =
+        { Red = dto.Channels.Red
+          Green = dto.Channels.Green
+          Blue = dto.Channels.Blue
+          Alpha = dto.Channels.Alpha } }
 
-let rec private toExpressionDto (expression: Surface.Expression) : ExpressionDto =
-    match expression with
-    | Surface.Imported -> ExpressionDto.Imported
-    | Surface.WindowFade (input, inside) -> ExpressionDto.WindowFade (toExpressionDto input, toVec3 inside)
-    | Surface.Texture (resource, tileMetres) -> ExpressionDto.Texture (resource, tileMetres)
-    | Surface.Layered layered -> ExpressionDto.Layered (toLayeredSurfaceDto layered)
+let private toGroundDto (ground: Surface.Ground) : GroundDto =
+    { Base = toGroundBaseDto ground.Base
+      PrimaryName = ground.PrimaryName
+      ExtraMaps = ground.ExtraMaps |> Array.map toExtraMapDto
+      Channels = toGroundChannelsDto ground.Channels
+      Roughness = Option.map toScalarBindingDto ground.Roughness
+      Metallic = Option.map toScalarBindingDto ground.Metallic }
 
-let rec private ofExpressionDto (version: int) (expression: ExpressionDto) : Surface.Expression =
-    match expression with
-    | ExpressionDto.Imported -> Surface.Imported
-    | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto version input, ofVec3 inside)
-    | ExpressionDto.Texture (resource, tileMetres) -> Surface.Texture (resource.Trim(), tileMetres)
-    | ExpressionDto.Layered layered -> Surface.Layered (ofLayeredSurfaceDto version layered)
+let private ofGroundDto (context: string) (dto: GroundDto) : Surface.Ground =
+    { Base = ofGroundBaseDto dto.Base
+      PrimaryName = dto.PrimaryName
+      ExtraMaps = dto.ExtraMaps |> Array.map (ofExtraMapDto (context + " extra map"))
+      Channels = ofGroundChannelsDto dto.Channels
+      Roughness = Option.map (ofScalarBindingDto (context + " roughness")) dto.Roughness
+      Metallic = Option.map (ofScalarBindingDto (context + " metallic")) dto.Metallic }
+
+let private toProgramDto (program: Surface.Program) : ProgramDto =
+    match program with
+    | Surface.Program.Static (Surface.StaticProgram.Standard ground) -> ProgramDto.Standard (toGroundDto ground)
+    | Surface.Program.Static (Surface.StaticProgram.Window inside) -> ProgramDto.Window (toVec3 inside)
+    | Surface.Program.Static (Surface.StaticProgram.Grass (ground, grass)) -> ProgramDto.Grass (toGroundDto ground, toGrassDto grass)
+    | Surface.Program.Actor Surface.ActorProgram.AnimeActor -> ProgramDto.AnimeActor
+
+let private ofProgramDto (dto: ProgramDto) : Surface.Program =
+    match dto with
+    | ProgramDto.Standard ground -> Surface.Program.Static (Surface.StaticProgram.Standard (ofGroundDto "program Standard" ground))
+    | ProgramDto.Window inside -> Surface.Program.Static (Surface.StaticProgram.Window (ofVec3 inside))
+    | ProgramDto.Grass (ground, grass) ->
+        Surface.Program.Static (Surface.StaticProgram.Grass (ofGroundDto "program Grass" ground, ofGrassDto "program Grass" grass))
+    | ProgramDto.AnimeActor -> Surface.Program.Actor Surface.ActorProgram.AnimeActor
 
 let private toTextureResourceDto (resource: TextureLibrary.TextureResource) : TextureResourceDto =
     { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
@@ -643,82 +679,111 @@ let private toTextureResourceDto (resource: TextureLibrary.TextureResource) : Te
 let private ofTextureResourceDto (resource: TextureResourceDto) : TextureLibrary.TextureResource =
     { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
 
-let private toCompositionDto (composition: Surface.Composition) : CompositionDto =
-    { Lighting = toLightingDto composition.Lighting
-      Surface = toExpressionDto composition.Surface }
-
-let private ofCompositionDto (version: int) (composition: CompositionDto) : Surface.Composition =
-    { Lighting = ofLightingDto composition.Lighting
-      Surface = ofExpressionDto version composition.Surface }
-
-let private toActorSettingsDto (settings: Surface.ActorSettings) : ActorSettingsDto =
-    { FaceLighting = Some settings.FaceLighting
-      Outlines = Some settings.Outlines }
-
 let private toShaderDefinitionDto (definition: ShaderLibrary.ShaderDefinition) : ShaderDefinitionDto =
     { Name = definition.Name
-      Composition = toCompositionDto definition.Composition
-      ActorSettings = Option.map toActorSettingsDto definition.ActorSettings }
+      Program = toProgramDto definition.Program }
 
-let private ofShaderDefinitionDto (version: int) (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
-    let composition =
-        try ofCompositionDto version definition.Composition
-        with ex -> invalidArg (sprintf "shader definition '%s'" (definition.Name.Trim())) ex.Message
-    let actorSettings =
-        if Surface.isActorEligible composition then
-            match definition.ActorSettings with
-            | None -> Some Surface.defaultActorSettings
-            | Some dto ->
-                Some { FaceLighting = defaultArg dto.FaceLighting true
-                       Outlines = defaultArg dto.Outlines true }
-        else
-            match definition.ActorSettings with
-            | None -> None
-            | Some _ -> invalidArg "ActorSettings" "actor settings are only valid on imported cel definitions"
-    { Name = definition.Name
-      Composition = composition
-      ActorSettings = actorSettings }
+let private ofShaderDefinitionDto (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
+    let context = sprintf "shader definition '%s'" (definition.Name.Trim())
+    try
+        { Name = definition.Name
+          Program = ofProgramDto definition.Program }
+    with ex -> invalidArg context ex.Message
 
-let private toShaderAssignmentDto (assignment: Surface.ShaderAssignment) : ShaderAssignmentDto =
-    { Shader = assignment.Shader
+let private toActorShaderName (reference: Surface.ActorShaderReference option) : string option =
+    match reference with
+    | None -> None
+    | Some (Surface.ActorShaderReference name) -> Some name
+
+let private resolveStaticReference (library: ShaderLibrary.ShaderLibrary option) (owner: string) (raw: string option) : Surface.StaticShaderReference option =
+    match raw with
+    | None -> None
+    | Some value ->
+        let name = value.Trim()
+        if name = "" then invalidArg owner "shader definition name must be nonblank" else
+        match library with
+        | None -> Some (Surface.StaticShaderReference name)
+        | Some library ->
+        match ShaderLibrary.tryFind name library with
+        | None -> invalidArg owner (sprintf "unknown shader definition '%s'" name)
+        | Some definition ->
+        match definition.Program with
+        | Surface.Program.Actor Surface.ActorProgram.AnimeActor ->
+            invalidArg owner (sprintf "shader definition '%s' is an AnimeActor definition and cannot be assigned to static targets" definition.Name)
+        | Surface.Program.Static _ -> Some (Surface.StaticShaderReference definition.Name)
+
+let private resolveActorReference (library: ShaderLibrary.ShaderLibrary option) (owner: string) (raw: string option) : Surface.ActorShaderReference option =
+    match raw with
+    | None -> None
+    | Some value ->
+        let name = value.Trim()
+        if name = "" then invalidArg owner "actor shader name must be nonblank" else
+        match library with
+        | None -> Some (Surface.ActorShaderReference name)
+        | Some library ->
+        match ShaderLibrary.tryFind name library with
+        | None -> invalidArg owner (sprintf "unknown shader definition '%s'" name)
+        | Some definition ->
+        match definition.Program with
+        | Surface.Program.Actor Surface.ActorProgram.AnimeActor -> Some (Surface.ActorShaderReference definition.Name)
+        | Surface.Program.Static _ ->
+            invalidArg owner (sprintf "shader definition '%s' is not compatible with actors; actors require an AnimeActor definition" definition.Name)
+
+let private toShaderAssignmentDto (assignment: Surface.StaticAssignment) : ShaderAssignmentDto =
+    { Shader =
+        match assignment.Shader with
+        | Some (Surface.StaticShaderReference name) -> Some name
+        | None -> None
       Overrides =
         { Inside =
             match assignment.Overrides.Inside with
             | None -> None
             | Some inside -> Some (toVec3 inside) } }
 
-let private ofShaderAssignmentDto (owner: string) (assignment: ShaderAssignmentDto) : Surface.ShaderAssignment =
+let private validateAssignmentInside (library: ShaderLibrary.ShaderLibrary option) (owner: string) (value: Surface.StaticAssignment) : unit =
+    match value.Shader, value.Overrides.Inside with
+    | Some (Surface.StaticShaderReference name), Some _ ->
+        match library with
+        | Some library ->
+            match ShaderLibrary.tryFind name library with
+            | Some definition ->
+                match Surface.windowInside definition.Program with
+                | ValueSome _ -> ()
+                | ValueNone ->
+                    invalidArg owner (sprintf "inside override requires a Window definition; definition '%s' is not a Window" definition.Name)
+            | None -> ()
+        | None -> ()
+    | _ -> ()
+
+let private ofShaderAssignmentDto (library: ShaderLibrary.ShaderLibrary option) (owner: string) (assignment: ShaderAssignmentDto) : Surface.StaticAssignment =
     let overrides : Surface.ParameterOverrides =
         { Inside =
             match assignment.Overrides.Inside with
             | None -> None
             | Some inside -> Some (ofVec3 inside) }
-    let value : Surface.ShaderAssignment =
-        { Shader =
-            match assignment.Shader with
-            | None -> None
-            | Some name -> Some (name.Trim())
+    let value : Surface.StaticAssignment =
+        { Shader = resolveStaticReference library owner assignment.Shader
           Overrides = overrides }
-    let validation = Surface.validateAssignment value
-    match validation with
-    | Ok () -> value
+    match Surface.validateStaticAssignment value with
     | Error reason -> invalidArg owner reason
+    | Ok () ->
+        validateAssignmentInside library owner value
+        value
 
 let private toAssignmentsDto (assignments: Surface.Assignments) : AssignmentsDto =
     let sorted = Surface.sortedAssignments assignments
     { Whole = Option.map toShaderAssignmentDto sorted.Whole
       Slots = sorted.Slots |> Array.map (fun (slot: Surface.SlotAssignment) -> { MaterialIndex = slot.MaterialIndex; Assignment = toShaderAssignmentDto slot.Assignment }) }
 
-let private ofAssignmentsDto (owner: string) (assignments: AssignmentsDto) : Surface.Assignments =
+let private ofAssignmentsDto (library: ShaderLibrary.ShaderLibrary option) (owner: string) (assignments: AssignmentsDto) : Surface.Assignments =
     let value : Surface.Assignments =
-        { Whole = Option.map (ofShaderAssignmentDto (owner + ".Whole")) assignments.Whole
+        { Whole = Option.map (ofShaderAssignmentDto library (owner + ".Whole")) assignments.Whole
           Slots =
             assignments.Slots
             |> Array.map (fun (slot: SlotAssignmentDto) ->
                 { MaterialIndex = slot.MaterialIndex
-                  Assignment = ofShaderAssignmentDto (sprintf "%s.Slot %d" owner slot.MaterialIndex) slot.Assignment }) }
-    let validation = Surface.validateAssignments value
-    match validation with
+                  Assignment = ofShaderAssignmentDto library (sprintf "%s.Slot %d" owner slot.MaterialIndex) slot.Assignment }) }
+    match Surface.validateAssignments value with
     | Ok () -> value
     | Error reason -> invalidArg owner reason
 
@@ -775,29 +840,83 @@ let private paintIdentity (map: SplatMap.Map) : PaintIdentity =
         paintIdentities.Add(map, entry)
         entry
 
-let private toPaintDto (paint: SplatMap.Paint option) : PaintRefDto option =
+let private toPaintReference (paint: SplatMap.Paint) : SplatMap.Reference =
     match paint with
-    | None -> None
-    | Some (SplatMap.Painted map) -> Some (toPaintRefDto (paintIdentity map).Reference)
-    | Some (SplatMap.Damaged (reference, _)) -> Some (toPaintRefDto reference)
+    | SplatMap.Paint.Painted map -> (paintIdentity map).Reference
+    | SplatMap.Paint.Damaged (reference, _) -> reference
 
-let private ofPaintDto (paint: PaintRefDto option) : SplatMap.Paint option =
-    match paint with
-    | None -> None
-    | Some dto ->
-        let reference = ofPaintRefDto dto
-        match SplatMap.validateReference reference with
-        | Error reason -> Some (SplatMap.Damaged (reference, reason))
-        | Ok () ->
-            match paintLoader reference with
-            | Error reason -> Some (SplatMap.Damaged (reference, reason))
-            | Ok bytes ->
-                match SplatMap.decode reference bytes with
-                | Error reason -> Some (SplatMap.Damaged (reference, reason))
-                | Ok map ->
+let private toMapPaintDto (id: SplatMap.PaintMapId) (paint: SplatMap.Paint) : MapPaintDto =
+    { Map = toPaintMapIdDto id
+      Reference = toPaintRefDto (toPaintReference paint) }
+
+let private toPaintsDto (paints: SplatMap.PaintSet) : MapPaintDto array =
+    paints
+    |> Map.toList
+    |> List.sortWith (fun (left, _) (right, _) -> SplatMap.compareMapIds left right)
+    |> List.map (fun (id, paint) -> toMapPaintDto id paint)
+    |> List.toArray
+
+let private ofPaintReferenceDto (dto: PaintRefDto) : SplatMap.Paint =
+    let reference = ofPaintRefDto dto
+    match SplatMap.validateReference reference with
+    | Error reason -> SplatMap.Paint.Damaged (reference, reason)
+    | Ok () ->
+        match paintLoader reference with
+        | Error reason -> SplatMap.Paint.Damaged (reference, reason)
+        | Ok bytes ->
+            match SplatMap.decode reference bytes with
+            | Error reason -> SplatMap.Paint.Damaged (reference, reason)
+            | Ok map ->
                 match SplatMap.validateMap map with
-                | Ok () -> Some (SplatMap.Painted map)
-                | Error reason -> Some (SplatMap.Damaged (reference, reason))
+                | Ok () -> SplatMap.Paint.Painted map
+                | Error reason -> SplatMap.Paint.Damaged (reference, reason)
+
+let private paintRoles (paint: SplatMap.Paint) : SplatMap.ChannelRoles =
+    match paint with
+    | SplatMap.Paint.Painted map -> map.Roles
+    | SplatMap.Paint.Damaged (reference, _) -> reference.Roles
+
+let private allIndependentRoles (roles: SplatMap.ChannelRoles) : bool =
+    roles.Red = SplatMap.ChannelRole.Independent
+    && roles.Green = SplatMap.ChannelRole.Independent
+    && roles.Blue = SplatMap.ChannelRole.Independent
+    && roles.Alpha = SplatMap.ChannelRole.Independent
+
+let private paintLayout (paint: SplatMap.Paint) : (float32 * float32 * float32 * float32 * int * int) voption =
+    match paint with
+    | SplatMap.Paint.Painted map -> ValueSome (map.OriginX, map.OriginZ, map.ExtentX, map.ExtentZ, map.Width, map.Height)
+    | SplatMap.Paint.Damaged (reference, _) ->
+        // A damaged map still records its intended layout; recovering it must stay compatible.
+        match SplatMap.validateLayout reference.OriginX reference.OriginZ reference.ExtentX reference.ExtentZ reference.Width reference.Height with
+        | Ok () -> ValueSome (reference.OriginX, reference.OriginZ, reference.ExtentX, reference.ExtentZ, reference.Width, reference.Height)
+        | Error _ -> ValueNone
+
+let private validatePaintSet (context: string) (paints: SplatMap.PaintSet) : unit =
+    let mutable expectedLayout = ValueNone
+    for KeyValue (id, paint) in paints do
+        if id <> SplatMap.Primary && not (allIndependentRoles (paintRoles paint)) then
+            invalidArg context (sprintf "map '%s' channels must all be Independent" (SplatMap.mapIdName id))
+        match paintLayout paint with
+        | ValueNone -> ()
+        | ValueSome layout ->
+            match expectedLayout with
+            | ValueNone -> expectedLayout <- ValueSome layout
+            | ValueSome expected when expected = layout -> ()
+            | ValueSome _ ->
+                invalidArg context (sprintf "map '%s' layout does not match the target's other maps" (SplatMap.mapIdName id))
+
+let private ofPaintsDto (context: string) (dtos: MapPaintDto array) : SplatMap.PaintSet =
+    let mutable paints : SplatMap.PaintSet = Map.empty
+    let mutable seen : Set<SplatMap.PaintMapId> = Set.empty
+    for dto in dtos do
+        let id = ofPaintMapIdDto context dto.Map
+        if seen.Contains id then
+            invalidArg context (sprintf "map '%s' is duplicated" (SplatMap.mapIdName id))
+        else
+            seen <- seen.Add id
+            paints <- Map.add id (ofPaintReferenceDto dto.Reference) paints
+    validatePaintSet context paints
+    paints
 
 let private toPropDto (p: PropState) : PropDto =
     { Base = toEntityDto p.Base
@@ -805,19 +924,19 @@ let private toPropDto (p: PropState) : PropDto =
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
       Surfaces = toAssignmentsDto p.Surfaces
-      Paint = toPaintDto p.Paint }
+      Paints = toPaintsDto p.Paints }
 
-let private ofPropDto (p: PropDto) : PropState =
+let private ofPropDto (library: ShaderLibrary.ShaderLibrary option) (p: PropDto) : PropState =
     { Base = ofEntityDto p.Base
       AssetId = p.AssetId
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
-      Surfaces = ofAssignmentsDto (sprintf "Prop '%s'.Surfaces" p.Base.Name) p.Surfaces
-      Paint = ofPaintDto p.Paint }
+      Surfaces = ofAssignmentsDto library (sprintf "Prop '%s'.Surfaces" p.Base.Name) p.Surfaces
+      Paints = ofPaintsDto (sprintf "Prop '%s'" p.Base.Name) p.Paints }
 
 /// Layer part snapshots must not carry standalone surfaces; the layer owns their assignments.
-let private ofPartSnapshotDto (p: PropDto) : PropState =
-    let assignments = ofAssignmentsDto (sprintf "Layer part '%s'.Surfaces" p.Base.Name) p.Surfaces
+let private ofPartSnapshotDto (library: ShaderLibrary.ShaderLibrary option) (p: PropDto) : PropState =
+    let assignments = ofAssignmentsDto library (sprintf "Layer part '%s'.Surfaces" p.Base.Name) p.Surfaces
     if Surface.hasAssignments assignments then
         invalidArg "Layer.Parts" (sprintf "part '%s' carries standalone surfaces; layer parts are owned by LayerSettings.PartSurfaces" p.Base.Name)
     { Base = ofEntityDto p.Base
@@ -825,7 +944,7 @@ let private ofPartSnapshotDto (p: PropDto) : PropState =
       SubmeshIndex = p.SubmeshIndex
       SubmeshCount = p.SubmeshCount
       Surfaces = Surface.emptyAssignments
-      Paint = None }
+      Paints = Map.empty }
 
 let private toTransformDto (t: Transform) : TransformDto =
     { Position = toVec3 t.Position; Rotation = toQuat t.Rotation; Scale = toVec3 t.Scale }
@@ -860,24 +979,25 @@ let private toPartSurfaceDto (part: Surface.PartSurface) : PartSurfaceDto =
       SubmeshCount = part.SubmeshCount
       Assignments = toAssignmentsDto part.Assignments }
 
-let private ofPartSurfaceDto (part: PartSurfaceDto) : Surface.PartSurface =
+let private ofPartSurfaceDto (library: ShaderLibrary.ShaderLibrary option) (part: PartSurfaceDto) : Surface.PartSurface =
     let owner = sprintf "PartSurfaces['%s' submeshes %d..%d]" part.Name part.SubmeshIndex (part.SubmeshIndex + part.SubmeshCount - 1)
     { Name = part.Name
       SubmeshIndex = part.SubmeshIndex
       SubmeshCount = part.SubmeshCount
-      Assignments = ofAssignmentsDto owner part.Assignments }
+      Assignments = ofAssignmentsDto library owner part.Assignments }
 
 let private toPartPaintDto (entry: SplatMap.PartPaint) : PartPaintDto =
     { Name = entry.Name
       SubmeshIndex = entry.SubmeshIndex
       SubmeshCount = entry.SubmeshCount
-      Paint = toPaintDto entry.Paint }
+      Paints = toPaintsDto entry.Paints }
 
-let private ofPartPaintDto (entry: PartPaintDto) : SplatMap.PartPaint =
+let private ofPartPaintDto (context: string) (entry: PartPaintDto) : SplatMap.PartPaint =
+    let partContext = sprintf "%s part '%s' (submeshes %d..%d)" context entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
     { Name = entry.Name
       SubmeshIndex = entry.SubmeshIndex
       SubmeshCount = entry.SubmeshCount
-      Paint = ofPaintDto entry.Paint }
+      Paints = ofPaintsDto partContext entry.Paints }
 
 let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
     { Visible = s.Visible
@@ -887,22 +1007,21 @@ let private toLayerSettingsDto (s: LayerSettings) : LayerSettingsDto =
       PartSurfaces = Array.map toPartSurfaceDto s.PartSurfaces
       PartPaints = Array.map toPartPaintDto s.PartPaints }
 
-let private ofLayerSettingsDto (layerName: string) (s: LayerSettingsDto) : LayerSettings =
-    let surfaces = Array.map ofPartSurfaceDto s.PartSurfaces
-    let validation = Surface.validatePartSurfaces surfaces
-    match validation with
+let private ofLayerSettingsDto (library: ShaderLibrary.ShaderLibrary option) (layerName: string) (s: LayerSettingsDto) : LayerSettings =
+    let surfaces = Array.map (ofPartSurfaceDto library) s.PartSurfaces
+    match Surface.validatePartSurfaces surfaces with
     | Error reason -> invalidArg "LayerSettings.PartSurfaces" (sprintf "layer '%s': %s" layerName reason)
     | Ok () ->
-        let partPaints = Array.map ofPartPaintDto s.PartPaints
-        match EnvironmentLayer.validateRetainedPartPaints partPaints with
-        | Error reason -> invalidArg "LayerSettings.PartPaints" (sprintf "layer '%s': %s" layerName reason)
-        | Ok () ->
-            { Visible = s.Visible
-              Collision = s.Collision
-              Streaming = ofLayerStreamingDto s.Streaming
-              Shader = ofShaderAssignmentDto (sprintf "layer '%s'.Shader" layerName) s.Shader
-              PartSurfaces = surfaces
-              PartPaints = partPaints }
+    let partPaints = Array.map (ofPartPaintDto (sprintf "layer '%s'" layerName)) s.PartPaints
+    match EnvironmentLayer.validateRetainedPartPaints partPaints with
+    | Error reason -> invalidArg "LayerSettings.PartPaints" (sprintf "layer '%s': %s" layerName reason)
+    | Ok () ->
+        { Visible = s.Visible
+          Collision = s.Collision
+          Streaming = ofLayerStreamingDto s.Streaming
+          Shader = ofShaderAssignmentDto library (sprintf "layer '%s'.Shader" layerName) s.Shader
+          PartSurfaces = surfaces
+          PartPaints = partPaints }
 
 let private toPartMotionDto (m: PartMotionDefinition) : PartMotionDto =
     match m with
@@ -929,7 +1048,7 @@ let private toLayerDto (l: LayerTemplate) : LayerDto =
         if l.PartMotions.IsEmpty then None
         else Some (Map.map (fun _ m -> toPartMotionDto m) l.PartMotions) }
 
-let private ofLayerDto (l: LayerDto) : LayerTemplate =
+let private ofLayerDto (library: ShaderLibrary.ShaderLibrary option) (l: LayerDto) : LayerTemplate =
     let motions =
         match l.PartMotions with
         | None -> Map.empty
@@ -937,19 +1056,19 @@ let private ofLayerDto (l: LayerDto) : LayerTemplate =
     { Name = l.Name
       AssetId = l.AssetId
       Placement = ofTransformDto l.Placement
-      Settings = ofLayerSettingsDto l.Name l.Settings
+      Settings = ofLayerSettingsDto library l.Name l.Settings
       Link = l.Link
-      Parts = Array.map ofPartSnapshotDto l.Parts
+      Parts = Array.map (ofPartSnapshotDto library) l.Parts
       PartMotions = motions }
 
-let private ofLegacyTemplate (t: TemplateDto) : LayerTemplate =
+let private ofLegacyTemplate (library: ShaderLibrary.ShaderLibrary option) (t: TemplateDto) : LayerTemplate =
     let placement = ofEntityDto t.Base
     { Name = (if placement.Name = "" then t.AssetId else placement.Name)
       AssetId = t.AssetId
       Placement = placement.Transform
       Settings = defaultLayerSettings
       Link = Entity.Editable
-      Parts = Array.map ofPartSnapshotDto t.Parts
+      Parts = Array.map (ofPartSnapshotDto library) t.Parts
       PartMotions = Map.empty }
 
 let private toStagingDto (s: ZoneStaging) : StagingDto =
@@ -960,16 +1079,16 @@ let private toStagingDto (s: ZoneStaging) : StagingDto =
       Wind = if s.Wind = Grass.defaultWind then None else Some (toWindDto s.Wind)
       Props = Array.map toPropDto s.Props }
 
-let private ofStagingDto (s: StagingDto) : ZoneStaging =
+let private ofStagingDto (library: ShaderLibrary.ShaderLibrary option) (s: StagingDto) : ZoneStaging =
     let layers =
         match s.Layers with
-        | Some layers -> Array.map ofLayerDto layers
+        | Some layers -> Array.map (ofLayerDto library) layers
         | None -> [||]
     { Layers = layers
       Light = ofLightDto s.Light
       Skydome = ofSkydomeDto s.Skydome
       Wind = match s.Wind with | Some wind -> ofWindDto wind | None -> Grass.defaultWind
-      Props = Array.map ofPropDto s.Props }
+      Props = Array.map (ofPropDto library) s.Props }
 
 let private toActorDto (a: ActorState) : ActorDto =
     { Base = toEntityDto a.Base
@@ -980,9 +1099,9 @@ let private toActorDto (a: ActorState) : ActorDto =
                        Friction = a.Physics.Friction
                        Restitution = a.Physics.Restitution
                        GravityFactor = a.Physics.GravityFactor }
-      Shader = a.Shader }
+      Shader = toActorShaderName a.Shader }
 
-let private ofActorDto (a: ActorDto) : ActorState =
+let private ofActorDto (library: ShaderLibrary.ShaderLibrary option) (a: ActorDto) : ActorState =
     let physics =
         match a.Physics with
         | None -> dynamicPhysics
@@ -996,7 +1115,7 @@ let private ofActorDto (a: ActorDto) : ActorState =
       AssetId = a.AssetId
       ShowCollider = a.ShowCollider
       Physics = physics
-      Shader = Option.map (fun (name: string) -> name.Trim()) a.Shader }
+      Shader = resolveActorReference library (sprintf "Actor '%s'.Shader" a.Base.Name) a.Shader }
 
 let private toWaypointDto (w: ScenarioWaypoint) : WaypointDto =
     { Base = toEntityDto w.Base; Next = w.Next }
@@ -1022,17 +1141,17 @@ let private toZoneDto (z: ScenarioZone) : ZoneDto =
       Waypoints = Array.map toWaypointDto z.Waypoints
       Triggers = Array.map toTriggerDto z.Triggers }
 
-let private ofZoneDto (z: ZoneDto) : ScenarioZone =
-    { Staging = ofStagingDto z.Staging
-      Actors = Array.map ofActorDto z.Actors
+let private ofZoneDto (library: ShaderLibrary.ShaderLibrary option) (z: ZoneDto) : ScenarioZone =
+    { Staging = ofStagingDto library z.Staging
+      Actors = Array.map (ofActorDto library) z.Actors
       Waypoints = Array.map ofWaypointDto z.Waypoints
       Triggers = Array.map ofTriggerDto z.Triggers }
 
 let private toContentsDto (c: ScenarioContents) : ContentsDto =
     { Zones = Map.map (fun _ z -> toZoneDto z) c.Zones; Cue = c.Cue }
 
-let private ofContentsDto (c: ContentsDto) : ScenarioContents =
-    { Zones = Map.map (fun _ z -> ofZoneDto z) c.Zones; Cue = c.Cue }
+let private ofContentsDto (library: ShaderLibrary.ShaderLibrary option) (c: ContentsDto) : ScenarioContents =
+    { Zones = Map.map (fun _ z -> ofZoneDto library z) c.Zones; Cue = c.Cue }
 
 /// Strict part-paint validation for scenario fragments and registration paths: a retained
 /// `Damaged` reference whose metadata is invalid is rejected there, while project open keeps it.
@@ -1050,14 +1169,14 @@ let private validateContentsPartPaints (contents: ScenarioContents) : Result<uni
 
 // The library is ordered, so it becomes an ordered list of entries (a `Map` would sort by name and lose the
 // authored order); `ofProject` rebuilds the `OMap` in that order (FR-004).
-let private toProject (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Project =
+let private toProject (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : Project =
     let textureDtos =
         if Map.isEmpty textures then None
         else Some (textures |> TextureLibrary.definitions |> List.map toTextureResourceDto |> List.toArray)
     { Version = projectVersion
       Textures = textureDtos
       Shaders = library |> ShaderLibrary.definitions |> List.map toShaderDefinitionDto |> List.toArray
-      DefaultActorShader = defaultActorShader
+      DefaultActorShader = toActorShaderName defaultActorShader
       Scenarios =
         registry
         |> OMap.toSeq
@@ -1066,16 +1185,18 @@ let private toProject (textures: TextureLibrary.TextureLibrary) (library: Shader
 
 // ── paint payloads ──
 
-let private stagingPaintEntries (staging: ZoneStaging) : SplatMap.Paint option seq =
+let private stagingPaintEntries (staging: ZoneStaging) : SplatMap.Paint seq =
     seq {
         for prop in staging.Props do
-            yield prop.Paint
+            for KeyValue (_, paint) in prop.Paints do
+                yield paint
         for layer in staging.Layers do
             for entry in layer.Settings.PartPaints do
-                yield entry.Paint
+                for KeyValue (_, paint) in entry.Paints do
+                    yield paint
     }
 
-let private registryPaintEntries (registry: Registry) : SplatMap.Paint option seq =
+let private registryPaintEntries (registry: Registry) : SplatMap.Paint seq =
     seq {
         for _, contentsOpt in OMap.toSeq registry do
             match contentsOpt with
@@ -1089,9 +1210,12 @@ let private damagedPaintDetail (zoneName: string) (staging: ZoneStaging) : strin
     let propFailure =
         staging.Props
         |> Array.tryPick (fun prop ->
-            match prop.Paint with
-            | Some (SplatMap.Damaged (_, reason)) -> Some (sprintf "zone '%s' prop '%s': %s" zoneName prop.Base.Name reason)
-            | _ -> None)
+            prop.Paints
+            |> Map.toSeq
+            |> Seq.tryPick (fun (_, paint) ->
+                match paint with
+                | SplatMap.Paint.Damaged (_, reason) -> Some (sprintf "zone '%s' prop '%s': %s" zoneName prop.Base.Name reason)
+                | SplatMap.Paint.Painted _ -> None))
     match propFailure with
     | Some _ -> propFailure
     | None ->
@@ -1099,10 +1223,13 @@ let private damagedPaintDetail (zoneName: string) (staging: ZoneStaging) : strin
         |> Array.tryPick (fun layer ->
             layer.Settings.PartPaints
             |> Array.tryPick (fun entry ->
-                match entry.Paint with
-                | Some (SplatMap.Damaged (_, reason)) ->
-                    Some (sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d): %s" zoneName layer.Name entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1) reason)
-                | _ -> None))
+                entry.Paints
+                |> Map.toSeq
+                |> Seq.tryPick (fun (_, paint) ->
+                    match paint with
+                    | SplatMap.Paint.Damaged (_, reason) ->
+                        Some (sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d): %s" zoneName layer.Name entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1) reason)
+                    | SplatMap.Paint.Painted _ -> None)))
 
 /// First damaged paint target in a scenario's contents, with its identity and reason.
 let damagedPaintInContents (contents: ScenarioContents) : string option =
@@ -1116,9 +1243,9 @@ let damagedPaintInRegistry (registry: Registry) : string option =
         match contentsOpt with
         | None -> None
         | Some contents ->
-            match damagedPaintInContents contents with
-            | Some detail -> Some (sprintf "scenario '%s' %s" scenarioName detail)
-            | None -> None)
+        match damagedPaintInContents contents with
+        | Some detail -> Some (sprintf "scenario '%s' %s" scenarioName detail)
+        | None -> None)
 
 let hasDamagedPaint (registry: Registry) : bool =
     damagedPaintInRegistry registry |> Option.isSome
@@ -1132,30 +1259,30 @@ let private ensureMapWritten (root: string) (map: SplatMap.Map) : Result<unit, s
     match identity.VerifiedRoot with
     | Some verified when verified = root && File.Exists path -> Ok ()
     | _ ->
-        match PaintStore.writeMapIfMissing root map with
-        | Error reason -> Error reason
-        | Ok _ ->
-            identity.VerifiedRoot <- Some root
-            Ok ()
+    match PaintStore.writeMapIfMissing root map with
+    | Error reason -> Error reason
+    | Ok _ ->
+    identity.VerifiedRoot <- Some root
+    Ok ()
 
 let private ensureMapVerified (root: string) (map: SplatMap.Map) : Result<unit, string> =
     let identity = paintIdentity map
     match PaintStore.writeMapIfMissing root map with
     | Error reason -> Error reason
     | Ok _ ->
-        identity.VerifiedRoot <- Some root
-        Ok ()
+    identity.VerifiedRoot <- Some root
+    Ok ()
 
 let private ensurePaintsWrittenUsing (write: string -> SplatMap.Map -> Result<unit, string>) (root: string) (registry: Registry) : Result<unit, string> =
     let mutable result = Ok ()
-    for entry in registryPaintEntries registry do
+    for paint in registryPaintEntries registry do
         if result.IsOk then
-            match entry with
-            | Some (SplatMap.Painted map) ->
+            match paint with
+            | SplatMap.Paint.Painted map ->
                 match write root map with
                 | Error reason -> result <- Error reason
                 | Ok _ -> ()
-            | Some (SplatMap.Damaged _) | None -> ()
+            | SplatMap.Paint.Damaged _ -> ()
     result
 
 /// Write all painted registered payloads atomically before a manifest write. Already written and
@@ -1184,12 +1311,43 @@ let private rootPaintLoader (root: string) (reference: SplatMap.Reference) : Res
     | Ok map -> Ok (SplatMap.encode map)
     | Error reason -> Error reason
 
-let private validateChain (library: ShaderLibrary.ShaderLibrary) (context: string) (chain: Surface.ShaderAssignment option list) : Result<unit, string> =
-    match ShaderLibrary.resolveChain library chain with
+let private validateStaticReference (library: ShaderLibrary.ShaderLibrary) (reference: Surface.StaticShaderReference) : Result<unit, string> =
+    match reference with
+    | Surface.StaticShaderReference raw ->
+        let name = raw.Trim()
+        if name = "" then Error "shader definition name must be nonblank" else
+        match ShaderLibrary.tryFind name library with
+        | None -> Error (sprintf "unknown shader definition '%s'" name)
+        | Some definition ->
+        match definition.Program with
+        | Surface.Program.Actor Surface.ActorProgram.AnimeActor ->
+            Error (sprintf "shader definition '%s' is an AnimeActor definition and cannot be assigned to static targets" definition.Name)
+        | Surface.Program.Static _ -> Ok ()
+
+let private resolveStaticChainChecked (library: ShaderLibrary.ShaderLibrary) (scopes: Surface.StaticAssignment option list) : Result<ShaderLibrary.ResolvedShader, string> =
+    let mutable failure = None
+    for scope in scopes do
+        if failure.IsNone then
+            match scope with
+            | None -> ()
+            | Some assignment ->
+            match assignment.Shader with
+            | None -> ()
+            | Some reference ->
+            match validateStaticReference library reference with
+            | Ok () -> ()
+            | Error reason -> failure <- Some reason
+
+    match failure with
+    | Some reason -> Error reason
+    | None -> ShaderLibrary.resolveChain library scopes
+
+let private validateChain (library: ShaderLibrary.ShaderLibrary) (context: string) (chain: Surface.StaticAssignment option list) : Result<unit, string> =
+    match resolveStaticChainChecked library chain with
     | Ok _ -> Ok ()
     | Error reason -> Error (sprintf "%s: %s" context reason)
 
-let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (context: string) (parent: Surface.ShaderAssignment option) (requireSelection: bool) (assignments: Surface.Assignments) : Result<unit, string> =
+let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (context: string) (parent: Surface.StaticAssignment option) (requireSelection: bool) (assignments: Surface.Assignments) : Result<unit, string> =
     let wholeResult =
         match assignments.Whole with
         | None when requireSelection -> Error (sprintf "%s: no shader definition selected" context)
@@ -1197,7 +1355,7 @@ let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (conte
         | Some assignment when requireSelection && assignment.Shader.IsNone ->
             Error (sprintf "%s: no shader definition selected" context)
         | Some assignment ->
-            match ShaderLibrary.resolveChain library [ Some assignment; parent ] with
+            match resolveStaticChainChecked library [ Some assignment; parent ] with
             | Ok _ -> Ok ()
             | Error reason -> Error (sprintf "%s: %s" context reason)
     match wholeResult with
@@ -1207,8 +1365,8 @@ let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (conte
     let mutable i = 0
     while failure.IsNone && i < assignments.Slots.Length do
         let slot = assignments.Slots.[i]
-        if Surface.hasAssignment slot.Assignment then
-            match ShaderLibrary.resolveChain library [ Some slot.Assignment; assignments.Whole; parent ] with
+        if Surface.hasStaticAssignment slot.Assignment then
+            match resolveStaticChainChecked library [ Some slot.Assignment; assignments.Whole; parent ] with
             | Ok _ -> ()
             | Error reason -> failure <- Some (sprintf "%s slot %d: %s" context slot.MaterialIndex reason)
         i <- i + 1
@@ -1216,9 +1374,38 @@ let private validateAssignmentsFor (library: ShaderLibrary.ShaderLibrary) (conte
     | Some reason -> Error reason
     | None -> Ok ()
 
-/// Whole-project validation for format 9: texture references, default actor shader, actor references,
+let private validateActorUses (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : Result<unit, string> =
+    let mutable failure = None
+    let check (result: Result<unit, string>) =
+        if failure.IsNone then
+            match result with
+            | Ok () -> ()
+            | Error reason -> failure <- Some reason
+    check (ShaderLibrary.validateDefaultActorShader library defaultActorShader)
+    for scenario in ScenarioRegistry.names registry do
+        if failure.IsNone then
+            match ScenarioRegistry.tryContents scenario registry with
+            | None -> ()
+            | Some contents ->
+                for KeyValue (zoneName, zone) in contents.Zones do
+                    if failure.IsNone then
+                        for i in 0 .. zone.Actors.Length - 1 do
+                            if failure.IsNone then
+                                let actor = zone.Actors.[i]
+                                let context = sprintf "scenario '%s' zone '%s' actor '%s' (placement %d)" scenario zoneName actor.Base.Name i
+                                match actor.Shader with
+                                | None -> check (Error (sprintf "%s: no shader definition selected" context))
+                                | Some reference ->
+                                match ShaderLibrary.resolveActor library (Some reference) with
+                                | Ok _ -> ()
+                                | Error reason -> check (Error (sprintf "%s: %s" context reason))
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// Whole-project validation for format 14: texture references, default actor shader, actor references,
 /// mandatory layer/prop selections, definition references, override compatibility and parameter values.
-let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
+let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : Result<unit, string> =
     let mutable failure = None
     let check (context: string) (result: Result<unit, string>) =
         if failure.IsNone then
@@ -1226,20 +1413,8 @@ let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: Shad
             | Ok () -> ()
             | Error reason -> failure <- Some reason
     check "project shader texture references" <| ShaderLibrary.validateTextureReferences textures library
-    check "project layered definitions" <|
-        (let mutable failure = None
-         for definition in ShaderLibrary.definitions library do
-             if failure.IsNone then
-                 match Surface.validateComposition definition.Composition with
-                 | Ok () -> ()
-                 | Error reason -> failure <- Some (sprintf "shader definition '%s': %s" (definition.Name.Trim()) reason)
-         match failure with Some reason -> Error reason | None -> Ok ())
-    check "project default actor shader" <|
-        match ShaderLibrary.validateDefaultActorShader library defaultActorShader with
-        | Ok () -> Ok ()
-        | Error reason -> Error reason
     if failure.IsNone then
-        check "project actors" <| ShaderUses.validateActorUses library defaultActorShader Seq.empty registry
+        check "project actors" <| validateActorUses library defaultActorShader registry
     for scenarioName, contentsOpt in OMap.toSeq registry do
         match contentsOpt with
         | None -> ()
@@ -1251,7 +1426,7 @@ let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: Shad
                     match layer.Settings.Shader.Shader with
                     | None -> check layerContext (Error (sprintf "%s: no shader definition selected" layerContext))
                     | Some _ ->
-                        match ShaderLibrary.resolveLayer library layer.Settings.Shader with
+                        match resolveStaticChainChecked library [ Some layer.Settings.Shader ] with
                         | Ok _ -> ()
                         | Error reason -> check layerContext (Error (sprintf "%s: %s" layerContext reason))
                     for part in layer.Settings.PartSurfaces do
@@ -1264,11 +1439,11 @@ let validateProjectWith (textures: TextureLibrary.TextureLibrary) (library: Shad
     | Some reason -> Error reason
     | None -> Ok ()
 
-let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : Result<unit, string> =
+let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : Result<unit, string> =
     validateProjectWith TextureLibrary.empty library defaultActorShader registry
 
-let private ofProject (project: Project) : TextureLibrary.TextureLibrary * ShaderLibrary.ShaderLibrary * string option * Registry =
-    if project.Version <> projectVersion && project.Version <> previousProjectVersion then
+let private ofProject (project: Project) : TextureLibrary.TextureLibrary * ShaderLibrary.ShaderLibrary * Surface.ActorShaderReference option * Registry =
+    if project.Version <> projectVersion then
         failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
     let texturesResult =
@@ -1280,15 +1455,15 @@ let private ofProject (project: Project) : TextureLibrary.TextureLibrary * Shade
     match texturesResult with
     | Error reason -> failwithf "project: %s" reason
     | Ok textures ->
-    let library = project.Shaders |> Array.toList |> List.map (ofShaderDefinitionDto project.Version) |> ShaderLibrary.ofList
+    let library = project.Shaders |> Array.toList |> List.map ofShaderDefinitionDto |> ShaderLibrary.ofList
     match library with
     | Error reason -> failwithf "project: %s" reason
     | Ok library ->
     let registry =
         project.Scenarios
-        |> Seq.map (fun entry -> entry.Name, Option.map ofContentsDto entry.Contents)
+        |> Seq.map (fun entry -> entry.Name, Option.map (ofContentsDto (Some library)) entry.Contents)
         |> OMap.ofSeq1
-    let defaultActorShader = Option.map (fun (name: string) -> name.Trim()) project.DefaultActorShader
+    let defaultActorShader = resolveActorReference (Some library) "default actor shader" project.DefaultActorShader
     match validateProjectWith textures library defaultActorShader registry with
     | Error reason -> failwithf "project: %s" reason
     | Ok () -> textures, library, defaultActorShader, registry
@@ -1388,13 +1563,13 @@ let private enclosingScenario (text: string) (index: int) : string option =
         match listNode with
         | None -> None
         | Some (ls, le) ->
-            let entry = childNodes text ls le |> Array.tryFind contains
-            match entry with
-            | None -> None
-            | Some (es, ee) ->
-                childNodes text es ee
-                |> Array.tryPick (fun (fs, fe) ->
-                    if nodeToken text fs fe = "Name" then Some (fieldStringValue text fs fe) else None)
+        let entry = childNodes text ls le |> Array.tryFind contains
+        match entry with
+        | None -> None
+        | Some (es, ee) ->
+            childNodes text es ee
+            |> Array.tryPick (fun (fs, fe) ->
+                if nodeToken text fs fe = "Name" then Some (fieldStringValue text fs fe) else None)
 
 let private enclosingZone (text: string) (index: int) : string option =
     let zoneNode =
@@ -1495,7 +1670,7 @@ let rec private stripEmptyPartMotions (symbol: Symbol) : Symbol =
             |> List.map stripEmptyPartMotions
             |> List.filter (fun item ->
                 match item with
-                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "PartMotions" || name = "ActorSettings" || name = "DefaultActorShader" -> false
+                | Symbol.Symbols ([ Symbol.Atom (name, _); Symbol.Atom ("None", _) ], _) when name = "PartMotions" || name = "DefaultActorShader" -> false
                 | _ -> true)
         Symbol.Symbols(filtered, origin)
     | Symbol.Quote (inner, origin) -> Symbol.Quote(stripEmptyPartMotions inner, origin)
@@ -1512,8 +1687,6 @@ let private symbolFieldName (node: Symbol) : string option =
     | Symbol.Symbols ([ Symbol.Atom (name, _) | Symbol.Text (name, _); _ ], _) -> Some name
     | _ -> None
 
-let private isSymbolField (node: Symbol) : bool =
-    symbolFieldName node |> Option.isSome
 
 let private symbolFieldPayload (field: Symbol) : Symbol option =
     match field with
@@ -1555,31 +1728,14 @@ let private grassNumber (label: string) (minimum: float32) (maximum: float32) (n
     | true, _ -> failwithf "grass: %s %.4f must be finite and within %.3f..%.3f" label (Double.Parse (text, Globalization.CultureInfo.InvariantCulture)) minimum maximum
     | false, _ -> failwithf "grass: %s must be a number" label
 
-let private validateGrassBindingSymbol (label: string) (minimum: float32) (maximum: float32) (node: Symbol) : unit =
-    match node with
-    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: [ value ], _) -> grassNumber label minimum maximum value
-    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: [ channel; zero; full ], _) ->
-        let validChannels = Set.ofList [ "Red"; "Green"; "Blue"; "Alpha" ]
-        match symbolAtomName channel with
-        | Some name when validChannels.Contains name -> ()
-        | Some name -> failwithf "grass: %s references undeclared or unknown channel '%s'" label name
-        | None -> failwithf "grass: %s channel must be a name" label
-        grassNumber (label + " zero endpoint") minimum maximum zero
-        grassNumber (label + " full endpoint") minimum maximum full
-    | _ -> failwithf "grass: %s must be Constant or Painted" label
-
-/// Prime's decoder ignores unknown fields, takes the last of a duplicate and defaults a missing
-/// number to zero, so each authored grass group checks its own fields before conversion.
-let private validateGrassGroup (context: string) (required: string list) (fields: Symbol list) : unit =
-    let seen = System.Collections.Generic.HashSet<string>()
-    for field in fields do
-        match symbolFieldName field with
-        | None -> failwithf "grass: %s has a malformed field" context
-        | Some name ->
-        if not (List.contains name required) then failwithf "grass: %s has unknown field '%s'" context name
-        if not (seen.Add name) then failwithf "grass: %s has duplicate field '%s'" context name
-    for name in required do
-        if not (seen.Contains name) then failwithf "grass: %s is missing required field '%s'" context name
+let private finiteNumber (label: string) (node: Symbol) : unit =
+    match symbolAtomName node with
+    | None -> failwithf "%s must be a number" label
+    | Some text ->
+    match Double.TryParse (text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+    | true, value when Double.IsFinite value -> ()
+    | true, _ -> failwithf "%s must be finite" label
+    | false, _ -> failwithf "%s must be a number" label
 
 let private grassFiniteNumber (label: string) (node: Symbol) : unit =
     match symbolAtomName node with
@@ -1590,180 +1746,274 @@ let private grassFiniteNumber (label: string) (node: Symbol) : unit =
     | true, _ -> failwithf "grass: %s must be finite" label
     | false, _ -> failwithf "grass: %s must be a number" label
 
-let private validateGrassContrastFields (fields: Symbol list) : unit =
-    let numeric = [ "ClumpBrightness"; "ClumpContrast"; "ColourGrouping"; "ColourPatchScale" ]
-    let shadingRequired =
+/// Prime ignores unknown fields, keeps the last duplicate and defaults missing fields, so every
+/// program record is checked against its exact field set before conversion.
+let private checkRecordFields (context: string) (required: string list) (fields: Symbol list) : (string * Symbol) list =
+    let allowed = Set.ofList required
+    let seen = System.Collections.Generic.HashSet<string>()
+    let values = System.Collections.Generic.Dictionary<string, Symbol>()
+    for field in fields do
+        match symbolFieldName field with
+        | None -> failwithf "%s has a malformed field" context
+        | Some name ->
+        if not (allowed.Contains name) then failwithf "%s has unknown field '%s'" context name
+        if not (seen.Add name) then failwithf "%s has duplicate field '%s'" context name
+        match symbolFieldPayload field with
+        | Some value -> values.[name] <- value
+        | None -> failwithf "%s field '%s' is missing its value" context name
+    for name in required do
+        if not (seen.Contains name) then failwithf "%s is missing required field '%s'" context name
+    [ for name in required -> name, values.[name] ]
+
+let private recordFieldsOf (label: string) (node: Symbol) : Symbol list =
+    match node with
+    | Symbol.Symbols (fields, _) -> fields
+    | Symbol.Quote (inner, _) ->
+        match inner with
+        | Symbol.Symbols (fields, _) -> fields
+        | _ -> failwithf "%s must be a record" label
+    | _ -> failwithf "%s must be a record" label
+
+let private validateOptionNode (label: string) (validate: Symbol -> unit) (node: Symbol) : unit =
+    match node with
+    | Symbol.Atom ("None", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) -> validate inner
+    | Symbol.Symbols (Symbol.Atom ("Some", _) :: _, _) -> failwithf "%s Some expects one value" label
+    | _ -> failwithf "%s must be None or Some" label
+
+let private validateVec3Record (label: string) (range: (float32 * float32) option) (node: Symbol) : unit =
+    let fields = recordFieldsOf label node
+    let entries = checkRecordFields label [ "X"; "Y"; "Z" ] fields
+    for (name, value) in entries do
+        match range with
+        | Some (minimum, maximum) -> grassNumber (sprintf "%s %s" label name) minimum maximum value
+        | None -> finiteNumber (sprintf "%s %s" label name) value
+
+let private validateLayeredTextureNode (label: string) (node: Symbol) : unit =
+    let fields = recordFieldsOf label node
+    let entries = checkRecordFields label [ "Resource"; "TileMetres" ] fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    match symbolAtomName (value "Resource") with
+    | Some _ -> ()
+    | None -> failwithf "%s Resource must be a string" label
+    finiteNumber (label + " TileMetres") (value "TileMetres")
+
+let private validatePaintSourceNode (label: string) (node: Symbol) : unit =
+    let fields = recordFieldsOf (label + " source") node
+    let entries = checkRecordFields (label + " source") [ "Map"; "Channel" ] fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    match value "Map" with
+    | Symbol.Atom ("Primary", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Extra", _) :: [ idNode ], _) ->
+        match symbolAtomName idNode with
+        | None -> failwithf "%s map id must be a string" label
+        | Some id ->
+        match parseGuidText id with
+        | Some _ -> ()
+        | None -> failwithf "%s has malformed map id '%s'" label id
+    | Symbol.Symbols (Symbol.Atom ("Extra", _) :: _, _) -> failwithf "%s Extra expects one id" label
+    | _ -> failwithf "%s Map must be Primary or Extra" label
+    match symbolAtomName (value "Channel") with
+    | Some name when name = "Red" || name = "Green" || name = "Blue" || name = "Alpha" -> ()
+    | Some name -> failwithf "%s has unknown channel '%s'" label name
+    | None -> failwithf "%s Channel must be a name" label
+
+let private validateScalarBindingSymbol (label: string) (node: Symbol) : unit =
+    match node with
+    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: [ value ], _) -> finiteNumber label value
+    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: _, _) -> failwithf "%s Constant expects one value" label
+    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: [ source; zero; full ], _) ->
+        validatePaintSourceNode label source
+        match zero with
+        | Symbol.Atom ("OriginalMaterial", _) -> ()
+        | Symbol.Symbols (Symbol.Atom ("Explicit", _) :: [ value ], _) -> finiteNumber (label + " zero endpoint") value
+        | Symbol.Symbols (Symbol.Atom ("Explicit", _) :: _, _) -> failwithf "%s zero Explicit expects one value" label
+        | _ -> failwithf "%s zero endpoint must be Explicit or OriginalMaterial" label
+        finiteNumber (label + " full endpoint") full
+    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: _, _) -> failwithf "%s Painted expects three values" label
+    | Symbol.Symbols (Symbol.Atom (tag, _) :: _, _) -> failwithf "%s has unknown binding '%s'" label tag
+    | Symbol.Atom (tag, _) -> failwithf "%s must be Constant or Painted, got '%s'" label tag
+    | _ -> failwithf "%s must be Constant or Painted" label
+
+let private validateGrassBindingSymbol (label: string) (minimum: float32) (maximum: float32) (node: Symbol) : unit =
+    match node with
+    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: [ value ], _) -> grassNumber label minimum maximum value
+    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: _, _) -> failwithf "grass: %s Constant expects one value" label
+    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: [ source; zero; full ], _) ->
+        validatePaintSourceNode ("grass " + label) source
+        let zeroIsOriginal =
+            match zero with
+            | Symbol.Atom ("OriginalMaterial", _) -> true
+            | _ -> false
+        if zeroIsOriginal then
+            failwithf "grass: %s zero endpoint must be a number; OriginalMaterial is not supported on grass" label
+        grassNumber (label + " zero endpoint") minimum maximum zero
+        grassNumber (label + " full endpoint") minimum maximum full
+    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: _, _) -> failwithf "grass: %s Painted expects three values" label
+    | Symbol.Symbols (Symbol.Atom (tag, _) :: _, _) -> failwithf "grass: %s has unknown binding '%s'" label tag
+    | Symbol.Atom (name, _) -> failwithf "grass: %s must be Constant or Painted, got '%s'" label name
+    | _ -> failwithf "grass: %s must be Constant or Painted" label
+
+let private validateGrassShadingFields (fields: Symbol list) : unit =
+    let required =
         [ "RootShadeSparse"; "RootShadeDense"; "TipLighten"; "Transmission"; "LeafGain"; "PerBladeLean"
-          "CurvatureLean"; "ClumpLean"; "BandLow"; "BandHigh"; "BandSoftness"; "DiffuseFloor"; "SlopeBias" ]
-    validateGrassGroup "contrast" (numeric @ [ "WarmTint"; "Shading" ]) fields
-    let value name =
-        match fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload with
-        | Some payload -> payload
-        | None -> failwithf "grass: contrast %s is missing its value" name
-    for name in numeric do
-        grassFiniteNumber ("contrast " + name) (value name)
-    let tint = value "WarmTint"
-    let components = symbolItems tint |> List.choose symbolFieldName |> List.sort
-    if components <> [ "X"; "Y"; "Z" ] then failwith "grass: contrast WarmTint must be an XYZ colour"
-    for component in symbolItems tint do
-        match symbolFieldPayload component with
-        | Some number -> grassNumber "contrast WarmTint component" 0.0f 1.0f number
-        | None -> failwith "grass: contrast WarmTint component is missing its value"
-    match value "Shading" with
-    | Symbol.Symbols (entries, _) ->
-        validateGrassGroup "shading" shadingRequired entries
-        let shadingValue name =
-            match entries |> List.find (fun entry -> symbolFieldName entry = Some name) |> symbolFieldPayload with
-            | Some payload -> payload
-            | None -> failwithf "grass: shading %s is missing its value" name
-        for name in shadingRequired do
-            grassFiniteNumber ("shading " + name) (shadingValue name)
-    | _ -> failwith "grass: contrast Shading must be a record"
+          "CurvatureLean"; "ClumpLean"; "DiffuseFloor"; "SlopeBias" ]
+    let entries = checkRecordFields "grass shading" required fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    validateGrassBindingSymbol "RootShadeSparse" (fst Grass.rootShadeRange) (snd Grass.rootShadeRange) (value "RootShadeSparse")
+    validateGrassBindingSymbol "RootShadeDense" (fst Grass.rootShadeRange) (snd Grass.rootShadeRange) (value "RootShadeDense")
+    validateGrassBindingSymbol "TipLighten" (fst Grass.tipLightenRange) (snd Grass.tipLightenRange) (value "TipLighten")
+    validateGrassBindingSymbol "Transmission" (fst Grass.transmissionRange) (snd Grass.transmissionRange) (value "Transmission")
+    validateGrassBindingSymbol "LeafGain" (fst Grass.leafGainRange) (snd Grass.leafGainRange) (value "LeafGain")
+    validateGrassBindingSymbol "PerBladeLean" (fst Grass.perBladeLeanRange) (snd Grass.perBladeLeanRange) (value "PerBladeLean")
+    validateGrassBindingSymbol "CurvatureLean" (fst Grass.leanRange) (snd Grass.leanRange) (value "CurvatureLean")
+    validateGrassBindingSymbol "ClumpLean" (fst Grass.leanRange) (snd Grass.leanRange) (value "ClumpLean")
+    validateGrassBindingSymbol "DiffuseFloor" (fst Grass.diffuseFloorRange) (snd Grass.diffuseFloorRange) (value "DiffuseFloor")
+    validateGrassBindingSymbol "SlopeBias" (fst Grass.slopeBiasRange) (snd Grass.slopeBiasRange) (value "SlopeBias")
 
-let private validateGrassContrastValue (value: Symbol) : unit =
-    match value with
-    | Symbol.Atom ("None", _) -> ()
-    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) ->
-        match inner with
-        | Symbol.Symbols (fields, _) -> validateGrassContrastFields fields
-        | _ -> failwith "grass: contrast has malformed fields"
-    | _ -> failwith "grass: contrast must be None or Some"
+let private validateGrassContrastNode (node: Symbol) : unit =
+    let fields = recordFieldsOf "grass contrast" node
+    let entries = checkRecordFields "grass contrast" [ "ClumpBrightness"; "ClumpContrast"; "ColourGrouping"; "ColourPatchScale"; "WarmTint"; "Shading" ] fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    validateGrassBindingSymbol "ClumpBrightness" (fst Grass.clumpBrightnessRange) (snd Grass.clumpBrightnessRange) (value "ClumpBrightness")
+    validateGrassBindingSymbol "ClumpContrast" (fst Grass.clumpContrastRange) (snd Grass.clumpContrastRange) (value "ClumpContrast")
+    validateGrassBindingSymbol "ColourGrouping" (fst Grass.colourGroupingRange) (snd Grass.colourGroupingRange) (value "ColourGrouping")
+    validateGrassBindingSymbol "ColourPatchScale" (fst Grass.colourPatchScaleRange) (snd Grass.colourPatchScaleRange) (value "ColourPatchScale")
+    validateVec3Record "contrast WarmTint" (Some (0.0f, 1.0f)) (value "WarmTint")
+    let shadingFields = recordFieldsOf "grass shading" (value "Shading")
+    validateGrassShadingFields shadingFields
 
-let private validateGrassFields (fields: Symbol list) : unit =
-    let allowed = Set.ofList [ "Enabled"; "Density"; "Height"; "Width"; "Curvature"; "Variation"; "WindResponse"; "MaxSlopeDegrees"; "ColourMode"; "Tint"; "Custom"; "Contrast" ]
-    let seen = System.Collections.Generic.HashSet<string>()
-    for field in fields do
-        match symbolFieldName field with
-        | None -> failwith "grass: malformed field"
-        | Some name ->
-            if not (allowed.Contains name) then failwithf "grass: unknown field '%s'" name
-            if not (seen.Add name) then failwithf "grass: duplicate field '%s'" name
-    for required in allowed do
-        if required <> "Contrast" && not (seen.Contains required) then failwithf "grass: missing required field '%s'" required
-    let get name = fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload
-    match get "Density" with
-    | Some value -> validateGrassBindingSymbol "density" 0.0f 400.0f value
-    | None -> failwith "grass: Density is missing its value"
-    match get "Height" with
-    | Some value -> validateGrassBindingSymbol "height" 0.02f 2.0f value
-    | None -> failwith "grass: Height is missing its value"
-    match get "Width" with
-    | Some value -> validateGrassBindingSymbol "width" 0.005f 0.25f value
-    | None -> failwith "grass: Width is missing its value"
-    match get "Curvature" with
-    | Some value -> validateGrassBindingSymbol "curvature" 0.0f 1.0f value
-    | None -> failwith "grass: Curvature is missing its value"
-    match get "Variation" with
-    | Some value -> validateGrassBindingSymbol "variation" 0.0f 1.0f value
-    | None -> failwith "grass: Variation is missing its value"
-    match get "WindResponse" with
-    | Some value -> validateGrassBindingSymbol "wind response" 0.0f 1.0f value
-    | None -> failwith "grass: WindResponse is missing its value"
-    match get "MaxSlopeDegrees" with
-    | Some value -> grassNumber "max slope" 0.0f 90.0f value
-    | None -> failwith "grass: MaxSlopeDegrees is missing its value"
-    match get "ColourMode" with
-    | Some value ->
-        match symbolAtomName value with
-        | Some name when name = "Surface" || name = "Tinted" || name = "Custom" -> ()
-        | Some name -> failwithf "grass: unknown colour mode '%s'" name
-        | None -> failwith "grass: malformed ColourMode"
-    | None -> failwith "grass: ColourMode is missing its value"
-    for colour in [ "Tint"; "Custom" ] do
-        match get colour with
-        | Some value ->
-            let components = symbolItems value |> List.choose symbolFieldName |> List.sort
-            if components <> [ "X"; "Y"; "Z" ] then failwithf "grass: %s must be an XYZ colour" colour
-            for component in symbolItems value do
-                match symbolFieldPayload component with
-                | Some number -> grassNumber (sprintf "%s component" colour) 0.0f 1.0f number
-                | None -> failwithf "grass: %s component is missing its value" colour
-        | None -> failwithf "grass: %s is missing its value" colour
-    // Absent in format 12; when present it is validated here, and its absence is refused at decode.
-    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Contrast") with
-    | None -> ()
-    | Some field ->
-    match symbolFieldPayload field with
-    | Some value -> validateGrassContrastValue value
-    | None -> failwith "grass: Contrast is missing its value"
+let private validateGrassRecord (node: Symbol) : unit =
+    let fields = recordFieldsOf "grass" node
+    let required = [ "Enabled"; "Density"; "Height"; "Width"; "Curvature"; "Variation"; "WindResponse"; "MaxSlopeDegrees"; "ColourMode"; "Tint"; "Custom"; "Contrast" ]
+    let entries = checkRecordFields "grass" required fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    match symbolAtomName (value "Enabled") with
+    | Some "True" | Some "False" -> ()
+    | Some _ -> failwith "grass: Enabled must be True or False"
+    | None -> failwith "grass: Enabled must be a boolean"
+    validateGrassBindingSymbol "density" (fst Grass.densityRange) (snd Grass.densityRange) (value "Density")
+    validateGrassBindingSymbol "height" (fst Grass.heightRange) (snd Grass.heightRange) (value "Height")
+    validateGrassBindingSymbol "width" (fst Grass.widthRange) (snd Grass.widthRange) (value "Width")
+    validateGrassBindingSymbol "curvature" (fst Grass.percentRange) (snd Grass.percentRange) (value "Curvature")
+    validateGrassBindingSymbol "variation" (fst Grass.percentRange) (snd Grass.percentRange) (value "Variation")
+    validateGrassBindingSymbol "wind response" (fst Grass.percentRange) (snd Grass.percentRange) (value "WindResponse")
+    validateGrassBindingSymbol "max slope" (fst Grass.maxSlopeRange) (snd Grass.maxSlopeRange) (value "MaxSlopeDegrees")
+    match symbolAtomName (value "ColourMode") with
+    | Some ("Surface" | "Tinted" | "Custom") -> ()
+    | Some name -> failwithf "grass: unknown colour mode '%s'" name
+    | None -> failwith "grass: malformed ColourMode"
+    validateVec3Record "Tint" (Some (0.0f, 1.0f)) (value "Tint")
+    validateVec3Record "Custom" (Some (0.0f, 1.0f)) (value "Custom")
+    validateGrassContrastNode (value "Contrast")
 
-let private validateGrassField (field: Symbol) : unit =
-    match symbolFieldPayload field with
-    | None -> failwith "grass: option is missing its value"
-    | Some value ->
-    match value with
-    | Symbol.Atom ("None", _) -> ()
-    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) ->
-        match inner with
-        | Symbol.Symbols (fields, _) -> validateGrassFields fields
-        | _ -> failwith "grass: malformed fields"
-    | _ -> failwith "grass: option must be None or Some"
+let private validateChannelDefinitionNode (label: string) (node: Symbol) : unit =
+    match node with
+    | Symbol.Atom ("Unused", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Unused", _) :: _, _) -> failwithf "%s Unused takes no arguments" label
+    | Symbol.Symbols (Symbol.Atom ("Independent", _) :: [ name ], _) ->
+        match symbolAtomName name with
+        | Some _ -> ()
+        | None -> failwithf "%s Independent name must be a string" label
+    | Symbol.Symbols (Symbol.Atom ("Independent", _) :: _, _) -> failwithf "%s Independent expects one name" label
+    | Symbol.Symbols (Symbol.Atom ("Blend", _) :: [ name; texture ], _) ->
+        match symbolAtomName name with
+        | Some _ -> ()
+        | None -> failwithf "%s Blend name must be a string" label
+        validateOptionNode (label + " Blend texture") (validateLayeredTextureNode (label + " Blend texture")) texture
+    | Symbol.Symbols (Symbol.Atom ("Blend", _) :: _, _) -> failwithf "%s Blend expects a name and a texture" label
+    | Symbol.Atom (tag, _) -> failwithf "%s has unknown channel definition '%s'" label tag
+    | Symbol.Symbols (Symbol.Atom (tag, _) :: _, _) -> failwithf "%s has unknown channel definition '%s'" label tag
+    | _ -> failwithf "%s has malformed channel definition" label
 
-let private validateLayeredFields (fields: Symbol list) : unit =
-    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha"; "Channels"; "Roughness"; "Metallic"; "Grass" ]
-    let seen = System.Collections.Generic.HashSet<string>()
-    for field in fields do
-        match symbolFieldName field with
-        | None -> failwith "layered surface has a malformed field"
-        | Some name ->
-            if not (allowed.Contains name) then
-                failwithf "layered surface: unknown field '%s'" name
-            if not (seen.Add name) then
-                failwithf "layered surface: duplicate field '%s'" name
-    let channelCount =
-        fields
-        |> List.countBy (fun field -> symbolFieldName field |> Option.defaultValue "")
-        |> List.sumBy (fun (name, count) -> if name = "Red" || name = "Green" || name = "Blue" || name = "Alpha" then count else 0)
-    if channelCount > 4 then failwith "layered surface: a fifth channel is not supported"
-    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Channels") with
-    | None -> ()
-    | Some channelsField ->
-        let declarations =
-            match symbolFieldPayload channelsField with
-            | None -> failwith "layered surface: Channels entry is missing its list"
-            | Some value when not (symbolIsArray value) -> failwith "layered surface: malformed Channels list"
-            | Some value -> symbolItems value
-        if declarations.Length > 4 then failwith "layered surface: a fifth channel is not supported"
-        let validChannels = Set.ofList [ "Red"; "Green"; "Blue"; "Alpha" ]
-        let validRoles = Set.ofList [ "Blend"; "Independent" ]
-        let mutable seenChannels = Set.empty
-        for declaration in declarations do
-            match declaration with
-            | Symbol.Symbols _ | Symbol.Quote _ -> ()
-            | _ -> failwith "layered surface: malformed Channels entry"
-            let declarationFields = symbolItems declaration
-            if declarationFields.IsEmpty then failwith "layered surface: malformed Channels entry"
-            let allowedDeclaration = Set.ofList [ "Channel"; "Name"; "Role" ]
-            let seenDeclarationFields = System.Collections.Generic.HashSet<string>()
-            for field in declarationFields do
-                match symbolFieldName field with
-                | Some name when allowedDeclaration.Contains name ->
-                    if not (seenDeclarationFields.Add name) then
-                        failwithf "layered surface: duplicate Channels field '%s'" name
-                | Some name -> failwithf "layered surface: unknown Channels field '%s'" name
-                | None -> failwith "layered surface: malformed Channels entry"
-            match symbolFieldValue "Channel" declaration with
-            | None -> failwith "layered surface: Channels entry is missing Channel"
-            | Some channel ->
-                match symbolAtomName channel with
-                | Some key when validChannels.Contains key ->
-                    if seenChannels.Contains key then failwithf "layered surface: duplicate channel '%s'" key
-                    seenChannels <- seenChannels.Add key
-                | Some key -> failwithf "layered surface: unknown channel '%s'" key
-                | None -> failwith "layered surface: malformed Channels Channel"
-            match symbolFieldValue "Name" declaration with
-            | None -> failwith "layered surface: Channels entry is missing Name"
+let private validateExtraChannelOption (label: string) (node: Symbol) : unit =
+    validateOptionNode label (fun inner ->
+        match symbolAtomName inner with
+        | Some _ -> ()
+        | None -> failwithf "%s channel name must be a string" label) node
+
+let private validateGroundRecord (label: string) (node: Symbol) : unit =
+    let fields = recordFieldsOf (label + " ground") node
+    let entries = checkRecordFields (label + " ground") [ "Base"; "PrimaryName"; "ExtraMaps"; "Channels"; "Roughness"; "Metallic" ] fields
+    let value name = entries |> List.find (fun (key, _) -> key = name) |> snd
+    match value "Base" with
+    | Symbol.Atom ("ImportedBase", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("ProjectBase", _) :: [ texture ], _) -> validateLayeredTextureNode (label + " Base") texture
+    | Symbol.Symbols (Symbol.Atom ("ProjectBase", _) :: _, _) -> failwithf "%s Base ProjectBase expects one texture" label
+    | Symbol.Atom (tag, _) -> failwithf "%s has unknown base '%s'" label tag
+    | Symbol.Symbols (Symbol.Atom (tag, _) :: _, _) -> failwithf "%s has unknown base '%s'" label tag
+    | _ -> failwithf "%s Base is malformed" label
+    match symbolAtomName (value "PrimaryName") with
+    | Some _ -> ()
+    | None -> failwithf "%s PrimaryName must be a string" label
+    let mapsNode = value "ExtraMaps"
+    if not (symbolIsArray mapsNode) then failwithf "%s ExtraMaps must be an array" label
+    for map in symbolItems mapsNode do
+        let mapFields = recordFieldsOf (label + " extra map") map
+        let mapEntries = checkRecordFields (label + " extra map") [ "Id"; "Name"; "Channels" ] mapFields
+        let mapValue name = mapEntries |> List.find (fun (key, _) -> key = name) |> snd
+        match symbolAtomName (mapValue "Id") with
+        | Some id ->
+            match parseGuidText id with
             | Some _ -> ()
-            match symbolFieldValue "Role" declaration with
-            | None -> failwith "layered surface: Channels entry is missing Role"
-            | Some role ->
-                match symbolAtomName role with
-                | Some key when validRoles.Contains key -> ()
-                | Some key -> failwithf "layered surface: unknown channel role '%s'" key
-                | None -> failwith "layered surface: malformed Channels Role"
-    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Grass") with
+            | None -> failwithf "%s extra map has malformed map id '%s'" label id
+        | None -> failwithf "%s extra map Id must be a string" label
+        match symbolAtomName (mapValue "Name") with
+        | Some _ -> ()
+        | None -> failwithf "%s extra map Name must be a string" label
+        let channelFields = recordFieldsOf (label + " extra map Channels") (mapValue "Channels")
+        let channelEntries = checkRecordFields (label + " extra map Channels") [ "Red"; "Green"; "Blue"; "Alpha" ] channelFields
+        for (channel, channelValue) in channelEntries do
+            validateExtraChannelOption (sprintf "%s extra map %s" label channel) channelValue
+    let channelFields = recordFieldsOf (label + " Channels") (value "Channels")
+    let channelEntries = checkRecordFields (label + " Channels") [ "Red"; "Green"; "Blue"; "Alpha" ] channelFields
+    for (channel, channelValue) in channelEntries do
+        validateChannelDefinitionNode (sprintf "%s channel %s" label channel) channelValue
+    validateOptionNode (label + " Roughness") (validateScalarBindingSymbol (label + " Roughness")) (value "Roughness")
+    validateOptionNode (label + " Metallic") (validateScalarBindingSymbol (label + " Metallic")) (value "Metallic")
+
+let private unexpectedExtraField (program: string) (rest: Symbol list) : unit =
+    match rest |> List.tryPick symbolFieldName with
+    | Some name -> failwithf "program %s carries unexpected field '%s'" program name
+    | None -> failwithf "program %s has wrong number of arguments (%d)" program rest.Length
+
+let private validateProgramSymbol (program: Symbol) : unit =
+    match program with
+    | Symbol.Atom ("AnimeActor", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("AnimeActor", _) :: rest, _) -> unexpectedExtraField "AnimeActor" rest
+    | Symbol.Symbols (Symbol.Atom ("Standard", _) :: rest, _) ->
+        match rest with
+        | [ ground ] -> validateGroundRecord "Standard" ground
+        | _ -> unexpectedExtraField "Standard" rest
+    | Symbol.Symbols (Symbol.Atom ("Window", _) :: rest, _) ->
+        match rest with
+        | [ inside ] -> validateVec3Record "Window inside" None inside
+        | _ -> unexpectedExtraField "Window" rest
+    | Symbol.Symbols (Symbol.Atom ("Grass", _) :: rest, _) ->
+        match rest with
+        | [ ground; grass ] ->
+            validateGroundRecord "Grass" ground
+            validateGrassRecord grass
+        | _ -> unexpectedExtraField "Grass" rest
+    | Symbol.Symbols (Symbol.Atom (tag, _) :: _, _) -> failwithf "program has unknown tag '%s'" tag
+    | Symbol.Atom (tag, _) -> failwithf "program has unknown tag '%s'" tag
+    | _ -> failwith "program is malformed"
+
+let private validateShaderPrograms (root: Symbol) : unit =
+    match symbolFieldValue "Shaders" root with
     | None -> ()
-    | Some grassField -> validateGrassField grassField
+    | Some shaders ->
+    for definition in symbolItems shaders do
+        let name =
+            match symbolFieldValue "Name" definition with
+            | Some node -> symbolAtomName node |> Option.defaultValue "?"
+            | None -> "?"
+        try
+            let definitionFields = recordFieldsOf "definition" definition
+            let entries = checkRecordFields "definition" [ "Name"; "Program" ] definitionFields
+            let program = entries |> List.find (fun (key, _) -> key = "Program") |> snd
+            validateProgramSymbol program
+        with ex -> failwithf "shader definition '%s': %s" name ex.Message
 
 let private validateWindField (field: Symbol) : unit =
     match symbolFieldPayload field with
@@ -1801,56 +2051,20 @@ let rec private validateWindNodes (node: Symbol) : unit =
     | Symbol.Quote (inner, _) -> validateWindNodes inner
     | _ -> ()
 
-let rec private validateLayeredSymbolNode (node: Symbol) : unit =
-    match node with
-    | Symbol.Symbols (items, _) ->
-        match items with
-        | Symbol.Atom ("Layered", _) :: rest ->
-            let fields =
-                match rest with
-                | [ Symbol.Symbols (inner, _) ] when inner |> List.forall isSymbolField -> inner
-                | _ when rest |> List.forall isSymbolField -> rest
-                | _ -> failwith "layered surface has malformed fields"
-            validateLayeredFields fields
-            List.iter validateLayeredSymbolNode fields
-        | _ -> List.iter validateLayeredSymbolNode items
-    | Symbol.Quote (inner, _) -> validateLayeredSymbolNode inner
-    | _ -> ()
-
-/// Validate raw layered surfaces only in shader definitions' Composition.Surface expressions;
-/// unrelated authored names elsewhere (zones, parts, textures) are not surface expressions.
-let private validateLayeredShaders (root: Symbol) : unit =
-    match symbolFieldValue "Shaders" root with
-    | None -> ()
-    | Some shaders ->
-        for definition in symbolItems shaders do
-            let name =
-                match symbolFieldValue "Name" definition with
-                | Some node -> symbolAtomName node |> Option.defaultValue "?"
-                | None -> "?"
-            match symbolFieldValue "Composition" definition with
-            | None -> ()
-            | Some composition ->
-            match symbolFieldValue "Surface" composition with
-            | None -> ()
-            | Some surface ->
-            try validateLayeredSymbolNode surface
-            with ex -> failwithf "shader definition '%s': %s" name ex.Message
-
 /// One decoded project document: the shared texture and shader libraries, default actor shader and scenario library.
 [<Struct>]
 type Snapshot =
     { Textures : TextureLibrary.TextureLibrary
       Shaders : ShaderLibrary.ShaderLibrary
-      DefaultActorShader : string option
+      DefaultActorShader : Surface.ActorShaderReference option
       Scenarios : Registry }
 
 /// The project as s-syntax text (FR-002), including texture resources.
-let encodeWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
+let encodeWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : string =
     prettyPrintProject (toProject textures library defaultActorShader registry)
 
 /// The project as s-syntax text with an empty texture library.
-let encode (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : string =
+let encode (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : string =
     encodeWith TextureLibrary.empty library defaultActorShader registry
 
 let private withPaintLoader (loader: SplatMap.Reference -> Result<byte[], string>) (action: unit -> 'T) : 'T =
@@ -1859,12 +2073,30 @@ let private withPaintLoader (loader: SplatMap.Reference -> Result<byte[], string
     try action ()
     finally paintLoader <- previous
 
+let private projectVersionOfSymbol (root: Symbol) : int option =
+    match symbolFieldValue "Version" root with
+    | None -> None
+    | Some node ->
+    match symbolAtomName node with
+    | None -> None
+    | Some text ->
+    match Int32.TryParse(text, Globalization.NumberStyles.Integer, Globalization.CultureInfo.InvariantCulture) with
+    | true, value -> Some value
+    | false, _ -> None
+
+
+
 /// Text back to a project with an explicit paint payload loader. Raises on malformed text,
-/// duplicate/unknown layered fields or an unsupported version — the loader's to report.
+/// duplicate/unknown program fields or an unsupported version — the loader's to report.
 let decodeWithLoader (loader: SplatMap.Reference -> Result<byte[], string>) (text: string) : Snapshot =
     withDecodeContext text (fun () ->
         let symbol = scvalue<Symbol> text
-        validateLayeredShaders symbol
+        let version = projectVersionOfSymbol symbol
+        match version with
+        | Some value when value <> projectVersion ->
+            failwithf "project: unsupported version %d (expected %d)" value projectVersion
+        | _ ->
+        if version = Some projectVersion then validateShaderPrograms symbol
         validateWindNodes symbol
         withPaintLoader loader (fun () ->
             let textures, library, defaultActorShader, registry = scvalue<Project> text |> ofProject
@@ -1884,7 +2116,7 @@ let tryDecodeContents (text: string) : Result<ScenarioContents, string> =
         let loader = rootPaintLoader (projectRootFor projectPath)
         Ok (withDecodeContext text (fun () ->
             let contents =
-                withPaintLoader loader (fun () -> scvalue<ContentsDto> text |> ofContentsDto)
+                withPaintLoader loader (fun () -> scvalue<ContentsDto> text |> ofContentsDto None)
             match validateContentsPartPaints contents with
             | Error reason -> invalidArg "ScenarioContents" reason
             | Ok () -> contents))
@@ -1930,8 +2162,8 @@ let private decodeStartupWith (loader: SplatMap.Reference -> Result<byte[], stri
     match tryDecodeWith loader text with
     | Ok snapshot -> snapshot
     | Error message ->
-        do Diagnostics.reportf "project: '%s' could not be read (%s); starting with an empty library" path message
-        emptySnapshot ()
+    do Diagnostics.reportf "project: '%s' could not be read (%s); starting with an empty library" path message
+    emptySnapshot ()
 
 /// Read a project file with an explicit paint loader. A missing file is the empty project.
 let loadFromWith (loader: SplatMap.Reference -> Result<byte[], string>) (path: string) : Snapshot =
@@ -1952,12 +2184,12 @@ let loadFrom (path: string) : Snapshot =
     loadFromWith (rootPaintLoader (projectRootFor path)) path
 
 /// Write the project atomically (FR-006). A failure is reported and the write skipped, leaving the last good file.
-let saveToWith (path: string) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let saveToWith (path: string) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     match ensurePaintsWritten (projectRootFor path) registry with
     | Error reason -> Diagnostics.reportf "project: paint payloads could not be written (%s); keeping the previous file" reason
     | Ok () -> ignore (writeAtomic path (encodeWith textures library defaultActorShader registry))
 
-let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let saveTo (path: string) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     saveToWith path TextureLibrary.empty library defaultActorShader registry
 
 // ── the store and the watch (spec 096, spec 105) ──
@@ -2027,7 +2259,7 @@ let load (store: Store) : Snapshot =
 /// instance, so the comparison is two reference checks and an unchanged project writes nothing (FR-015).
 /// `LastWritten` and the file's text advance only when the write succeeded, so a failed write is never
 /// mistaken for the file's content (FR-006).
-let persistWith (store: Store) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let persistWith (store: Store) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     let snapshot = { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if sameSnapshot snapshot store.LastWritten && not store.WriteFailed then () else
 
@@ -2047,13 +2279,13 @@ let persistWith (store: Store) (textures: TextureLibrary.TextureLibrary) (librar
     else
         store.WriteFailed <- true
 
-let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let persist (store: Store) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     persistWith store TextureLibrary.empty library defaultActorShader registry
 
 /// Persist from the frame loop (FR-003): a new edit attempts immediately, and a failed attempt is
 /// retried at most once per `retrySeconds`, so a persistent failure neither loses the edit nor writes
 /// and reports every frame.
-let persistFrameWith (store: Store) (dt: float) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let persistFrameWith (store: Store) (dt: float) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     let snapshot = { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }
     if not (sameSnapshot snapshot store.LastAttempted) then
         store.RetryBlocked <- false
@@ -2068,7 +2300,7 @@ let persistFrameWith (store: Store) (dt: float) (textures: TextureLibrary.Textur
             | Some text when text <> store.LastText -> store.RetryBlocked <- true
             | _ -> do persistWith store textures library defaultActorShader registry
 
-let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: Registry) : unit =
+let persistFrame (store: Store) (dt: float) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: Registry) : unit =
     persistFrameWith store dt TextureLibrary.empty library defaultActorShader registry
 
 /// Whether the poll may run: only while the author is **editing**, and only when live reload is **on**. A pure
@@ -2080,7 +2312,7 @@ let pollEnabled (editing: bool) (liveReload: bool) : bool = editing && liveReloa
 /// advanced, so a rejected reload leaves the open project, tracker and external file untouched. `None` means
 /// nothing to do — not yet due, unchanged (the game's own write, or a no-op rewrite), absent, undecodable or
 /// rejected; the last two are reported and retried next interval, leaving the running project alone.
-let pollExternalWithTextures (store: Store) (dt: float) (validate: TextureLibrary.TextureLibrary -> ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
+let pollExternalWithTextures (store: Store) (dt: float) (validate: TextureLibrary.TextureLibrary -> ShaderLibrary.ShaderLibrary -> Surface.ActorShaderReference option -> Registry -> Result<unit, string>) : Snapshot option =
     store.Accumulator <- store.Accumulator + dt
     if store.Accumulator < pollSeconds then None else
 
@@ -2117,7 +2349,7 @@ let pollExternalWithTextures (store: Store) (dt: float) (validate: TextureLibrar
         do Diagnostics.reportf "project: '%s' changed but could not be read (%s); keeping the running project" projectPath message
         None
 
-let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> string option -> Registry -> Result<unit, string>) : Snapshot option =
+let pollExternalWith (store: Store) (dt: float) (validate: ShaderLibrary.ShaderLibrary -> Surface.ActorShaderReference option -> Registry -> Result<unit, string>) : Snapshot option =
     pollExternalWithTextures store dt (fun _ library defaultActorShader registry -> validate library defaultActorShader registry)
 
 /// Reload without extra live-reference validation (used by tests and contexts with no live scene).

@@ -991,7 +991,7 @@ let ``assigning a fading window part commits one step and clearing removes it in
         match entry.Assignments.Whole with
         | Some assignment -> assignment.Shader, assignment.Overrides.Inside
         | None -> None, None
-    Assert.Equal(Some "SchoolGlass", fst surface)
+    Assert.Equal(Some (Surface.StaticShaderReference "SchoolGlass"), fst surface)
     Assert.Equal(Some inside, snd surface)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     Assert.True(zone.Batch.Dirty)
@@ -1027,7 +1027,7 @@ let ``a suggested direction commits as a local override preserving the shared la
         | ValueSome direction -> direction
         | ValueNone -> Vector3.UnitZ
     let overrideOnly : Surface.Assignments =
-        { Whole = Some { Surface.emptyShaderAssignment with Overrides = { Inside = Some suggested } }
+        { Whole = Some { Surface.emptyStaticAssignment with Overrides = { Inside = Some suggested } }
           Slots = [||] }
     let depth = state.Editor.Undo.Applied.Length
     Selection.setPartAssignments shared &state layerId "pane" 0 1 overrideOnly
@@ -1272,7 +1272,7 @@ let ``prop surface assignments commit one PropSurfacesSet step and update the re
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     match prop.State.Surfaces.Whole with
     | Some assignment ->
-        Assert.Equal(Some "SchoolGlass", assignment.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference "SchoolGlass"), assignment.Shader)
         match assignment.Overrides.Inside with
         | Some direction -> assertVec3 0.0001f inside direction
         | None -> Assert.Fail "expected an inside override"
@@ -1512,7 +1512,7 @@ let ``switching a part to a shader without a fade warns and prunes the override 
     Selection.setPartAssignments shared &state layerId "pane" 0 1 (fadeAssignments Vector3.UnitZ)
     let before = (assignedWhole (Zone.tryLayer zone layerId).Value).Value
     let depth = state.Editor.Undo.Applied.Length
-    let next = { before.Assignments.Whole.Value with Shader = Some "Standard" }
+    let next = { before.Assignments.Whole.Value with Shader = Some (Surface.StaticShaderReference "Standard") }
     Selection.switchPartAssignment shared &state layerId "pane" 0 1 None next
     let layer = (Zone.tryLayer zone layerId).Value
     match assignedWhole layer with
@@ -1534,7 +1534,7 @@ let ``layer shader switch prunes incompatible part overrides with a warning in o
     Selection.setLayerSettings shared &state layerId fadeSettings
     let overrideOnly : Surface.PartSurface =
         { Name = "pane"; SubmeshIndex = 0; SubmeshCount = 1
-          Assignments = { Whole = Some (TestSupport.withInside Vector3.UnitX Surface.emptyShaderAssignment); Slots = [||] } }
+          Assignments = { Whole = Some (TestSupport.withInside Vector3.UnitX Surface.emptyStaticAssignment); Slots = [||] } }
     Selection.setLayerSettings shared &state layerId { fadeSettings with PartSurfaces = [| overrideOnly |] }
     let depth = state.Editor.Undo.Applied.Length
     let switched = { fadeSettings with Shader = TestSupport.testAssignment "Standard"; PartSurfaces = [| overrideOnly |] }
@@ -1551,7 +1551,7 @@ let ``registration validates mandatory selections and references but allows unav
     let mutable state = initial
     let layer = (Zone.tryLayer zone layerId).Value
     let before = state.Scenarios
-    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Shader = Surface.emptyShaderAssignment }
+    do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Shader = Surface.emptyStaticAssignment }
     match ScenarioPanel.tryRegisterContents state with
     | Ok _ -> Assert.Fail "expected an unselected layer to refuse registration"
     | Error reason -> Assert.Contains("no shader definition selected", reason)
@@ -1640,7 +1640,7 @@ let ``a parameter-only override on an opaque slot validates consistently across 
     Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = TestSupport.testAssignment "SchoolGlass" }
     let overrideOnly : Surface.Assignments =
         { Whole = None
-          Slots = [| { Surface.MaterialIndex = 4; Assignment = TestSupport.withInside Vector3.UnitX Surface.emptyShaderAssignment } |] }
+          Slots = [| { Surface.MaterialIndex = 4; Assignment = TestSupport.withInside Vector3.UnitX Surface.emptyStaticAssignment } |] }
     let depth = state.Editor.Undo.Applied.Length
     Selection.setPartAssignments shared &state layerId "door" 0 2 overrideOnly
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
@@ -1698,6 +1698,7 @@ let ``switching an incompatible loaded layer to another fade definition is refus
     let shared = headlessSharedWith assets
     let zone = TestSupport.newZone ()
     let mutable state = stateWithZone zone
+    Assert.True(Selection.createShaderDefinition shared &state "SchoolGlass2" (TestSupport.windowProgram Surface.canonicalInside))
     let layerId = installLinked zone state.Physics assets "opaque" "opaque"
     let layer = (Zone.tryLayer zone layerId).Value
     let fade = TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass")
@@ -1711,7 +1712,7 @@ let ``switching an incompatible loaded layer to another fade definition is refus
     Assert.Equal(LayerState.Active, active.State)
     let depth = state.Editor.Undo.Applied.Length
     do Diagnostics.clear ()
-    let celFade = TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlassCel")
+    let celFade = TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass2")
     Selection.setLayerSettings shared &state layerId { active.Settings with Shader = celFade }
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     Assert.Equal(Some fade, Some (Zone.tryLayer zone layerId).Value.Settings.Shader)
@@ -1743,7 +1744,7 @@ let ``switch warnings are calculated before committing without changing state`` 
     let assignments = (assignedWhole layer).Value.Assignments
     let depth = state.Editor.Undo.Applied.Length
     let before = state.Shaders
-    let candidate = { assignments.Whole.Value with Shader = Some "Standard" }
+    let candidate = { assignments.Whole.Value with Shader = Some (Surface.StaticShaderReference "Standard") }
     let warnings = Selection.switchWarnings zone.Library (Some layer.Settings.Shader) None candidate assignments
     Assert.Equal(1, warnings.Length)
     Assert.Contains("inside override", warnings.[0])
@@ -1756,7 +1757,7 @@ let ``switch warnings are calculated before committing without changing state`` 
     Selection.setLayerSettings shared &state layerId layerSettings
     let overrideOnly : Surface.PartSurface =
         { Name = "pane"; SubmeshIndex = 0; SubmeshCount = 1
-          Assignments = { Whole = Some (TestSupport.withInside Vector3.UnitX Surface.emptyShaderAssignment); Slots = [||] } }
+          Assignments = { Whole = Some (TestSupport.withInside Vector3.UnitX Surface.emptyStaticAssignment); Slots = [||] } }
     Selection.setLayerSettings shared &state layerId { layerSettings with PartSurfaces = [| overrideOnly |] }
     let candidate = { layerSettings with Shader = TestSupport.testAssignment "Standard"; PartSurfaces = [| overrideOnly |] }
     let layerWarnings =
@@ -1794,9 +1795,9 @@ let ``part parameter preview updates the live slice without history and restore 
 let ``shader ownership reports selection source and parameter source separately`` () =
     let explicitDefaults = TestSupport.testAssignment "SchoolGlass"
     let explicitWithOverride = TestSupport.withInside Vector3.UnitZ explicitDefaults
-    let parameterOnly = TestSupport.withInside Vector3.UnitX Surface.emptyShaderAssignment
+    let parameterOnly = TestSupport.withInside Vector3.UnitX Surface.emptyStaticAssignment
     let layer = Some (TestSupport.withInside Vector3.UnitY (TestSupport.testAssignment "SchoolGlass"))
-    let check (scopes: (string * Surface.ShaderAssignment option) list) (selection: string) (parameters: string) =
+    let check (scopes: (string * Surface.StaticAssignment option) list) (selection: string) (parameters: string) =
         match Inspector.shaderOwnership scopes with
         | Error reason -> Assert.Fail reason
         | Ok ownership ->
@@ -1853,10 +1854,10 @@ let private actorState () : SharedState.SharedState * GameplayState.GameplayStat
 [<Fact>]
 let ``actor uses identify live placements and the project default`` () =
     let _, state, zone = actorState ()
-    let first = addActor zone "Hero" (Some "StandardCel")
-    let second = addActor zone "Hero" (Some "StandardCel")
-    let defaultActor = Some "StandardCel"
-    let uses = ShaderUses.usesOfDefinition "StandardCel" [ "start", zone ] (ScenarioRegistry.create ()) defaultActor
+    let first = addActor zone "Hero" (Some "Anime")
+    let second = addActor zone "Hero" (Some "Anime")
+    let defaultActor = Some (Surface.ActorShaderReference "Anime")
+    let uses = ShaderUses.usesOfDefinition "Anime" [ "start", zone ] (ScenarioRegistry.create ()) defaultActor
     Assert.Equal(3, uses.Length)
     let actors = uses |> List.filter (fun item -> item.Origin = ShaderUses.Live)
     Assert.Equal(2, actors.Length)
@@ -1871,12 +1872,12 @@ let ``actor uses identify live placements and the project default`` () =
     // Saved actors keep their scenario, zone and placement identity too.
     let savedZone : ScenarioZone.ScenarioZone =
         { Staging = ZoneTemplate.empty
-          Actors = actorStatesWithRepeatedName "Hero" [ Some "StandardCel"; Some "StandardCel" ]
+          Actors = actorStatesWithRepeatedName "Hero" [ Some "Anime"; Some "Anime" ]
           Waypoints = [||]
           Triggers = [||] }
     let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", savedZone ]; Cue = Cue.Fin }
     let registry = ScenarioRegistry.setContents "Saved" (Some contents) (ScenarioRegistry.create ())
-    let savedUses = ShaderUses.usesOfDefinition "StandardCel" [] registry None
+    let savedUses = ShaderUses.usesOfDefinition "Anime" [] registry None
     Assert.Equal(2, savedUses.Length)
     Assert.All(savedUses, fun item ->
         Assert.Equal(ShaderUses.Scenario, item.Origin)
@@ -1889,14 +1890,14 @@ let ``actor uses identify live placements and the project default`` () =
 let ``default usage formatting and the usage cache track default changes`` () =
     let _, initial, zone = actorState ()
     let mutable state = initial
-    do ignore (addActor zone "Hero" (Some "StandardCel"))
-    let set = Selection.setDefaultActorShader (headlessShared ()) &state (Some "StandardCel")
+    do ignore (addActor zone "Hero" (Some "Anime"))
+    let set = Selection.setDefaultActorShader (headlessShared ()) &state (Some (Surface.ActorShaderReference "Anime"))
     Assert.True(set)
-    let lines = ShaderPanel.usageLinesCached &state "StandardCel"
+    let lines = ShaderPanel.usageLinesCached &state "Anime"
     Assert.Contains(lines, fun line -> line.Contains "live zone 'start' actor 'Hero' (placement 0)")
     Assert.Contains(lines, fun line -> line.Contains "project default actor shader (Default)")
     state.DefaultActorShader <- None
-    let after = ShaderPanel.usageLinesCached &state "StandardCel"
+    let after = ShaderPanel.usageLinesCached &state "Anime"
     Assert.DoesNotContain(after, fun line -> line.Contains "default actor shader")
     Assert.Contains(after, fun line -> line.Contains "actor 'Hero' (placement 0)")
 
@@ -1904,29 +1905,28 @@ let ``default usage formatting and the usage cache track default changes`` () =
 let ``rename rewrites live saved actor references and the default atomically`` () =
     let shared, initial, zone = actorState ()
     let mutable state = initial
-    let liveRef = addActor zone "Hero" (Some "StandardCel")
+    let liveRef = addActor zone "Hero" (Some "Anime")
     let savedZone : ScenarioZone.ScenarioZone =
         { Staging = ZoneTemplate.empty
-          Actors = actorStatesWithRepeatedName "Hero" [ Some "StandardCel" ]
+          Actors = actorStatesWithRepeatedName "Hero" [ Some "Anime" ]
           Waypoints = [||]
           Triggers = [||] }
     let savedContents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", savedZone ]; Cue = Cue.Fin }
     state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some savedContents) (ScenarioRegistry.create ())
-    state.DefaultActorShader <- Some "StandardCel"
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "Anime")
     let depth = state.Editor.Undo.Applied.Length
-    Assert.True(Selection.renameShaderDefinition shared &state "StandardCel" "CelRenamed")
+    Assert.True(Selection.renameShaderDefinition shared &state "Anime" "CelRenamed")
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-    Assert.Equal(Some "CelRenamed", (Zone.captureActor zone liveRef).Shader)
-    Assert.Equal(Some "CelRenamed", state.DefaultActorShader)
+    Assert.Equal(Some (Surface.ActorShaderReference "CelRenamed"), (Zone.captureActor zone liveRef).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "CelRenamed"), state.DefaultActorShader)
     let savedActor = (Map.find "start" (ScenarioRegistry.tryContents "Saved" state.Scenarios |> Option.get).Zones).Actors.[0]
-    Assert.Equal(Some "CelRenamed", savedActor.Shader)
-    Assert.Equal(Some Surface.actorDefault, Some (zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Composition)
+    Assert.Equal(Some (Surface.ActorShaderReference "CelRenamed"), savedActor.Shader)
     Assert.False((zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Diagnostic)
     do Undo.undoHistory shared &state
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone liveRef).Shader)
-    Assert.Equal(Some "StandardCel", state.DefaultActorShader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone liveRef).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), state.DefaultActorShader)
     let restoredActor = (Map.find "start" (ScenarioRegistry.tryContents "Saved" state.Scenarios |> Option.get).Zones).Actors.[0]
-    Assert.Equal(Some "StandardCel", restoredActor.Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), restoredActor.Shader)
     Assert.False((zone.Actors.Get(handleOf liveRef)).Renderer.Appearance.Diagnostic)
     // The renamed default still protects the definition from deletion through the renamed name.
     do Undo.redoHistory shared &state
@@ -1938,42 +1938,25 @@ let ``deletion and conversion refuse actor and default uses with their contexts`
     do Diagnostics.clear ()
     let shared, initial, zone = actorState ()
     let mutable state = initial
-    do ignore (addActor zone "Hero" (Some "StandardCel"))
-    do ignore (addActor zone "Hero" (Some "StandardCel"))
-    state.DefaultActorShader <- Some "StandardCel"
-    Assert.False(Selection.deleteShaderDefinition shared &state "StandardCel")
+    do ignore (addActor zone "Hero" (Some "Anime"))
+    do ignore (addActor zone "Hero" (Some "Anime"))
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "Anime")
+    Assert.False(Selection.deleteShaderDefinition shared &state "Anime")
     let deleteMessage = Diagnostics.lastMessage ()
     Assert.Contains("cannot delete", deleteMessage)
     Assert.Contains("actor 'Hero' (placement 0)", deleteMessage)
     Assert.Contains("actor 'Hero' (placement 1)", deleteMessage)
     Assert.Contains("project default actor shader", deleteMessage)
     let before = state.Shaders
-    Assert.False(Selection.editShaderDefinition shared &state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported })
+    Assert.False(Selection.editShaderDefinition shared &state "Anime" Surface.defaultStandard)
     Assert.True(obj.ReferenceEquals(before, state.Shaders))
-    Assert.Contains("not compatible with actors", Diagnostics.lastMessage ())
-    // The conversion notice names the setting removal when unused and the referencing uses when not.
-    let notice = Selection.compositionConversionNotice state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported }
-    match notice with
-    | Some text -> Assert.Contains("Cannot switch 'StandardCel'", text); Assert.Contains("actor 'Hero' (placement 0)", text)
-    | None -> Assert.Fail "expected a conversion notice"
-    Assert.True(Option.isNone (Selection.compositionConversionNotice state "StandardCel" Surface.actorDefault))
-
-[<Fact>]
-let ``conversion warning identifies removed actor settings when there are no actor uses`` () =
-    let _, state, _ = actorState ()
-    match Selection.compositionConversionNotice state "StandardCel" { Lighting = Surface.Pbr; Surface = Surface.Imported } with
-    | Some text ->
-        Assert.Contains("removes actor settings", text)
-        Assert.Contains("face lighting and outlines", text)
-    | None -> Assert.Fail "expected a conversion warning"
-    Assert.True(Option.isNone (Selection.compositionConversionNotice state "Standard" Surface.actorDefault))
-    Assert.True(Option.isNone (Selection.compositionConversionNotice state "SchoolGlass" { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }))
+    Assert.Contains("cannot change program", Diagnostics.lastMessage ())
 
 [<Fact>]
 let ``history refuses undoing a definition removed while a gameplay actor still references it`` () =
     let shared, initial, zone = actorState ()
     let mutable state = initial
-    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.actorDefault)
+    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.defaultActor)
     let depth = state.Editor.Undo.Applied.Length
     // A cue-created actor enters live state without an editor history step.
     let gameplayRef = addActor zone "CueHero" (Some "Extra")
@@ -1986,9 +1969,9 @@ let ``history refuses undoing a definition removed while a gameplay actor still 
     Assert.Equal(0, state.Editor.Undo.Redo.Length)
     Assert.True((ShaderLibrary.tryFind "Extra" state.Shaders).IsSome)
     Assert.True(Zone.isAlive zone gameplayRef)
-    Assert.Equal(Some "Extra", (Zone.captureActor zone gameplayRef).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Extra"), (Zone.captureActor zone gameplayRef).Shader)
     // Redo of a removal is refused on the same live reference too.
-    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.actorDefault)
+    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.defaultActor)
     Assert.True(Selection.deleteShaderDefinition shared &state "Gone")
     match Undo.tryUndoHistory shared &state with
     | Undo.HistoryChange -> ()
@@ -2010,12 +1993,12 @@ let ``history reports success empty and refusal outcomes without mutating on ref
     let mutable state = initial
     Assert.Equal(Undo.HistoryEmpty, Undo.tryUndoHistory shared &state)
     Assert.Equal(Undo.HistoryEmpty, Undo.tryRedoHistory shared &state)
-    Assert.True(Selection.createShaderDefinition shared &state "CharacterCel" Surface.actorDefault)
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "CharacterCel"))
+    Assert.True(Selection.createShaderDefinition shared &state "CharacterCel" Surface.defaultActor)
+    Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "CharacterCel")))
     let gameplayRef = addActor zone "CueHero" (Some "CharacterCel")
     Assert.Equal(Undo.HistoryChange, Undo.tryUndoHistory shared &state)
     Assert.Equal(None, state.DefaultActorShader)
-    Assert.Equal(Some "CharacterCel", (Zone.captureActor zone gameplayRef).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "CharacterCel"), (Zone.captureActor zone gameplayRef).Shader)
     let appliedBefore = state.Editor.Undo.Applied
     let redoBefore = state.Editor.Undo.Redo
     match Undo.tryUndoHistory shared &state with
@@ -2031,7 +2014,7 @@ let ``history refuses shader assignment undo and redo when the actor is gone`` (
     let shared, initial, zone = actorState ()
     let mutable state = initial
     let ref = addActor zone "Hero" None
-    match Selection.setActorShader shared &state ref (Some "StandardCel") with
+    match Selection.setActorShader shared &state ref (Some (Surface.ActorShaderReference "Anime")) with
     | Ok true -> ()
     | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
     let appliedBefore = state.Editor.Undo.Applied
@@ -2051,7 +2034,7 @@ let ``history refuses shader assignment undo and redo when the actor is gone`` (
     let secondShared, secondInitial, secondZone = actorState ()
     let mutable second = secondInitial
     let secondRef = addActor secondZone "Hero" None
-    match Selection.setActorShader secondShared &second secondRef (Some "StandardCel") with
+    match Selection.setActorShader secondShared &second secondRef (Some (Surface.ActorShaderReference "Anime")) with
     | Ok true -> ()
     | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
     match Undo.tryUndoHistory secondShared &second with
@@ -2073,12 +2056,12 @@ let private roleTestLibrary () : ShaderLibrary.ShaderLibrary =
     let makeSurface name role =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue name role |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
             None
     testShaderLibrary
-    |> TestSupport.addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Polish" SplatMap.Independent))
-    |> TestSupport.addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Moss" SplatMap.Blend))
-    |> TestSupport.addLayeredDefinition "Ind2" (TestSupport.layeredComposition Surface.Pbr (makeSurface "Other" SplatMap.Independent))
+    |> TestSupport.addLayeredDefinition "Ind" (TestSupport.standardProgram (makeSurface "Polish" SplatMap.Independent))
+    |> TestSupport.addLayeredDefinition "Blend" (TestSupport.standardProgram (makeSurface "Moss" SplatMap.Blend))
+    |> TestSupport.addLayeredDefinition "Ind2" (TestSupport.standardProgram (makeSurface "Other" SplatMap.Independent))
 
 let private roleTestPropRig () =
     let assets = managerWith [] [ "crate", crateAsset () ] []
@@ -2097,32 +2080,35 @@ let private roleRegisteredPaint (state: GameplayState.GameplayState) (name: stri
     let prop =
         (Map.find GameplayState.startZone contents.Zones).Staging.Props
         |> Array.find (fun prop -> prop.Base.Name = name)
-    prop.Paint
+    TestSupport.paintOf prop.Paints
 
 let private roleRegisterScene (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     let contents = ScenarioRegistry.capture state.Zones state.Cue
     ScenarioPanel.commit shared &state (ScenarioRegistry.setContents "Intro" (Some contents) state.Scenarios)
 
-let private roleWithBlue (role: SplatMap.ChannelRole) (state: GameplayState.GameplayState) (name: string) : Surface.Composition =
-    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        let channels =
-            layered.Channels
-            |> Array.map (fun declaration -> if declaration.Channel = SplatMap.Blue then { declaration with Role = role } else declaration)
-        TestSupport.layeredComposition definition.Composition.Lighting { layered with Channels = channels }
-    | _ -> failwith "expected a layered definition"
+let private groundOf (state: GameplayState.GameplayState) (name: string) : Surface.Ground =
+    match (ShaderLibrary.tryFind name state.Shaders).Value.Program with
+    | Surface.Static (Surface.Standard ground) -> ground
+    | _ -> failwith "expected a Standard definition"
 
-let private roleWithLabelAndEndpoint (state: GameplayState.GameplayState) (name: string) : Surface.Composition =
-    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        let channels =
-            layered.Channels
-            |> Array.map (fun declaration -> if declaration.Channel = SplatMap.Blue then { declaration with Name = "Dossier" } else declaration)
-        let roughness = Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.1f))
-        TestSupport.layeredComposition definition.Composition.Lighting { layered with Channels = channels; Roughness = roughness }
-    | _ -> failwith "expected a layered definition"
+let private roleWithBlue (role: SplatMap.ChannelRole) (state: GameplayState.GameplayState) (name: string) : Surface.Program =
+    let ground = groundOf state name
+    let lane =
+        match Surface.channelDefinition ground.Channels SplatMap.Blue with
+        | Surface.Blend (label, texture) -> if role = SplatMap.Blend then Surface.Blend (label, texture) else Surface.Independent label
+        | Surface.Independent label -> if role = SplatMap.Blend then Surface.Blend (label, None) else Surface.Independent label
+        | Surface.Unused -> Surface.Unused
+    TestSupport.standardProgram { ground with Channels = Surface.withChannelDefinition ground.Channels SplatMap.Blue lane }
+
+let private roleWithLabelAndEndpoint (state: GameplayState.GameplayState) (name: string) : Surface.Program =
+    let ground = groundOf state name
+    let lane =
+        match Surface.channelDefinition ground.Channels SplatMap.Blue with
+        | Surface.Independent _ -> Surface.Independent "Dossier"
+        | Surface.Blend (_, texture) -> Surface.Blend ("Dossier", texture)
+        | Surface.Unused -> Surface.Unused
+    let roughness = Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.Explicit 0.8f, 0.1f))
+    TestSupport.standardProgram { ground with Channels = Surface.withChannelDefinition ground.Channels SplatMap.Blue lane; Roughness = roughness }
 
 let private roleMap (weights: byte array) : SplatMap.Map =
     TestSupport.mapWith 1 1 weights (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
@@ -2132,7 +2118,7 @@ let ``shared role edit updates live and registered retained roles in one undoabl
     let shared, initial, zone, ref = roleTestPropRig ()
     let mutable state = initial
     let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     roleRegisterScene shared &state
@@ -2141,7 +2127,7 @@ let ``shared role edit updates live and registered retained roles in one undoabl
     | false -> Assert.Fail (Diagnostics.lastMessage ())
     | true -> ()
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-    match Zone.getPropPaint zone ref with
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) ->
         Assert.Equal(SplatMap.Blend, live.Roles.Blue)
         Assert.Equal<byte array>(map.Weights, live.Weights)
@@ -2155,7 +2141,7 @@ let ``shared role edit updates live and registered retained roles in one undoabl
     match Undo.tryUndoHistory shared &state with
     | Undo.HistoryChange -> ()
     | other -> Assert.Fail (sprintf "expected undo, got %A" other)
-    match Zone.getPropPaint zone ref with
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Independent, live.Roles.Blue)
     | _ -> Assert.Fail "expected live paint after undo"
     match roleRegisteredPaint state "painted" with
@@ -2164,7 +2150,7 @@ let ``shared role edit updates live and registered retained roles in one undoabl
     match Undo.tryRedoHistory shared &state with
     | Undo.HistoryChange -> ()
     | other -> Assert.Fail (sprintf "expected redo, got %A" other)
-    match Zone.getPropPaint zone ref with
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Blend, live.Roles.Blue)
     | _ -> Assert.Fail "expected live paint after redo"
 
@@ -2173,7 +2159,7 @@ let ``over-budget role conversion rejects naming live and registered placements 
     let shared, initial, zone, ref = roleTestPropRig ()
     let mutable state = initial
     let map = roleMap [| 150uy; 0uy; 150uy; 0uy |]
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     roleRegisterScene shared &state
@@ -2191,7 +2177,7 @@ let ``over-budget role conversion rejects naming live and registered placements 
     Assert.Contains("scenario 'Intro' zone 'start' prop 'painted'", message)
     Assert.True(obj.ReferenceEquals(libraryBefore, state.Shaders))
     Assert.True(obj.ReferenceEquals(scenariosBefore, state.Scenarios))
-    Assert.Equal(paintBefore, Zone.getPropPaint zone ref)
+    Assert.Equal<SplatMap.PaintSet>(paintBefore, Zone.getPropPaint zone ref)
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
 
 [<Fact>]
@@ -2203,19 +2189,16 @@ let ``non-role label and binding edits succeed with damaged paint while role cha
           OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
           Width = 1; Height = 1
           Roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend }
-    match Zone.setPropPaint zone ref (Some (SplatMap.Damaged (reference, "payload is missing"))) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Damaged (reference, "payload is missing")))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     match Selection.editShaderDefinition shared &state "Ind" (roleWithLabelAndEndpoint state "Ind") with
     | false -> Assert.Fail (Diagnostics.lastMessage ())
     | true -> ()
-    let definition = (ShaderLibrary.tryFind "Ind" state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        Assert.Equal(Some "Dossier", layered.Channels |> Array.find (fun d -> d.Channel = SplatMap.Blue) |> fun d -> Some d.Name)
-        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.1f)), layered.Roughness)
-    | _ -> Assert.Fail "expected layered definition"
-    Assert.True(SplatMap.samePaint (Some (SplatMap.Damaged (reference, "payload is missing"))) (Zone.getPropPaint zone ref))
+    let ground = groundOf state "Ind"
+    Assert.Equal(Some "Dossier", Surface.activeChannelName (Surface.channelDefinition ground.Channels SplatMap.Blue))
+    Assert.Equal(Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.Explicit 0.8f, 0.1f)), ground.Roughness)
+    Assert.True(SplatMap.samePaint (Some (SplatMap.Damaged (reference, "payload is missing"))) (TestSupport.paintOf (Zone.getPropPaint zone ref)))
     // A role-changing edit is refused because the stored paint is damaged.
     let libraryBefore = state.Shaders
     let depth = state.Editor.Undo.Applied.Length
@@ -2233,14 +2216,14 @@ let ``prop assignment updates only live roles and undo restores them while regis
     let shared, initial, zone, ref = roleTestPropRig ()
     let mutable state = initial
     let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     roleRegisterScene shared &state
     do Selection.setPropAssignments shared &state ref { Whole = Some (testAssignment "Blend"); Slots = [||] }
     let prop = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
-    Assert.Equal(Some "Blend", prop.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
-    match Zone.getPropPaint zone ref with
+    Assert.Equal(Some (Surface.StaticShaderReference "Blend"), prop.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) ->
         Assert.Equal(SplatMap.Blend, live.Roles.Blue)
         Assert.Equal<byte array>(map.Weights, live.Weights)
@@ -2252,8 +2235,8 @@ let ``prop assignment updates only live roles and undo restores them while regis
     | Undo.HistoryChange -> ()
     | other -> Assert.Fail (sprintf "expected undo, got %A" other)
     let restored = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
-    Assert.Equal(Some "Ind", restored.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
-    match Zone.getPropPaint zone ref with
+    Assert.Equal(Some (Surface.StaticShaderReference "Ind"), restored.State.Surfaces.Whole |> Option.map (fun assignment -> assignment.Shader.Value))
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) -> Assert.Equal(SplatMap.Independent, live.Roles.Blue)
     | _ -> Assert.Fail "expected live roles restored by undo"
     match roleRegisteredPaint state "painted" with
@@ -2265,14 +2248,14 @@ let ``label rename and binding rebind undo without moving any sample bytes`` () 
     let shared, initial, zone, ref = roleTestPropRig ()
     let mutable state = initial
     let map = roleMap [| 10uy; 20uy; 30uy; 40uy |]
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     roleRegisterScene shared &state
     match Selection.editShaderDefinition shared &state "Ind" (roleWithLabelAndEndpoint state "Ind") with
     | false -> Assert.Fail (Diagnostics.lastMessage ())
     | true -> ()
-    match Zone.getPropPaint zone ref with
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) -> Assert.Equal<byte array>(map.Weights, live.Weights)
     | _ -> Assert.Fail "live paint must retain bytes"
     match roleRegisteredPaint state "painted" with
@@ -2281,13 +2264,10 @@ let ``label rename and binding rebind undo without moving any sample bytes`` () 
     match Undo.tryUndoHistory shared &state with
     | Undo.HistoryChange -> ()
     | other -> Assert.Fail (sprintf "expected undo, got %A" other)
-    let definition = (ShaderLibrary.tryFind "Ind" state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        Assert.Equal("Polish", (layered.Channels |> Array.find (fun d -> d.Channel = SplatMap.Blue)).Name)
-        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), layered.Roughness)
-    | _ -> Assert.Fail "expected the prior layered definition"
-    match Zone.getPropPaint zone ref with
+    let ground = groundOf state "Ind"
+    Assert.Equal(Some "Polish", Surface.activeChannelName (Surface.channelDefinition ground.Channels SplatMap.Blue))
+    Assert.Equal(Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), ground.Roughness)
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted live) -> Assert.Equal<byte array>(map.Weights, live.Weights)
     | _ -> Assert.Fail "undo must not move live sample bytes"
 
@@ -2314,10 +2294,10 @@ let ``whole-layer reassignment updates inheriting roles once leaves overrides an
     let mutable state = initial
     let mapA = roleMap [| 100uy; 0uy; 50uy; 0uy |]
     let mapB = roleMap [| 100uy; 0uy; 60uy; 0uy |]
-    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted mapA)) with
+    match Zone.setPartPaint zone layerId "a" 0 1 (TestSupport.paintSetOf (Some (SplatMap.Painted mapA))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
-    match Zone.setPartPaint zone layerId "b" 1 1 (Some (SplatMap.Painted mapB)) with
+    match Zone.setPartPaint zone layerId "b" 1 1 (TestSupport.paintSetOf (Some (SplatMap.Painted mapB))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     let layer = (Zone.tryLayer zone layerId).Value
@@ -2325,13 +2305,13 @@ let ``whole-layer reassignment updates inheriting roles once leaves overrides an
     do Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = testAssignment "Blend" }
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     let updated = (Zone.tryLayer zone layerId).Value
-    Assert.Equal(Some "Blend", updated.Settings.Shader.Shader)
-    match Zone.getPartPaint zone layerId "a" 0 1 with
+    Assert.Equal(Some (Surface.StaticShaderReference "Blend"), updated.Settings.Shader.Shader)
+    match TestSupport.paintOf (Zone.getPartPaint zone layerId "a" 0 1) with
     | Some (SplatMap.Painted paint) ->
         Assert.Equal(SplatMap.Blend, paint.Roles.Blue)
         Assert.Equal<byte array>(mapA.Weights, paint.Weights)
     | _ -> Assert.Fail "inheriting part role metadata should update"
-    match Zone.getPartPaint zone layerId "b" 1 1 with
+    match TestSupport.paintOf (Zone.getPartPaint zone layerId "b" 1 1) with
     | Some (SplatMap.Painted paint) ->
         Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
         Assert.Equal<byte array>(mapB.Weights, paint.Weights)
@@ -2340,13 +2320,13 @@ let ``whole-layer reassignment updates inheriting roles once leaves overrides an
     | Undo.HistoryChange -> ()
     | other -> Assert.Fail (sprintf "expected undo, got %A" other)
     let restored = (Zone.tryLayer zone layerId).Value
-    Assert.Equal(Some "Ind", restored.Settings.Shader.Shader)
-    match Zone.getPartPaint zone layerId "a" 0 1 with
+    Assert.Equal(Some (Surface.StaticShaderReference "Ind"), restored.Settings.Shader.Shader)
+    match TestSupport.paintOf (Zone.getPartPaint zone layerId "a" 0 1) with
     | Some (SplatMap.Painted paint) -> Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
     | _ -> Assert.Fail "expected inherited role restored"
     // Atomic rejection when any inheriting part would exceed the budget.
     let overMap = roleMap [| 150uy; 0uy; 150uy; 0uy |]
-    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted overMap)) with
+    match Zone.setPartPaint zone layerId "a" 0 1 (TestSupport.paintSetOf (Some (SplatMap.Painted overMap))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     let beforeSettings = (Zone.tryLayer zone layerId).Value.Settings
@@ -2358,7 +2338,7 @@ let ``whole-layer reassignment updates inheriting roles once leaves overrides an
     let after = (Zone.tryLayer zone layerId).Value
     Assert.Equal(beforeSettings, after.Settings)
     Assert.Equal(beforeDepth, state.Editor.Undo.Applied.Length)
-    match Zone.getPartPaint zone layerId "a" 0 1 with
+    match TestSupport.paintOf (Zone.getPartPaint zone layerId "a" 0 1) with
     | Some (SplatMap.Painted paint) -> Assert.Equal(SplatMap.Independent, paint.Roles.Blue)
     | _ -> Assert.Fail "no part role may change on rejection"
 
@@ -2372,14 +2352,14 @@ let ``unloaded layer role edits use stored metadata and reject unresolved candid
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics shared.Assets
     Assert.Equal(LayerState.Unloaded, (Zone.tryLayer zone layerId).Value.State)
     let map = roleMap [| 100uy; 0uy; 50uy; 0uy |]
-    match Zone.setPartPaint zone layerId "a" 0 1 (Some (SplatMap.Painted map)) with
+    match Zone.setPartPaint zone layerId "a" 0 1 (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     // A role-changing shared edit updates stored retained roles without residency.
     match Selection.editShaderDefinition shared &state "Ind" (roleWithBlue SplatMap.Blend state "Ind") with
     | false -> Assert.Fail (Diagnostics.lastMessage ())
     | true -> ()
-    match Zone.getPartPaint zone layerId "a" 0 1 with
+    match TestSupport.paintOf (Zone.getPartPaint zone layerId "a" 0 1) with
     | Some (SplatMap.Painted paint) ->
         Assert.Equal(SplatMap.Blend, paint.Roles.Blue)
         Assert.Equal<byte array>(map.Weights, paint.Weights)
@@ -2399,7 +2379,7 @@ let ``unloaded layer role edits use stored metadata and reject unresolved candid
     let layer3 = (Zone.tryLayer zone2 layerId2).Value
     do Zone.setLayerSettings zone2 state2.Physics shared2.Assets layerId2 { layer3.Settings with Streaming = Manual false }
     do Zone.reconcileLayers GameplayState.startZone zone2 state2.Physics shared2.Assets
-    match Zone.setPartPaint zone2 layerId2 "a" 0 1 (Some (SplatMap.Painted map)) with
+    match Zone.setPartPaint zone2 layerId2 "a" 0 1 (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     let libraryBefore = state2.Shaders
@@ -2420,18 +2400,14 @@ let ``unloaded layer role edits use stored metadata and reject unresolved candid
 let private grassRig () : SharedState.SharedState * GameplayState.GameplayState =
     let shared = headlessShared ()
     let mutable state = stateWithZone (TestSupport.newZone ())
-    let layered = TestSupport.grassSurface Surface.ImportedBase [||] Grass.defaultEffect
-    Assert.True(Selection.createShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+    let grass = TestSupport.grassSurface Surface.ImportedBase [||] Grass.defaultEffect
+    Assert.True(Selection.createShaderDefinition shared &state "Grass" grass)
     shared, state
 
 let private grassEffectOf (state: GameplayState.GameplayState) (name: string) : Grass.GrassEffect =
-    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        match layered.Grass with
-        | Some effect -> effect
-        | None -> failwith "expected a grass effect"
-    | _ -> failwith "expected a layered surface"
+    match (ShaderLibrary.tryFind name state.Shaders).Value.Program with
+    | Surface.Static (Surface.Grass (_, effect)) -> effect
+    | _ -> failwith "expected a grass program"
 
 let private editGrass
     (shared: SharedState.SharedState)
@@ -2439,11 +2415,10 @@ let private editGrass
     (name: string)
     (change: Grass.GrassEffect -> Grass.GrassEffect) : bool =
     let definition = (ShaderLibrary.tryFind name state.Shaders).Value
-    match definition.Composition.Surface with
-    | Surface.Layered layered ->
-        let next = { layered with Grass = layered.Grass |> Option.map change }
-        Selection.editShaderDefinition shared &state name { definition.Composition with Surface = Surface.Layered next }
-    | _ -> failwith "expected a layered surface"
+    match definition.Program with
+    | Surface.Static (Surface.Grass (ground, effect)) ->
+        Selection.editShaderDefinition shared &state name (TestSupport.grassProgram ground (change effect))
+    | _ -> failwith "expected a grass program"
 
 [<Fact>]
 let ``a grass contrast edit is one undo step and undo and redo restore it`` () =
@@ -2451,15 +2426,15 @@ let ``a grass contrast edit is one undo step and undo and redo restore it`` () =
     let mutable state = initial
     let before = grassEffectOf state "Grass"
     let depth = state.Editor.Undo.Applied.Length
-    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = 0.5f; Shading = { effect.Contrast.Shading with LeafGain = 4.0f } } }))
+    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = SplatMap.ConstantValue 0.5f; Shading = { effect.Contrast.Shading with LeafGain = SplatMap.ConstantValue 4.0f } } }))
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-    let edited = grassEffectOf state "Grass"
-    Assert.Equal(0.5f, edited.Contrast.ClumpContrast)
-    Assert.Equal(4.0f, edited.Contrast.Shading.LeafGain)
+    let edited = Grass.evaluateContrast Grass.zeroCoverage (grassEffectOf state "Grass").Contrast
+    Assert.Equal(0.5f, edited.ClumpContrast)
+    Assert.Equal(4.0f, edited.Shading.LeafGain)
     do Undo.undoHistory shared &state
     Assert.Equal(before, grassEffectOf state "Grass")
     do Undo.redoHistory shared &state
-    Assert.Equal(edited, grassEffectOf state "Grass")
+    Assert.Equal(edited, Grass.evaluateContrast Grass.zeroCoverage (grassEffectOf state "Grass").Contrast)
 
 [<Fact>]
 let ``a contrast-violating grass edit is refused naming the definition and setting`` () =
@@ -2468,14 +2443,14 @@ let ``a contrast-violating grass edit is refused naming the definition and setti
     let library = state.Shaders
     let depth = state.Editor.Undo.Applied.Length
     do Diagnostics.clear ()
-    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = 0.9f } }))
+    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = SplatMap.ConstantValue 0.9f } }))
     let message = Diagnostics.lastMessage ()
     Assert.Contains("Grass", message)
     Assert.Contains("ClumpContrast", message)
     Assert.True(obj.ReferenceEquals(library, state.Shaders))
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     do Diagnostics.clear ()
-    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with TipLighten = 0.7f } } }))
+    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with TipLighten = SplatMap.ConstantValue 0.7f } } }))
     let ordering = Diagnostics.lastMessage ()
     Assert.Contains("Grass", ordering)
     Assert.Contains("TipLighten", ordering)
@@ -2486,10 +2461,10 @@ let ``a contrast-violating grass edit is refused naming the definition and setti
 let ``committing an unchanged contrast value records no history and changes no text`` () =
     let shared, initial = grassRig ()
     let mutable state = initial
-    let composition = (ShaderLibrary.tryFind "Grass" state.Shaders).Value.Composition
+    let program = (ShaderLibrary.tryFind "Grass" state.Shaders).Value.Program
     let text = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
     let depth = state.Editor.Undo.Applied.Length
-    Assert.True(Selection.editShaderDefinition shared &state "Grass" composition)
+    Assert.True(Selection.editShaderDefinition shared &state "Grass" program)
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     Assert.Equal(text, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
 
@@ -2500,20 +2475,20 @@ let ``contrast reset restores defaults in one step and is a no-op at defaults`` 
     let customised =
         { Grass.defaultEffect with
             Enabled = false
-            Density = Grass.Constant 300.0f
-            MaxSlopeDegrees = 65.0f
+            Density = SplatMap.ConstantValue 300.0f
+            MaxSlopeDegrees = SplatMap.ConstantValue 65.0f
             ColourMode = Grass.Tinted
             Tint = Vector3(0.9f, 0.8f, 0.7f)
             Custom = Vector3(0.2f, 0.4f, 0.6f)
             Contrast =
                 { Grass.defaultContrast with
-                    ClumpBrightness = 1.1f
-                    ClumpContrast = 0.5f
-                    ColourPatchScale = 0.4f
+                    ClumpBrightness = SplatMap.ConstantValue 1.1f
+                    ClumpContrast = SplatMap.ConstantValue 0.5f
+                    ColourPatchScale = SplatMap.ConstantValue 0.4f
                     WarmTint = Vector3(0.9f, 0.7f, 0.4f)
-                    Shading = { Grass.defaultShading with LeafGain = 4.0f; SlopeBias = 6.0f } } }
-    let layered = TestSupport.grassSurface Surface.ImportedBase [||] customised
-    Assert.True(Selection.editShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+                    Shading = { Grass.defaultShading with LeafGain = SplatMap.ConstantValue 4.0f; SlopeBias = SplatMap.ConstantValue 6.0f } } }
+    let grass = TestSupport.grassSurface Surface.ImportedBase [||] customised
+    Assert.True(Selection.editShaderDefinition shared &state "Grass" grass)
     Assert.Equal(customised, grassEffectOf state "Grass")
     let depth = state.Editor.Undo.Applied.Length
     Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = Grass.defaultContrast }))
@@ -2531,16 +2506,82 @@ let ``duplicating a definition carries its contrast and renaming preserves it`` 
     let mutable state = initial
     let contrast =
         { Grass.defaultContrast with
-            ClumpBrightness = 1.15f
-            ClumpContrast = 0.6f
-            Shading = { Grass.defaultShading with SlopeBias = 5.0f; TipLighten = 1.6f } }
+            ClumpBrightness = SplatMap.ConstantValue 1.15f
+            ClumpContrast = SplatMap.ConstantValue 0.6f
+            Shading = { Grass.defaultShading with SlopeBias = SplatMap.ConstantValue 5.0f; TipLighten = SplatMap.ConstantValue 1.6f } }
     Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = contrast }))
     Assert.True(Selection.duplicateShaderDefinition shared &state "Grass" "Grass copy")
     Assert.Equal(contrast, (grassEffectOf state "Grass copy").Contrast)
     Assert.Equal(contrast, (grassEffectOf state "Grass").Contrast)
     // Editing the copy leaves the original untouched.
-    Assert.True(editGrass shared &state "Grass copy" (fun effect -> { effect with Contrast = { contrast with ClumpContrast = 0.1f } }))
+    Assert.True(editGrass shared &state "Grass copy" (fun effect -> { effect with Contrast = { contrast with ClumpContrast = SplatMap.ConstantValue 0.1f } }))
     Assert.Equal(contrast, (grassEffectOf state "Grass").Contrast)
-    Assert.Equal(0.1f, (grassEffectOf state "Grass copy").Contrast.ClumpContrast)
+    Assert.Equal(0.1f, (Grass.evaluateContrast Grass.zeroCoverage (grassEffectOf state "Grass copy").Contrast).ClumpContrast)
     Assert.True(Selection.renameShaderDefinition shared &state "Grass copy" "Grass renamed")
-    Assert.Equal(0.1f, (grassEffectOf state "Grass renamed").Contrast.ClumpContrast)
+    Assert.Equal(0.1f, (Grass.evaluateContrast Grass.zeroCoverage (grassEffectOf state "Grass renamed").Contrast).ClumpContrast)
+
+[<Fact>]
+let ``standard to grass conversion is one undo step preserving ground bindings and paint`` () =
+    let shared = headlessSharedWith (managerWith [] [ "crate", crateAsset () ] [])
+    let zone = TestSupport.newZone ()
+    let mutable state = stateWithZone zone
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap = { Id = extraId; Name = "Height"; Channels = { SplatMap.Red = Some "Density"; Green = None; Blue = None; Alpha = None } }
+    let ground : Surface.Ground =
+        { Base = Surface.ImportedBase
+          PrimaryName = "Lawn"
+          ExtraMaps = [| extra |]
+          Channels = TestSupport.channelsOf
+                        [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend
+                           TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+                        Map.empty
+          Roughness = Some (SplatMap.PaintedValue ({ Map = SplatMap.Extra extraId; Channel = SplatMap.Red }, Surface.OriginalMaterial, 0.2f))
+          Metallic = Some (SplatMap.ConstantValue 0.5f) }
+    Assert.True(Selection.createShaderDefinition shared &state "Lawn" (TestSupport.standardProgram ground))
+    let propRef = Zone.spawnProp zone state.Physics shared.Assets (entity "lawn") "crate"
+    do Zone.setPropSurfaces zone propRef { Whole = Some (testAssignment "Lawn"); Slots = [||] }
+    let primaryMap = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] SplatMap.allBlendRoles
+    let extraMap = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] (TestSupport.rolesOf SplatMap.Independent SplatMap.Independent SplatMap.Independent SplatMap.Independent)
+    let paints =
+        Map.ofList
+            [ SplatMap.Primary, SplatMap.Painted primaryMap
+              SplatMap.Extra extraId, SplatMap.Painted extraMap ]
+    match Zone.setPropPaint zone propRef paints with
+    | Error reason -> Assert.Fail reason
+    | Ok () -> ()
+    let depth = state.Editor.Undo.Applied.Length
+    Assert.True(Selection.convertShaderToGrass shared &state "Lawn")
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    match (ShaderLibrary.tryFind "Lawn" state.Shaders).Value.Program with
+    | Surface.Static (Surface.Grass (keptGround, effect)) ->
+        Assert.Equal(ground, keptGround)
+        Assert.Equal(Grass.defaultEffect, effect)
+    | _ -> Assert.Fail "expected a Grass program after conversion"
+    let keptPaints = Zone.getPropPaint zone propRef
+    match Map.tryFind SplatMap.Primary keptPaints, Map.tryFind (SplatMap.Extra extraId) keptPaints with
+    | Some (SplatMap.Painted primary), Some (SplatMap.Painted extraPaint) ->
+        Assert.Equal<byte array>(primaryMap.Weights, primary.Weights)
+        Assert.Equal<byte array>(extraMap.Weights, extraPaint.Weights)
+    | _ -> Assert.Fail "conversion must preserve paint samples byte-identically"
+    // Undo restores the Standard program and redo returns the Grass program.
+    do Undo.undoHistory shared &state
+    Assert.Equal(Surface.Static (Surface.Standard ground), (ShaderLibrary.tryFind "Lawn" state.Shaders).Value.Program)
+    do Undo.redoHistory shared &state
+    Assert.Equal(Surface.Static (Surface.Grass (ground, Grass.defaultEffect)), (ShaderLibrary.tryFind "Lawn" state.Shaders).Value.Program)
+    // Disabling is not a conversion; removing discards only the grass effect and keeps the ground.
+    let disabled = { Grass.defaultEffect with Enabled = false; Density = SplatMap.ConstantValue 50.0f }
+    match ShaderLibrary.tryEditGrass "Lawn" ground disabled state.Shaders with
+    | Error reason -> Assert.Fail reason
+    | Ok edited -> GameplayState.setShaderLibrary edited &state
+    let beforeRemove = state.Editor.Undo.Applied.Length
+    Assert.True(Selection.convertShaderToStandard shared &state "Lawn")
+    Assert.Equal(beforeRemove + 1, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Surface.Static (Surface.Standard ground), (ShaderLibrary.tryFind "Lawn" state.Shaders).Value.Program)
+    do Undo.undoHistory shared &state
+    Assert.Equal(Surface.Static (Surface.Grass (ground, disabled)), (ShaderLibrary.tryFind "Lawn" state.Shaders).Value.Program)
+    // Wrong-direction conversions are refused with no history step or library change.
+    let libraryBefore = state.Shaders
+    let depthBefore = state.Editor.Undo.Applied.Length
+    Assert.False(Selection.convertShaderToGrass shared &state "Lawn")
+    Assert.True(obj.ReferenceEquals(libraryBefore, state.Shaders))
+    Assert.Equal(depthBefore, state.Editor.Undo.Applied.Length)

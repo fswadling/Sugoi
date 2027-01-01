@@ -453,7 +453,7 @@ Spec 120 introduced `LayerSettings.Panes : SelectedPane array` and pane-specific
 `EnvironmentBatch` plus fade packing in `static.vert`/`static.frag`. That pane-specific authoring,
 lookup, packing and shader path is **retired** by spec 123 (§21): there is no `Panes` or `SelectedPane`
 field, old project formats are rejected, and the batch no longer searches for panes. The fade *rule*
-itself is preserved as the `WindowFade` surface modifier: directional inside plane, closest point on the
+itself is preserved as the `Window` program (spec 132; with `Overrides.Inside` per assignment): directional inside plane, closest point on the
 oriented part bounds, smoothstep from 6 m to 7 m, blended-alpha-only eligibility and optional finish.
 `EnvironmentLayer.paneFadeFactor`/`effectiveOpacity` remain the pure CPU reference used by headless
 tests.
@@ -486,11 +486,13 @@ vsync cap (avg 16.85 ms/frame, last 16.76–16.94 ms) with update 0.25–0.40 ms
 record 1.8–4.2 ms and phases 2.5–5.1 ms; the full-batch refresh stays within the
 frame budget, so incremental batch work remains deferred.
 
-## 21. Composable surfaces and lighting (spec 123)
+## 21. Surface expressions, lighting and per-submesh techniques (spec 123; model superseded by spec 132)
 
-Surfaces are authored as a recursive expression (`Imported` or `WindowFade (input, inside)`) plus an
-independent lighting choice (`Pbr` or `Cel`), attached to a standalone prop or a layer part as whole or
-per-material-slot assignments (`core/Surface.fs`). Resolved per-submesh techniques replace pane scans:
+Surfaces are authored as a program (`Standard`, `Window`, `Grass`, `AnimeActor`; `core/Surface.fs` —
+spec 123 introduced the expression/lighting composition and spec 132 replaced it with these four
+programs, see "Simplified shader programs" below), attached to a standalone prop, an environment
+layer, its parts and their material slots as whole or per-material-slot assignments. Resolved
+per-submesh techniques replace pane scans:
 `world/SurfaceResolver.fs` computes one placement-owned `EnvironmentRender.Slice` per renderer, and
 `EnvironmentBatch` keys its draw registry by `(vertex buffer, technique, mirrored)` and groups only
 adjacent equal slots in the stable back-to-front transparent order. A/B/A transparent runs stay three
@@ -509,25 +511,28 @@ but select `ActorCel`/`ActorOutline` from their resolved actor appearance throug
 technique vocabulary and `SurfaceBinding.actorPipeline`.
 
 Shared GLSL lives in `shaders/common/`: `cel.glsl` (one body ramp and light-colour rule, shared by
-actor `cel.frag` with its face adjustment and static cel), `static-material.glsl` (sampling, alpha
-mode/cutoff and albedo helpers), `pbr.glsl` (GGX and ambient/emission), and `window.glsl` (the oriented
-vertex fade and the fragment alpha/finish mix). Entry points are `static.vert`, `static.frag`,
-`static-cel.frag`, `window.vert`, `window.frag`, `window-cel.frag` and `cel.frag`. Ordinary
-fragment uniforms are 128 bytes with 4 samplers (PBR) or 1 sampler (cel); window variants append the
-finish vector at byte 128 (144 bytes total, negative roughness means no finish) and declare the fade
-varying at location 3. `cel.frag` keeps its 80-byte actor uniform and separate `outline.frag`.
+the actor `cel.frag`), `static-material.glsl` (sampling, alpha mode/cutoff and albedo helpers),
+`pbr.glsl` (GGX and ambient/emission), and `window.glsl` (the oriented vertex fade and the fragment
+alpha/finish mix). Entry points are `static.vert`, `static.frag`, `texture.vert`, `texture-pbr.frag`,
+`layered.vert`, `layered-pbr.frag`, `window.vert`, `window.frag`, `grass.vert`, `grass-pbr.frag`,
+`mesh.vert`, `cel.frag` and `outline.frag`; spec 132 deletes the static cel entry points
+(`static-cel.frag`, `window-cel.frag`, `texture-cel.frag`, `layered-cel.frag`) with their binaries,
+and the grass cel variant (`grass-cel.frag`). Ordinary static fragment uniforms are 128 bytes with 4
+samplers; window variants append the finish vector at byte 128 (144 bytes total, negative roughness
+means no finish) and declare the fade varying at location 3. `cel.frag` keeps its 80-byte actor
+uniform and separate `outline.frag`.
 
-`Gpu.StaticPipelineSet` owns **18** static pipelines: six program/blend combinations × three cull modes
-(none, back, front):
+`Gpu.StaticPipelineSet` keeps **15** static pipelines (spec 132's retained set): five program/blend
+combinations × three cull modes (none, back, front). The cel opaque/blend/window, texture cel and
+layered cel sets are deleted.
 
-| Technique | Vertex | Fragment | Fragment uniform | Samplers | Cull variants |
+| Pipeline | Vertex | Fragment | Fragment uniform | Samplers | Cull variants |
 |---|---|---|---|---|---|
-| PBR opaque/mask | static.vert | static.frag | 128 B | 4 | 3 |
-| PBR blend | static.vert | static.frag | 128 B | 4 | 3 |
-| PBR window | window.vert | window.frag | 144 B | 4 | 3 |
-| Cel opaque/mask | static.vert | static-cel.frag | 128 B | 1 | 3 |
-| Cel blend | static.vert | static-cel.frag | 128 B | 1 | 3 |
-| Cel window | window.vert | window-cel.frag | 144 B | 1 | 3 |
+| `PbrOpaque` (PBR opaque/mask, and `StaticDiagnostic`) | static.vert | static.frag | 128 B | 4 | 3 |
+| `PbrBlend` (PBR blend) | static.vert | static.frag | 128 B | 4 | 3 |
+| `PbrWindow` (PBR window) | window.vert | window.frag | 144 B | 4 | 3 |
+| `TexturePbrOpaque` (project-texture base) | texture.vert | texture-pbr.frag | 128 B | 5 | 3 |
+| `LayeredPbrOpaque` (layered ground, Grass) | layered.vert | layered-pbr.frag | 320 B | 11 | 3 |
 
 The static instance record stays 160 bytes: six transform rows at locations 3–9, then locations 10–12
 at offsets 112/128/144 for the three generic vectors. `Gpu.InstanceLayout { ExtraVectors }` describes
@@ -543,16 +548,18 @@ compile):
 
 ```bash
 export DOTNET_ROLL_FORWARD=Major
-for shader in static.vert window.vert static.frag static-cel.frag window.frag window-cel.frag cel.frag
+for shader in static.vert static.frag texture.vert texture-pbr.frag layered.vert layered-pbr.frag window.vert window.frag grass.vert grass-pbr.frag mesh.vert cel.frag outline.frag
 do
-  glslc -Ishaders "shaders/$shader" -o "shaders/$shader.spv"
+  glslc -O -Ishaders "shaders/$shader" -o "shaders/$shader.spv"
 done
 ```
 
-`Sugoi.fsproj` `CopyShaders` copies all of these outputs, including `static-cel.frag.spv`,
-`window.vert.spv`, `window.frag.spv` and `window-cel.frag.spv`. Change a file under `shaders/common/`
+`Sugoi.fsproj` `CopyShaders` copies all of these outputs (the cel static and grass cel outputs are no
+longer built). Compiled SPIR-V uses `glslc -O` so functions are inlined (notably `grass.vert`, whose
+bitmask sampling and binding evaluation would otherwise keep function calls and copy the 24-entry
+sample array at every binding site). Change a file under `shaders/common/`
 and every entry point that includes it must be recompiled. Shader failure unwinds partial pipeline
-creation and shutdown releases each of the 18 pipelines and their modules once.
+creation and shutdown releases each of the retained pipelines and their modules once.
 
 ## 22. Project shader library and diagnostic presentation (spec 124)
 
@@ -563,71 +570,70 @@ scope select a definition and taking overrides from the nearest scope up to that
 explicit child selection stops inheriting its parent's parameters. Resolution happens in
 `world/SurfaceResolver.fs` using the current `ShaderLibrary`; a part or slot without a selection is
 valid inheritance, while an unselected layer/standalone prop or unknown definition resolves to
-`StaticDiagnostic` per submesh. `StaticDiagnostic` maps to the existing cel opaque pipeline with a
-fixed conspicuous magenta material (`Surface.diagnosticBaseColor`) and never falls back to
-`StaticPbr`/imported PBR. Actors and valid window/inheritance paths keep their existing pipelines and
-binaries unchanged.
+`StaticDiagnostic` per submesh. `StaticDiagnostic` maps to the PBR static pipeline (`PbrOpaque`) with a
+fixed conspicuous magenta material (`Surface.diagnosticBaseColor`) and four samplers (spec 132), and
+never falls back to the resolved definition's material. Actors and valid window/inheritance paths keep
+their existing pipelines and binaries.
 
 Layer-scope eligibility inspects the inheriting submesh scope (mixed layer eligible when at least
-one inheriting submesh is `Gltf.Blend`; opaque/masked submeshes omit the fade and retain lighting;
-independent child selections are excluded; an entirely opaque known scope rejects the fade). The
-pure `ShaderLibrary.requiredPrograms` query returns every static technique a library can resolve to,
-including the base-lighting technique beside each window technique (PBR fade → `StaticWindowPbr` +
-`StaticPbr`; cel fade → `StaticWindowCel` + `StaticCel`) and excluding `StaticDiagnostic`. No runtime
-shader compilation is added; the query is a deterministic projection for future compilation.
+one inheriting submesh is `Gltf.Blend`; opaque/masked submeshes omit the fade and render as ordinary
+static geometry; independent child selections are excluded; an entirely opaque known scope rejects
+the fade). The `ShaderLibrary.requiredPrograms` projection and its cel/window technique enumeration
+are deleted by spec 132: `Surface.Technique` is the single technique list and no runtime shader
+compilation is added.
 
 ## 23. Actor shader presentation (spec 125)
 
-Actors reference named project definitions rather than an implicit composition. `ActorRender.applyShader`
-resolves a reference into `ActorAppearance` (`Composition`, `FaceLighting`, `Outlines`, `Diagnostic`) once
-on spawn, occupy, assignment, shared-edit refresh or reload; the draw path never re-resolves the library or
-rebuilds animation, pose, morph, physics or buffer state. Compatible definitions are exactly imported `Cel`
-without a window fade; their optional `ActorSettings` group independently selects face lighting and
-outlines (both enabled by default). Static cel surfaces use the same lighting rule with no actor settings
-and are unchanged by toggling them.
+Actors reference named `AnimeActor` project definitions (spec 132) rather than an implicit
+composition. `ActorRender.applyShader`
+resolves an `ActorShaderReference` into `ActorAppearance` (`FaceLighting`, `Outlines`, `Diagnostic`)
+once on spawn, occupy, assignment, shared-edit refresh or reload; the draw path never re-resolves
+the library or rebuilds animation, pose, morph, physics or buffer state. The only actor definition is
+`AnimeActor`, which always carries face-region lighting and the outline pass; there is no
+`ActorSettings` group and no toggle (both flags are reported by
+`ActorRender.faceLightingEnabled`/`outlineEnabled`, always on for an `AnimeActor` actor).
 
-`FaceLighting` is passed to `Mesh.draw` as the face-treatment flag (disabled maps face regions to ordinary
-body lighting). `Outlines` independently gates the outline draw; both flags are reported by
-`ActorRender.faceLightingEnabled`/`outlineEnabled`. An unassigned or unresolved actor uses the fixed
+`FaceLighting` is passed to `Mesh.draw` as the face-treatment flag; `Outlines` gates the outline
+draw, so an `AnimeActor` actor submits two passes and the
+skinned diagnostic appearance submits one. An unassigned or unresolved actor uses the fixed
 magenta `DiagnosticMaterial` built at asset load (`Surface.diagnosticBaseColor`) on the existing actor cel
 pipeline with scene-independent fixed lighting (`ActorRender.drawLightFor`: zero directional colour, one
-ambient) so dark scenes cannot hide it; diagnostics submit one pass and draw no outline. Actor submission
-statistics count two passes only when outlines are enabled, otherwise one. `ShaderLibrary.requiredPrograms`
-includes `ActorCel` for eligible cel and `ActorOutline` when any eligible definition enables outlines; no
-new SPIR-V binaries or runtime compilation are added. `project.manifest` format 8 persists the definition
-settings group, optional `DefaultActorShader` and optional actor `Shader` reference (compatible omitted
-settings decode enabled; incompatible settings are rejected).
+ambient) so dark scenes cannot hide it; diagnostics draw no outline. Static cel surfaces no longer
+exist. No new SPIR-V binaries or runtime compilation are added. `project.manifest` format 14 persists
+the optional `DefaultActorShader` and optional actor `Shader` reference, both naming `AnimeActor`
+definitions only.
 
 ## Painted layered surfaces (spec 127)
 
-Layered static surfaces use `shaders/layered.vert` with `layered-pbr.frag`/`layered-cel.frag` and
+Layered static surfaces use `shaders/layered.vert` with `layered-pbr.frag` and
 `common/layered-material.glsl`. The four paint layer sources are bound as four-slice `TextureType2DArray`s
-(one per role) rather than separate samplers, keeping the fragment stage at 11 PBR / 7 cel samplers below
+(one per role) rather than separate samplers, keeping the fragment stage at 11 samplers below
 SDL's 16-sampler limit. Each array selects one GPU format for all four slices from the role matrix (sRGB
 for albedo/emissive, linear for normal/roughness/metallic; mixed normal eligibility falls back to shared
 RGBA8 linear) and is cached by source resources, role, dimensions and format. Base material normal decoding
 comes from the base 2D material (imported or project) independently of the layer-array format; imported
 base normals reuse the exact `static-material.glsl` tangent frame, while project base/layers use
 the signed-determinant `texture-material.glsl` frame. Paint maps are mesh-local splat maps uploaded as
-RGBA8 linear no-mip textures; cancellation restores the pre-stroke map and the next displayed frame
-restores or releases the GPU binding.
+RGBA8 linear no-mip textures and, since spec 132, bound as one `sampler2DArray` layer per consumed map;
+cancellation restores the pre-stroke map and the next displayed frame restores or releases the GPU
+binding.
 
 ## Generalised painted shader parameters (spec 128)
 
-Layered PBR definitions now carry optional roughness/metallic scalar bindings (Constant or Painted through
+Layered PBR definitions carry optional roughness/metallic scalar bindings (Constant or Painted through
 a declared channel with explicit/OriginalMaterial zero endpoints) and per-channel Blend/Independent roles
 stored on the paint map/reference metadata. The paint uniform block grows from 272 to 320 bytes: offsets
 0–271 are unchanged and `uChannelRole`, `uRoughBinding`, `uMetalBinding` occupy offsets 272/288/304. The
 fragment shaders sample raw channel coverage, use only enabled Blend texture channels for base/texture
-mixing, and evaluate scalar bindings after texture blending and before lighting (cel ignores bindings).
-Sampler counts stay 11 PBR / 7 cel. A layered PBR definition with any active parameter binding resolves to
+mixing, and evaluate scalar bindings after texture blending and before lighting. Sampler counts stay 11.
+A layered PBR definition with any active parameter binding resolves to
 `StaticLayeredPbr` even with no paint map, binding a shared zero-coverage splat sampler under an empty
-paint key and neutral 1×1 layer arrays; the base-technique shortcut remains only when no active binding
-(or cel). `PaintRequirements` emits empty-key pairs for map-less parameterized targets and fingerprints
+paint key and neutral 1×1 layer arrays; the base-technique shortcut remains only when no active binding.
+`PaintRequirements` emits empty-key pairs for map-less parameterized targets and fingerprints
 all active environment-part slices regardless of paint entries. Paint store refreshes are transactional:
 preflight stages missing/stale resident paint textures (including restored cancelled drafts), verifies
-every required binding, and rolls back on failure. `project.manifest` format 11 persists declarations,
-bindings and per-paint-reference retained roles; format 10 is rejected.
+every required binding, and rolls back on failure. `project.manifest` formats 11–13 persisted declarations,
+bindings and per-paint-reference retained roles; format 14 (spec 132) replaces them with the program DTOs.
 
 ## Known follow-ups
 
@@ -652,7 +658,7 @@ bindings and per-paint-reference retained roles; format 10 is rejected.
 
 ## Procedural grass (spec 129)
 
-A shared layered PBR/cel surface carries an optional grass effect (`Grass Some`, format 13); zone
+A `Grass` program (spec 132; a layered PBR surface carrying an authored grass effect) provides grass; zone
 wind lives in staging (`Wind`). Grass is a separate opaque double-sided depth-tested/depth-written
 pass drawn after opaque environment/props and actors, before transparent geometry.
 
@@ -683,7 +689,8 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   resident patches while old ones remain visible. CPU root records are discarded after upload,
   retaining only the root count and compact priority lookup. Translation/rigid rotation reuse
   local directories/roots with tolerance-compared scale (rotation rounding does not trigger
-  rebuilds); scale/geometry changes regenerate deterministically; PBR/cel switches are in the
+  rebuilds); scale/geometry changes regenerate deterministically; `Ground` edits and
+  enable/disable are in the
   source hash and update the resident technique/pipeline selection. Sources disappearing (grass
   disabled/hidden/unloaded) are marked inactive so re-enabling them regains interactive priority.
   Directory construction accounts all retained metadata separately for CPU and GPU storage
@@ -695,10 +702,11 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   Admission reserves existing resident buffer bytes until shrinking replacements are installed,
   prioritises memory-releasing replacements first, and reports directory/allocation failures
   once through the process diagnostics tally.
-- **GPU/pipelines**: `render/Grass.fs` plus `Gpu.GrassPipelineSet` (`GrassPbr` 11 samplers, `GrassCel`
-  7) bind a shared 3-segment blade template (slot 0), 16-byte root records (slot 1, instance rate),
-  a descriptor storage buffer (vertex storage slot 0), the paint splat (vertex sampler 0) and the
-  existing layered material binding/samplers. `shaders/grass.vert`, `grass-pbr.frag`, `grass-cel.frag`
+- **GPU/pipelines**: `render/Grass.fs` plus `Gpu.GrassPipelineSet` (`GrassPbr` 11 samplers; `GrassCel`,
+  7 samplers, is deleted by spec 132) bind a shared 3-segment blade template (slot 0), 16-byte root records (slot 1, instance rate),
+  a descriptor storage buffer (vertex storage slot 0), the paint splat (vertex sampler 0, a
+  `sampler2DArray` since spec 132) and the
+  existing layered material binding/samplers. `shaders/grass.vert`, `grass-pbr.frag`
   and `common/grass.glsl` evaluate bindings, slope/distance selection, tapered curved blades, zone
   wind gusts, LOD width compensation/far fade and root/tip stylised shading; `layered-material.glsl`
   gains `layeredGroundAlbedo` without changing ground output. Placement-relative clump variation
@@ -710,8 +718,8 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   in binding order (`LayeredMaterialUniform` binding 0 before `GrassFragment` binding 1) to match
   SDL_gpu's uniform slot numbering; imported-base grass takes its base colour/factors from the
   submesh material exactly like the ground batch so the sampled ground albedo is non-zero.
-- **Directional lighting (spec 130)**: `shaders/common/grass.glsl`, `grass.vert`, `grass-pbr.frag`
-  and `grass-cel.frag` derive a geometry-coherent per-blade lighting normal (`vShadeNormal`,
+- **Directional lighting (spec 130)**: `shaders/common/grass.glsl`, `grass.vert` and `grass-pbr.frag`
+  derive a geometry-coherent per-blade lighting normal (`vShadeNormal`,
   location 1) from the same placement-relative clump/rest/curvature orientation the geometry uses
   (mean identity `clumpYaw = variation * (0.25 + 0.5 * clump) * 2π`, clump tilt/forward, curvature
   and clump lean) plus a world-space wind-bend term (`bend / bladeHeight`) and a subtle per-blade
@@ -719,21 +727,21 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   `1 + SlopeBias * |worldNormal.xz|` (1 on level ground) so opposing slopes stay readable at
   maximum curvature. `GrassShading` defaults in `core/Grass.fs` are RootShadeSparse 0.78,
   RootShadeDense 0.40, TipLighten 1.18, Transmission 0.55, LeafGain 1.60, PerBladeLean 0.10,
-  CurvatureLean 0.45, ClumpLean 0.45, BandLow 0.58, BandHigh 0.78, BandSoftness 0.06,
-  DiffuseFloor 0.15 and SlopeBias 3.00, validated with a module-init fail-fast guard. Root shading
-  uses `vDensity` (location 9, evaluated authored/painted density / 400) so density, not height or
-  distance, drives darker roots; PBR uses `DiffuseFloor + (1 - DiffuseFloor) * ndl` and cel uses
-  three softened bands at 0.58/0.78; tip-weighted warm transmission
+  CurvatureLean 0.45, ClumpLean 0.45,
+  DiffuseFloor 0.15 and SlopeBias 3.00, validated with a module-init fail-fast guard (the three cel
+  band fields `BandLow`/`BandHigh`/`BandSoftness` are removed by spec 132). Root shading
+  uses `vDensity` (evaluated authored/painted density / 400) so density, not height or
+  distance, drives darker roots; PBR uses `DiffuseFloor + (1 - DiffuseFloor) * ndl`; tip-weighted warm transmission
   `Transmission * toward² * t² * (2 - ndl)` is the only view-dependent term (stronger backlit at
   low sun). The PBR sun term (diffuse plus warm transmission) is divided by π like the layered PBR
   ground's `pbrLighting`, so blades at nominal shading are as bright as the ground they grow from
-  instead of ~3× brighter; the cel path already shares the cel ground's `ambient + lightColor *
-  band` units. The bundled `project.manifest` authors gentler contrast than the defaults (roots
+  instead of ~3× brighter. The bundled `project.manifest` authors gentler contrast than the defaults (roots
   0.78–0.90, tips 1.06, clump brightness 1.0 ± 0.0375, transmission 0.40) so the meadow blends into
-  its floor. `render/Grass.fs` pushes a 400-byte vertex uniform (`densityScale = (1/candidate,
-  1/400, SlopeBias, 0)`, new `lean = (CurvatureLean, ClumpLean, LeafGain, PerBladeLean)`) and an
-  80-byte fragment uniform (`shading`, `banding`); spec 131 grows these to 416 and 96 bytes (below). Reference math (`lightingVector`,
-  `lightingNormal`, `pbrDiffuse`, `celBand`, `transmission`, `rootShading`, `bladeShading`) is
+  its floor. `render/Grass.fs` pushed a 400-byte vertex uniform and an
+  80-byte fragment uniform (`shading`, `banding`); spec 131 grew those to 416 and 96 bytes, and spec 132
+  replaces them with the 624-byte vertex and 64-byte fragment uniforms described in "Simplified shader
+  programs" below. Reference math (`lightingVector`,
+  `lightingNormal`, `pbrDiffuse`, `transmission`, `rootShading`, `bladeShading`) is
   mirrored in `core/Grass.fs`; SC-006 performance acceptance is PBR-scoped using the existing
   `Benchmark.fs` PBR fixture.
 - **Colour contrast (spec 131)**: the grass colour-clump constants and the 13 `GrassShading`
@@ -746,25 +754,27 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   the authored patch scale (offset/tint seed fixed), `grass.vert` computes
   `vClump = brightness + contrast * (mix(clump, colourField, grouping) - 0.5)` (mirrored headlessly
   as `Grass.clumpColour`) — centred on the noise midpoint, so brightness is the average multiplier,
-  contrast widens the spread symmetrically and neither depends on blade variation — and both
-  fragment stages read `warm = grassParams.warmTint.rgb` instead of the literal. The vertex uniform grows to 416 bytes
+  contrast widens the spread symmetrically and neither depends on blade variation — and the
+  fragment stage reads the warm-tint lane instead of the literal. The vertex uniform grows to 416 bytes
   with the new `colourClump` lane at byte 400 and the fragment uniform to 96 bytes with `warmTint`
-  at byte 80; the existing `densityScale`, `lean`, `shading` and `banding` lanes now read
+  at byte 80 (both replaced by the 624/64-byte layout of spec 132); the existing `densityScale`, `lean`,
+  `shading` and `banding` lanes then read
   `effect.Contrast.Shading`. The contrast values are part of the grass batch's per-frame sync
   snapshot hash (`world/GrassBatch.fs`), so an edit refreshes each resident patch's effect (the
   uniform push) by the next frame while the directory, patch and root identity stay unchanged — no
-  rebuild. Manifest format 13 stores the block (format 12 loads with the defaults,
-  format 13 requires it); the Shaders panel's Grass section edits every value as drag rows (plus
+  rebuild. Manifest format 13 stored the block (format 12 loaded with the defaults,
+  format 13 required it; format 14 folds it into the `Grass` program); the Shaders panel's Grass section edits every value as drag rows (plus
   the backlight colour picker) with live preview, one undo step per release and a
   reset-to-defaults button. Geometry, wind, selection, distance blend and colour-space conversion
   are untouched. The SC-002 contrast ratios are measured through the fragment stage's 2.2 gamma; at
   the noise field's extremes the defaults give 0.88..1.12 and maximum contrast 0.625..1.375
   (visible ratio 1.43), while a realistic neighbouring-clump spread (0.3..0.7) gives ~1.04 at the
   defaults and ~1.15 at maximum contrast.
-- **Editing/state**: Enable/Disable/Remove grass are distinct undoable operations (Enable on a plain
-  imported/project surface creates a layered base with default grass and no added declarations;
-  Remove converts grass-only layered surfaces back to imported/texture while preserving paint);
-  constant scalar bindings remain valid layered content. Zone wind is a `SetWind` command with live
+- **Editing/state**: Under spec 132 grass is one program: `Grass.Enabled` disables the effect without
+  discarding its settings, and the only conversion is in-place `Standard ↔ Grass` (`Add grass` supplies
+  `Grass.defaultEffect`; `Remove grass` discards only the grass effect while keeping the ground,
+  channel definitions, bindings and paint).
+  Constant scalar bindings remain valid layered content. Zone wind is a `SetWind` command with live
   preview; global quality (`Low/Medium/High/Ultra`, default High) is runtime-only in `MiscPanel`.
   Interactive paint patches come from the active stroke's latest brush and accumulated dirty texel
   bounds transformed into world space through the target's world transform (translation, rotation
@@ -821,7 +831,9 @@ NVIDIA GeForce MX550 driver 620.85.2.0, Release build, 1920 x 1080 window, final
   sampled only when at least one binding is Painted or the ground has an enabled texture layer
   whose blended albedo reads coverage (`x`), the slope limit arrives as a
   CPU-precomputed cosine (`y`, no per-vertex `acos`), and the metric basis is evaluated only when
-  the layered material needs metric UVs (`z`: project base or enabled layers).
+  the layered material needs metric UVs (`z`: project base or enabled layers). Under spec 132
+  `maxExtents.w` and `densityScale.z` carry the CPU-precomputed eligibility and appearance paint
+  slice bitmasks.
 - An earlier fragment-only probe proved the per-fragment ground albedo texture fetch alone cost
   ~1.3 ms of the ~13.6 ms frame.
 
@@ -916,3 +928,96 @@ reference system passed all six acceptance criteria (per-criterion evidence reco
 
 Visual review found no floating roots, wind seams or abrupt distance bands; blade tapering,
 curvature, clumping, root/tip gradient, slope lighting and backlighting were accepted.
+
+## Simplified shader programs (spec 132)
+
+Four closed programs replace the composition/lighting/expression model: `Surface.Program = Static
+(Standard of Ground | Window of Inside | Grass of Ground * Grass.GrassEffect) | Actor AnimeActor`.
+There is no `Composition`, `Lighting`, `Expression`, `LayeredSurface` or `ActorSettings`, and
+`ShaderLibrary` carries no `requiredPrograms` projection.
+
+**Retained techniques and pipelines.** `Surface.Technique` is the single list:
+
+| Technique | Program / submesh | Shaders | Pipeline |
+| --- | --- | --- | --- |
+| `StaticPbr` | `Standard` imported base plain ground (any alpha mode); `Window` on a non-`Gltf.Blend` submesh | `static.vert` / `static.frag` | `PbrOpaque` (`Gltf.Opaque`/`Gltf.Mask`, alpha-test uniform) or `PbrBlend` (`Gltf.Blend`) |
+| `StaticTexturePbr` | `Standard` project base plain ground, `Gltf.Opaque` only | `texture.vert` / `texture-pbr.frag` | `TexturePbrOpaque` (5 samplers) |
+| `StaticLayeredPbr` | layered `Standard` ground or `Grass`, `Gltf.Opaque` | `layered.vert` / `layered-pbr.frag` | `LayeredPbrOpaque` (11 samplers) |
+| `StaticWindowPbr` | `Window` on a `Gltf.Blend` submesh; invalid bounds keep the technique and suppress the fade (`Data0.W = 0`) | `window.vert` / `window.frag` | `PbrWindow` |
+| `StaticDiagnostic` | missing/damaged selection, damaged **consumed** map, `Grass` on a non-opaque submesh, project-texture or layered ground on `Gltf.Mask`/`Gltf.Blend` | `static.vert` / `static.frag` | `PbrOpaque` (4 samplers) |
+| `ActorCel` | `AnimeActor` body and face, and the skinned diagnostic appearance | `mesh.vert` / `cel.frag` | `ActorPipelineSet.Cel` (1 sampler) |
+| `ActorOutline` | `AnimeActor` outline pass | `mesh.vert` / `outline.frag` | `ActorPipelineSet.Outline` (1 sampler) |
+
+A ground is **layered** when a `Blend` channel carries a texture or `Roughness`/`Metallic` is `Some`
+(constant or painted); target paint never selects the technique, so a plain ground resolves to
+`StaticPbr`/`StaticTexturePbr` whatever is painted on its maps and binds no paint array. Precedence
+is selection validity, then program and geometry, then ground kind, then consumed-map damage.
+`render/Gpu.fs` `StaticPipelineSet` keeps `PbrOpaque`, `PbrBlend`, `PbrWindow`,
+`TexturePbrOpaque` and `LayeredPbrOpaque` (five sets × three cull modes = 15 pipelines); the
+`CelOpaque`, `CelBlend`, `CelWindow`, `TextureCelOpaque`, `LayeredCelOpaque` sets and
+`GrassPipelineSet.GrassCel` are deleted, as are the shader sources and binaries
+`static-cel.frag`, `texture-cel.frag`, `layered-cel.frag`, `window-cel.frag` and `grass-cel.frag`.
+`common/grass.glsl` no longer carries `grassCelBand`. `ActorPipelineSet` is unchanged.
+
+**Diagnostics on the PBR path.** `render/SurfaceBinding.fs` sets `samplerCount StaticDiagnostic = 4u`
+and `staticPipeline StaticDiagnostic → pipelines.PbrOpaque`; `diagnosticMaterial` keeps zeroing
+`HasAlbedo`/`HasNormal`/`HasMetallicRoughness`/`HasEmissive` and forcing `AlphaMode = Opaque`, so the
+PBR fragment shader samples nothing and draws the conspicuous magenta base colour. The `bind` guard
+skips sampler binding when the diagnostic material has no bindings, though the pipeline layout still
+declares four. Missing actor shaders keep the skinned diagnostic path (`ActorCel` with the diagnostic
+material and fixed light) and never resolve to `StaticDiagnostic`.
+
+**Alpha mode vs channel role.** `Gltf.Opaque`/`Mask`/`Blend` are material alpha modes; `Blend` in a
+channel definition is a splat-map layer role sharing the 100 % budget. They are evaluated
+independently: an imported `Gltf.Blend` material stays on `StaticPbr` and selects `PbrBlend`,
+masking is the alpha-test uniform on `PbrOpaque`, and a `Blend` channel with a texture on an opaque
+imported ground selects `LayeredPbrOpaque`. On the GPU an `Unused` channel is excluded from sampling
+and blending (`uLayerTile[c].y = 0`, `uChannelRole[c] = 1`), which is a renderer exclusion, not a
+paint-role declaration.
+
+**Consumed maps, dormant maps and disabled grass.** A layered `Standard` draw consumes `Primary` plus
+the source map of every painted roughness/metallic binding; `Grass` additionally consumes the source
+map of every painted grass binding **only while `effect.Enabled`** (`Surface.consumedMaps`). Only a
+damaged **consumed** map resolves to `StaticDiagnostic`; a damaged dormant map — an extra map that
+no binding consumes, or any map on a plain ground, which binds no paint array — is ignored by
+rendering and stays recoverable in the paint panel. A disabled grass effect keeps its bindings
+validated, retains its paint and blocks map removal, but allocates no grass-only layer and cannot
+force a diagnostic.
+
+**Paint arrays and packed binding indices.** `world/PaintStore.fs` binds the paint sampler as a
+`sampler2DArray` (`uSplatMap` in `common/layered-material.glsl`, `uPaintMaps` at vertex sampler 0 in
+`grass.vert`) at the same slots, keeping the layered PBR count at 11. Layer **0 is always
+`Primary`** (a shared zero layer when Primary has no paint asset); consumed extras follow in canonical
+`PaintMapId` order (`compareMapIds`: ascending canonical GUID string), so slice indices, batch keys
+and cache keys are deterministic. A painted scalar or grass binding packs its `y` lane as
+`4 * slice + channel` (RGBA = 0–3), with `-1` reserved for missing coverage and evaluated as the
+zero endpoint before indexing (`OriginalMaterial` included); constants bypass lookup.
+`LayeredBinding.Slices : Map<PaintMapId, int>` maps a `PaintSource`'s map to its layer
+(`PaintStore.sliceOf`, `-1` when unpainted), and `paintKeyOf` keys one target's maps as
+`targetKey + "|m|" + mapIdKey`. The layered uniform keeps its 320-byte layout (`uChannelRole`,
+`uRoughBinding`, `uMetalBinding` at 272/288/304). Resident layers track only consumed maps; an
+extra-only stroke works before Primary has ever been painted, and a cancelled preview returns to its
+pre-preview residency.
+
+**Grass bindings, uniforms and root evaluation.** All 21 grass scalars (7 effect appearance + 4
+colour contrast + 10 shading) are `GrassBinding` (`SplatMap.ScalarBinding<float32>`, Constant or
+Painted with a map-qualified `PaintSource`), enumerated in uniform order by `Grass.bindingFields`;
+`BandLow`, `BandHigh` and `BandSoftness` are removed. `render/Grass.fs` pushes a **624-byte** vertex
+uniform (slot 0; each scalar one vec4 starting at byte 208 as `(mode, packed source, zero, full)`, wind,
+quality, map footprint, feature flags and density scale closing the block) and a **64-byte** fragment
+uniform (slot 1: colour mode, tint, custom, warm tint). `grass.vert` evaluates density and the maximum
+slope first at the undeformed root UV (a painted slope interpolates degrees, then
+`cos(radians(degrees + 0.01))`; a constant limit reuses the precomputed cosine in `maxExtents.y`),
+rejects ineligible blades, then evaluates the remaining controls at the same root UV. The CPU
+precomputes two paint-slice bitmasks in `prepareDrawData` (`maxExtents.w` eligibility: the primary
+layer when paint is in use plus the Density and MaxSlope slices; `densityScale.z` appearance: the
+other painted slices minus those already in the eligibility mask), so each required slice is
+sampled once per vertex invocation by a bit-scan loop and bindings read the sample array directly;
+constants and missing slices never sample. It passes the density-mixed root shade, TipLighten, Transmission and
+DiffuseFloor as the flat `vShading` vector (location 9) and only Primary coverage in `vCoverage`; no
+grass control map is sampled per fragment. `grass-pbr.frag` is the only grass fragment stage.
+`maxExtents.x` is set for any painted control or an enabled texture layer, `z` carries the metric-UV
+flag. The maximum union is Primary plus 21 grass sources and 2 material sources (24 layers);
+`world/GrassBatch.fs` and `EnvironmentBatch` pack the same `4 * slice + channel` indices and key
+batches, snapshots and uploads by the ordered slice mapping and paint revisions, refreshing the
+affected slice on paint or undo.

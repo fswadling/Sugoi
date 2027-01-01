@@ -1,131 +1,104 @@
 module Surface
 
-// Composable surfaces (spec 123; shader library spec 124): the authored expression, its lighting
-// choice, reference-based assignments (shader name plus optional parameter overrides), part-scoped
-// assignments and the compact technique tags the renderer resolves them to. Pure values only — no
-// GPU handles, no editor state, and no implicit imported-PBR fallback.
+// Surface programs (spec 132): four closed authored programs replace composable
+// composition/lighting/expression trees. A definition carries exactly one program and only that
+// program's settings, so nested programs, cel variants and cross-program settings cannot be
+// constructed. Pure values only — no GPU handles, no editor state, no implicit fallback.
 
 open System
 open System.Numerics
 open Prime
 open SplatMap
 
-type Lighting =
-    | Pbr
-    | Cel
-
 [<Struct>]
 type LayeredTexture =
     { Resource : string
       TileMetres : float32 }
 
-type LayeredBase =
+type GroundBase =
     | ImportedBase
     | ProjectBase of LayeredTexture
 
+/// One authored definition per RGBA channel on the primary map. The texture belongs to the Blend
+/// definition; `Unused` and `Independent` carry none.
+type ChannelDefinition =
+    | Unused
+    | Blend of Name : string * Texture : LayeredTexture option
+    | Independent of Name : string
+
+/// Fixed four-field channel record, following `SplatMap.ChannelRoles`: a missing, duplicated or
+/// reordered channel cannot be constructed.
 [<Struct>]
-type ChannelDeclaration =
-    { Channel : PaintChannel
-      Name : string
-      Role : ChannelRole }
+type GroundChannels =
+    { Red : ChannelDefinition
+      Green : ChannelDefinition
+      Blue : ChannelDefinition
+      Alpha : ChannelDefinition }
 
 type ScalarEndpoint =
     | Explicit of float32
     | OriginalMaterial
 
-type ScalarBinding =
-    | Constant of float32
-    | Painted of PaintChannel * ScalarEndpoint * float32
+/// Ground scalar binding: Constant or Painted, with an explicit or original-material zero endpoint.
+type ScalarBinding = SplatMap.ScalarBinding<ScalarEndpoint>
 
-type LayeredSurface =
-    { Base : LayeredBase
-      Red : LayeredTexture option
-      Green : LayeredTexture option
-      Blue : LayeredTexture option
-      Alpha : LayeredTexture option
-      Channels : ChannelDeclaration array
+/// Ground material shared by Standard and Grass: base, primary channel definitions, additional
+/// independent maps and optional roughness/metallic mappings.
+type Ground =
+    { Base : GroundBase
+      PrimaryName : string
+      ExtraMaps : ExtraMap array
+      Channels : GroundChannels
       Roughness : ScalarBinding option
-      Metallic : ScalarBinding option
-      Grass : Grass.GrassEffect option }
+      Metallic : ScalarBinding option }
 
-type Expression =
-    | Imported
-    | WindowFade of Input : Expression * Inside : Vector3
-    | Texture of Resource : string * TileMetres : float32
-    | Layered of LayeredSurface
+type StaticProgram =
+    | Standard of Ground
+    | Window of Inside : Vector3
+    | Grass of Ground * Grass.GrassEffect
 
-type Composition =
-    { Lighting : Lighting
-      Surface : Expression }
+type ActorProgram =
+    | AnimeActor
 
-/// Optional actor presentation choices carried only by compatible imported-cel definitions.
+type Program =
+    | Static of StaticProgram
+    | Actor of ActorProgram
+
+/// Static and actor references are distinct types so neither family can be used in place of the
+/// other (FR-003).
 [<Struct>]
-type ActorSettings =
-    { FaceLighting : bool
-      Outlines : bool }
+type StaticShaderReference =
+    | StaticShaderReference of string
 
-let defaultActorSettings : ActorSettings =
-    { FaceLighting = true; Outlines = true }
+[<Struct>]
+type ActorShaderReference =
+    | ActorShaderReference of string
 
-let isActorEligible (composition: Composition) : bool =
-    composition.Lighting = Cel && composition.Surface = Imported
-
-let isTextureEligible (composition: Composition) : bool =
-    match composition.Surface with
-    | Texture _ | Layered _ -> true
-    | Imported | WindowFade _ -> false
-
-let layeredChannels (layered: LayeredSurface) : (PaintChannel * LayeredTexture) list =
-    [ for channel, value in [ Red, layered.Red; Green, layered.Green; Blue, layered.Blue; Alpha, layered.Alpha ] do
-        match value with
-        | Some texture -> yield channel, texture
-        | None -> () ]
-
-type EffectiveDeclaration =
-    { Channel : PaintChannel
-      Name : string
-      Role : ChannelRole
-      Explicit : bool }
-
-let effectiveDeclarations (layered: LayeredSurface) : EffectiveDeclaration array =
-    let explicit = layered.Channels |> Array.map (fun declaration -> { Channel = declaration.Channel; Name = declaration.Name; Role = declaration.Role; Explicit = true })
-    let implicitDeclarations =
-        [ for channel, _ in layeredChannels layered do
-            if explicit |> Array.exists (fun declaration -> declaration.Channel = channel) |> not then
-                yield { Channel = channel; Name = SplatMap.channelName channel; Role = ChannelRole.Blend; Explicit = false } ]
-    Array.append explicit (List.toArray implicitDeclarations)
-
-let declarationFor (layered: LayeredSurface) (channel: PaintChannel) : EffectiveDeclaration option =
-    effectiveDeclarations layered |> Array.tryFind (fun declaration -> declaration.Channel = channel)
-
-let roleFor (layered: LayeredSurface) (channel: PaintChannel) : ChannelRole option =
-    declarationFor layered channel |> Option.map (fun declaration -> declaration.Role)
-
-let layeredBaseTexture (layered: LayeredSurface) : LayeredTexture option =
-    match layered.Base with
-    | ImportedBase -> None
-    | ProjectBase texture -> Some texture
-
-/// Local parameter overrides for a shader assignment. `None` means inherit; `Some v` is a local
+/// Local parameter overrides for a static assignment. `None` means inherit; `Some v` is a local
 /// explicit override even when it equals the inherited value. Only inside direction exists here.
 [<Struct>]
 type ParameterOverrides =
     { Inside : Vector3 option }
 
-/// One authored shader assignment: an optional definition name plus parameter overrides.
+/// One authored static assignment: an optional static definition name plus overrides.
 /// A layer or standalone prop must supply a name; a part or slot may leave it absent and inherit.
 [<Struct>]
-type ShaderAssignment =
-    { Shader : string option
+type StaticAssignment =
+    { Shader : StaticShaderReference option
       Overrides : ParameterOverrides }
+
+/// One authored actor assignment: an optional actor definition name.
+[<Struct>]
+type ActorAssignment =
+    { Shader : ActorShaderReference option }
 
 [<Struct>]
 type SlotAssignment =
     { MaterialIndex : int
-      Assignment : ShaderAssignment }
+      Assignment : StaticAssignment }
 
 type Assignments =
-    { Whole : ShaderAssignment option
+    { Whole : StaticAssignment option
       Slots : SlotAssignment array }
 
 type PartSurface =
@@ -134,24 +107,13 @@ type PartSurface =
       SubmeshCount : int
       Assignments : Assignments }
 
-/// Geometry kind a composition is evaluated for. Static and skinned paths keep separate submission
-/// but share the same authored composition and technique vocabulary.
-type Geometry =
-    | Static
-    | Skinned
-
-/// Supported geometry, modifier, lighting and auxiliary-pass selections. Static combinations are
-/// the four authored ones; `StaticDiagnostic` is the engine-owned missing-shader presentation and
-/// never selectable as a definition. Actor body/face and outline stay explicit for separate submission.
+/// Retained techniques. `StaticDiagnostic` is the engine-owned missing/damaged presentation and
+/// never selectable as a definition; actor body/face and outline stay explicit for separate submission.
 type Technique =
     | StaticPbr
-    | StaticCel
     | StaticWindowPbr
-    | StaticWindowCel
     | StaticTexturePbr
-    | StaticTextureCel
     | StaticLayeredPbr
-    | StaticLayeredCel
     | StaticDiagnostic
     | ActorCel
     | ActorOutline
@@ -174,22 +136,48 @@ type ResolvedEntry =
       PaintKey : string
       InstanceData : SurfaceInstanceData }
 
-/// The starting composition offered when creating an ordinary definition (an explicit author choice,
-/// not an implicit rendering fallback).
-let importedPbr : Composition =
-    { Lighting = Pbr; Surface = Imported }
+// ── defaults ──
 
-let actorDefault : Composition =
-    { Lighting = Cel; Surface = Imported }
+/// Canonical inside direction for a newly created window definition (spec 124).
+let canonicalInside : Vector3 = Vector3(0.0f, 0.0f, -1.0f)
+
+/// Fixed conspicuous diagnostic material values used by the engine-owned missing-shader presentation.
+let diagnosticBaseColor : Vector4 = Vector4(1.0f, 0.0f, 1.0f, 1.0f)
+
+let allUnusedChannels : GroundChannels =
+    { Red = Unused
+      Green = Unused
+      Blue = Unused
+      Alpha = Unused }
+
+let defaultGround : Ground =
+    { Base = ImportedBase
+      PrimaryName = "Ground"
+      ExtraMaps = [||]
+      Channels = allUnusedChannels
+      Roughness = None
+      Metallic = None }
+
+let defaultStandard : Program = Static (Standard defaultGround)
+let defaultWindow : Program = Static (Window canonicalInside)
+let defaultGrass : Program = Static (Grass (defaultGround, Grass.defaultEffect))
+let defaultActor : Program = Actor AnimeActor
+let defaultProgram : Program = defaultStandard
 
 let emptyOverrides : ParameterOverrides =
     { Inside = None }
 
-let emptyShaderAssignment : ShaderAssignment =
+let emptyStaticAssignment : StaticAssignment =
     { Shader = None; Overrides = emptyOverrides }
 
-let shaderOnly (name: string) : ShaderAssignment =
-    { Shader = Some name; Overrides = emptyOverrides }
+let emptyActorAssignment : ActorAssignment =
+    { Shader = None }
+
+let staticShaderOnly (name: string) : StaticAssignment =
+    { Shader = Some (StaticShaderReference name); Overrides = emptyOverrides }
+
+let actorShaderOnly (name: string) : ActorAssignment =
+    { Shader = Some (ActorShaderReference name) }
 
 let emptyAssignments : Assignments =
     { Whole = None; Slots = [||] }
@@ -206,6 +194,92 @@ let emptyResolved : ResolvedEntry =
       PaintKey = ""
       InstanceData = emptyInstanceData }
 
+// ── channel definitions ──
+
+let channelDefinition (channels: GroundChannels) (channel: PaintChannel) : ChannelDefinition =
+    match channel with
+    | Red -> channels.Red
+    | Green -> channels.Green
+    | Blue -> channels.Blue
+    | Alpha -> channels.Alpha
+
+let withChannelDefinition (channels: GroundChannels) (channel: PaintChannel) (definition: ChannelDefinition) : GroundChannels =
+    match channel with
+    | Red -> { channels with Red = definition }
+    | Green -> { channels with Green = definition }
+    | Blue -> { channels with Blue = definition }
+    | Alpha -> { channels with Alpha = definition }
+
+let channelDefinitions (channels: GroundChannels) : (PaintChannel * ChannelDefinition) list =
+    [ Red, channels.Red
+      Green, channels.Green
+      Blue, channels.Blue
+      Alpha, channels.Alpha ]
+
+/// Active authored name of a channel definition; None for `Unused`.
+let activeChannelName (definition: ChannelDefinition) : string option =
+    match definition with
+    | Unused -> None
+    | Blend (name, _) -> Some name
+    | Independent name -> Some name
+
+let blendTexture (definition: ChannelDefinition) : LayeredTexture option =
+    match definition with
+    | Blend (_, texture) -> texture
+    | Unused | Independent _ -> None
+
+/// Paint role a channel definition contributes to a target's map (`Unused` declares nothing, so
+/// the map's retained/dormant role is untouched).
+let definitionRole (definition: ChannelDefinition) : ChannelRole option =
+    match definition with
+    | Unused -> None
+    | Blend _ -> Some ChannelRole.Blend
+    | Independent _ -> Some ChannelRole.Independent
+
+/// Channel definition a source names on this ground: None when the map or active channel is not
+/// declared (an absent extra lane reads `Unused`).
+let sourceDefinition (ground: Ground) (source: PaintSource) : ChannelDefinition option =
+    match source.Map with
+    | Primary -> Some (channelDefinition ground.Channels source.Channel)
+    | Extra id ->
+        ground.ExtraMaps
+        |> Array.tryFind (fun map -> map.Id = id)
+        |> Option.map (fun map ->
+            let lane =
+                match source.Channel with
+                | Red -> map.Channels.Red
+                | Green -> map.Channels.Green
+                | Blue -> map.Channels.Blue
+                | Alpha -> map.Channels.Alpha
+            match lane with
+            | Some name -> Independent name
+            | None -> Unused)
+
+/// Paint role a source resolves to, or None when its map or channel is undeclared or `Unused`.
+let sourceRole (ground: Ground) (source: PaintSource) : ChannelRole option =
+    match sourceDefinition ground source with
+    | Some definition -> definitionRole definition
+    | None -> None
+
+/// Every texture a ground references: project base, then primary Blend channel textures.
+let groundTextures (ground: Ground) : LayeredTexture list =
+    let baseTextures =
+        match ground.Base with
+        | ImportedBase -> []
+        | ProjectBase texture -> [ texture ]
+    let channelTextures =
+        channelDefinitions ground.Channels |> List.choose (fun (_, definition) -> blendTexture definition)
+    baseTextures @ channelTextures
+
+let programTextures (program: Program) : LayeredTexture list =
+    match program with
+    | Static (Standard ground)
+    | Static (Grass (ground, _)) -> groundTextures ground
+    | Static (Window _)
+    | Actor AnimeActor -> []
+
+// ── names ──
+
 /// Prime's pretty printer emits atoms it considers safe without quoting, but its reader treats some
 /// of those differently and it does not escape embedded quotes. Check the actual manifest codec's
 /// print/parse round trip rather than enumerate syntax hazards.
@@ -217,7 +291,7 @@ let roundTripsSyntax (text: string) : bool =
     with _ -> false
 
 /// Names must be nonblank, trimmed, control-free, ImGui-label-safe and survive the project
-/// manifest's S-syntax codec unchanged. Shared by the texture and shader libraries.
+/// manifest's S-syntax codec unchanged. Shared by texture, map, channel and shader names.
 let validateSymbolicName (label: string) (name: string) : Result<unit, string> =
     if String.IsNullOrWhiteSpace name then Error (sprintf "%s must be nonblank" label) else
     if not (String.Equals(name, name.Trim(), StringComparison.Ordinal)) then
@@ -230,21 +304,7 @@ let validateSymbolicName (label: string) (name: string) : Result<unit, string> =
         Error (sprintf "%s '%s' cannot round-trip through project S-syntax" label name)
     else Ok ()
 
-/// Canonical inside direction for a newly created window fade definition (spec 124).
-let canonicalInside : Vector3 = Vector3(0.0f, 0.0f, -1.0f)
-
-/// Fixed conspicuous diagnostic material values used by the engine-owned missing-shader presentation.
-let diagnosticBaseColor : Vector4 = Vector4(1.0f, 0.0f, 1.0f, 1.0f)
-
 // ── validation ──
-
-/// Human-readable path through a composed expression, for diagnostics.
-let rec expressionPath (expression: Expression) : string =
-    match expression with
-    | Imported -> "Imported"
-    | WindowFade (input, _) -> "WindowFade > " + expressionPath input
-    | Texture (resource, _) -> sprintf "Texture %s" resource
-    | Layered layered -> sprintf "Layered %s" (match layered.Base with ImportedBase -> "Imported" | ProjectBase texture -> texture.Resource)
 
 /// Human-readable assignment scope: Whole or one material slot.
 let scopeLabel (materialIndex: int voption) : string =
@@ -252,14 +312,10 @@ let scopeLabel (materialIndex: int voption) : string =
     | ValueNone -> "Whole"
     | ValueSome material -> sprintf "Slot %d" material
 
-/// Format an assignment-level diagnostic: scope, expression path and reason.
-let issueLabel (materialIndex: int voption) (expression: Expression) (reason: string) : string =
-    sprintf "%s > %s: %s" (scopeLabel materialIndex) (expressionPath expression) reason
-
-let assignmentIssueLabel (materialIndex: int voption) (assignment: ShaderAssignment) (reason: string) : string =
+let staticAssignmentIssueLabel (materialIndex: int voption) (assignment: StaticAssignment) (reason: string) : string =
     let target =
         match assignment.Shader with
-        | Some name -> sprintf "Shader '%s'" name
+        | Some (StaticShaderReference name) -> sprintf "Shader '%s'" name
         | None -> "Shader"
     sprintf "%s > %s: %s" (scopeLabel materialIndex) target reason
 
@@ -281,26 +337,89 @@ let private validateLayeredTexture (texture: LayeredTexture) : Result<unit, stri
     | Error reason -> Error reason
     | Ok () -> validateTileMetres texture.TileMetres
 
-let private bindingRange (binding: ScalarBinding) : float32 * float32 =
-    match binding with
-    | Constant _ -> 0.05f, 1.0f
-    | Painted _ -> 0.05f, 1.0f
-
 let validateScalarValue (minimum: float32) (maximum: float32) (value: float32) : Result<unit, string> =
     if Single.IsFinite value && value >= minimum && value <= maximum then Ok ()
     else Error (sprintf "value %.4f must be finite and within %.2f..%.2f" value minimum maximum)
 
-let validateScalarBinding (range: float32 * float32) (declarations: EffectiveDeclaration array) (binding: ScalarBinding) : Result<unit, string> =
+/// Active channel names of one map, in channel order.
+let private activeChannelNames (channels: GroundChannels) : (PaintChannel * string) array =
+    channelDefinitions channels
+    |> List.choose (fun (channel, definition) ->
+        match activeChannelName definition with
+        | Some name -> Some (channel, name)
+        | None -> None)
+    |> List.toArray
+
+let private validateActiveNames (scope: string) (names: (PaintChannel * string) array) : Result<unit, string> =
+    let mutable failure = None
+    let mutable i = 0
+    while failure.IsNone && i < names.Length do
+        let channel, name = names.[i]
+        match validateSymbolicName "channel name" name with
+        | Error reason -> failure <- Some (sprintf "%s %s %s" scope (SplatMap.channelName channel) reason)
+        | Ok () ->
+            let duplicate =
+                names
+                |> Array.exists (fun (otherChannel, other) ->
+                    otherChannel <> channel
+                    && String.Equals(other.Trim().ToLowerInvariant(), name.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+            if duplicate then failure <- Some (sprintf "%s %s channel name '%s' is duplicated" scope (SplatMap.channelName channel) name)
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// One additional map: canonical nonempty GUID, valid unique name, four lanes that are each
+/// unused or an Independent name unique within the map.
+let validateExtraMap (map: ExtraMap) : Result<unit, string> =
+    if map.Id = Guid.Empty then Error "map id must be a nonempty GUID" else
+    match validateSymbolicName "map name" map.Name with
+    | Error reason -> Error reason
+    | Ok () ->
+    let lanes =
+        [ Red, map.Channels.Red
+          Green, map.Channels.Green
+          Blue, map.Channels.Blue
+          Alpha, map.Channels.Alpha ]
+    let active = lanes |> List.choose (fun (channel, value) -> value |> Option.map (fun name -> channel, name))
+    let mutable failure = None
+    let arr = List.toArray active
+    let mutable i = 0
+    while failure.IsNone && i < arr.Length do
+        let channel, name = arr.[i]
+        match validateSymbolicName "channel name" name with
+        | Error reason -> failure <- Some (sprintf "%s %s" (SplatMap.channelName channel) reason)
+        | Ok () ->
+            let duplicate =
+                arr
+                |> Array.exists (fun (otherChannel, other) ->
+                    otherChannel <> channel
+                    && String.Equals(other.Trim().ToLowerInvariant(), name.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+            if duplicate then failure <- Some (sprintf "%s channel name '%s' is duplicated" (SplatMap.channelName channel) name)
+        i <- i + 1
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+let private mapLabel (id: PaintMapId) : string =
+    match id with
+    | Primary -> "primary map"
+    | Extra guid -> sprintf "map '%s'" (guid.ToString("D"))
+
+/// Scalar binding validation: endpoint values in range, and a painted source naming a declared
+/// map and an active (Blend or Independent) channel on it.
+let validateScalarBinding (range: float32 * float32) (ground: Ground) (binding: ScalarBinding) : Result<unit, string> =
     let minimum, maximum = range
     match binding with
-    | Constant value -> validateScalarValue minimum maximum value
-    | Painted (channel, zero, full) ->
+    | ConstantValue value -> validateScalarValue minimum maximum value
+    | PaintedValue (source, zero, full) ->
     match validateScalarValue minimum maximum full with
     | Error reason -> Error (sprintf "full endpoint: %s" reason)
     | Ok () ->
-    match declarations |> Array.exists (fun declaration -> declaration.Channel = channel) with
-    | false -> Error (sprintf "binding references undeclared channel %s" (SplatMap.channelName channel))
-    | true ->
+    match sourceRole ground source with
+    | None ->
+        Error (sprintf "binding references undeclared %s channel %s" (mapLabel source.Map) (SplatMap.channelName source.Channel))
+    | Some _ ->
     match zero with
     | OriginalMaterial -> Ok ()
     | Explicit value ->
@@ -308,138 +427,91 @@ let validateScalarBinding (range: float32 * float32) (declarations: EffectiveDec
     | Error reason -> Error (sprintf "zero endpoint: %s" reason)
     | Ok () -> Ok ()
 
-let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
+/// Ground material validation: base texture, primary map name and channel definitions, additional
+/// maps (unique IDs and names), and roughness/metallic bindings.
+let validateGround (ground: Ground) : Result<unit, string> =
     let baseResult =
-        match layered.Base with
+        match ground.Base with
         | ImportedBase -> Ok ()
         | ProjectBase texture -> validateLayeredTexture texture
     match baseResult with
     | Error reason -> Error reason
     | Ok () ->
-    let explicit = layered.Channels
+    match validateSymbolicName "primary map name" ground.PrimaryName with
+    | Error reason -> Error reason
+    | Ok () ->
+    match validateActiveNames "primary map" (activeChannelNames ground.Channels) with
+    | Error reason -> Error reason
+    | Ok () ->
+    let names = ResizeArray<string>()
+    names.Add(ground.PrimaryName.Trim().ToLowerInvariant())
     let mutable failure = None
     let mutable i = 0
-    while failure.IsNone && i < explicit.Length do
-        let declaration = explicit.[i]
-        do
-            let seen = explicit.[0 .. i - 1] |> Array.exists (fun other -> other.Channel = declaration.Channel)
-            if seen then failure <- Some (sprintf "%s declaration is duplicated" (SplatMap.channelName declaration.Channel))
-            elif String.IsNullOrWhiteSpace declaration.Name then
-                failure <- Some (sprintf "%s declaration name must be nonblank" (SplatMap.channelName declaration.Channel))
-            elif not (String.Equals(declaration.Name, declaration.Name.Trim(), StringComparison.Ordinal)) then
-                failure <- Some (sprintf "%s declaration name '%s' must be trimmed" (SplatMap.channelName declaration.Channel) declaration.Name)
-            elif declaration.Name |> Seq.exists Char.IsControl then
-                failure <- Some (sprintf "%s declaration name contains control characters" (SplatMap.channelName declaration.Channel))
+    while failure.IsNone && i < ground.ExtraMaps.Length do
+        let map = ground.ExtraMaps.[i]
+        match validateExtraMap map with
+        | Error reason -> failure <- Some (sprintf "map '%s': %s" map.Name reason)
+        | Ok () ->
+            let key = map.Name.Trim().ToLowerInvariant()
+            let duplicateName = names |> Seq.exists (fun existing -> existing = key)
+            let duplicateId = ground.ExtraMaps.[0 .. i - 1] |> Array.exists (fun other -> other.Id = map.Id)
+            if duplicateName then failure <- Some (sprintf "map name '%s' is duplicated" map.Name)
+            elif duplicateId then failure <- Some (sprintf "map '%s' id is duplicated" map.Name)
+            else names.Add key
         i <- i + 1
     match failure with
     | Some reason -> Error reason
     | None ->
-    let channels = layeredChannels layered
-    let declarations = effectiveDeclarations layered
-    let mutable duplicateFailure = None
-    let mutable j = 0
-    while duplicateFailure.IsNone && j < declarations.Length do
-        let declaration = declarations.[j]
-        let duplicate =
-            declarations
-            |> Array.tryFind (fun other -> other.Name.Trim().ToLowerInvariant() = declaration.Name.Trim().ToLowerInvariant() && other.Channel <> declaration.Channel)
-        match duplicate with
-        | Some _ -> duplicateFailure <- Some (sprintf "channel declaration name '%s' is duplicated" declaration.Name)
-        | None -> ()
-        j <- j + 1
-    match duplicateFailure with
-    | Some reason -> Error reason
-    | None ->
-    let hasContent = not channels.IsEmpty || explicit.Length > 0 || layered.Roughness.IsSome || layered.Metallic.IsSome || layered.Grass.IsSome
-    if not hasContent then Error "a layered surface requires at least one texture layer, declaration, scalar binding or grass effect" else
-    let mutable textureFailure = None
-    let mutable k = 0
-    while textureFailure.IsNone && k < channels.Length do
-        let channel, texture = channels.[k]
-        match validateLayeredTexture texture with
-        | Error reason -> textureFailure <- Some (sprintf "%s layer: %s" (SplatMap.channelName channel) reason)
-        | Ok () ->
-            match declarationFor layered channel with
-            | Some declaration when declaration.Role = ChannelRole.Blend -> ()
-            | _ -> textureFailure <- Some (sprintf "%s layer requires a Blend declaration (set %s to Blend or disable its texture layer)" (SplatMap.channelName channel) (SplatMap.channelName channel))
-        k <- k + 1
-    match textureFailure with
-    | Some reason -> Error reason
-    | None ->
-    let roughnessResult =
-        match layered.Roughness with
+    let roughness =
+        match ground.Roughness with
         | None -> Ok ()
-        | Some binding -> validateScalarBinding (0.05f, 1.0f) declarations binding
-    match roughnessResult with
+        | Some binding -> validateScalarBinding (0.05f, 1.0f) ground binding
+    match roughness with
     | Error reason -> Error (sprintf "roughness: %s" reason)
     | Ok () ->
-    let metallicResult =
-        match layered.Metallic with
-        | None -> Ok ()
-        | Some binding -> validateScalarBinding (0.0f, 1.0f) declarations binding
-    match metallicResult with
-    | Error reason -> Error (sprintf "metallic: %s" reason)
-    | Ok () ->
-    match layered.Grass with
+    match ground.Metallic with
     | None -> Ok ()
-    | Some grass ->
-        let declared = declarations |> Array.map (fun declaration -> declaration.Channel) |> Array.toList
-        match Grass.validateEffect declared grass with
+    | Some binding ->
+    match validateScalarBinding (0.0f, 1.0f) ground binding with
+    | Error reason -> Error (sprintf "metallic: %s" reason)
+    | Ok () -> Ok ()
+
+let validateProgram (program: Program) : Result<unit, string> =
+    match program with
+    | Static (Standard ground) -> validateGround ground
+    | Static (Window inside) -> validateInside inside
+    | Actor AnimeActor -> Ok ()
+    | Static (Grass (ground, effect)) ->
+        match validateGround ground with
+        | Error reason -> Error reason
+        | Ok () ->
+        match Grass.validateEffect (sourceRole ground) effect with
         | Error reason -> Error (sprintf "grass: %s" reason)
         | Ok () -> Ok ()
-
-/// Whether a layered surface has any content beyond an optional grass effect.
-let layeredHasContentBeyondGrass (layered: LayeredSurface) : bool =
-    not (layeredChannels layered).IsEmpty
-    || layered.Channels.Length > 0
-    || layered.Roughness.IsSome
-    || layered.Metallic.IsSome
-
-/// Remove the grass effect (spec 129): clear it and, when grass was the only layered content,
-/// convert back to the equivalent imported or texture expression while keeping all other content.
-let removeGrass (expression: Expression) : Expression =
-    match expression with
-    | Layered layered ->
-        let remaining = { layered with Grass = None }
-        if layeredHasContentBeyondGrass layered then Layered remaining
-        else
-            match layered.Base with
-            | ImportedBase -> Imported
-            | ProjectBase texture -> Texture (texture.Resource, texture.TileMetres)
-    | other -> other
-
-let validateExpression (expression: Expression) : Result<unit, string> =
-    match expression with
-    | Imported -> Ok ()
-    | WindowFade (Imported, inside) -> validateInside inside
-    | WindowFade (WindowFade _, _) -> Error "at most one window fade is supported"
-    | WindowFade (Texture _, _) -> Error "a window fade cannot wrap a texture surface"
-    | WindowFade (Layered _, _) -> Error "a window fade cannot wrap a layered surface"
-    | Texture (resource, tileMetres) ->
-        match validateSymbolicName "texture resource name" resource with
-        | Error reason -> Error reason
-        | Ok () -> validateTileMetres tileMetres
-    | Layered layered -> validateLayeredSurface layered
-
-let validateComposition (composition: Composition) : Result<unit, string> =
-    validateExpression composition.Surface
 
 let validateOverrides (overrides: ParameterOverrides) : Result<unit, string> =
     match overrides.Inside with
     | None -> Ok ()
     | Some inside -> validateInside inside
 
-let validateAssignment (assignment: ShaderAssignment) : Result<unit, string> =
+let validateStaticAssignment (assignment: StaticAssignment) : Result<unit, string> =
     validateOverrides assignment.Overrides
 
-let hasAssignment (assignment: ShaderAssignment) : bool =
+let validateActorAssignment (assignment: ActorAssignment) : Result<unit, string> =
+    ignore assignment
+    Ok ()
+
+let hasStaticAssignment (assignment: StaticAssignment) : bool =
     assignment.Shader.IsSome || assignment.Overrides.Inside.IsSome
+
+let hasActorAssignment (assignment: ActorAssignment) : bool =
+    assignment.Shader.IsSome
 
 let validateAssignments (assignments: Assignments) : Result<unit, string> =
     let wholeResult =
         match assignments.Whole with
         | None -> Ok ()
-        | Some assignment -> validateAssignment assignment
+        | Some assignment -> validateStaticAssignment assignment
     match wholeResult with
     | Error reason -> Error (sprintf "%s: %s" (scopeLabel ValueNone) reason)
     | Ok () ->
@@ -451,7 +523,7 @@ let validateAssignments (assignments: Assignments) : Result<unit, string> =
         if slot.MaterialIndex < -1 then
             failure <- Some (sprintf "%s: material index %d is below -1" (scopeLabel (ValueSome slot.MaterialIndex)) slot.MaterialIndex)
         else
-            let overrides = validateAssignment slot.Assignment
+            let overrides = validateStaticAssignment slot.Assignment
             match overrides with
             | Error reason -> failure <- Some (sprintf "%s: %s" (scopeLabel (ValueSome slot.MaterialIndex)) reason)
             | Ok () ->
@@ -501,34 +573,80 @@ let validatePartSurfaces (parts: PartSurface array) : Result<unit, string> =
 
 // ── techniques ──
 
-let technique (geometry: Geometry) (composition: Composition) : Technique =
-    match geometry, composition.Surface, composition.Lighting with
-    | Static, Imported, Pbr -> StaticPbr
-    | Static, Imported, Cel -> StaticCel
-    | Static, WindowFade _, Pbr -> StaticWindowPbr
-    | Static, WindowFade _, Cel -> StaticWindowCel
-    | Static, Texture _, Pbr -> StaticTexturePbr
-    | Static, Texture _, Cel -> StaticTextureCel
-    | Static, Layered _, Pbr -> StaticLayeredPbr
-    | Static, Layered _, Cel -> StaticLayeredCel
-    | Skinned, Imported, Cel -> ActorCel
-    | Skinned, Imported, Pbr -> invalidOp "skinned surfaces use cel lighting"
-    | Skinned, WindowFade _, _ -> invalidOp "window fade is not supported on skinned surfaces"
-    | Skinned, Texture _, _ -> invalidOp "texture surfaces require static geometry"
-    | Skinned, Layered _, _ -> invalidOp "layered surfaces require opaque static geometry"
+/// Whether a ground uses the layered rendering path: any Blend channel carries a texture, or a
+/// roughness/metallic binding is present (constant or painted). Target paint never affects this.
+let groundIsLayered (ground: Ground) : bool =
+    ground.Roughness.IsSome
+    || ground.Metallic.IsSome
+    || channelDefinitions ground.Channels |> List.exists (fun (_, definition) -> (blendTexture definition).IsSome)
 
-let staticTechnique (composition: Composition) : Technique =
-    technique Static composition
+/// Base technique of a static program before submesh alpha eligibility. The resolver narrows it
+/// for opaque-only paths, window fades and diagnostics.
+let staticTechnique (program: StaticProgram) : Technique =
+    match program with
+    | Standard ground ->
+        if groundIsLayered ground then StaticLayeredPbr else
+        match ground.Base with
+        | ImportedBase -> StaticPbr
+        | ProjectBase _ -> StaticTexturePbr
+    | Window _ -> StaticWindowPbr
+    | Grass _ -> StaticLayeredPbr
+
+let programTechnique (program: Program) : Technique =
+    match program with
+    | Static program -> staticTechnique program
+    | Actor AnimeActor -> ActorCel
+
+/// Static programs whose rendering path requires opaque submeshes: a project-texture or layered
+/// ground, and Grass (which is always layered).
+let requiresOpaqueGeometry (program: Program) : bool =
+    match program with
+    | Static (Standard ground) ->
+        groundIsLayered ground
+        || (match ground.Base with ProjectBase _ -> true | ImportedBase -> false)
+    | Static (Grass _) -> true
+    | Static (Window _) | Actor AnimeActor -> false
+
+/// Painted source maps a static program consumes. A plain ground consumes nothing (it binds no
+/// paint array); a layered ground consumes Primary plus its painted roughness/metallic sources;
+/// Grass additionally consumes its painted effect bindings only while the effect is enabled.
+let staticConsumedMaps (program: StaticProgram) : Set<PaintMapId> =
+    let materialSources (ground: Ground) =
+        [ match ground.Roughness with Some (PaintedValue (source, _, _)) -> Some source.Map | _ -> None
+          match ground.Metallic with Some (PaintedValue (source, _, _)) -> Some source.Map | _ -> None ]
+        |> List.choose id
+    match program with
+    | Standard ground ->
+        if not (groundIsLayered ground) then Set.empty else
+        let sources = materialSources ground
+        Set.union (Set.singleton Primary) (Set.ofList sources)
+    | Grass (ground, effect) ->
+        let grassSources =
+            if effect.Enabled then
+                Grass.bindingFields effect
+                |> List.choose (fun (_, _, binding) ->
+                    match binding with
+                    | PaintedValue (source, _, _) -> Some source.Map
+                    | _ -> None)
+            else []
+        Set.union (Set.singleton Primary) (Set.ofList (materialSources ground @ grassSources))
+    | Window _ -> Set.empty
+
+/// Maps a resolved program consumes for rendering, in canonical array-layer order.
+let consumedMaps (program: Program) : PaintMapId list =
+    match program with
+    | Static program -> staticConsumedMaps program |> Set.toList |> List.sortWith compareMapIds
+    | Actor AnimeActor -> []
 
 let isWindow (technique: Technique) : bool =
     match technique with
-    | StaticWindowPbr | StaticWindowCel -> true
-    | StaticPbr | StaticCel | StaticTexturePbr | StaticTextureCel | StaticLayeredPbr | StaticLayeredCel | StaticDiagnostic | ActorCel | ActorOutline -> false
+    | StaticWindowPbr -> true
+    | StaticPbr | StaticTexturePbr | StaticLayeredPbr | StaticDiagnostic | ActorCel | ActorOutline -> false
 
-let windowInside (composition: Composition) : Vector3 voption =
-    match composition.Surface with
-    | WindowFade (_, inside) -> ValueSome inside
-    | Imported | Texture _ | Layered _ -> ValueNone
+let windowInside (program: Program) : Vector3 voption =
+    match program with
+    | Static (Window inside) -> ValueSome inside
+    | Static (Standard _) | Static (Grass _) | Actor AnimeActor -> ValueNone
 
 // ── immutable editing ──
 
@@ -540,14 +658,14 @@ let findSlot (assignments: Assignments) (materialIndex: int) : SlotAssignment vo
         i <- i + 1
     found
 
-let withWhole (whole: ShaderAssignment option) (assignments: Assignments) : Assignments =
+let withWhole (whole: StaticAssignment option) (assignments: Assignments) : Assignments =
     { assignments with Whole = whole }
 
 let clearWhole (assignments: Assignments) : Assignments =
     { assignments with Whole = None }
 
-let rec setSlot (materialIndex: int) (assignment: ShaderAssignment) (assignments: Assignments) : Assignments =
-    if not (hasAssignment assignment) then clearSlot materialIndex assignments else
+let rec setSlot (materialIndex: int) (assignment: StaticAssignment) (assignments: Assignments) : Assignments =
+    if not (hasStaticAssignment assignment) then clearSlot materialIndex assignments else
     let slot = { MaterialIndex = materialIndex; Assignment = assignment }
     let mutable replaced = false
     let slots =
@@ -571,46 +689,20 @@ and clearSlot (materialIndex: int) (assignments: Assignments) : Assignments =
         if slot.MaterialIndex = materialIndex then removed <- true else do kept.Add slot
     if removed then { assignments with Slots = kept.ToArray() } else assignments
 
-let defaultComposition : Composition = importedPbr
-
 let sortedAssignments (assignments: Assignments) : Assignments =
     if assignments.Slots.Length <= 1 then assignments else
     { assignments with Slots = Array.sortBy (fun s -> s.MaterialIndex) assignments.Slots }
 
 let hasAssignments (assignments: Assignments) : bool =
-    let whole = match assignments.Whole with Some a -> hasAssignment a | None -> false
-    whole || assignments.Slots |> Array.exists (fun s -> hasAssignment s.Assignment)
+    let whole = match assignments.Whole with Some a -> hasStaticAssignment a | None -> false
+    whole || assignments.Slots |> Array.exists (fun s -> hasStaticAssignment s.Assignment)
 
-let withLighting (lighting: Lighting) (composition: Composition) : Composition =
-    { composition with Lighting = lighting }
+let flipWindowInside (program: Program) : Program =
+    match program with
+    | Static (Window inside) -> Static (Window -inside)
+    | other -> other
 
-let tryWrapFade (inside: Vector3) (expression: Expression) : Result<Expression, string> =
-    match expression with
-    | WindowFade _ -> Error "a surface expression accepts at most one window fade"
-    | Texture _ -> Error "a window fade cannot wrap a texture surface"
-    | Layered _ -> Error "a window fade cannot wrap a layered surface"
-    | Imported ->
-        let direction = validateInside inside
-        match direction with
-        | Error reason -> Error reason
-        | Ok () -> Ok (WindowFade (Imported, inside))
-
-let removeWrapper (expression: Expression) : Expression =
-    match expression with
-    | WindowFade (inner, _) -> inner
-    | Imported -> Imported
-    | Texture _ | Layered _ -> expression
-
-let rec flipExpression (expression: Expression) : Expression =
-    match expression with
-    | Imported -> Imported
-    | Texture _ | Layered _ -> expression
-    | WindowFade (inner, inside) -> WindowFade (flipExpression inner, -inside)
-
-let flipComposition (composition: Composition) : Composition =
-    { composition with Surface = flipExpression composition.Surface }
-
-let flipOverride (assignment: ShaderAssignment) : ShaderAssignment =
+let flipOverride (assignment: StaticAssignment) : StaticAssignment =
     match assignment.Overrides.Inside with
     | None -> assignment
     | Some inside -> { assignment with Overrides = { Inside = Some -inside } }

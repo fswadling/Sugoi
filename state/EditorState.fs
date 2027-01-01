@@ -139,16 +139,14 @@ type LayerShaderEdit =
 /// authored input (library, scenarios, undo stack or zone count) changes.
 type ShaderUsageCache =
     { Library : ShaderLibrary.ShaderLibrary
-      DefaultActorShader : string option
+      DefaultActorShader : Surface.ActorShaderReference option
       Scenarios : ScenarioRegistry.Registry
       Undo : UndoStack
       ZoneCount : int
       Uses : ShaderUses.ShaderUse list
       FormattedDefinition : string option
       FormattedLines : string list
-      FormattedHeader : string
-      ConversionDefinition : string option
-      ConversionWarningLines : string list }
+      FormattedHeader : string }
 
 /// Cached unresolved authored part-surface entries for the selected layer, keyed on the layer's
 /// identity/state/revision, its parts count and the current history depth.
@@ -206,11 +204,13 @@ let defaultPaintBrush : PaintBrush =
 type PaintPreview =
     { Center : Vector3
       U : Vector3
-      V : Vector3 }
+      V : Vector3
+      Map : SplatMap.PaintMapId }
 
 type PaintStrokeState =
     { Key : string
       Scope : Zone.PaintTargetScope
+      Map : SplatMap.PaintMapId
       StartPaint : SplatMap.Paint option
       StartMap : SplatMap.Map option
       Plan : SplatMap.MapPlan option
@@ -394,6 +394,7 @@ type EditorState =
       // Transient paint authoring state (spec 127): paint mode, brush settings, density and
       // active stroke/preview. Never authored except through explicit paint commands.
       PaintMode : bool
+      PaintMap : SplatMap.PaintMapId
       PaintBrush : PaintBrush
       PaintDensity : float32
       PaintDensities : Map<string, float32>
@@ -490,6 +491,7 @@ let create () : EditorState =
       CueRows = CueView.createCache ()
       CueNumbers = CueView.createNumberCache ()
       PaintMode = false
+      PaintMap = SplatMap.Primary
       PaintBrush = defaultPaintBrush
       PaintDensity = 32.0f
       PaintDensities = Map.empty

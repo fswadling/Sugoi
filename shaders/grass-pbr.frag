@@ -1,9 +1,9 @@
 #version 450
 
-// Grass fragment stage (spec 129/130), PBR layered ground binding (11 samplers). Follows the
-// ground's blended albedo at the root, applies density-driven root/tip shading and a softened
-// directional response to the geometry-coherent lighting normal, adds tip-weighted warm
-// transmission that is the only view-dependent term, and fades into the ground at long range.
+// Grass fragment stage (spec 129/132), PBR layered ground binding (11 samplers). Follows the
+// ground's blended albedo at the root, applies the per-root root/tip shading the vertex stage
+// resolved, and adds tip-weighted warm transmission that is the only view-dependent term, then
+// fades into the ground at long range.
 
 layout(location = 0) in vec3 vWorldPos;
 layout(location = 1) in vec3 vShadeNormal;
@@ -14,7 +14,7 @@ layout(location = 5) in float vBladeT;
 layout(location = 6) in float vDistanceFactor;
 layout(location = 7) in vec4 vCoverage;
 layout(location = 8) in float vClump;
-layout(location = 9) in float vDensity;
+layout(location = 9) flat in vec4 vShading; // x root shade, y TipLighten, z Transmission, w DiffuseFloor
 
 layout(location = 0) out vec4 outColor;
 
@@ -28,8 +28,6 @@ layout(set = 3, binding = 1) uniform GrassFragment {
     vec4 colourMode; // x mode: 0 surface, 1 tinted, 2 custom
     vec4 tint;
     vec4 custom;
-    vec4 shading;    // x root sparse, y root dense, z transmission, w tip lighten
-    vec4 banding;    // x band low, y band high, z band softness, w diffuse floor
     vec4 warmTint;   // rgb backlight transmission colour
 } grassParams;
 
@@ -46,15 +44,16 @@ void main() {
     vec3 L = normalize(mat.uLightDir.xyz);
     vec3 V = normalize(mat.uCameraPos.xyz - vWorldPos);
     float ndl = clamp(dot(N, L), 0.0, 1.0);
-    float diffuse = grassParams.banding.w + (1.0 - grassParams.banding.w) * ndl;
+    float diffuse = vShading.w + (1.0 - vShading.w) * ndl;
 
+    // The per-root controls are flat: the vertex stage already mixed the root shade for this root's
+    // density, so the fragment only walks root to tip.
     float t = clamp(vBladeT, 0.0, 1.0);
-    float rootShade = mix(grassParams.shading.x, grassParams.shading.y, clamp(vDensity, 0.0, 1.0));
-    float shadeFactor = mix(rootShade, grassParams.shading.w, t);
+    float shadeFactor = mix(vShading.x, vShading.y, t);
 
     // Warm transmission is the only view-dependent term and is weighted toward backlit blades.
     float toward = clamp(dot(-V, L), 0.0, 1.0);
-    float transmission = grassParams.shading.z * toward * toward * t * t * (2.0 - ndl);
+    float transmission = vShading.z * toward * toward * t * t * (2.0 - ndl);
     vec3 warm = grassParams.warmTint.rgb;
     // The layered PBR ground divides its direct light by PI (pbrLighting); scaling the grass sun
     // term the same way makes blades at nominal shading as bright as the ground they grow from.

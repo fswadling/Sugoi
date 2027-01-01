@@ -21,23 +21,21 @@ open Texture
 open Mesh
 open SlotMap
 
-/// Authored appearance resolved from the actor's named definition (spec 125).
+/// Authored appearance resolved from the actor's named definition (spec 125, simplified by spec
+/// 132): an AnimeActor definition always carries face lighting and the outline pass.
 [<Struct>]
 type ActorAppearance =
-    { Composition : Surface.Composition
-      FaceLighting : bool
+    { FaceLighting : bool
       Outlines : bool
       Diagnostic : bool }
 
 let private defaultAppearance : ActorAppearance =
-    { Composition = Surface.actorDefault
-      FaceLighting = true
+    { FaceLighting = true
       Outlines = true
       Diagnostic = false }
 
 let private diagnosticAppearance : ActorAppearance =
-    { Composition = Surface.actorDefault
-      FaceLighting = false
+    { FaceLighting = false
       Outlines = false
       Diagnostic = true }
 
@@ -324,21 +322,14 @@ let upload (r: ActorRender) (cmd: Gpu.CommandBuffer) : unit =
 let outlineWidth = 0.001f
 
 /// Resolve and apply an actor's shader reference against the current project library.
-let applyShader (library: ShaderLibrary.ShaderLibrary) (shader: string option) (r: byref<ActorRender>) : unit =
+let applyShader (library: ShaderLibrary.ShaderLibrary) (shader: Surface.ActorShaderReference option) (r: byref<ActorRender>) : unit =
     match ShaderLibrary.resolveActor library shader with
-    | Ok definition ->
-        let settings = ShaderLibrary.actorSettingsOf definition
-        r.Appearance <-
-            { Composition = definition.Composition
-              FaceLighting = settings.FaceLighting
-              Outlines = settings.Outlines
-              Diagnostic = false }
+    | Ok _ -> r.Appearance <- defaultAppearance
     | Error _ -> r.Appearance <- diagnosticAppearance
 
 /// The surface technique selected by the actor's appearance on skinned geometry.
-let surfaceTechnique (r: ActorRender) : Surface.Technique =
-    if r.Appearance.Diagnostic then Surface.ActorCel
-    else Surface.technique Surface.Skinned r.Appearance.Composition
+let surfaceTechnique (_: ActorRender) : Surface.Technique =
+    Surface.ActorCel
 
 let private diagnosticLight : Texture.Light =
     { Direction = Vector3(0.0f, 0.0f, -1.0f)

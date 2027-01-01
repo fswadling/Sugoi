@@ -9,18 +9,14 @@ open TestSupport
 
 let private layeredLibrary () : ShaderLibrary.ShaderLibrary =
     let texture : LayeredTexture = { Resource = "grass"; TileMetres = 1.0f }
-    let layered : LayeredSurface =
-        { Base = ProjectBase texture
-          Red = Some texture
-          Green = None
-          Blue = None
-          Alpha = None
-          Channels = [||]
-          Roughness = None
-          Metallic = None
-          Grass = None }
-    let composition : Composition = { Lighting = Pbr; Surface = Layered layered }
-    match ShaderLibrary.tryCreate "LayeredGrass" composition ShaderLibrary.empty with
+    let ground : Ground =
+        TestSupport.layeredSurface
+            (Surface.ProjectBase texture)
+            (Map.ofList [ SplatMap.Red, texture ])
+            [||]
+            None
+            None
+    match ShaderLibrary.tryCreate "LayeredGrass" (TestSupport.standardProgram ground) ShaderLibrary.empty with
     | Ok library -> library
     | Error reason -> failwith reason
 
@@ -33,35 +29,35 @@ let private layeredText (library: ShaderLibrary.ShaderLibrary) : string =
     Project.encodeWith (grassTextures ()) library None (ScenarioRegistry.create ())
 
 [<Fact>]
-let ``format 11 round-trips a layered surface and writes the version`` () =
+let ``format 14 round-trips a layered ground and writes the version`` () =
     let library = layeredLibrary ()
     let text = layeredText library
-    Assert.Contains("[Version 13]", text)
+    Assert.Contains("[Version 14]", text)
     Assert.Contains("LayeredGrass", text)
     let snapshot = Project.decode text
     match ShaderLibrary.tryFind "LayeredGrass" snapshot.Shaders with
     | None -> Assert.Fail "layered definition missing after decode"
     | Some definition ->
-        match definition.Composition.Surface with
-        | Layered layered ->
-            Assert.Equal(ProjectBase { Resource = "grass"; TileMetres = 1.0f }, layered.Base)
-            Assert.Equal(Some { Resource = "grass"; TileMetres = 1.0f }, layered.Red)
-            Assert.True(layered.Green.IsNone)
-        | _ -> Assert.Fail "expected a layered surface"
+        match definition.Program with
+        | Static (Standard ground) ->
+            Assert.Equal(Surface.ProjectBase { Resource = "grass"; TileMetres = 1.0f }, ground.Base)
+            Assert.Equal(Surface.Blend ("Red", Some { Resource = "grass"; TileMetres = 1.0f }), ground.Channels.Red)
+            Assert.Equal(Surface.Unused, ground.Channels.Green)
+        | _ -> Assert.Fail "expected a Standard program"
 
 [<Fact>]
-let ``raw validation rejects duplicate unknown and extra layered channels`` () =
+let ``raw validation rejects duplicate unknown and extra channels`` () =
     let text = layeredText (layeredLibrary ())
-    let duplicate = text.Replace("[Green None]", "[Green None] [Green None]")
-    let unknown = text.Replace("[Green None]", "[Purple None]")
-    let extra = text.Replace("[Alpha None]", "[Alpha None] [Purple None]")
+    let duplicate = text.Replace("[Green Unused]", "[Green Unused] [Green Unused]")
+    let unknown = text.Replace("[Green Unused]", "[Purple Unused]")
+    let extra = text.Replace("[Alpha Unused]", "[Alpha Unused] [Purple Unused]")
     for (label, candidate) in [ "duplicate", duplicate; "unknown", unknown; "extra", extra ] do
         let failed =
             try
                 let _ = Project.decode candidate
                 false
-            with ex -> ex.Message.IndexOf("layered surface", StringComparison.OrdinalIgnoreCase) >= 0
-        Assert.True(failed, sprintf "%s layered channel must be rejected" label)
+            with ex -> ex.Message.IndexOf("Standard", StringComparison.OrdinalIgnoreCase) >= 0
+        Assert.True(failed, sprintf "%s channel must be rejected" label)
 
 [<Fact>]
 let ``semantic paint equality keeps identical staging from restaging`` () =
@@ -69,28 +65,28 @@ let ``semantic paint equality keeps identical staging from restaging`` () =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
           Width = 1; Height = 1; Weights = [| 10uy; 20uy; 30uy; 40uy |]; Roles = allBlendRoles }
     let mapB = { mapA with Weights = Array.copy mapA.Weights }
-    let propState (paint: Paint option) : PropState =
+    let propState (paints: PaintSet) : PropState =
         { Base = entity "prop"
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = Surface.emptyAssignments
-          Paint = paint }
-    let stagingA : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Props = [| propState (Some (SplatMap.Painted mapA)) |] }
-    let stagingB : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Props = [| propState (Some (SplatMap.Painted mapB)) |] }
+          Paints = paints }
+    let stagingA : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Props = [| propState (paintSetOf (Some (SplatMap.Painted mapA))) |] }
+    let stagingB : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Props = [| propState (paintSetOf (Some (SplatMap.Painted mapB))) |] }
     Assert.True(ScenarioZone.sameStaging stagingA stagingB)
     let stagingChanged : ZoneTemplate.ZoneStaging =
-        { ZoneTemplate.empty with Props = [| propState (Some (SplatMap.Painted { mapB with Weights = [| 11uy; 20uy; 30uy; 40uy |] })) |] }
+        { ZoneTemplate.empty with Props = [| propState (paintSetOf (Some (SplatMap.Painted { mapB with Weights = [| 11uy; 20uy; 30uy; 40uy |] }))) |] }
     Assert.False(ScenarioZone.sameStaging stagingA stagingChanged)
     // Part paint entries compare semantically by stored identity too.
-    let layerTemplate (paint: Paint option) : ZoneTemplate.LayerTemplate =
+    let layerTemplate (paints: PaintSet) : ZoneTemplate.LayerTemplate =
         let settings =
             { Entity.defaultLayerSettings with
-                PartPaints = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paint = paint } |] }
+                PartPaints = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paints = paints } |] }
         { Name = "L"; AssetId = "env"; Placement = Entity.transformIdentity; Settings = settings
           Link = Entity.Linked; Parts = [||]; PartMotions = Map.empty }
-    let layerA : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Layers = [| layerTemplate (Some (SplatMap.Painted mapA)) |] }
-    let layerB : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Layers = [| layerTemplate (Some (SplatMap.Painted mapB)) |] }
+    let layerA : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Layers = [| layerTemplate (paintSetOf (Some (SplatMap.Painted mapA))) |] }
+    let layerB : ZoneTemplate.ZoneStaging = { ZoneTemplate.empty with Layers = [| layerTemplate (paintSetOf (Some (SplatMap.Painted mapB))) |] }
     Assert.True(ScenarioZone.sameStaging layerA layerB)
 
 [<Fact>]
@@ -104,7 +100,7 @@ let ``damaged paint is retained across project decode and blocks registration`` 
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-          Paint = Some (Damaged (reference, "payload is missing")) }
+          Paints = TestSupport.paintSetOf (Some (SplatMap.Damaged (reference, "payload is missing"))) }
     let zone : ScenarioZone.ScenarioZone =
         { Staging = { ZoneTemplate.empty with Props = [| propState |] }
           Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -123,7 +119,7 @@ let ``invalid part paint metadata is retained on project load without wiping oth
         { Hash = String.replicate 64 "b"
           OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 0; Height = 1; Roles = allBlendRoles }
     let entry : PartPaint =
-        { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paint = Some (Damaged (reference, "invalid metadata")) }
+        { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paints = TestSupport.paintSetOf (Some (SplatMap.Damaged (reference, "invalid metadata"))) }
     let settings =
         { Entity.defaultLayerSettings with
             Shader = testAssignment "Standard"
@@ -149,8 +145,8 @@ let ``invalid part paint metadata is retained on project load without wiping oth
         match EnvironmentLayer.findPartPaint loadedLayer.Settings.PartPaints "wall" 0 1 with
         | ValueSome loadedEntry ->
             Assert.Equal("wall", loadedEntry.Name)
-            match loadedEntry.Paint with
-            | Some (Damaged (loadedReference, _)) -> Assert.Equal(0, loadedReference.Width)
+            match TestSupport.paintOf loadedEntry.Paints with
+            | Some (SplatMap.Damaged (loadedReference, _)) -> Assert.Equal(0, loadedReference.Width)
             | _ -> Assert.Fail "expected the retained damaged reference"
         | ValueNone -> Assert.Fail "retained part paint entry missing")
     // Scenario fragments and registration paths still reject invalid damaged metadata.
@@ -169,7 +165,7 @@ let ``registration diagnostics identify the damaged target and reason`` () =
     let reference : Reference =
         { Hash = String.replicate 64 "c"
           OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Roles = allBlendRoles }
-    match Zone.setPropPaint zone ref (Some (Damaged (reference, "payload is missing"))) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Damaged (reference, "payload is missing")))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     match ScenarioPanel.tryRegisterContents state with
@@ -210,7 +206,7 @@ let ``repeat saves reuse verified paint payloads without rereading blobs`` () =
               SubmeshIndex = 0
               SubmeshCount = 1
               Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-              Paint = Some (SplatMap.Painted map) }
+              Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
         let zone : ScenarioZone.ScenarioZone =
             { Staging = { ZoneTemplate.empty with Props = [| propState |] }
               Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -248,7 +244,7 @@ let ``registration verifies and repairs payloads corrupted after a verified save
               SubmeshIndex = 0
               SubmeshCount = 1
               Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-              Paint = Some (SplatMap.Painted map) }
+              Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
         let zone : ScenarioZone.ScenarioZone =
             { Staging = { ZoneTemplate.empty with Props = [| propState |] }
               Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -266,7 +262,7 @@ let ``registration verifies and repairs payloads corrupted after a verified save
         | Ok loaded -> Assert.Equal<byte[]>(map.Weights, loaded.Weights))
 
 [<Fact>]
-let ``format 11 round-trips dormant retained roles for prop and part paint`` () =
+let ``format 14 round-trips dormant retained roles for prop and part paint`` () =
     let library = layeredLibrary ()
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Independent SplatMap.Blend
     let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
@@ -275,12 +271,12 @@ let ``format 11 round-trips dormant retained roles for prop and part paint`` () 
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (Surface.shaderOnly "LayeredGrass"); Slots = [||] }
-          Paint = Some (SplatMap.Painted map) }
+          Surfaces = { Whole = Some (Surface.staticShaderOnly "LayeredGrass"); Slots = [||] }
+          Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     let settings =
         { Entity.defaultLayerSettings with
-            Shader = Surface.shaderOnly "LayeredGrass"
-            PartPaints = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paint = Some (SplatMap.Painted map) } |] }
+            Shader = Surface.staticShaderOnly "LayeredGrass"
+            PartPaints = [| { Name = "wall"; SubmeshIndex = 0; SubmeshCount = 1; Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) } |] }
     let layer : ZoneTemplate.LayerTemplate =
         { Name = "Room"; AssetId = "env"; Placement = Entity.transformIdentity; Settings = settings
           Link = Entity.Linked; Parts = [||]; PartMotions = Map.empty }
@@ -291,19 +287,19 @@ let ``format 11 round-trips dormant retained roles for prop and part paint`` () 
         { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Cue.Fin }
     let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
     let text = Project.encodeWith (grassTextures ()) library None registry
-    Assert.Contains("[Version 13]", text)
+    Assert.Contains("[Version 14]", text)
     let snapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok map.Weights) text
     Assert.True(Map.containsKey "LayeredGrass" snapshot.Shaders)
     let decoded = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
     let decodedZone = Map.find "start" decoded.Zones
-    match decodedZone.Staging.Props.[0].Paint with
+    match TestSupport.paintOf decodedZone.Staging.Props.[0].Paints with
     | Some (SplatMap.Painted propPaint) ->
         Assert.Equal(roles, propPaint.Roles)
         Assert.Equal<byte array>(map.Weights, propPaint.Weights)
     | _ -> Assert.Fail "expected the prop paint with dormant roles"
     match EnvironmentLayer.findPartPaint decodedZone.Staging.Layers.[0].Settings.PartPaints "wall" 0 1 with
     | ValueSome entry ->
-        match entry.Paint with
+        match TestSupport.paintOf entry.Paints with
         | Some (SplatMap.Painted partPaint) ->
             Assert.Equal(roles, partPaint.Roles)
             Assert.Equal<byte array>(map.Weights, partPaint.Weights)

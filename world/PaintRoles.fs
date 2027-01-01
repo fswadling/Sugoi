@@ -1,16 +1,18 @@
 module PaintRoles
 
 // Channel declaration/role resolution, consumer summaries, map-role validation and stored-metadata
-// role-change validation (spec 128). Pure over authored values; no renderer residency is required
-// beyond the material-membership evidence the caller can provide.
+// role-change validation (spec 128, maps spec 132). Declarations come from `Ground` channel
+// definitions: `Unused` declares nothing, so a channel no slot declares keeps the map's retained
+// (possibly dormant) role. Extra maps are always physically Independent. Pure over authored
+// values; no renderer residency is required beyond the material-membership evidence the caller
+// can provide.
 
 open System
 open SplatMap
-open Surface
 
 type ChannelConsumer =
     | TextureLayer of Slot : int * Resource : string
-    | ScalarSetting of Slot : int * Setting : string * Zero : ScalarEndpoint * Full : float32
+    | ScalarSetting of Slot : int * Setting : string * Zero : Surface.ScalarEndpoint * Full : float32
     | GrassSetting of Slot : int * Setting : string * Zero : float32 * Full : float32
 
 type TargetChannel =
@@ -27,45 +29,50 @@ let roleName (role: ChannelRole) : string =
     | Blend -> "Blend"
     | Independent -> "Independent"
 
-/// Effective role declared by a layered definition (including an implicit texture Blend declaration).
-let effectiveRole (layered: LayeredSurface) (channel: PaintChannel) : ChannelRole =
-    match declarationFor layered channel with
-    | Some declaration -> declaration.Role
-    | None -> Blend
+let allIndependentRoles : ChannelRoles =
+    { Red = Independent; Green = Independent; Blue = Independent; Alpha = Independent }
 
-let private declarationRows (slots: (int * LayeredSurface) list) (channel: PaintChannel) : (int * ChannelRole) list =
+let allIndependent = allIndependentRoles
+
+// ── declarations across slots and maps ──
+
+let private groundChannelName (ground: Surface.Ground) (map: PaintMapId) (channel: PaintChannel) : string option =
+    match map with
+    | Primary ->
+        match Surface.channelDefinition ground.Channels channel with
+        | Surface.Unused -> None
+        | Surface.Blend (name, _) -> Some name
+        | Surface.Independent name -> Some name
+    | Extra id ->
+        ground.ExtraMaps
+        |> Array.tryFind (fun extra -> extra.Id = id)
+        |> Option.bind (fun extra ->
+            match channel with
+            | Red -> extra.Channels.Red
+            | Green -> extra.Channels.Green
+            | Blue -> extra.Channels.Blue
+            | Alpha -> extra.Channels.Alpha)
+
+/// Role one slot's ground declares for a map/channel. `Unused` (and an absent extra lane) declares
+/// nothing; an active extra lane is always Independent.
+let private groundDeclaration (ground: Surface.Ground) (map: PaintMapId) (channel: PaintChannel) : ChannelRole option =
+    match map with
+    | Primary -> Surface.definitionRole (Surface.channelDefinition ground.Channels channel)
+    | Extra _ -> groundChannelName ground map channel |> Option.map (fun _ -> Independent)
+
+let private declarationRows (slots: (int * Surface.Ground) list) (map: PaintMapId) (channel: PaintChannel) : (int * ChannelRole) list =
     slots
-    |> List.choose (fun (slot, layered) ->
-        declarationFor layered channel |> Option.map (fun declaration -> slot, declaration.Role))
-
-/// Combine declarations across effective slots. Returns the shared role vector or a conflict naming
-/// the channel and the conflicting slot definitions.
-let targetRoles (slots: (int * LayeredSurface) list) : Result<ChannelRoles, string> =
-    let mutable failure = None
-    let mutable roles = allBlendRoles
-    for channel in channelOrder do
-        if failure.IsNone then
-            match declarationRows slots channel with
-            | [] -> ()
-            | (slot, role) :: rest ->
-                match rest |> List.tryFind (fun (_, other) -> other <> role) with
-                | Some (otherSlot, otherRole) ->
-                    failure <-
-                        Some (sprintf "channel %s has conflicting roles across slot %d (%s) and slot %d (%s)"
-                                (channelName channel) slot (roleName role) otherSlot (roleName otherRole))
-                | None -> roles <- withRole channel role roles
-    match failure with
-    | Some reason -> Error reason
-    | None -> Ok roles
+    |> List.choose (fun (slot, ground) ->
+        groundDeclaration ground map channel |> Option.map (fun role -> slot, role))
 
 /// Declared role per channel, with `None` when no slot declares the channel. A conflict is an error.
-let declaredRoles (slots: (int * LayeredSurface) list) : Result<ChannelRole option array, string> =
+let declaredRoles (slots: (int * Surface.Ground) list) (map: PaintMapId) : Result<ChannelRole option array, string> =
     let mutable failure = None
     let result = Array.zeroCreate<ChannelRole option> 4
     let mutable i = 0
     while failure.IsNone && i < 4 do
         let channel = channelOrder.[i]
-        match declarationRows slots channel with
+        match declarationRows slots map channel with
         | [] -> result.[i] <- None
         | (slot, role) :: rest ->
             match rest |> List.tryFind (fun (_, other) -> other <> role) with
@@ -79,31 +86,39 @@ let declaredRoles (slots: (int * LayeredSurface) list) : Result<ChannelRole opti
     | Some reason -> Error reason
     | None -> Ok result
 
-/// Target role vector: active declarations override retained (possibly dormant) map roles; channels
-/// with no declaration keep their retained role, or Blend when the target has no paint.
-let targetRoleVector (slots: (int * LayeredSurface) list) (retained: ChannelRoles option) : Result<ChannelRoles, string> =
-    match declaredRoles slots with
-    | Error reason -> Error reason
-    | Ok declared ->
-        let baseline = defaultArg retained allBlendRoles
-        let mutable roles = allBlendRoles
-        for i in 0 .. 3 do
-            let channel = channelOrder.[i]
-            let role =
-                match declared.[i] with
-                | Some role -> role
-                | None -> roleOf channel baseline
-            roles <- withRole channel role roles
-        Ok roles
+/// Map role vector: active declarations override retained (possibly dormant) map roles; channels
+/// with no declaration keep their retained role, or Blend when the target has no paint. Extra maps
+/// are always physically Independent.
+let targetRoleVector (slots: (int * Surface.Ground) list) (map: PaintMapId) (retained: ChannelRoles option) : Result<ChannelRoles, string> =
+    match map with
+    | Extra _ -> Ok allIndependentRoles
+    | Primary ->
+        match declaredRoles slots map with
+        | Error reason -> Error reason
+        | Ok declared ->
+            let baseline = defaultArg retained allBlendRoles
+            let mutable roles = allBlendRoles
+            for i in 0 .. 3 do
+                let channel = channelOrder.[i]
+                let role =
+                    match declared.[i] with
+                    | Some role -> role
+                    | None -> roleOf channel baseline
+                roles <- withRole channel role roles
+            Ok roles
+
+/// Target role vector for a map (undeclared channels default to Blend).
+let targetRoles (slots: (int * Surface.Ground) list) (map: PaintMapId) : Result<ChannelRoles, string> =
+    targetRoleVector slots map None
 
 let targetRolesWithRetained = targetRoleVector
 let resolveTargetRoles = targetRoleVector
-let dormantRoles (slots: (int * LayeredSurface) list) (retained: ChannelRoles) : Result<ChannelRoles, string> =
-    targetRoleVector slots (Some retained)
+let dormantRoles (slots: (int * Surface.Ground) list) (map: PaintMapId) (retained: ChannelRoles) : Result<ChannelRoles, string> =
+    targetRoleVector slots map (Some retained)
 
 /// Channels with no declaration across the target's effective slots (dormant candidates).
-let dormantChannels (slots: (int * LayeredSurface) list) : PaintChannel list =
-    match declaredRoles slots with
+let dormantChannels (slots: (int * Surface.Ground) list) (map: PaintMapId) : PaintChannel list =
+    match declaredRoles slots map with
     | Error _ -> []
     | Ok declared ->
         [ for i in 0 .. 3 do
@@ -116,6 +131,8 @@ let changedRoleChannels (before: ChannelRoles) (after: ChannelRoles) : PaintChan
 
 let roleChanges (before: ChannelRoles) (after: ChannelRoles) : bool =
     not (List.isEmpty (changedRoleChannels before after))
+
+// ── stored retained role metadata ──
 
 let tryRolesOfPaint (paint: Paint option) : ChannelRoles option =
     match paint with
@@ -158,6 +175,7 @@ let validateMapRoles (map: Map) : Result<unit, string> =
 
 let mapFitsRoles = mapWithinRoles
 let validateRoleBudget = validateMapAgainstRoles
+
 let blendSumAt (roles: ChannelRoles) (map: Map) (sample: int) : int =
     if isNull map.Weights || sample < 0 || sample * 4 + 3 >= map.Weights.Length then 0 else
     let offset = sample * 4
@@ -168,36 +186,40 @@ let blendSumAt (roles: ChannelRoles) (map: Map) (sample: int) : int =
     if roles.Alpha = Blend then sum <- sum + int map.Weights.[offset + 3]
     sum
 
-/// Consumers for one definition: texture layers and scalar bindings.
-let consumersOfWithLighting (lighting: Surface.Lighting) (slot: int) (layered: LayeredSurface) : (PaintChannel * ChannelConsumer) list =
+// ── consumers and per-map channel summaries ──
+
+let hasTextureOn (ground: Surface.Ground) (channel: PaintChannel) : bool =
+    (Surface.blendTexture (Surface.channelDefinition ground.Channels channel)).IsSome
+
+/// Consumers for one slot: primary Blend textures, painted roughness/metallic bindings and all 21
+/// painted grass bindings (including a disabled effect), each keyed by its PaintSource.
+let consumersOf (slot: int) (ground: Surface.Ground) (effect: Grass.GrassEffect option) : (PaintSource * ChannelConsumer) list =
     let textures =
-        layeredChannels layered
-        |> List.map (fun (channel, texture) -> channel, TextureLayer (slot, texture.Resource.Trim()))
+        Surface.channelDefinitions ground.Channels
+        |> List.choose (fun (channel, definition) ->
+            match definition with
+            | Surface.Blend (_, Some texture) ->
+                Some ({ Map = Primary; Channel = channel }, TextureLayer (slot, texture.Resource.Trim()))
+            | _ -> None)
     let settings =
-        match lighting with
-        | Surface.Cel -> []
-        | Surface.Pbr ->
-        [ for name, binding in [ "Roughness", layered.Roughness; "Metallic", layered.Metallic ] do
+        [ for name, binding in [ "Roughness", ground.Roughness; "Metallic", ground.Metallic ] do
               match binding with
-              | Some (ScalarBinding.Painted (channel, zero, full)) ->
-                  yield channel, ScalarSetting (slot, name, zero, full)
+              | Some (PaintedValue (source, zero, full)) ->
+                  yield source, ScalarSetting (slot, name, zero, full)
               | _ -> () ]
     let grass =
-        match layered.Grass with
+        match effect with
         | None -> []
         | Some effect ->
-            [ for name, binding in [ "Density", effect.Density; "Height", effect.Height; "Width", effect.Width; "Curvature", effect.Curvature; "Variation", effect.Variation; "WindResponse", effect.WindResponse ] do
+            [ for name, _, binding in Grass.bindingFields effect do
                   match binding with
-                  | Grass.Painted (channel, zero, full) -> yield channel, GrassSetting (slot, name, zero, full)
-                  | Grass.Constant _ -> () ]
+                  | PaintedValue (source, zero, full) -> yield source, GrassSetting (slot, name, zero, full)
+                  | ConstantValue _ -> () ]
     textures @ settings @ grass
 
-let consumersOf (slot: int) (layered: LayeredSurface) : (PaintChannel * ChannelConsumer) list =
-    consumersOfWithLighting Surface.Pbr slot layered
-
-let targetChannelsWith (slots: (int * LayeredSurface * Surface.Lighting) list) : Result<TargetChannel array, string> =
-    let plain = slots |> List.map (fun (slot, layered, _) -> slot, layered)
-    match targetRoles plain with
+let targetChannelsFor (map: PaintMapId) (slots: (int * Surface.Ground * Grass.GrassEffect option) list) : Result<TargetChannel array, string> =
+    let groundSlots = slots |> List.map (fun (slot, ground, _) -> slot, ground)
+    match targetRoles groundSlots map with
     | Error reason -> Error reason
     | Ok roles ->
         let channels =
@@ -205,15 +227,15 @@ let targetChannelsWith (slots: (int * LayeredSurface * Surface.Lighting) list) :
             |> Array.choose (fun channel ->
                 let consumers =
                     slots
-                    |> List.collect (fun (slot, layered, lighting) ->
-                        consumersOfWithLighting lighting slot layered
-                        |> List.filter (function (c, _) -> c = channel)
-                        |> List.map snd)
+                    |> List.collect (fun (slot, ground, effect) ->
+                        consumersOf slot ground effect
+                        |> List.choose (fun (source, consumer) ->
+                            if source.Map = map && source.Channel = channel then Some consumer else None))
                 let names =
                     slots
-                    |> List.choose (fun (_, layered, _) -> declarationFor layered channel |> Option.map (fun declaration -> declaration.Name))
+                    |> List.choose (fun (_, ground, _) -> groundChannelName ground map channel)
                     |> List.distinct
-                let declared = slots |> List.exists (fun (_, layered, _) -> (declarationFor layered channel).IsSome)
+                let declared = slots |> List.exists (fun (_, ground, _) -> (groundDeclaration ground map channel).IsSome)
                 if declared || not consumers.IsEmpty then
                     Some
                         { Channel = channel
@@ -224,10 +246,10 @@ let targetChannelsWith (slots: (int * LayeredSurface * Surface.Lighting) list) :
                 else None)
         Ok channels
 
-let targetChannels (slots: (int * LayeredSurface) list) : Result<TargetChannel array, string> =
-    targetChannelsWith (slots |> List.map (fun (slot, layered) -> slot, layered, Surface.Pbr))
+let targetChannels (slots: (int * Surface.Ground * Grass.GrassEffect option) list) : Result<TargetChannel array, string> =
+    targetChannelsFor Primary slots
 
-// ── Effective material membership and stored targets ──
+// ── effective material membership and stored targets ──
 
 /// One effective slot definition for a target: either an actual submesh slot (resident) or a stored
 /// assignment candidate (unavailable). `Slot` is the submesh index for resident slots, or the stored
@@ -237,7 +259,8 @@ type EffectiveSlot =
     { Slot : int
       MaterialIndex : int
       Definition : string
-      Layered : LayeredSurface option }
+      Ground : Surface.Ground option
+      Grass : Grass.GrassEffect option }
 
 type MaterialMembership =
     | Resident of Submeshes : EnvironmentAsset.LoadedSubmesh array * SubmeshIndex : int * SubmeshCount : int
@@ -247,13 +270,13 @@ type MaterialMembership =
 /// stored paint and the material-membership evidence available without depending on residency.
 type RoleTarget =
     { Context : string
-      Parent : Surface.ShaderAssignment option
+      Parent : Surface.StaticAssignment option
       Assignments : Surface.Assignments
-      Paint : SplatMap.Paint option
+      Paint : SplatMap.PaintSet
       Membership : MaterialMembership }
 
 type RoleValidationResult =
-    { UpdatedPaint : SplatMap.Paint option
+    { UpdatedPaint : SplatMap.PaintSet
       Changed : bool
       Roles : ChannelRoles
       ChangedChannels : PaintChannel list }
@@ -269,27 +292,28 @@ let submeshMaterialIndices (subs: EnvironmentAsset.LoadedSubmesh array) (submesh
 
 let residentMaterialIndices = submeshMaterialIndices
 
-let private slotAssignmentFor (assignments: Surface.Assignments) (materialIndex: int) : Surface.ShaderAssignment option =
+let private slotAssignmentFor (assignments: Surface.Assignments) (materialIndex: int) : Surface.StaticAssignment option =
     match Surface.findSlot assignments materialIndex with
     | ValueSome slot -> Some slot.Assignment
     | ValueNone -> None
 
-let private resolveEffective (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (whole: Surface.ShaderAssignment option) (slot: Surface.ShaderAssignment option) : string * LayeredSurface option =
+let private resolveEffective (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (whole: Surface.StaticAssignment option) (slot: Surface.StaticAssignment option) : string * Surface.Ground option * Grass.GrassEffect option =
     let chain =
         match parent with
         | Some layer -> [ slot; whole; Some layer ]
         | None -> [ slot; whole ]
     match ShaderLibrary.resolveChain library chain with
-    | Error _ -> "", None
+    | Error _ -> "", None, None
     | Ok resolved ->
-        match resolved.Effective.Surface with
-        | Surface.Layered layered -> resolved.Definition.Name, Some layered
-        | _ -> resolved.Definition.Name, None
+        match resolved.Effective with
+        | Surface.Static (Surface.Standard ground) -> resolved.Definition.Name, Some ground, None
+        | Surface.Static (Surface.Grass (ground, effect)) -> resolved.Definition.Name, Some ground, Some effect
+        | Surface.Static (Surface.Window _) | Surface.Actor Surface.AnimeActor -> resolved.Definition.Name, None, None
 
 /// Actual effective slots for resident geometry, following material indices in the loaded submesh range.
 let residentSlots
     (library: ShaderLibrary.ShaderLibrary)
-    (parent: Surface.ShaderAssignment option)
+    (parent: Surface.StaticAssignment option)
     (assignments: Surface.Assignments)
     (subs: EnvironmentAsset.LoadedSubmesh array)
     (submeshIndex: int)
@@ -299,37 +323,40 @@ let residentSlots
     [| for i in max 0 submeshIndex .. last ->
         let materialIndex = subs.[i].MaterialIndex
         let slot = slotAssignmentFor assignments materialIndex
-        let definition, layered = resolveEffective library parent assignments.Whole slot
+        let definition, ground, grass = resolveEffective library parent assignments.Whole slot
         { Slot = i
           MaterialIndex = materialIndex
           Definition = definition
-          Layered = layered } |]
+          Ground = ground
+          Grass = grass } |]
 
 /// Conservative candidate slots for unloaded/damaged/inactive targets: every stored slot override
 /// plus the whole-object/inherited assignment for any material index not overridden.
 let candidateSlots
     (library: ShaderLibrary.ShaderLibrary)
-    (parent: Surface.ShaderAssignment option)
+    (parent: Surface.StaticAssignment option)
     (assignments: Surface.Assignments) : EffectiveSlot array =
     let slots =
         assignments.Slots
         |> Array.map (fun slot ->
-            let definition, layered = resolveEffective library parent assignments.Whole (Some slot.Assignment)
+            let definition, ground, grass = resolveEffective library parent assignments.Whole (Some slot.Assignment)
             { Slot = slot.MaterialIndex
               MaterialIndex = slot.MaterialIndex
               Definition = definition
-              Layered = layered })
-    let wholeDefinition, wholeLayered = resolveEffective library parent assignments.Whole None
+              Ground = ground
+              Grass = grass })
+    let wholeDefinition, wholeGround, wholeGrass = resolveEffective library parent assignments.Whole None
     let whole =
         { Slot = -1
           MaterialIndex = -1
           Definition = wholeDefinition
-          Layered = wholeLayered }
+          Ground = wholeGround
+          Grass = wholeGrass }
     Array.append slots [| whole |]
 
 let effectiveSlots
     (library: ShaderLibrary.ShaderLibrary)
-    (parent: Surface.ShaderAssignment option)
+    (parent: Surface.StaticAssignment option)
     (assignments: Surface.Assignments)
     (membership: MaterialMembership) : EffectiveSlot array =
     match membership with
@@ -340,13 +367,6 @@ let effectiveSlots
 let private describeSlot (slot: EffectiveSlot) : string =
     let name = if String.IsNullOrEmpty slot.Definition then "no shader" else sprintf "'%s'" slot.Definition
     if slot.Slot < 0 then sprintf "whole assignment (%s)" name else sprintf "slot %d (%s)" slot.Slot name
-
-let hasTextureOn (layered: LayeredSurface) (channel: PaintChannel) : bool =
-    match channel with
-    | Red -> layered.Red.IsSome
-    | Green -> layered.Green.IsSome
-    | Blue -> layered.Blue.IsSome
-    | Alpha -> layered.Alpha.IsSome
 
 let private distinctRoles (roles: ChannelRole seq) : ChannelRole array =
     let mutable blend = false
@@ -364,24 +384,13 @@ let private sameRoles (a: ChannelRole array) (b: ChannelRole array) : bool =
     a.Length = b.Length && Array.forall2 (=) a b
 
 let private roleSetsForChannel (context: string) (slots: EffectiveSlot array) (channel: PaintChannel) (currentRole: ChannelRole) : Result<ChannelRole array, string> =
-    let textureViolation =
-        slots
-        |> Array.tryPick (fun slot ->
-            match slot.Layered with
-            | Some layered when hasTextureOn layered channel && (declarationFor layered channel |> Option.exists (fun declaration -> declaration.Role <> Blend)) -> Some slot
-            | _ -> None)
-    match textureViolation with
-    | Some slot -> Error (sprintf "%s: channel %s texture layer in %s requires a Blend role" context (channelName channel) (describeSlot slot))
-    | None ->
     let declared =
         slots
         |> Array.choose (fun slot ->
-            match slot.Layered with
+            match slot.Ground with
             | None -> None
-            | Some layered ->
-            match declarationFor layered channel with
-            | None -> None
-            | Some declaration -> Some (slot, declaration.Role))
+            | Some ground ->
+                groundDeclaration ground Primary channel |> Option.map (fun role -> slot, role))
     match declared with
     | [||] -> Ok [| currentRole |]
     | entries ->
@@ -397,41 +406,46 @@ let private possibleRolesOf
     (context: string)
     (library: ShaderLibrary.ShaderLibrary)
     (target: RoleTarget)
+    (map: PaintMapId)
     (currentRoles: ChannelRoles) : Result<ChannelRole array array, string> =
-    match target.Membership with
-    | Resident (subs, submeshIndex, submeshCount) ->
-        let slots = residentSlots library target.Parent target.Assignments subs submeshIndex submeshCount
-        let mutable failure = None
-        let result = Array.zeroCreate<ChannelRole array> 4
-        let mutable i = 0
-        while failure.IsNone && i < 4 do
-            let channel = channelOrder.[i]
-            let current = roleOf channel currentRoles
-            match roleSetsForChannel context slots channel current with
-            | Error reason -> failure <- Some reason
-            | Ok roles -> result.[i] <- roles
-            i <- i + 1
-        match failure with
-        | Some reason -> Error reason
-        | None -> Ok result
-    | Unavailable _ ->
-        let candidates = candidateSlots library target.Parent target.Assignments
-        let result = Array.zeroCreate<ChannelRole array> 4
-        for i in 0 .. 3 do
-            let channel = channelOrder.[i]
-            let current = roleOf channel currentRoles
-            let roles =
-                candidates
-                |> Array.map (fun slot ->
-                    match slot.Layered with
-                    | None -> current
-                    | Some layered ->
-                    match declarationFor layered channel with
-                    | Some declaration -> declaration.Role
-                    | None -> current)
-            let distinct = distinctRoles roles
-            result.[i] <- if distinct.Length = 0 then [| current |] else distinct
-        Ok result
+    match map with
+    | Extra _ ->
+        Ok [| [| Independent |]; [| Independent |]; [| Independent |]; [| Independent |] |]
+    | Primary ->
+        match target.Membership with
+        | Resident (subs, submeshIndex, submeshCount) ->
+            let slots = residentSlots library target.Parent target.Assignments subs submeshIndex submeshCount
+            let mutable failure = None
+            let result = Array.zeroCreate<ChannelRole array> 4
+            let mutable i = 0
+            while failure.IsNone && i < 4 do
+                let channel = channelOrder.[i]
+                let current = roleOf channel currentRoles
+                match roleSetsForChannel context slots channel current with
+                | Error reason -> failure <- Some reason
+                | Ok roles -> result.[i] <- roles
+                i <- i + 1
+            match failure with
+            | Some reason -> Error reason
+            | None -> Ok result
+        | Unavailable _ ->
+            let candidates = candidateSlots library target.Parent target.Assignments
+            let result = Array.zeroCreate<ChannelRole array> 4
+            for i in 0 .. 3 do
+                let channel = channelOrder.[i]
+                let current = roleOf channel currentRoles
+                let roles =
+                    candidates
+                    |> Array.map (fun slot ->
+                        match slot.Ground with
+                        | None -> current
+                        | Some ground ->
+                            match groundDeclaration ground Primary channel with
+                            | Some role -> role
+                            | None -> current)
+                let distinct = distinctRoles roles
+                result.[i] <- if distinct.Length = 0 then [| current |] else distinct
+            Ok result
 
 let private membershipReason (membership: MaterialMembership) : string =
     match membership with
@@ -446,28 +460,48 @@ let private definitionNamesForChannel (library: ShaderLibrary.ShaderLibrary) (ta
     let names =
         slots
         |> Array.choose (fun slot ->
-            match slot.Layered with
-            | Some layered when (declarationFor layered channel).IsSome -> Some slot.Definition
+            match slot.Ground with
+            | Some ground when (groundDeclaration ground Primary channel).IsSome -> Some slot.Definition
             | _ -> None)
         |> Array.distinct
     if names.Length = 0 then "" else sprintf " in shader %s" (names |> Array.map (sprintf "'%s'") |> String.concat ", ")
 
-/// Validate a transition between two libraries/assignments on one target. A role-changing edit must
-/// prove every affected sample's Blend budget; damaged/unreadable paint or unresolved candidate
-/// membership rejects the change. Non-role edits remain allowed when candidate roles are unchanged.
+/// Extra maps carry no Blend role metadata: every lane is physically Independent. Role changes are
+/// never required there; any stale non-independent metadata is replaced without touching samples.
+let private normalizeExtraRoles (paints: SplatMap.PaintSet) : SplatMap.PaintSet * bool =
+    let mutable changed = false
+    let normalized =
+        Map.map (fun mapId paint ->
+            match mapId with
+            | Primary -> paint
+            | Extra _ ->
+                match paint with
+                | SplatMap.Painted map when map.Roles <> allIndependentRoles ->
+                    changed <- true
+                    SplatMap.Painted { map with Roles = allIndependentRoles }
+                | SplatMap.Damaged (reference, reason) when reference.Roles <> allIndependentRoles ->
+                    changed <- true
+                    SplatMap.Damaged ({ reference with Roles = allIndependentRoles }, reason)
+                | other -> other) paints
+    if changed then (normalized, true) else (paints, false)
+
+/// Validate a transition between two libraries/assignments on one target. A primary role-changing
+/// edit must prove every affected sample's Blend budget; damaged/unreadable primary paint or
+/// unresolved candidate membership rejects the change. Extra-map entries keep independent roles and
+/// never require a role change. Replacement of stored role metadata never touches samples.
 let validateTargetTransition
     (previousLibrary: ShaderLibrary.ShaderLibrary)
     (nextLibrary: ShaderLibrary.ShaderLibrary)
     (allowAmbiguousUnchanged: bool)
     (before: RoleTarget)
     (after: RoleTarget) : Result<RoleValidationResult, string> =
-    let beforeRoles = rolesOfPaint before.Paint
-    let afterRoles = rolesOfPaint after.Paint
-    match possibleRolesOf after.Context nextLibrary after afterRoles with
+    let beforeRoles = rolesOfPaint (Map.tryFind Primary before.Paint)
+    let afterRoles = rolesOfPaint (Map.tryFind Primary after.Paint)
+    match possibleRolesOf after.Context nextLibrary after Primary afterRoles with
     | Error reason -> Error reason
     | Ok newSets ->
     let oldSets =
-        match possibleRolesOf before.Context previousLibrary before beforeRoles with
+        match possibleRolesOf before.Context previousLibrary before Primary beforeRoles with
         | Ok value -> value
         | Error _ -> newSets
     let mutable failure = None
@@ -487,11 +521,11 @@ let validateTargetTransition
                     candidateSlots library target.Parent target.Assignments
                     |> Array.map (fun slot ->
                         let role =
-                            match slot.Layered with
+                            match slot.Ground with
                             | None -> afterRole
-                            | Some layered ->
-                                match declarationFor layered channel with
-                                | Some declaration -> declaration.Role
+                            | Some ground ->
+                                match groundDeclaration ground Primary channel with
+                                | Some role -> role
                                 | None -> afterRole
                         slot.Slot, role)
                 let beforeEntries = entriesOf previousLibrary before
@@ -513,8 +547,9 @@ let validateTargetTransition
     match failure with
     | Some reason -> Error reason
     | None ->
+    let extras, extraChanged = normalizeExtraRoles after.Paint
     if changed.Count = 0 then
-        Ok { UpdatedPaint = after.Paint; Changed = false; Roles = afterRoles; ChangedChannels = [] }
+        Ok { UpdatedPaint = extras; Changed = extraChanged; Roles = afterRoles; ChangedChannels = [] }
     else
     let changedList = List.ofSeq changed
     let channelList = changedList |> List.map channelName |> String.concat ", "
@@ -523,9 +558,9 @@ let validateTargetTransition
         |> List.map (fun channel -> definitionNamesForChannel nextLibrary after channel)
         |> List.distinct
         |> String.concat ""
-    match after.Paint with
+    match Map.tryFind Primary after.Paint with
     | None ->
-        Ok { UpdatedPaint = None; Changed = false; Roles = roles; ChangedChannels = changedList }
+        Ok { UpdatedPaint = extras; Changed = extraChanged; Roles = roles; ChangedChannels = changedList }
     | Some (SplatMap.Damaged (_, damageReason)) ->
         Error (sprintf "%s: channel %s%s cannot change role because paint is damaged (%s)" after.Context channelList definitions damageReason)
     | Some (SplatMap.Painted map) ->
@@ -533,7 +568,8 @@ let validateTargetTransition
         | Some sample ->
             Error (sprintf "%s: channel %s%s cannot change role: paint sample %d exceeds the 100%% Blend budget" after.Context channelList definitions sample)
         | None ->
-            Ok { UpdatedPaint = Some (SplatMap.Painted { map with Roles = roles }); Changed = true; Roles = roles; ChangedChannels = changedList }
+            let updatedPrimary = SplatMap.Painted { map with Roles = roles }
+            Ok { UpdatedPaint = Map.add Primary updatedPrimary extras; Changed = true; Roles = roles; ChangedChannels = changedList }
 
 /// Validate a shared library change on one stored target.
 let validateLibraryRoleChange
@@ -552,20 +588,41 @@ let validateAssignmentRoleChange
     validateTargetTransition library library sameAssignment before after
 
 /// Validate a target's stored state against the current library (used for registration/reload checks):
-/// target role agreement and the stored map's own Blend budget.
+/// target role agreement, every map's own Blend budget and damaged reference metadata. Extra maps must
+/// carry independent roles.
 let validateTarget (library: ShaderLibrary.ShaderLibrary) (target: RoleTarget) : Result<unit, string> =
     match validateTargetTransition library library false target target with
     | Error reason -> Error reason
     | Ok _ ->
-    match target.Paint with
-    | Some (SplatMap.Painted map) ->
-        match validateMapAgainstRoles map.Roles map with
-        | Error reason -> Error (sprintf "%s: %s" target.Context reason)
-        | Ok () -> Ok ()
-    | Some (SplatMap.Damaged (reference, _)) ->
-        match validateReference reference with
-        | Error reason -> Error (sprintf "%s: %s" target.Context reason)
-        | Ok () -> Ok ()
+    let mutable failure = None
+    for KeyValue (mapId, paint) in target.Paint do
+        if failure.IsNone then
+            let storedRoles =
+                match paint with
+                | SplatMap.Painted map -> map.Roles
+                | SplatMap.Damaged (reference, _) -> reference.Roles
+            let invalidExtra =
+                match mapId with
+                | Primary -> false
+                | Extra _ -> storedRoles <> allIndependentRoles
+            if invalidExtra then
+                failure <- Some (sprintf "%s: map '%s' channels must all be Independent" target.Context (SplatMap.mapIdName mapId))
+            else
+            match paint with
+            | SplatMap.Painted map ->
+                let roles =
+                    match mapId with
+                    | Primary -> map.Roles
+                    | Extra _ -> allIndependentRoles
+                match validateMapAgainstRoles roles map with
+                | Error reason -> failure <- Some (sprintf "%s: %s" target.Context reason)
+                | Ok () -> ()
+            | SplatMap.Damaged (reference, _) ->
+                match validateReference reference with
+                | Error reason -> failure <- Some (sprintf "%s: %s" target.Context reason)
+                | Ok () -> ()
+    match failure with
+    | Some reason -> Error reason
     | None -> Ok ()
 
 /// Human-readable channel label list for diagnostics.

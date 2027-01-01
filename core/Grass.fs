@@ -9,64 +9,58 @@ open SplatMap
 
 // ── authored model ──
 
-type GrassBinding =
-    | Constant of float32
-    | Painted of PaintChannel * Zero : float32 * Full : float32
+/// Shared scalar binding over map-qualified paint sources; grass uses numeric endpoints only.
+type GrassBinding = SplatMap.ScalarBinding<float32>
 
 type GrassColourMode =
     | Surface
     | Tinted
     | Custom
 
-// Lighting contrast and shaping parameters (spec 130 lighting, spec 131 authored on the contrast).
+// Lighting contrast and shaping parameters (spec 130 lighting, spec 131 authored on the contrast,
+// spec 132 painted per map).
 [<Struct>]
 type GrassShading =
-    { RootShadeSparse : float32
-      RootShadeDense : float32
-      TipLighten : float32
-      Transmission : float32
-      LeafGain : float32
-      PerBladeLean : float32
-      CurvatureLean : float32
-      ClumpLean : float32
-      BandLow : float32
-      BandHigh : float32
-      BandSoftness : float32
-      DiffuseFloor : float32
-      SlopeBias : float32 }
+    { RootShadeSparse : GrassBinding
+      RootShadeDense : GrassBinding
+      TipLighten : GrassBinding
+      Transmission : GrassBinding
+      LeafGain : GrassBinding
+      PerBladeLean : GrassBinding
+      CurvatureLean : GrassBinding
+      ClumpLean : GrassBinding
+      DiffuseFloor : GrassBinding
+      SlopeBias : GrassBinding }
 
 let defaultShading : GrassShading =
-    { RootShadeSparse = 0.78f
-      RootShadeDense = 0.40f
-      TipLighten = 1.18f
-      Transmission = 0.55f
-      LeafGain = 1.60f
-      PerBladeLean = 0.10f
-      CurvatureLean = 0.45f
-      ClumpLean = 0.45f
-      BandLow = 0.58f
-      BandHigh = 0.78f
-      BandSoftness = 0.06f
-      DiffuseFloor = 0.15f
-      SlopeBias = 3.00f }
+    { RootShadeSparse = ConstantValue 0.78f
+      RootShadeDense = ConstantValue 0.40f
+      TipLighten = ConstantValue 1.18f
+      Transmission = ConstantValue 0.55f
+      LeafGain = ConstantValue 1.60f
+      PerBladeLean = ConstantValue 0.10f
+      CurvatureLean = ConstantValue 0.45f
+      ClumpLean = ConstantValue 0.45f
+      DiffuseFloor = ConstantValue 0.15f
+      SlopeBias = ConstantValue 3.00f }
 
 // Colour contrast (spec 131): clump brightness/contrast, colour patch scale and grouping, warm tint.
 // Brightness is the average multiplier; contrast is the peak-to-peak spread around it, so the two
 // are independent of each other and of blade variation.
 [<Struct>]
 type GrassContrast =
-    { ClumpBrightness : float32
-      ClumpContrast : float32
-      ColourGrouping : float32
-      ColourPatchScale : float32
+    { ClumpBrightness : GrassBinding
+      ClumpContrast : GrassBinding
+      ColourGrouping : GrassBinding
+      ColourPatchScale : GrassBinding
       WarmTint : Vector3
       Shading : GrassShading }
 
 let defaultContrast : GrassContrast =
-    { ClumpBrightness = 1.0f
-      ClumpContrast = 0.24f
-      ColourGrouping = 0.6f
-      ColourPatchScale = 0.18f
+    { ClumpBrightness = ConstantValue 1.0f
+      ClumpContrast = ConstantValue 0.24f
+      ColourGrouping = ConstantValue 0.6f
+      ColourPatchScale = ConstantValue 0.18f
       WarmTint = Vector3(1.0f, 0.85f, 0.6f)
       Shading = defaultShading }
 
@@ -78,7 +72,7 @@ type GrassEffect =
       Curvature : GrassBinding
       Variation : GrassBinding
       WindResponse : GrassBinding
-      MaxSlopeDegrees : float32
+      MaxSlopeDegrees : GrassBinding
       ColourMode : GrassColourMode
       Tint : Vector3
       Custom : Vector3
@@ -120,15 +114,8 @@ let transmissionRange = 0.0f, 2.0f
 let leafGainRange = 0.01f, 8.0f
 let perBladeLeanRange = 0.0f, 0.5f
 let leanRange = 0.0f, 2.0f
-let bandThresholdRange = 0.01f, 0.99f
-let bandSoftnessMinimum = 0.001f
 let diffuseFloorRange = 0.0f, 0.95f
 let slopeBiasRange = 0.0f, 8.0f
-
-/// Editor drag maximum for band softness: validation requires softness strictly below half the band
-/// spacing, so the maximum keeps a margin and never drops below the minimum on a tight band.
-let bandSoftnessMaximum (shading: GrassShading) : float32 =
-    max bandSoftnessMinimum ((shading.BandHigh - shading.BandLow) * 0.5f * 0.999f)
 
 [<Literal>]
 let MaxSupportedDensity = 400.0f
@@ -191,13 +178,13 @@ let defaultWind : WindSettings =
 
 let defaultEffect : GrassEffect =
     { Enabled = true
-      Density = Constant 100.0f
-      Height = Constant 0.4f
-      Width = Constant 0.04f
-      Curvature = Constant 0.25f
-      Variation = Constant 0.5f
-      WindResponse = Constant 1.0f
-      MaxSlopeDegrees = 60.0f
+      Density = ConstantValue 100.0f
+      Height = ConstantValue 0.4f
+      Width = ConstantValue 0.04f
+      Curvature = ConstantValue 0.25f
+      Variation = ConstantValue 0.5f
+      WindResponse = ConstantValue 1.0f
+      MaxSlopeDegrees = ConstantValue 60.0f
       ColourMode = Surface
       Tint = Vector3(1.0f, 1.0f, 1.0f)
       Custom = Vector3(0.25f, 0.55f, 0.15f)
@@ -228,111 +215,169 @@ let validateWind (wind: WindSettings) : Result<unit, string> =
     else
         Ok ()
 
+/// A binding names a declared map and an active (Blend or Independent) channel on it; both
+/// endpoints must be in range even when the source map carries no paint.
 let private validateBinding
     (label: string)
     (range: float32 * float32)
-    (declared: PaintChannel -> bool)
+    (sourceRole: PaintSource -> ChannelRole option)
     (binding: GrassBinding) : Result<unit, string> =
     let minimum, maximum = range
     let checkValue label value =
         if inRange range value then Ok ()
         else Error (sprintf "%s %s %.4f must be finite and within %.3f..%.3f" label (if Single.IsFinite value then "value" else "non-finite value") value minimum maximum)
     match binding with
-    | Constant value -> checkValue label value
-    | Painted (channel, zero, full) ->
-    if not (declared channel) then
-        Error (sprintf "%s references undeclared channel %s" label (channelName channel))
-    else
+    | ConstantValue value -> checkValue label value
+    | PaintedValue (source, zero, full) ->
+    match sourceRole source with
+    | None ->
+        Error (sprintf "%s references undeclared %s channel %s" label (mapIdName source.Map) (channelName source.Channel))
+    | Some _ ->
     match checkValue (label + " zero endpoint") zero with
     | Error reason -> Error reason
     | Ok () -> checkValue (label + " full endpoint") full
+
+let private validateBindingList
+    (prefix: string)
+    (sourceRole: PaintSource -> ChannelRole option)
+    (fields: (string * (float32 * float32) * GrassBinding) list) : Result<unit, string> =
+    let failure =
+        fields
+        |> List.tryPick (fun (label, range, binding) ->
+            match validateBinding (prefix + label) range sourceRole binding with
+            | Error reason -> Some reason
+            | Ok () -> None)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
 
 let private validateColour (label: string) (value: Vector3) : Result<unit, string> =
     let isUnit (v: float32) = finite v && v >= 0.0f && v <= 1.0f
     if isUnit value.X && isUnit value.Y && isUnit value.Z then Ok ()
     else Error (sprintf "%s colour must be finite RGB within 0..1" label)
 
-let validateShading (shading: GrassShading) : Result<unit, string> =
-    let failures =
-        [ not (inRange rootShadeRange shading.RootShadeSparse), "grass shading RootShadeSparse must be finite and within 0.01..1"
-          not (inRange rootShadeRange shading.RootShadeDense), "grass shading RootShadeDense must be finite and within 0.01..1"
-          not (inRange tipLightenRange shading.TipLighten), "grass shading TipLighten must be finite and within 1.01..3"
-          not (inRange transmissionRange shading.Transmission), "grass shading Transmission must be finite and within 0..2"
-          not (inRange leafGainRange shading.LeafGain), "grass shading LeafGain must be finite and within 0.01..8"
-          not (inRange perBladeLeanRange shading.PerBladeLean), "grass shading PerBladeLean must be finite and within 0..0.5"
-          not (inRange leanRange shading.CurvatureLean), "grass shading CurvatureLean must be finite and within 0..2"
-          not (inRange leanRange shading.ClumpLean), "grass shading ClumpLean must be finite and within 0..2"
-          not (inRange bandThresholdRange shading.BandLow), "grass shading BandLow must be finite and within 0.01..0.99"
-          not (inRange bandThresholdRange shading.BandHigh), "grass shading BandHigh must be finite and within 0.01..0.99"
-          not (finite shading.BandSoftness) || shading.BandSoftness < bandSoftnessMinimum, "grass shading BandSoftness must be finite and at least 0.001"
-          not (inRange diffuseFloorRange shading.DiffuseFloor), "grass shading DiffuseFloor must be finite and within 0..0.95"
-          not (inRange slopeBiasRange shading.SlopeBias), "grass shading SlopeBias must be finite and within 0..8"
-          shading.RootShadeSparse <= shading.RootShadeDense, "grass shading RootShadeSparse must be greater than RootShadeDense"
-          shading.TipLighten <= shading.RootShadeSparse, "grass shading TipLighten must be greater than RootShadeSparse"
-          shading.BandLow >= shading.BandHigh, "grass shading BandLow must be less than BandHigh"
-          shading.BandSoftness >= (shading.BandHigh - shading.BandLow) * 0.5f, "grass shading BandSoftness must be less than half the band spacing" ]
-    match failures |> List.tryFind fst with
-    | Some (_, message) -> Error message
-    | None -> Ok ()
+/// Feasible coverage pairs for two bindings: matching endpoints for one source, the Blend simplex
+/// vertices for two primary Blend channels (their weights sum to at most one), and all four corners
+/// for distinct independent or mixed sources. A missing paint asset reads zero coverage, never
+/// exempting the ordering from validation.
+let private coverageVertices
+    (sourceRole: PaintSource -> ChannelRole option)
+    (left: GrassBinding)
+    (right: GrassBinding) : (float32 * float32) list =
+    match left, right with
+    | ConstantValue _, ConstantValue _ -> [ 0.0f, 0.0f ]
+    | PaintedValue _, ConstantValue _ -> [ 0.0f, 0.0f; 1.0f, 0.0f ]
+    | ConstantValue _, PaintedValue _ -> [ 0.0f, 0.0f; 0.0f, 1.0f ]
+    | PaintedValue (leftSource, _, _), PaintedValue (rightSource, _, _) when leftSource = rightSource ->
+        [ 0.0f, 0.0f; 1.0f, 1.0f ]
+    | PaintedValue (leftSource, _, _), PaintedValue (rightSource, _, _) ->
+        let sharedBlend =
+            leftSource.Map = Primary
+            && rightSource.Map = Primary
+            && sourceRole leftSource = Some ChannelRole.Blend
+            && sourceRole rightSource = Some ChannelRole.Blend
+        if sharedBlend then [ 0.0f, 0.0f; 1.0f, 0.0f; 0.0f, 1.0f ]
+        else [ 0.0f, 0.0f; 1.0f, 0.0f; 0.0f, 1.0f; 1.0f, 1.0f ]
 
-let validateContrast (contrast: GrassContrast) : Result<unit, string> =
+let private bindingValueAt (binding: GrassBinding) (weight: float32) : float32 =
+    match binding with
+    | ConstantValue value -> value
+    | PaintedValue (_, zero, full) -> zero + weight * (full - zero)
+
+/// The difference of two affine bindings is affine over the feasible coverage domain, so its
+/// extrema sit on the domain vertices.
+let private orderingHolds
+    (sourceRole: PaintSource -> ChannelRole option)
+    (greater: GrassBinding)
+    (lesser: GrassBinding) : bool =
+    coverageVertices sourceRole greater lesser
+    |> List.forall (fun (greaterWeight, lesserWeight) ->
+        bindingValueAt greater greaterWeight > bindingValueAt lesser lesserWeight)
+
+let validateShading (sourceRole: PaintSource -> ChannelRole option) (shading: GrassShading) : Result<unit, string> =
+    let fields =
+        [ "RootShadeSparse", rootShadeRange, shading.RootShadeSparse
+          "RootShadeDense", rootShadeRange, shading.RootShadeDense
+          "TipLighten", tipLightenRange, shading.TipLighten
+          "Transmission", transmissionRange, shading.Transmission
+          "LeafGain", leafGainRange, shading.LeafGain
+          "PerBladeLean", perBladeLeanRange, shading.PerBladeLean
+          "CurvatureLean", leanRange, shading.CurvatureLean
+          "ClumpLean", leanRange, shading.ClumpLean
+          "DiffuseFloor", diffuseFloorRange, shading.DiffuseFloor
+          "SlopeBias", slopeBiasRange, shading.SlopeBias ]
+    match validateBindingList "grass shading " sourceRole fields with
+    | Error reason -> Error reason
+    | Ok () ->
+    if not (orderingHolds sourceRole shading.RootShadeSparse shading.RootShadeDense) then
+        Error "grass shading RootShadeSparse must be greater than RootShadeDense"
+    elif not (orderingHolds sourceRole shading.TipLighten shading.RootShadeSparse) then
+        Error "grass shading TipLighten must be greater than RootShadeSparse"
+    else
+        Ok ()
+
+let validateContrast (sourceRole: PaintSource -> ChannelRole option) (contrast: GrassContrast) : Result<unit, string> =
     let tintInRange =
         inRange warmTintRange contrast.WarmTint.X
         && inRange warmTintRange contrast.WarmTint.Y
         && inRange warmTintRange contrast.WarmTint.Z
-    let failures =
-        [ not (inRange clumpBrightnessRange contrast.ClumpBrightness), "grass contrast ClumpBrightness must be finite and within 0.5..1.25"
-          not (inRange clumpContrastRange contrast.ClumpContrast), "grass contrast ClumpContrast must be finite and within 0..0.75"
-          not (inRange colourGroupingRange contrast.ColourGrouping), "grass contrast ColourGrouping must be finite and within 0..1"
-          not (inRange colourPatchScaleRange contrast.ColourPatchScale), "grass contrast ColourPatchScale must be finite and within 0.02..1"
-          not tintInRange, "grass contrast WarmTint must be finite RGB within 0..1" ]
-    match failures |> List.tryFind fst with
-    | Some (_, message) -> Error message
-    | None -> validateShading contrast.Shading
+    let fields =
+        [ "ClumpBrightness", clumpBrightnessRange, contrast.ClumpBrightness
+          "ClumpContrast", clumpContrastRange, contrast.ClumpContrast
+          "ColourGrouping", colourGroupingRange, contrast.ColourGrouping
+          "ColourPatchScale", colourPatchScaleRange, contrast.ColourPatchScale ]
+    match validateBindingList "grass contrast " sourceRole fields with
+    | Error reason -> Error reason
+    | Ok () ->
+    if not tintInRange then
+        Error "grass contrast WarmTint must be finite RGB within 0..1"
+    else validateShading sourceRole contrast.Shading
 
-do match validateShading defaultShading with
+do match validateContrast (fun _ -> None) defaultContrast with
     | Ok () -> ()
     | Error message -> failwith message
 
-do match validateContrast defaultContrast with
-    | Ok () -> ()
-    | Error message -> failwith message
+/// Every bindable grass control with its authored label and valid range, in uniform order.
+let bindingFields (effect: GrassEffect) : (string * (float32 * float32) * GrassBinding) list =
+    let contrast = effect.Contrast
+    let shading = contrast.Shading
+    [ "density", densityRange, effect.Density
+      "height", heightRange, effect.Height
+      "width", widthRange, effect.Width
+      "curvature", percentRange, effect.Curvature
+      "variation", percentRange, effect.Variation
+      "wind response", percentRange, effect.WindResponse
+      "max slope", maxSlopeRange, effect.MaxSlopeDegrees
+      "contrast ClumpBrightness", clumpBrightnessRange, contrast.ClumpBrightness
+      "contrast ClumpContrast", clumpContrastRange, contrast.ClumpContrast
+      "contrast ColourGrouping", colourGroupingRange, contrast.ColourGrouping
+      "contrast ColourPatchScale", colourPatchScaleRange, contrast.ColourPatchScale
+      "shading RootShadeSparse", rootShadeRange, shading.RootShadeSparse
+      "shading RootShadeDense", rootShadeRange, shading.RootShadeDense
+      "shading TipLighten", tipLightenRange, shading.TipLighten
+      "shading Transmission", transmissionRange, shading.Transmission
+      "shading LeafGain", leafGainRange, shading.LeafGain
+      "shading PerBladeLean", perBladeLeanRange, shading.PerBladeLean
+      "shading CurvatureLean", leanRange, shading.CurvatureLean
+      "shading ClumpLean", leanRange, shading.ClumpLean
+      "shading DiffuseFloor", diffuseFloorRange, shading.DiffuseFloor
+      "shading SlopeBias", slopeBiasRange, shading.SlopeBias ]
 
 let validateEffect
-    (declaredChannels: PaintChannel list)
+    (sourceRole: PaintSource -> ChannelRole option)
     (effect: GrassEffect) : Result<unit, string> =
-    let declared channel = declaredChannels |> List.contains channel
-    let check label range binding =
-        match validateBinding ("grass " + label) range declared binding with
-        | Error reason -> Error reason
-        | Ok () -> Ok ()
-    match check "density" densityRange effect.Density with
+    let fields =
+        bindingFields effect
+        |> List.take 7
+    match validateBindingList "grass " sourceRole fields with
     | Error reason -> Error reason
     | Ok () ->
-    match check "height" heightRange effect.Height with
-    | Error reason -> Error reason
-    | Ok () ->
-    match check "width" widthRange effect.Width with
-    | Error reason -> Error reason
-    | Ok () ->
-    match check "curvature" percentRange effect.Curvature with
-    | Error reason -> Error reason
-    | Ok () ->
-    match check "variation" percentRange effect.Variation with
-    | Error reason -> Error reason
-    | Ok () ->
-    match check "wind response" percentRange effect.WindResponse with
-    | Error reason -> Error reason
-    | Ok () ->
-    if not (inRange maxSlopeRange effect.MaxSlopeDegrees) then
-        Error "grass max slope must be finite and within 0..90 degrees"
-    else
     match validateColour "grass tint" effect.Tint with
     | Error reason -> Error reason
     | Ok () ->
     match validateColour "grass custom" effect.Custom with
     | Error reason -> Error reason
-    | Ok () -> validateContrast effect.Contrast
+    | Ok () -> validateContrast sourceRole effect.Contrast
 
 // ── evaluation / math ──
 
@@ -345,27 +390,82 @@ let coverageOf (coverage: Vector4) (channel: PaintChannel) : float32 =
         | Alpha -> coverage.W
     max 0.0f (min 1.0f value)
 
-let evaluateBinding (coverage: Vector4) (binding: GrassBinding) : float32 =
+/// A source whose map carries no paint asset reads zero coverage.
+let zeroCoverage (_: PaintSource) : Vector4 =
+    Vector4.Zero
+
+/// Evaluate a binding at one root: each painted source reads its own map's coverage.
+let evaluateBinding (coverage: PaintSource -> Vector4) (binding: GrassBinding) : float32 =
     match binding with
-    | Constant value -> value
-    | Painted (channel, zero, full) ->
-        let w = coverageOf coverage channel
+    | ConstantValue value -> value
+    | PaintedValue (source, zero, full) ->
+        let w = coverageOf (coverage source) source.Channel
         zero + w * (full - zero)
 
 let maxBindingValue (binding: GrassBinding) : float32 =
     match binding with
-    | Constant value -> value
-    | Painted (_, zero, full) -> max zero full
+    | ConstantValue value -> value
+    | PaintedValue (_, zero, full) -> max zero full
 
 let zeroBindingValue (binding: GrassBinding) : float32 =
     match binding with
-    | Constant value -> value
-    | Painted (_, zero, _) -> zero
+    | ConstantValue value -> value
+    | PaintedValue (_, zero, _) -> zero
 
-let bindingChannel (binding: GrassBinding) : PaintChannel option =
+let bindingSource (binding: GrassBinding) : PaintSource option =
     match binding with
-    | Constant _ -> None
-    | Painted (channel, _, _) -> Some channel
+    | ConstantValue _ -> None
+    | PaintedValue (source, _, _) -> Some source
+
+/// Numeric shading at one root: every control evaluated at that root's coverage.
+[<Struct>]
+type GrassShadingValues =
+    { RootShadeSparse : float32
+      RootShadeDense : float32
+      TipLighten : float32
+      Transmission : float32
+      LeafGain : float32
+      PerBladeLean : float32
+      CurvatureLean : float32
+      ClumpLean : float32
+      DiffuseFloor : float32
+      SlopeBias : float32 }
+
+/// Numeric contrast at one root: every control evaluated at that root's coverage.
+[<Struct>]
+type GrassContrastValues =
+    { ClumpBrightness : float32
+      ClumpContrast : float32
+      ColourGrouping : float32
+      ColourPatchScale : float32
+      WarmTint : Vector3
+      Shading : GrassShadingValues }
+
+let evaluateShading (coverage: PaintSource -> Vector4) (shading: GrassShading) : GrassShadingValues =
+    { RootShadeSparse = evaluateBinding coverage shading.RootShadeSparse
+      RootShadeDense = evaluateBinding coverage shading.RootShadeDense
+      TipLighten = evaluateBinding coverage shading.TipLighten
+      Transmission = evaluateBinding coverage shading.Transmission
+      LeafGain = evaluateBinding coverage shading.LeafGain
+      PerBladeLean = evaluateBinding coverage shading.PerBladeLean
+      CurvatureLean = evaluateBinding coverage shading.CurvatureLean
+      ClumpLean = evaluateBinding coverage shading.ClumpLean
+      DiffuseFloor = evaluateBinding coverage shading.DiffuseFloor
+      SlopeBias = evaluateBinding coverage shading.SlopeBias }
+
+let evaluateContrast (coverage: PaintSource -> Vector4) (contrast: GrassContrast) : GrassContrastValues =
+    { ClumpBrightness = evaluateBinding coverage contrast.ClumpBrightness
+      ClumpContrast = evaluateBinding coverage contrast.ClumpContrast
+      ColourGrouping = evaluateBinding coverage contrast.ColourGrouping
+      ColourPatchScale = evaluateBinding coverage contrast.ColourPatchScale
+      WarmTint = contrast.WarmTint
+      Shading = evaluateShading coverage contrast.Shading }
+
+let defaultShadingValues : GrassShadingValues =
+    evaluateShading zeroCoverage defaultShading
+
+let defaultContrastValues : GrassContrastValues =
+    evaluateContrast zeroCoverage defaultContrast
 
 let distanceFactor (quality: Quality) (distance: float32) : float32 =
     let parameters = qualityParams quality
@@ -394,16 +494,16 @@ let slopeDegrees (worldNormal: Vector3) : float32 =
     let y = max -1.0f (min 1.0f worldNormal.Y)
     MathF.Acos(y) * 180.0f / MathF.PI
 
-let rootShading (shading: GrassShading) (density: float32) : float32 =
+let rootShading (shading: GrassShadingValues) (density: float32) : float32 =
     let d = max 0.0f (min 1.0f (density / MaxSupportedDensity))
     shading.RootShadeSparse + (shading.RootShadeDense - shading.RootShadeSparse) * d
 
-let bladeShading (shading: GrassShading) (density: float32) (bladeT: float32) : float32 =
+let bladeShading (shading: GrassShadingValues) (density: float32) (bladeT: float32) : float32 =
     let root = rootShading shading density
     let t = max 0.0f (min 1.0f bladeT)
     root + (shading.TipLighten - root) * t
 
-let transmission (shading: GrassShading) (bladeT: float32) (toward: float32) (ndl: float32) : float32 =
+let transmission (shading: GrassShadingValues) (bladeT: float32) (toward: float32) (ndl: float32) : float32 =
     let t = max 0.0f (min 1.0f bladeT)
     let view = max 0.0f (min 1.0f toward)
     let n = max 0.0f (min 1.0f ndl)
@@ -412,36 +512,22 @@ let transmission (shading: GrassShading) (bladeT: float32) (toward: float32) (nd
 /// Per-clump colour multiplier (spec 131): `brightness + contrast * (field - 0.5)`, centred on the
 /// noise midpoint so the average multiplier is the authored brightness, raising contrast widens the
 /// spread symmetrically, and neither depends on blade variation.
-let clumpColour (contrast: GrassContrast) (colourClump: float32) : float32 =
+let clumpColour (contrast: GrassContrastValues) (colourClump: float32) : float32 =
     let field = max 0.0f (min 1.0f colourClump)
     contrast.ClumpBrightness + contrast.ClumpContrast * (field - 0.5f)
 
-let private smoothstep (edge0: float32) (edge1: float32) (x: float32) : float32 =
-    if edge1 <= edge0 then
-        if x < edge0 then 0.0f else 1.0f
-    else
-    let t = max 0.0f (min 1.0f ((x - edge0) / (edge1 - edge0)))
-    t * t * (3.0f - 2.0f * t)
-
-let celBand (shading: GrassShading) (ndl: float32) : float32 =
-    let n = max 0.0f (min 1.0f ndl)
-    let w = shading.BandSoftness
-    0.45f
-    + 0.25f * smoothstep (shading.BandLow - w) (shading.BandLow + w) n
-    + 0.30f * smoothstep (shading.BandHigh - w) (shading.BandHigh + w) n
-
-let pbrDiffuse (shading: GrassShading) (ndl: float32) : float32 =
+let pbrDiffuse (shading: GrassShadingValues) (ndl: float32) : float32 =
     let n = max 0.0f (min 1.0f ndl)
     shading.DiffuseFloor + (1.0f - shading.DiffuseFloor) * n
 
 /// Direct PBR sun response in the layered ground's units: the ground divides its direct diffuse by
 /// pi (`shaders/common/pbr.glsl`), so the grass diffuse and warm transmission sum is scaled the same
 /// way and blades at nominal shading are as bright as the ground they grow from.
-let pbrLight (shading: GrassShading) (ndl: float32) (warm: float32) (bladeT: float32) (toward: float32) : float32 =
+let pbrLight (shading: GrassShadingValues) (ndl: float32) (warm: float32) (bladeT: float32) (toward: float32) : float32 =
     (pbrDiffuse shading ndl + warm * transmission shading bladeT toward ndl) / MathF.PI
 
 let lightingVector
-    (shading: GrassShading)
+    (shading: GrassShadingValues)
     (worldNormal: Vector3)
     (variation: float32)
     (curvature: float32)
@@ -469,7 +555,7 @@ let lightingVector
     worldNormal * supportBias + horizontalLean + perturbation + windLean
 
 let lightingNormal
-    (shading: GrassShading)
+    (shading: GrassShadingValues)
     (worldNormal: Vector3)
     (variation: float32)
     (curvature: float32)

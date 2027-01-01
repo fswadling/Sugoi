@@ -123,12 +123,7 @@ let ``failed layered array rebuild keeps the previous bindings live`` () =
     let map = emptyMap 1 1
     let paintKey = "target"
     store.Paints.[paintKey] <-
-        { Device = System.IntPtr.Zero
-          Handle = System.IntPtr.Zero
-          Sampler = System.IntPtr.Zero
-          Width = 1
-          Height = 1
-          Uploaded = map }
+        { Width = 1; Height = 1; Uploaded = map }
     let projectStore = ProjectTextures.emptyStore ()
     let image (path: string) =
         projectStore.Images.[path] <-
@@ -141,12 +136,17 @@ let ``failed layered array rebuild keeps the previous bindings live`` () =
             match TextureLibrary.tryCreate name path None None None None library with
             | Ok value -> value
             | Error reason -> failwith reason) TextureLibrary.empty
-    let definition (resource: string) =
+    let program (resource: string) =
         let texture : Surface.LayeredTexture = { Resource = resource; TileMetres = 1.0f }
-        let composition : Surface.Composition =
-            { Lighting = Surface.Pbr
-              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
-        match ShaderLibrary.tryCreate "L" composition ShaderLibrary.empty with
+        let ground =
+            TestSupport.layeredSurface
+                Surface.ImportedBase
+                (Map.ofList [ SplatMap.Red, texture ])
+                [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend |]
+                None None
+        TestSupport.standardProgram ground
+    let definition (resource: string) =
+        match ShaderLibrary.tryCreate "L" (program resource) ShaderLibrary.empty with
         | Ok library -> library
         | Error reason -> failwith reason
     let fakeArray (prepared: PreparedArray) : LayerArrayTexture =
@@ -172,12 +172,7 @@ let ``only required layered definition and paint pairs build bindings`` () =
     let map = emptyMap 1 1
     for paintKey in [ "p1"; "p2" ] do
         store.Paints.[paintKey] <-
-            { Device = System.IntPtr.Zero
-              Handle = System.IntPtr.Zero
-              Sampler = System.IntPtr.Zero
-              Width = 1
-              Height = 1
-              Uploaded = map }
+            { Width = 1; Height = 1; Uploaded = map }
     let projectStore = ProjectTextures.emptyStore ()
     projectStore.Images.["textures/a.png"] <-
         { Width = 1; Height = 1; Pixels = [| 255uy; 0uy; 0uy; 255uy |]; Revision = "rev" }
@@ -185,16 +180,21 @@ let ``only required layered definition and paint pairs build bindings`` () =
         match TextureLibrary.tryCreate "a" "textures/a.png" None None None None TextureLibrary.empty with
         | Ok value -> value
         | Error reason -> failwith reason
-    let composition () : Surface.Composition =
+    let program () : Surface.Program =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = 1.0f }
-        { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
+        let ground =
+            TestSupport.layeredSurface
+                Surface.ImportedBase
+                (Map.ofList [ SplatMap.Red, texture ])
+                [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend |]
+                None None
+        TestSupport.standardProgram ground
     let definition (name: string) =
-        match ShaderLibrary.tryCreate name (composition ()) ShaderLibrary.empty with
+        match ShaderLibrary.tryCreate name (program ()) ShaderLibrary.empty with
         | Ok library -> library
         | Error reason -> failwith reason
     let library =
-        match ShaderLibrary.tryCreate "L2" (composition ()) (definition "L1") with
+        match ShaderLibrary.tryCreate "L2" (program ()) (definition "L1") with
         | Ok value -> value
         | Error reason -> failwith reason
     let mutable created = 0
@@ -216,12 +216,7 @@ let ``rename preflight reuses cached arrays through projected required pairs`` (
     let store = PaintStore.create System.IntPtr.Zero
     let map = emptyMap 1 1
     store.Paints.["target"] <-
-        { Device = System.IntPtr.Zero
-          Handle = System.IntPtr.Zero
-          Sampler = System.IntPtr.Zero
-          Width = 1
-          Height = 1
-          Uploaded = map }
+        { Width = 1; Height = 1; Uploaded = map }
     let projectStore = ProjectTextures.emptyStore ()
     projectStore.Images.["textures/a.png"] <-
         { Width = 1; Height = 1; Pixels = [| 255uy; 0uy; 0uy; 255uy |]; Revision = "rev" }
@@ -229,12 +224,17 @@ let ``rename preflight reuses cached arrays through projected required pairs`` (
         match TextureLibrary.tryCreate "a" "textures/a.png" None None None None TextureLibrary.empty with
         | Ok value -> value
         | Error reason -> failwith reason
-    let composition : Surface.Composition =
+    let program =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = 1.0f }
-        { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
+        let ground =
+            TestSupport.layeredSurface
+                Surface.ImportedBase
+                (Map.ofList [ SplatMap.Red, texture ])
+                [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend |]
+                None None
+        TestSupport.standardProgram ground
     let original =
-        match ShaderLibrary.tryCreate "Old" composition ShaderLibrary.empty with
+        match ShaderLibrary.tryCreate "Old" program ShaderLibrary.empty with
         | Ok value -> value
         | Error reason -> failwith reason
     let renamed =
@@ -263,12 +263,7 @@ let ``cached layer arrays are reused without touching source pixels`` () =
     let store = PaintStore.create System.IntPtr.Zero
     let map = emptyMap 1 1
     store.Paints.["target"] <-
-        { Device = System.IntPtr.Zero
-          Handle = System.IntPtr.Zero
-          Sampler = System.IntPtr.Zero
-          Width = 1
-          Height = 1
-          Uploaded = map }
+        { Width = 1; Height = 1; Uploaded = map }
     let projectStore = ProjectTextures.emptyStore ()
     projectStore.Images.["textures/a.png"] <-
         { Width = 1; Height = 1; Pixels = [| 255uy; 0uy; 0uy; 255uy |]; Revision = "rev" }
@@ -278,10 +273,13 @@ let ``cached layer arrays are reused without touching source pixels`` () =
         | Error reason -> failwith reason
     let definition (tile: float32) =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = tile }
-        let composition : Surface.Composition =
-            { Lighting = Surface.Pbr
-              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
-        match ShaderLibrary.tryCreate "L" composition ShaderLibrary.empty with
+        let ground =
+            TestSupport.layeredSurface
+                Surface.ImportedBase
+                (Map.ofList [ SplatMap.Red, texture ])
+                [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend |]
+                None None
+        match ShaderLibrary.tryCreate "L" (TestSupport.standardProgram ground) ShaderLibrary.empty with
         | Ok library -> library
         | Error reason -> failwith reason
     let mutable created = 0
@@ -305,16 +303,15 @@ let ``cached layer arrays are reused without touching source pixels`` () =
         | Ok () -> Assert.Equal(createdFirst, created)
 
 [<Fact>]
-let ``cel layer flags include emissive but ignore roughness and metallic`` () =
-    let cel = PaintStore.layerModeFlags Surface.Cel true 2.0f true true true true
-    Assert.Equal(2.0f, cel.X)
-    Assert.Equal(1.0f, cel.Y)
-    Assert.Equal(0.0f, cel.Z)
-    Assert.Equal(0.0f, cel.W)
-    let pbr = PaintStore.layerModeFlags Surface.Pbr true 1.0f true true true true
+let ``layer mode flags follow the enabled layer and its present roles`` () =
+    let pbr = PaintStore.layerModeFlags true 1.0f true true true true
     Assert.Equal(Vector4(1.0f, 1.0f, 1.0f, 1.0f), pbr)
-    let omitted = PaintStore.layerModeFlags Surface.Cel true 2.0f false false false false
-    Assert.Equal(Vector4.Zero, omitted)
+    let twoComponent = PaintStore.layerModeFlags true 2.0f true true true true
+    Assert.Equal(Vector4(2.0f, 1.0f, 1.0f, 1.0f), twoComponent)
+    let omitted = PaintStore.layerModeFlags false 2.0f true true true true
+    Assert.Equal(Vector4(0.0f, 1.0f, 1.0f, 1.0f), omitted)
+    let empty = PaintStore.layerModeFlags true 1.0f false false false false
+    Assert.Equal(Vector4.Zero, empty)
 
 [<Fact>]
 let ``blob write read missing corruption and reuse`` () =
@@ -358,31 +355,45 @@ let private fakeArrayOf (prepared: PreparedArray) : LayerArrayTexture =
       Width = prepared.Width; Height = prepared.Height; Format = prepared.Format
       CacheKey = prepared.CacheKey; Bytes = prepared.Bytes }
 
-let private fakePainting (map: Map) : PaintTexture =
+let private fakePaintArray (spec: PaintArraySpec) : PaintArrayTexture =
     { Device = System.IntPtr.Zero; Handle = System.IntPtr.Zero; Sampler = System.IntPtr.Zero
-      Width = map.Width; Height = map.Height; Uploaded = map }
+      Width = spec.Width; Height = spec.Height; Layers = max 1 spec.Layers; CacheKey = spec.CacheKey
+      ContentInvalid = false }
 
 [<Fact>]
-let ``scalar binding vectors encode modes channels endpoints and channel roles`` () =
-    Assert.Equal(Vector4.Zero, PaintStore.scalarBindingVector None)
-    Assert.Equal(Vector4(1.0f, 0.0f, 0.0f, 0.7f), PaintStore.scalarBindingVector (Some (Surface.Constant 0.7f)))
+let ``scalar binding vectors encode modes slices channels endpoints and channel roles`` () =
+    let primary channel = TestSupport.primarySource channel
+    let primarySlices = Map.ofList [ SplatMap.Primary, 0 ]
+    Assert.Equal(Vector4.Zero, PaintStore.scalarBindingVector primarySlices None)
+    Assert.Equal(Vector4(1.0f, 0.0f, 0.0f, 0.7f), PaintStore.scalarBindingVector primarySlices (Some (ConstantValue 0.7f)))
     Assert.Equal(
         Vector4(2.0f, 2.0f, 0.2f, 0.8f),
-        PaintStore.scalarBindingVector (Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.2f, 0.8f))))
+        PaintStore.scalarBindingVector primarySlices (Some (PaintedValue (primary Blue, Surface.Explicit 0.2f, 0.8f))))
     Assert.Equal(
         Vector4(3.0f, 0.0f, 0.0f, 0.2f),
-        PaintStore.scalarBindingVector (Some (Surface.Painted (SplatMap.Red, Surface.OriginalMaterial, 0.2f))))
+        PaintStore.scalarBindingVector primarySlices (Some (PaintedValue (primary Red, Surface.OriginalMaterial, 0.2f))))
+    // A missing slice reserves -1 so the shader evaluates the zero endpoint.
+    Assert.Equal(
+        Vector4(2.0f, -1.0f, 0.2f, 0.8f),
+        PaintStore.scalarBindingVector Map.empty (Some (PaintedValue (primary Blue, Surface.Explicit 0.2f, 0.8f))))
+    // An extra map's slice is packed as 4 * slice + channel.
+    let extraId = Guid.NewGuid()
+    let slices = Map.ofList [ SplatMap.Primary, 0; SplatMap.Extra extraId, 1 ]
+    Assert.Equal(
+        Vector4(2.0f, 5.0f, 0.2f, 0.8f),
+        PaintStore.scalarBindingVector slices (Some (PaintedValue ({ Map = SplatMap.Extra extraId; Channel = Green }, Surface.Explicit 0.2f, 0.8f))))
     let surface =
         TestSupport.noTextureLayered
-            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
+            [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend
+               TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
                TestSupport.declaration SplatMap.Alpha "Metal" SplatMap.Independent |]
-            (Some (Surface.Constant 0.7f))
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
-    Assert.Equal(Vector4(0.0f, 0.0f, 1.0f, 1.0f), PaintStore.channelRoleVector surface)
-    Assert.Equal(Vector4(1.0f, 0.0f, 0.0f, 0.7f), PaintStore.roughnessBindingVector surface)
-    Assert.Equal(Vector4(3.0f, 2.0f, 0.0f, 0.2f), PaintStore.metallicBindingVector surface)
+            (Some (ConstantValue 0.7f))
+            (Some (PaintedValue (primary Blue, Surface.OriginalMaterial, 0.2f)))
+    // Blend is 0; Independent and Unused are 1 (Unused declares no role in the paint system).
+    Assert.Equal(Vector4(0.0f, 1.0f, 1.0f, 1.0f), PaintStore.channelRoleVector surface)
+    Assert.Equal(Vector4(1.0f, 0.0f, 0.0f, 0.7f), PaintStore.scalarBindingVectorWith primarySlices surface.Roughness)
+    Assert.Equal(Vector4(3.0f, 2.0f, 0.0f, 0.2f), PaintStore.scalarBindingVectorWith primarySlices surface.Metallic)
     Assert.Equal(11u, SurfaceBinding.samplerCount Surface.StaticLayeredPbr)
-    Assert.Equal(7u, SurfaceBinding.samplerCount Surface.StaticLayeredCel)
 
 [<Fact>]
 let ``no-map layered bindings build zero-coverage sampler roles and binding vectors`` () =
@@ -397,9 +408,9 @@ let ``no-map layered bindings build zero-coverage sampler roles and binding vect
             Surface.ImportedBase
             (Map.ofList [ Red, grass ])
             [| TestSupport.declaration Blue "Polish" Independent |]
-            (Some (Surface.Painted (Blue, Surface.Explicit 0.8f, 0.2f)))
-            (Some (Surface.Painted (Blue, Surface.OriginalMaterial, 0.0f)))
-    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+            (Some (PaintedValue (TestSupport.primarySource Blue, Surface.Explicit 0.8f, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource Blue, Surface.OriginalMaterial, 0.0f)))
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
     let projectStore = ProjectTextures.emptyStore ()
     projectStore.Images.["textures/grass.png"] <-
         { Width = 1; Height = 1; Pixels = [| 255uy; 0uy; 0uy; 255uy |]; Revision = "rev" }
@@ -412,31 +423,35 @@ let ``no-map layered bindings build zero-coverage sampler roles and binding vect
     | Ok () ->
         let binding = store.Layered.[("L", "")]
         Assert.True(binding.ImportedBase)
-        Assert.Equal(Vector4(0.0f, 0.0f, 1.0f, 0.0f), binding.ChannelRole)
+        // Red is Blend (0) and Blue Independent (1).
+        Assert.Equal(Vector4(0.0f, 1.0f, 1.0f, 1.0f), binding.ChannelRole)
+        // A blank paint key binds only layer zero (Primary), so packed indices use slice zero.
+        Assert.Equal<Map<SplatMap.PaintMapId, int>>(Map.ofList [ SplatMap.Primary, 0 ], binding.Slices)
         Assert.Equal(Vector4(2.0f, 2.0f, 0.8f, 0.2f), binding.RoughBinding)
         Assert.Equal(Vector4(3.0f, 2.0f, 0.0f, 0.0f), binding.MetalBinding)
         Assert.Equal(binding.ChannelRole, binding.ChannelRoles)
         Assert.Equal(binding.RoughBinding, binding.RoughnessBinding)
         Assert.Equal(binding.MetalBinding, binding.MetallicBinding)
-        // Five PBR layer-array samplers plus the shared zero-coverage splat.
+        Assert.Equal(-1, PaintStore.sliceOf binding { Map = SplatMap.Extra (Guid.NewGuid()); Channel = Red })
+        // Five PBR layer-array samplers plus the shared zero-coverage paint array.
         Assert.Equal(6, binding.Samplers.Length)
         let zero = store.ZeroSplat |> Option.get
         Assert.Equal(1, zero.Width)
         Assert.Equal(1, zero.Height)
+        Assert.Equal(1, zero.Layers)
         Assert.Equal(5, created)
 
 [<Fact>]
-let ``role and binding refresh updates vectors and cel ignores PBR bindings`` () =
+let ``role and binding refresh updates vectors without a stale cache`` () =
     let store = PaintStore.create System.IntPtr.Zero
     let textures = TextureLibrary.empty
     let projectStore = ProjectTextures.emptyStore ()
     let pbrSurface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.8f, 0.2f)))
-            (Some (Surface.Painted (SplatMap.Blue, Surface.Explicit 0.0f, 1.0f)))
-    let pbrLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr pbrSurface) ShaderLibrary.empty
-    let celLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Cel pbrSurface) ShaderLibrary.empty
+            (Some (PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.Explicit 0.8f, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.Explicit 0.0f, 1.0f)))
+    let pbrLibrary = addLayeredDefinition "L" (TestSupport.standardProgram pbrSurface) ShaderLibrary.empty
     let pairs = [| struct ("L", "") |]
     match refreshLayeredUsing fakeArrayOf store pbrLibrary textures projectStore pairs with
     | Error reasons -> Assert.Fail (String.concat "; " reasons)
@@ -444,29 +459,20 @@ let ``role and binding refresh updates vectors and cel ignores PBR bindings`` ()
         let pbr = store.Layered.[("L", "")]
         Assert.NotEqual(Vector4.Zero, pbr.RoughBinding)
         Assert.NotEqual(Vector4.Zero, pbr.MetalBinding)
-        Assert.Equal(Vector4(0.0f, 0.0f, 1.0f, 0.0f), pbr.ChannelRole)
+        Assert.Equal(Vector4(1.0f, 1.0f, 1.0f, 1.0f), pbr.ChannelRole)
         Assert.Equal(6, pbr.Samplers.Length)
-    match refreshLayeredUsing fakeArrayOf store celLibrary textures projectStore pairs with
-    | Error reasons -> Assert.Fail (String.concat "; " reasons)
-    | Ok () ->
-        let cel = store.Layered.[("L", "")]
-        Assert.Equal(Vector4.Zero, cel.RoughBinding)
-        Assert.Equal(Vector4.Zero, cel.MetalBinding)
-        Assert.Equal(Vector4(0.0f, 0.0f, 1.0f, 0.0f), cel.ChannelRole)
-        // Three cel layer arrays plus the splat sampler.
-        Assert.Equal(4, cel.Samplers.Length)
     // Refresh after a binding edit exposes the new vectors without a stale cache.
     let edited =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Blend |]
-            (Some (Surface.Constant 0.3f))
+            (Some (ConstantValue 0.3f))
             None
-    let editedLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr edited) ShaderLibrary.empty
+    let editedLibrary = addLayeredDefinition "L" (TestSupport.standardProgram edited) ShaderLibrary.empty
     match refreshLayeredUsing fakeArrayOf store editedLibrary textures projectStore pairs with
     | Error reasons -> Assert.Fail (String.concat "; " reasons)
     | Ok () ->
         let binding = store.Layered.[("L", "")]
-        Assert.Equal(Vector4.Zero, binding.ChannelRole)
+        Assert.Equal(Vector4(1.0f, 1.0f, 0.0f, 1.0f), binding.ChannelRole)
         Assert.Equal(Vector4(1.0f, 0.0f, 0.0f, 0.3f), binding.RoughBinding)
         Assert.Equal(Vector4.Zero, binding.MetalBinding)
 
@@ -479,11 +485,11 @@ let ``no-map technique selection keeps layered PBR only when a binding is active
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = { Whole = Some (testAssignment shader); Slots = [||] }
-          Paint = None }
+          Paints = Map.empty }
     let active =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Constant 0.7f))
+            (Some (ConstantValue 0.7f))
             None
     let inactive =
         TestSupport.noTextureLayered
@@ -497,29 +503,31 @@ let ``no-map technique selection keeps layered PBR only when a binding is active
             None None
     let library =
         ShaderLibrary.empty
-        |> addLayeredDefinition "Active" (TestSupport.layeredComposition Surface.Pbr active)
-        |> addLayeredDefinition "Inactive" (TestSupport.layeredComposition Surface.Pbr inactive)
-        |> addLayeredDefinition "Stone" (TestSupport.layeredComposition Surface.Pbr layeredBase)
-        |> addLayeredDefinition "CelActive" (TestSupport.layeredComposition Surface.Cel active)
+        |> addLayeredDefinition "Active" (TestSupport.standardProgram active)
+        |> addLayeredDefinition "Inactive" (TestSupport.standardProgram inactive)
+        |> addLayeredDefinition "Stone" (TestSupport.standardProgram layeredBase)
     let slice shader paint =
-        let state = { makeState shader with Paint = paint }
+        let state = { makeState shader with Paints = paint }
         SurfaceResolver.propSliceWithKey library state renderer "key"
-    let activeSlice = slice "Active" None
+    let activeSlice = slice "Active" Map.empty
     Assert.Equal(Surface.StaticLayeredPbr, activeSlice.[0].Technique)
     Assert.Equal("Active", activeSlice.[0].LayeredKey)
     Assert.Equal("", activeSlice.[0].PaintKey)
-    let inactiveSlice = slice "Inactive" None
+    let inactiveSlice = slice "Inactive" Map.empty
     Assert.Equal(Surface.StaticPbr, inactiveSlice.[0].Technique)
+    Assert.Equal("", inactiveSlice.[0].LayeredKey)
     Assert.Equal("", inactiveSlice.[0].PaintKey)
-    let stoneSlice = slice "Stone" None
+    let stoneSlice = slice "Stone" Map.empty
     Assert.Equal(Surface.StaticTexturePbr, stoneSlice.[0].Technique)
     Assert.Equal("stone", stoneSlice.[0].Resource)
     Assert.Equal("", stoneSlice.[0].PaintKey)
-    let celSlice = slice "CelActive" None
-    Assert.Equal(Surface.StaticCel, celSlice.[0].Technique)
-    let paintedSlice = slice "Active" (Some (Painted (emptyMap 1 1)))
+    let paintedSlice = slice "Active" (TestSupport.paintSetOf (Some (SplatMap.Painted (emptyMap 1 1))))
     Assert.Equal(Surface.StaticLayeredPbr, paintedSlice.[0].Technique)
     Assert.Equal("key", paintedSlice.[0].PaintKey)
+    // A plain ground binds no paint array even when its maps carry samples.
+    let paintedPlain = slice "Inactive" (TestSupport.paintSetOf (Some (SplatMap.Painted (emptyMap 1 1))))
+    Assert.Equal(Surface.StaticPbr, paintedPlain.[0].Technique)
+    Assert.Equal("", paintedPlain.[0].PaintKey)
 
 [<Fact>]
 let ``preflight stages stale and missing paint textures verifies bindings and evicts only unneeded keys`` () =
@@ -527,31 +535,33 @@ let ``preflight stages stale and missing paint textures verifies bindings and ev
     let surface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Constant 0.7f))
+            (Some (ConstantValue 0.7f))
             None
-    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
     let textures = TextureLibrary.empty
     let projectStore = ProjectTextures.emptyStore ()
     let mutable createdPaints = 0
-    let createPaint (map: Map) : PaintTexture =
+    let createPaint (spec: PaintArraySpec) : PaintArrayTexture =
         createdPaints <- createdPaints + 1
-        fakePainting map
+        fakePaintArray spec
     let draft = mapWith 1 1 [| 0uy; 0uy; 128uy; 0uy |] allBlendRoles
     let authored = mapWith 1 1 [| 0uy; 0uy; 64uy; 0uy |] allBlendRoles
-    store.Paints.["k"] <- fakePainting draft
-    store.Snapshots.["k"] <- Array.copy draft.Weights
-    store.Paints.["stale"] <- fakePainting authored
-    store.Snapshots.["stale"] <- Array.copy authored.Weights
+    let key = paintKeyOf "k" SplatMap.Primary
+    let staleKey = paintKeyOf "stale" SplatMap.Primary
+    store.Paints.[key] <- { Width = 1; Height = 1; Uploaded = draft }
+    store.Snapshots.[key] <- Array.copy draft.Weights
+    store.Paints.[staleKey] <- { Width = 1; Height = 1; Uploaded = authored }
+    store.Snapshots.[staleKey] <- Array.copy authored.Weights
     let pairs = [| struct ("L", "k") |]
-    let paints = [| struct ("k", authored) |]
+    let paints = [| struct (key, authored) |]
     match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs paints with
     | Error reasons -> Assert.Fail (String.concat "; " reasons)
     | Ok () ->
         // The stale draft snapshot was replaced by the proposed authored map.
         Assert.Equal(1, createdPaints)
-        Assert.Equal(authored, store.Paints.["k"].Uploaded)
-        Assert.Equal<byte array>(authored.Weights, store.Snapshots.["k"])
-        Assert.False(store.Paints.ContainsKey "stale")
+        Assert.Equal(authored, store.Paints.[key].Uploaded)
+        Assert.Equal<byte array>(authored.Weights, store.Snapshots.[key])
+        Assert.False(store.Paints.ContainsKey staleKey)
         Assert.True(store.Layered.ContainsKey ("L", "k"))
         match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs paints with
         | Error reasons -> Assert.Fail (String.concat "; " reasons)
@@ -568,11 +578,11 @@ let ``preflight stages stale and missing paint textures verifies bindings and ev
         Assert.True(obj.ReferenceEquals(viewBefore, store.Layered))
         Assert.Equal<string array>(keysBefore, store.Paints.Keys |> Seq.sort |> Seq.toArray)
     // A staging failure rolls back staged resources and preserves live bindings and paints.
-    let failingPaint (_: Map) : PaintTexture = failwith "simulated texture creation failure"
-    match preflightLayeredUsing fakeArrayOf failingPaint store library textures projectStore [| struct ("L", "new") |] [| struct ("new", authored) |] with
+    let failingPaint (_: PaintArraySpec) : PaintArrayTexture = failwith "simulated texture creation failure"
+    match preflightLayeredUsing fakeArrayOf failingPaint store library textures projectStore [| struct ("L", "new") |] [| struct (paintKeyOf "new" SplatMap.Primary, authored) |] with
     | Ok () -> Assert.Fail "a staging failure must fail preflight"
     | Error reasons ->
-        Assert.Contains("could not be prepared", String.concat "; " reasons)
+        Assert.Contains("paint array", String.concat "; " reasons)
         Assert.True(obj.ReferenceEquals(viewBefore, store.Layered))
         Assert.Equal<string array>(keysBefore, store.Paints.Keys |> Seq.sort |> Seq.toArray)
 
@@ -585,10 +595,9 @@ let ``project-texture-base layered bindings without added texture layers use the
             (Surface.ProjectBase baseTexture)
             Map.empty
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
             None
-    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
-    let celLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Cel surface) ShaderLibrary.empty
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
     let textures =
         match TextureLibrary.tryCreate "stone" "textures/stone.png" None (Some "textures/stone_r.png") None None TextureLibrary.empty with
         | Ok value -> value
@@ -611,16 +620,8 @@ let ``project-texture-base layered bindings without added texture layers use the
         Assert.Equal(Vector4(1.0f, 2.0f, 0.0f, 0.0f), binding.BaseInfo)
         Assert.Equal(Vector4(1.0f, 0.0f, 1.0f, 0.0f), binding.BaseMode)
         Assert.Equal(Vector4(3.0f, 2.0f, 0.0f, 0.2f), binding.RoughBinding)
-        // Five base samplers + five neutral layer-array samplers + the zero-coverage splat.
+        // Five base samplers + five neutral layer-array samplers + the zero-coverage paint array.
         Assert.Equal(11, binding.Samplers.Length)
-    match refreshLayeredUsing fakeArrayOf store celLibrary textures projectStore pairs with
-    | Error reasons -> Assert.Fail (String.concat "; " reasons)
-    | Ok () ->
-        let binding = store.Layered.[("L", "")]
-        Assert.False(binding.ImportedBase)
-        Assert.Equal(Vector4.Zero, binding.RoughBinding)
-        // Three cel base samplers + three neutral layer arrays + the splat.
-        Assert.Equal(7, binding.Samplers.Length)
 
 [<Fact>]
 let ``preflight no-map zero-coverage pairs need no paint texture`` () =
@@ -628,13 +629,288 @@ let ``preflight no-map zero-coverage pairs need no paint texture`` () =
     let surface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Constant 0.5f))
+            (Some (ConstantValue 0.5f))
             None
-    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
     let textures = TextureLibrary.empty
     let projectStore = ProjectTextures.emptyStore ()
-    match preflightLayeredUsing fakeArrayOf fakePainting store library textures projectStore [| struct ("L", "") |] [||] with
+    match preflightLayeredUsing fakeArrayOf fakePaintArray store library textures projectStore [| struct ("L", "") |] [||] with
     | Error reasons -> Assert.Fail (String.concat "; " reasons)
     | Ok () ->
         Assert.True(store.Layered.ContainsKey ("L", ""))
         Assert.Empty(store.Paints)
+
+
+[<Fact>]
+let ``removing the primary map while an extra remains replaces the array and clears the primary slice`` () =
+    let store = PaintStore.create System.IntPtr.Zero
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap = { Id = extraId; Name = "Vegetation"; Channels = { Red = Some "Density"; Green = None; Blue = None; Alpha = None } }
+    let extraSource : SplatMap.PaintSource = { Map = SplatMap.Extra extraId; Channel = Red }
+    let ground =
+        { Surface.defaultGround with
+            ExtraMaps = [| extra |]
+            Roughness = Some (PaintedValue (extraSource, Surface.Explicit 0.2f, 0.9f)) }
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram ground) ShaderLibrary.empty
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let specs = ResizeArray<PaintArraySpec>()
+    let createPaint (spec: PaintArraySpec) : PaintArrayTexture =
+        specs.Add spec
+        fakePaintArray spec
+    let independentRoles = TestSupport.rolesOf Independent Independent Independent Independent
+    let primaryMap = TestSupport.mapWith 1 1 [| 255uy; 0uy; 0uy; 0uy |] allBlendRoles
+    let extraMap = TestSupport.mapWith 1 1 [| 0uy; 0uy; 0uy; 0uy |] independentRoles
+    let pairs = [| struct ("L", "k") |]
+    let bothPaints =
+        [| struct (paintKeyOf "k" SplatMap.Primary, primaryMap)
+           struct (paintKeyOf "k" (SplatMap.Extra extraId), extraMap) |]
+    let extraOnly = [| struct (paintKeyOf "k" (SplatMap.Extra extraId), extraMap) |]
+    // Both maps: two slices with Primary populated.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs bothPaints with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(1, specs.Count)
+    Assert.Equal(2, specs.[0].Layers)
+    Assert.True(specs.[0].Slices.[0].IsSome)
+    let bothKey = store.Layered.[("L", "k")].PaintArrayKey
+    let bothTexture = store.PaintArrays.[bothKey]
+    // Reset Primary while the extra stays painted: the array is replaced and its primary slice cleared.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs extraOnly with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(2, specs.Count)
+    Assert.Equal(2, specs.[1].Layers)
+    Assert.True(specs.[1].Slices.[0].IsNone)
+    Assert.True(specs.[1].Slices.[1].IsSome)
+    let clearedKey = store.Layered.[("L", "k")].PaintArrayKey
+    Assert.NotEqual(bothKey, clearedKey)
+    Assert.False(obj.ReferenceEquals(bothTexture, store.PaintArrays.[clearedKey]))
+    Assert.False(store.PaintArrays.ContainsKey bothKey)
+    Assert.False(store.Paints.ContainsKey (paintKeyOf "k" SplatMap.Primary))
+    // Undo restores Primary's content with a freshly built populated slice.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs bothPaints with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(3, specs.Count)
+    Assert.Equal(2, specs.[2].Layers)
+    Assert.True(specs.[2].Slices.[0].IsSome)
+    // Redo (same reset again) and an identical redo state reuse the content-keyed array without churn.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs extraOnly with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(4, specs.Count)
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs extraOnly with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(4, specs.Count)
+
+[<Fact>]
+let ``a failed replacement paint upload leaves the accepted arrays snapshots and bindings untouched`` () =
+    let store = PaintStore.create System.IntPtr.Zero
+    let surface =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] (Some (ConstantValue 0.7f)) None
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let key = paintKeyOf "k" SplatMap.Primary
+    let pairs = [| struct ("L", "k") |]
+    let accepted = TestSupport.mapWith 1 1 [| 0uy; 0uy; 128uy; 0uy |] allBlendRoles
+    match preflightLayeredUsing fakeArrayOf fakePaintArray store library textures projectStore pairs [| struct (key, accepted) |] with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    let viewBefore = store.Layered
+    let arraysBefore = store.PaintArrays.Keys |> Seq.sort |> Seq.toArray
+    let paintBefore = store.Paints.[key]
+    let snapshotBefore = Array.copy store.Snapshots.[key]
+    let changed = TestSupport.mapWith 1 1 [| 0uy; 0uy; 200uy; 0uy |] allBlendRoles
+    let failingPaint (_: PaintArraySpec) : PaintArrayTexture = failwith "simulated upload failure"
+    match preflightLayeredUsing fakeArrayOf failingPaint store library textures projectStore pairs [| struct (key, changed) |] with
+    | Ok () -> Assert.Fail "a failed replacement upload must fail preflight"
+    | Error reasons -> Assert.Contains("paint array", String.concat "; " reasons)
+    Assert.True(obj.ReferenceEquals(viewBefore, store.Layered))
+    Assert.Equal<string array>(arraysBefore, store.PaintArrays.Keys |> Seq.sort |> Seq.toArray)
+    Assert.True(obj.ReferenceEquals(paintBefore.Uploaded, store.Paints.[key].Uploaded))
+    Assert.Equal<byte array>(snapshotBefore, store.Snapshots.[key])
+
+
+[<Fact>]
+let ``live painting invalidates a content-keyed array so preflight restores the original content`` () =
+    let store = PaintStore.create System.IntPtr.Zero
+    let surface =
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] (Some (ConstantValue 0.7f)) None
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let pairs = [| struct ("L", "k") |]
+    let key = paintKeyOf "k" SplatMap.Primary
+    let specs = ResizeArray<PaintArraySpec>()
+    let createPaint (spec: PaintArraySpec) : PaintArrayTexture =
+        specs.Add spec
+        fakePaintArray spec
+    let original = TestSupport.mapWith 1 1 [| 160uy; 0uy; 0uy; 0uy |] allBlendRoles
+    let painted = TestSupport.mapWith 1 1 [| 0uy; 0uy; 0uy; 0uy |] allBlendRoles
+    // Preflight a map holding 160.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs [| struct (key, original) |] with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(1, specs.Count)
+    let firstKey = store.Layered.[("L", "k")].PaintArrayKey
+    // Live painting mutates the resident array in place to 0.
+    match syncPaintRegion store "k" SplatMap.Primary painted 0 0 0 0 with
+    | Ok () -> ()
+    | Error reason -> Assert.Fail reason
+    Assert.True(store.PaintArrays.[firstKey].ContentInvalid)
+    // Preflighting the original 160 again must build a replacement array carrying that data.
+    match preflightLayeredUsing fakeArrayOf createPaint store library textures projectStore pairs [| struct (key, original) |] with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.Equal(2, specs.Count)
+    match specs.[1].Slices.[0] with
+    | Some slice -> Assert.Equal(160uy, slice.[0])
+    | None -> Assert.Fail "the replacement array must upload the restored primary slice"
+    let secondKey = store.Layered.[("L", "k")].PaintArrayKey
+    Assert.NotEqual(firstKey, secondKey)
+    Assert.False(store.PaintArrays.ContainsKey firstKey)
+    Assert.Equal(original, store.Paints.[key].Uploaded)
+
+[<Fact>]
+let ``a primary-less binding leaves the reserved zero layer untouched for a rolled back first primary stroke`` () =
+    let store = PaintStore.create System.IntPtr.Zero
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap =
+        { Id = extraId; Name = "Vegetation"; Channels = { Red = Some "Density"; Green = None; Blue = None; Alpha = None } }
+    let ground =
+        { Surface.defaultGround with
+            ExtraMaps = [| extra |]
+            Roughness = Some (PaintedValue ({ Map = SplatMap.Extra extraId; Channel = Red }, Surface.Explicit 0.2f, 0.9f)) }
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram ground) ShaderLibrary.empty
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let pairs = [| struct ("L", "k") |]
+    let extraMap = TestSupport.mapWith 1 1 [| 0uy; 0uy; 0uy; 0uy |] (TestSupport.rolesOf Independent Independent Independent Independent)
+    let extraOnly = [| struct (paintKeyOf "k" (SplatMap.Extra extraId), extraMap) |]
+    match preflightLayeredUsing fakeArrayOf fakePaintArray store library textures projectStore pairs extraOnly with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    let binding = store.Layered.[("L", "k")]
+    Assert.False(binding.Slices.ContainsKey SplatMap.Primary)
+    Assert.Equal(Some 1, Map.tryFind (SplatMap.Extra extraId) binding.Slices)
+    let arrayKey = binding.PaintArrayKey
+    let texture = store.PaintArrays.[arrayKey]
+    // The first Primary stroke must not write into the array's reserved zero layer.
+    let primaryMap = TestSupport.mapWith 1 1 [| 220uy; 0uy; 0uy; 0uy |] allBlendRoles
+    match syncPaintRegion store "k" SplatMap.Primary primaryMap 0 0 0 0 with
+    | Ok () -> ()
+    | Error reason -> Assert.Fail reason
+    Assert.False(texture.ContentInvalid)
+    // Rolling the stroke back refreshes the layout-keyed view without a primary slice.
+    removePaint store (paintKeyOf "k" SplatMap.Primary)
+    match refreshLayeredUsing fakeArrayOf store library textures projectStore pairs with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    let restored = store.Layered.[("L", "k")]
+    Assert.False(restored.Slices.ContainsKey SplatMap.Primary)
+    Assert.Equal(Some 1, Map.tryFind (SplatMap.Extra extraId) restored.Slices)
+    Assert.Equal(2, store.PaintArrays.[restored.PaintArrayKey].Layers)
+    Assert.False(store.Paints.ContainsKey (paintKeyOf "k" SplatMap.Primary))
+
+[<Fact>]
+let ``residency ignores unused map declarations and unassigned duplicates`` () =
+    let store = PaintStore.create System.IntPtr.Zero
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap =
+        { Id = extraId; Name = "Lighting"; Channels = { Red = Some "Shade"; Green = None; Blue = None; Alpha = None } }
+    let primaryMap = TestSupport.mapWith 2 2 (Array.create 16 255uy) allBlendRoles
+    let extraMap = TestSupport.mapWith 2 2 (Array.create 16 255uy) (TestSupport.rolesOf Independent Independent Independent Independent)
+    let surface =
+        { TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (PaintedValue (TestSupport.primarySource Blue, Surface.Explicit 0.2f, 0.9f)))
+            None with
+            ExtraMaps = [| extra |] }
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
+    let pairs = [| struct ("L", "k") |]
+    let paints = [| struct (paintKeyOf "k" Primary, primaryMap); struct (paintKeyOf "k" (Extra extraId), extraMap) |]
+    match preflightLayeredUsing fakeArrayOf fakePaintArray store library textures projectStore pairs paints with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    let binding = store.Layered.[("L", "k")]
+    Assert.Equal<Map<SplatMap.PaintMapId, int>>(Map.ofList [ Primary, 0 ], binding.Slices)
+    // Two by two RGBA8: one consumed map is one layer of 16 bytes; the unused declaration adds none.
+    let struct (layers, bytes) = PaintStore.residency store
+    Assert.Equal(1, layers)
+    Assert.Equal(16L, bytes)
+    // Duplicating the definition without assigning it allocates no further layers or bytes.
+    let duplicated =
+        match ShaderLibrary.tryDuplicate "L" "L copy" library with
+        | Ok value -> value
+        | Error reason -> failwith reason
+    match refreshLayeredUsing fakeArrayOf store duplicated textures projectStore pairs with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    Assert.False(store.Layered.ContainsKey (("L copy", "k")))
+    Assert.Equal(1, store.PaintArrays.Count)
+    let struct (duplicateLayers, duplicateBytes) = PaintStore.residency store
+    Assert.Equal(1, duplicateLayers)
+    Assert.Equal(16L, duplicateBytes)
+
+[<Fact>]
+let ``residency adds grass-only layers only while enabled and returns to baseline across preview cycles`` () =
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap =
+        { Id = extraId; Name = "Lighting"; Channels = { Red = Some "Shade"; Green = None; Blue = None; Alpha = None } }
+    let primaryMap = TestSupport.mapWith 2 2 (Array.create 16 255uy) allBlendRoles
+    let extraMap = TestSupport.mapWith 2 2 (Array.create 16 255uy) (TestSupport.rolesOf Independent Independent Independent Independent)
+    let ground =
+        { TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
+               TestSupport.declaration SplatMap.Red "Density" SplatMap.Independent |]
+            (Some (PaintedValue (TestSupport.primarySource Blue, Surface.Explicit 0.2f, 0.9f)))
+            None with
+            ExtraMaps = [| extra |] }
+    let effect =
+        { Grass.defaultEffect with
+            Density = PaintedValue ({ Map = SplatMap.Extra extraId; Channel = Red }, 0.0f, 400.0f) }
+    let libraryFor (enabled: bool) =
+        addLayeredDefinition "Grass" (TestSupport.grassProgram ground { effect with Enabled = enabled }) ShaderLibrary.empty
+    let textures = TextureLibrary.empty
+    let projectStore = ProjectTextures.emptyStore ()
+    let pairs = [| struct ("Grass", "k") |]
+    let paints = [| struct (paintKeyOf "k" Primary, primaryMap); struct (paintKeyOf "k" (Extra extraId), extraMap) |]
+    let enabledLibrary = libraryFor true
+    let disabledLibrary = libraryFor false
+    let store = PaintStore.create System.IntPtr.Zero
+    match preflightLayeredUsing fakeArrayOf fakePaintArray store enabledLibrary textures projectStore pairs paints with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    // Enabled grass consumes the grass-only map: two layers, 32 bytes; disabled drops it to one.
+    let struct (enabledLayers, enabledBytes) = PaintStore.residency store
+    Assert.Equal(2, enabledLayers)
+    Assert.Equal(32L, enabledBytes)
+    Assert.True(store.Layered.[("Grass", "k")].Slices.ContainsKey (SplatMap.Extra extraId))
+    match refreshLayeredUsing fakeArrayOf store disabledLibrary textures projectStore pairs with
+    | Error reasons -> Assert.Fail (String.concat "; " reasons)
+    | Ok () -> ()
+    let struct (disabledLayers, disabledBytes) = PaintStore.residency store
+    Assert.Equal(1, disabledLayers)
+    Assert.Equal(16L, disabledBytes)
+    Assert.False(store.Layered.[("Grass", "k")].Slices.ContainsKey (SplatMap.Extra extraId))
+    // Each cancelled preview retires its replacement array and restores the baseline residency.
+    for _ in 1 .. 5 do
+        match refreshLayeredUsing fakeArrayOf store disabledLibrary textures projectStore pairs with
+        | Error reasons -> Assert.Fail (String.concat "; " reasons)
+        | Ok () -> ()
+        let struct (previewLayers, previewBytes) = PaintStore.residency store
+        Assert.Equal(1, previewLayers)
+        Assert.Equal(16L, previewBytes)
+        match refreshLayeredUsing fakeArrayOf store enabledLibrary textures projectStore pairs with
+        | Error reasons -> Assert.Fail (String.concat "; " reasons)
+        | Ok () -> ()
+        let struct (layers, bytes) = PaintStore.residency store
+        Assert.Equal(2, layers)
+        Assert.Equal(32L, bytes)
+        Assert.Equal(1, store.PaintArrays.Count)
+        Assert.True(store.Layered.[("Grass", "k")].Slices.ContainsKey (SplatMap.Extra extraId))

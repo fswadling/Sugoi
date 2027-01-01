@@ -148,7 +148,7 @@ let fixturePlane () : float32 array * float32 array * float32 array * int array 
     positions, normals, uvs, indices
 
 let fixtureEffect : Grass.GrassEffect =
-    { Grass.defaultEffect with Enabled = true; Density = Grass.Constant ReferenceDensity }
+    { Grass.defaultEffect with Enabled = true; Density = SplatMap.ConstantValue ReferenceDensity }
 
 /// Deterministic nonzero wind for the final benchmark preset; the early preset stays windless.
 let fixtureWind : Grass.WindSettings =
@@ -157,18 +157,8 @@ let fixtureWind : Grass.WindSettings =
 let fixtureWindFor (preset: Preset) : Grass.WindSettings =
     if preset = Final then fixtureWind else Grass.defaultWind
 
-let fixtureComposition : Surface.Composition =
-    { Lighting = Surface.Pbr
-      Surface = Surface.Layered
-        { Base = Surface.ImportedBase
-          Red = None
-          Green = None
-          Blue = None
-          Alpha = None
-          Channels = [||]
-          Roughness = None
-          Metallic = None
-          Grass = Some fixtureEffect } }
+let fixtureProgram : Surface.Program =
+    Surface.Static (Surface.Grass (Surface.defaultGround, fixtureEffect))
 
 /// Add (or replace) the deterministic benchmark fixture shader in the run's transient library.
 let fixtureLibrary (library: ShaderLibrary.ShaderLibrary) : Result<ShaderLibrary.ShaderLibrary, string> =
@@ -176,19 +166,202 @@ let fixtureLibrary (library: ShaderLibrary.ShaderLibrary) : Result<ShaderLibrary
         match ShaderLibrary.tryRemove fixtureShaderName library with
         | Ok stripped -> stripped
         | Error _ -> library
-    ShaderLibrary.tryCreate fixtureShaderName fixtureComposition without
+    ShaderLibrary.tryCreate fixtureShaderName fixtureProgram without
+
+/// Multi-map fixture for SC-008/SC-009 measurements: one primary map plus two extra maps, one
+/// carrying a painted grass binding (density) and one carrying a painted scalar (roughness).
+let fixtureMultiMapShaderName = "BenchmarkMultiMap"
+
+let fixtureExtraGrassMapId = Guid("7f3c4311-f705-4e2e-b07d-f9b5e11ad21b")
+
+let fixtureExtraScalarMapId = Guid("b2c5e8a4-1d3f-4c6a-9e07-2a4d6f8b0c11")
+
+let fixtureMultiMapGrassSource : SplatMap.PaintSource =
+    { Map = SplatMap.Extra fixtureExtraGrassMapId; Channel = SplatMap.Red }
+
+let fixtureMultiMapScalarSource : SplatMap.PaintSource =
+    { Map = SplatMap.Extra fixtureExtraScalarMapId; Channel = SplatMap.Red }
+
+let fixtureMultiMapGround : Surface.Ground =
+    { Surface.defaultGround with
+        ExtraMaps =
+            [| { Id = fixtureExtraGrassMapId
+                 Name = "Grass"
+                 Channels = { Red = Some "Density"; Green = None; Blue = None; Alpha = None } }
+               { Id = fixtureExtraScalarMapId
+                 Name = "Surface"
+                 Channels = { Red = Some "Roughness"; Green = None; Blue = None; Alpha = None } } |]
+        Roughness = Some (SplatMap.PaintedValue (fixtureMultiMapScalarSource, Surface.Explicit 0.25f, 1.0f)) }
+
+let fixtureMultiMapEffect : Grass.GrassEffect =
+    { fixtureEffect with Density = SplatMap.PaintedValue (fixtureMultiMapGrassSource, 0.0f, ReferenceDensity) }
+
+let fixtureMultiMapProgram : Surface.Program =
+    Surface.Static (Surface.Grass (fixtureMultiMapGround, fixtureMultiMapEffect))
+
+/// Add (or replace) the multi-map benchmark fixture shader in the transient library.
+let fixtureMultiMapLibrary (library: ShaderLibrary.ShaderLibrary) : Result<ShaderLibrary.ShaderLibrary, string> =
+    let without =
+        match ShaderLibrary.tryRemove fixtureMultiMapShaderName library with
+        | Ok stripped -> stripped
+        | Error _ -> library
+    ShaderLibrary.tryCreate fixtureMultiMapShaderName fixtureMultiMapProgram without
+
+/// Painted-lighting fixture for SC-009: brightness, transmission and root shades share one extra
+/// map's four independent channels.
+let fixtureLightingShaderName = "BenchmarkPaintedLighting"
+
+let fixtureLightingMapId = Guid("d58c5f6e-6a1e-4c8f-9d2b-3e7a9c4f1b62")
+
+let fixtureLightingMap : SplatMap.ExtraMap =
+    { Id = fixtureLightingMapId
+      Name = "Lighting"
+      Channels =
+        { Red = Some "Transmission"
+          Green = Some "Brightness"
+          Blue = Some "RootShadeDense"
+          Alpha = Some "RootShadeSparse" } }
+
+let private fixtureLightingSource (channel: SplatMap.PaintChannel) : SplatMap.PaintSource =
+    { Map = SplatMap.Extra fixtureLightingMapId; Channel = channel }
+
+let fixtureLightingGround : Surface.Ground =
+    { Surface.defaultGround with ExtraMaps = [| fixtureLightingMap |] }
+
+let fixtureLightingEffect : Grass.GrassEffect =
+    let contrast = Grass.defaultContrast
+    let shading = contrast.Shading
+    { Grass.defaultEffect with
+        Enabled = true
+        Density = SplatMap.ConstantValue ReferenceDensity
+        Contrast =
+            { contrast with
+                ClumpBrightness = SplatMap.PaintedValue (fixtureLightingSource SplatMap.Green, 0.7f, 1.1f)
+                Shading =
+                    { shading with
+                        RootShadeSparse = SplatMap.PaintedValue (fixtureLightingSource SplatMap.Alpha, 0.7f, 0.9f)
+                        RootShadeDense = SplatMap.PaintedValue (fixtureLightingSource SplatMap.Blue, 0.25f, 0.55f)
+                        Transmission = SplatMap.PaintedValue (fixtureLightingSource SplatMap.Red, 0.2f, 1.4f) } } }
+
+let fixtureLightingProgram : Surface.Program =
+    Surface.Static (Surface.Grass (fixtureLightingGround, fixtureLightingEffect))
+
+/// Add (or replace) the SC-009 painted-lighting fixture shader in the transient library.
+let fixtureLightingLibrary (library: ShaderLibrary.ShaderLibrary) : Result<ShaderLibrary.ShaderLibrary, string> =
+    let without =
+        match ShaderLibrary.tryRemove fixtureLightingShaderName library with
+        | Ok stripped -> stripped
+        | Error _ -> library
+    ShaderLibrary.tryCreate fixtureLightingShaderName fixtureLightingProgram without
+
+/// Benchmark fixture selection: the original unpainted reference meadow, the SC-008 multi-map
+/// fixture and the SC-009 painted-lighting fixture.
+type Fixture =
+    | Standard
+    | MultiMap
+    | PaintedLighting
+
+let fixtureName (fixture: Fixture) : string =
+    match fixture with
+    | Standard -> "standard"
+    | MultiMap -> "multi-map"
+    | PaintedLighting -> "painted-lighting"
+
+/// Optional `--benchmark-fixture standard|multi-map|painted-lighting` selection (default standard).
+let parseFixture (args: string array) : Result<Fixture, string> =
+    let parseValue (text: string) =
+        match text.Trim().ToLowerInvariant() with
+        | "standard" -> Some Standard
+        | "multi-map" | "multimap" -> Some MultiMap
+        | "painted-lighting" | "lighting" -> Some PaintedLighting
+        | _ -> None
+    let mutable found : Fixture option = Option.None
+    let mutable error : string option = Option.None
+    let mutable i = 0
+    while i < args.Length do
+        let arg = args.[i]
+        if String.Equals(arg, "--benchmark-fixture", StringComparison.OrdinalIgnoreCase) then
+            if i + 1 >= args.Length then error <- Some "--benchmark-fixture requires standard, multi-map or painted-lighting"
+            else
+                match parseValue args.[i + 1] with
+                | Some fixture -> found <- Some fixture
+                | None -> error <- Some (sprintf "--benchmark-fixture '%s' is not standard, multi-map or painted-lighting" args.[i + 1])
+                i <- i + 1
+        elif arg.StartsWith("--benchmark-fixture=", StringComparison.OrdinalIgnoreCase) then
+            let value = arg.Substring(arg.IndexOf('=') + 1)
+            match parseValue value with
+            | Some fixture -> found <- Some fixture
+            | None -> error <- Some (sprintf "--benchmark-fixture '%s' is not standard, multi-map or painted-lighting" value)
+        i <- i + 1
+    match error with
+    | Some reason -> Error reason
+    | None -> Ok (Option.defaultValue Standard found)
+
+let fixtureShaderNameFor (fixture: Fixture) : string =
+    match fixture with
+    | Standard -> fixtureShaderName
+    | MultiMap -> fixtureMultiMapShaderName
+    | PaintedLighting -> fixtureLightingShaderName
+
+/// Install the selected fixture's shader into the run's transient library.
+let fixtureLibraryFor (library: ShaderLibrary.ShaderLibrary) (fixture: Fixture) : Result<ShaderLibrary.ShaderLibrary, string> =
+    match fixture with
+    | Standard -> fixtureLibrary library
+    | MultiMap -> fixtureMultiMapLibrary library
+    | PaintedLighting -> fixtureLightingLibrary library
+
+/// Paint-map density (samples per metre) of the benchmark fixtures: 800 x 800 over the meadow.
+[<Literal>]
+let FixturePaintDensity = 8.0f
+
+let private independentRoles : SplatMap.ChannelRoles =
+    { Red = SplatMap.Independent
+      Green = SplatMap.Independent
+      Blue = SplatMap.Independent
+      Alpha = SplatMap.Independent }
+
+let private solidMap (roles: SplatMap.ChannelRoles) (r: byte) (g: byte) (b: byte) (a: byte) (minX: float32) (minZ: float32) (maxX: float32) (maxZ: float32) : SplatMap.Map =
+    match SplatMap.planMap minX minZ maxX maxZ 1.0f 1.0f FixturePaintDensity with
+    | Error reason -> failwithf "benchmark: fixture paint plan failed: %s" reason
+    | Ok plan ->
+    let map = SplatMap.createMapWithRoles plan roles
+    for i in 0 .. map.Width * map.Height - 1 do
+        let offset = i * 4
+        map.Weights.[offset] <- r
+        map.Weights.[offset + 1] <- g
+        map.Weights.[offset + 2] <- b
+        map.Weights.[offset + 3] <- a
+    map
+
+/// Paint maps populating a benchmark fixture over the meadow footprint. The standard fixture is
+/// unpainted; the multi-map and painted-lighting fixtures fill their primary and extra maps with
+/// uniform coverage so the painted bindings have real paint to sample.
+let fixturePaints (minX: float32) (minZ: float32) (maxX: float32) (maxZ: float32) (fixture: Fixture) : SplatMap.PaintSet =
+    match fixture with
+    | Standard -> Map.empty
+    | MultiMap ->
+        let primary = solidMap SplatMap.allBlendRoles 200uy 0uy 0uy 0uy minX minZ maxX maxZ
+        // Full density coverage: the multi-map fixture renders the same 400 blades/m² workload as
+        // the standard fixture, so added splat-map cost is measured rather than hidden by lower
+        // coverage.
+        let grass = solidMap independentRoles 255uy 0uy 0uy 0uy minX minZ maxX maxZ
+        let scalar = solidMap independentRoles 128uy 0uy 0uy 0uy minX minZ maxX maxZ
+        Map.ofList
+            [ SplatMap.Primary, SplatMap.Painted primary
+              SplatMap.Extra fixtureExtraGrassMapId, SplatMap.Painted grass
+              SplatMap.Extra fixtureExtraScalarMapId, SplatMap.Painted scalar ]
+    | PaintedLighting ->
+        let lighting = solidMap independentRoles 180uy 128uy 160uy 140uy minX minZ maxX maxZ
+        Map.ofList [ SplatMap.Extra fixtureLightingMapId, SplatMap.Painted lighting ]
 
 /// Enable every configured (including disabled) grass effect for a benchmark run's transient
 /// library preview, so cold first-enable latency is measured from a cold patch cache.
 let enableGrass (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderLibrary =
     library
     |> Map.map (fun _ definition ->
-        match definition.Composition.Surface with
-        | Surface.Layered layered ->
-            match layered.Grass with
-            | Some grass when not grass.Enabled ->
-                { definition with Composition = { definition.Composition with Surface = Surface.Layered { layered with Grass = Some { grass with Enabled = true } } } }
-            | _ -> definition
+        match definition.Program with
+        | Surface.Static (Surface.Grass (ground, grass)) when not grass.Enabled ->
+            { definition with Program = Surface.Static (Surface.Grass (ground, { grass with Enabled = true })) }
         | _ -> definition)
 
 /// Fixed camera traversal over the 100 x 100 m reference meadow (quickstart reference route):
@@ -250,6 +423,9 @@ type Sample =
       DirectoryBuildMs : float32
       PatchBuildMs : float32
       Quality : Grass.Quality
+      Fixture : Fixture
+      PaintLayers : int
+      PaintBytes : int64
       ResidentBytes : int64
       Evictions : int
       DrawCalls : int
@@ -289,16 +465,24 @@ let validate (sample: Sample) : string list =
     if sample.DrawCalls <= 0 then errors.Add "no grass draw calls issued"
     if sample.ColdFirstEnableMs <= 0.0f then errors.Add "cold first-enable latency was not recorded"
     if sample.TraversalError <> "" then errors.Add sample.TraversalError
+    if sample.Fixture = MultiMap && sample.PaintLayers < 3 then
+        errors.Add "the multi-map fixture requires resident primary plus two extra paint layers"
+    elif sample.Fixture = PaintedLighting && sample.PaintLayers < 2 then
+        errors.Add "the painted-lighting fixture requires resident primary plus lighting paint layers"
+    if sample.Fixture <> Standard && sample.PaintBytes <= 0L then
+        errors.Add "no resident paint texture memory reported for the fixture"
     List.ofSeq errors
 
 let isValid (sample: Sample) : bool =
     List.isEmpty (validate sample)
 
-/// SC-005 acceptance belongs to the final preset at the High reference quality only: the early
-/// checkpoint excludes wind, distance thinning and priority-prefix drawing, and a quality override
-/// records detail/range comparisons, so neither accepts or rejects the performance target.
+/// SC-005 acceptance belongs to the final preset of the standard reference fixture at the High
+/// reference quality only: the early checkpoint excludes wind, distance thinning and priority-prefix
+/// drawing, the multi-map and painted-lighting fixtures are informational, and a quality override
+/// records detail/range comparisons, so none of those accepts or rejects the performance target.
 let passesSC005 (preset: Preset) (sample: Sample) : bool =
     preset = Final
+    && sample.Fixture = Standard
     && sample.Quality = Grass.High
     && isValid sample
     && percentWithin (float32 TargetFrameMs) sample.FrameMs >= PassThresholdPercent
@@ -308,7 +492,7 @@ let passesSC005 (preset: Preset) (sample: Sample) : bool =
 /// (early checkpoint or a non-High quality sweep) exits 0 because it has no acceptance target.
 let exitCode (preset: Preset) (sample: Sample) : int =
     if not (isValid sample) then 1
-    elif preset <> Final || sample.Quality <> Grass.High then 0
+    elif preset <> Final || sample.Quality <> Grass.High || sample.Fixture <> Standard then 0
     elif passesSC005 preset sample then 0
     else 2
 
@@ -321,6 +505,9 @@ let report (preset: Preset) (sample: Sample) : string =
         [ sprintf "benchmark: %s" (presetName preset)
           sprintf "hardware: %s" sample.Hardware
           sprintf "quality: %s" (qualityLabel sample.Quality)
+          sprintf "fixture: %s" (fixtureName sample.Fixture)
+          sprintf "resident paint layers: %d" sample.PaintLayers
+          sprintf "resident paint texture bytes: %d" sample.PaintBytes
           sprintf "camera route: %s" cameraRouteSummary
           sprintf "frames: %d" sample.FrameMs.Length
           sprintf "average ms: %.3f" (averageMs sample.FrameMs)
@@ -338,6 +525,8 @@ let report (preset: Preset) (sample: Sample) : string =
           validity
           (if preset <> Final then
                "SC-005 acceptance: not applicable (early checkpoint reports measurements and workload validity only)"
+           elif sample.Fixture <> Standard then
+               sprintf "SC-005 acceptance: not applicable (fixture %s is informational)" (fixtureName sample.Fixture)
            elif sample.Quality <> Grass.High then
                sprintf "SC-005 acceptance: not applicable (quality %s is not the High reference)" (qualityLabel sample.Quality)
            else

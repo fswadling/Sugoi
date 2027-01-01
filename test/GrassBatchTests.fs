@@ -38,7 +38,7 @@ let private source (key: string) (transform: Matrix4x4) (effect: Grass.GrassEffe
 [<Fact>]
 let ``sync builds bounded lazy patches within caps and settles with zero churn`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let sources = [| source "p" Matrix4x4.Identity effect |]
     let mutable firstBuild = 0
     GrassBatch.sync IntPtr.Zero batch sources (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -59,7 +59,7 @@ let ``sync builds bounded lazy patches within caps and settles with zero churn``
 [<Fact>]
 let ``zero density is skipped without generating any roots`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 0.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 0.0f }
     GrassBatch.sync IntPtr.Zero batch [| source "zero" Matrix4x4.Identity effect |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(0, batch.ResidentPatches)
     Assert.Equal(0, batch.PatchesBuilt)
@@ -117,7 +117,7 @@ let ``eviction and re-admission regenerate byte-identical roots`` () =
 [<Fact>]
 let ``steady state sync allocates nothing`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let sources = [| source "p" Matrix4x4.Identity effect |]
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch sources (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -131,7 +131,7 @@ let ``steady state sync allocates nothing`` () =
 [<Fact>]
 let ``moving camera with unchanged residency allocates nothing`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let src = { source "p" (Matrix4x4.CreateTranslation(0.0f, 0.0f, 10.0f)) effect with Footprint = Vector4(0.0f, 10.0f, 10.0f, 10.0f) }
     let sources = [| src |]
     let positions = Array.init 8 (fun i -> Vector3(5.0f + float32 i * 0.1f, 8.0f, -12.0f + float32 i * 0.2f))
@@ -160,7 +160,7 @@ let ``moving camera with unchanged residency allocates nothing`` () =
 [<Fact>]
 let ``translation and rotation refresh resident model matrix and world bounds without rebuilding roots`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let mutable src = source "p" Matrix4x4.Identity effect
     for _ in 1 .. 5 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -184,7 +184,7 @@ let ``translation and rotation refresh resident model matrix and world bounds wi
 [<Fact>]
 let ``a contrast edit refreshes resident patch effects without rebuilding roots`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let src = source "p" Matrix4x4.Identity effect
     for _ in 1 .. 5 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -194,9 +194,9 @@ let ``a contrast edit refreshes resident patch effects without rebuilding roots`
     let rootsBefore = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
     let contrast =
         { defaultContrast with
-            ClumpContrast = 0.5f
+            ClumpContrast = SplatMap.ConstantValue 0.5f
             WarmTint = Vector3(0.9f, 0.7f, 0.4f)
-            Shading = { defaultShading with LeafGain = 4.0f; SlopeBias = 6.0f } }
+            Shading = { defaultShading with LeafGain = SplatMap.ConstantValue 4.0f; SlopeBias = SplatMap.ConstantValue 6.0f } }
     let edited = { src with Effect = { effect with Contrast = contrast } }
     GrassBatch.sync IntPtr.Zero batch [| edited |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(built, batch.PatchesBuilt)
@@ -214,12 +214,12 @@ let ``patch world bounds cover the maximum varied, curved and wind-driven blade 
     let batch = GrassBatch.create ()
     let effect =
         { defaultEffect with
-            Density = Constant 400.0f
-            Height = Constant 2.0f
-            Width = Constant 0.05f
-            Curvature = Constant 1.0f
-            Variation = Constant 1.0f
-            WindResponse = Constant 1.0f }
+            Density = SplatMap.ConstantValue 400.0f
+            Height = SplatMap.ConstantValue 2.0f
+            Width = SplatMap.ConstantValue 0.05f
+            Curvature = SplatMap.ConstantValue 1.0f
+            Variation = SplatMap.ConstantValue 1.0f
+            WindResponse = SplatMap.ConstantValue 1.0f }
     let wind = { defaultWind with Strength = 1.0f }
     for _ in 1 .. 5 do
         GrassBatch.sync IntPtr.Zero batch [| source "p" Matrix4x4.Identity effect |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High wind None None
@@ -236,7 +236,7 @@ let ``patch world bounds cover the maximum varied, curved and wind-driven blade 
 [<Fact>]
 let ``temporary budget blocked directories retry when budget becomes available`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let sources = [| source "p" Matrix4x4.Identity effect |]
     // Occupy nearly all of the zone budget so the directory estimate cannot fit.
     batch.ZoneBytes <- GrassZonePatchBudgetBytes - 1024L
@@ -261,7 +261,7 @@ let ``painted zero coverage patches are skipped without generating roots`` () =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 1; Height = 1
           Weights = [| 0uy; 0uy; 0uy; 0uy |]; Roles = SplatMap.allBlendRoles }
     let nonZero = { zeros with Weights = [| 255uy; 0uy; 0uy; 0uy |] }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map" }
     GrassBatch.sync IntPtr.Zero batch [| { src with PaintMap = Some zeros } |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(0, batch.ResidentPatches)
@@ -278,8 +278,8 @@ let ``descending painted density skips fully painted patches like empty ascendin
           Weights = [| 0uy; 0uy; 0uy; 0uy |]; Roles = SplatMap.allBlendRoles }
     let painted = { emptyMap with Weights = [| 255uy; 0uy; 0uy; 0uy |] }
     let partial = { emptyMap with Weights = [| 128uy; 0uy; 0uy; 0uy |] }
-    let ascending = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
-    let descending = { defaultEffect with Density = Painted (SplatMap.Red, 400.0f, 0.0f) }
+    let ascending = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
+    let descending = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 400.0f, 0.0f) }
     let src effect map = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     // Bare ground from an empty ascending channel.
@@ -306,7 +306,7 @@ let ``painted grass outside range or frustum never scans coverage`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = Array.create 16 255uy; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     // Far beyond the maximum grass range: rejected before any paint inspection.
@@ -325,7 +325,7 @@ let ``painted grass coverage is cached across camera movement`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = Array.create 16 255uy; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     let positions = [| Vector3(5.0f, 5.0f, 5.0f); Vector3(2.0f, 5.0f, 2.0f); Vector3(8.0f, 6.0f, 8.0f); Vector3(5.0f, 9.0f, 1.0f) |]
@@ -348,7 +348,7 @@ let ``in-place paint edits rescan only the painted region`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = weights; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 5 do
@@ -371,7 +371,7 @@ let ``blend paint invalidation covers competing blend channels`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = weights; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 400.0f, 0.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 400.0f, 0.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 5 do
@@ -397,7 +397,7 @@ let ``independent channel paint does not invalidate other cached channels`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = weights; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 400.0f, 0.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 400.0f, 0.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 5 do
@@ -428,7 +428,7 @@ let ``tilted placement brush prioritisation matches local patch bounds`` () =
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = ""
-          Effect = { defaultEffect with Density = Constant 400.0f }
+          Effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let batch = GrassBatch.create ()
@@ -448,7 +448,7 @@ let ``draft paint copies preserve cached coverage until edited`` () =
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = 2; Height = 2
           Weights = Array.create 16 255uy; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let mutable src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 5 do
@@ -479,7 +479,7 @@ let ``paint edits near a patch boundary invalidate the filtering neighbour`` () 
     let map : SplatMap.Map =
         { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = width; Height = width
           Weights = weights; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "p" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 5 do
@@ -502,7 +502,7 @@ let ``paint edits near a patch boundary invalidate the filtering neighbour`` () 
 [<Fact>]
 let ``sync records directory and patch build latency for benchmark reporting`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     for _ in 1 .. 5 do
         GrassBatch.sync IntPtr.Zero batch [| source "p" Matrix4x4.Identity effect |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.True(batch.ResidentPatches > 0)
@@ -512,7 +512,7 @@ let ``sync records directory and patch build latency for benchmark reporting`` (
 [<Fact>]
 let ``turning the camera refreshes residency at the same camera position`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let src = { source "meadow" (Matrix4x4.CreateTranslation(0.0f, 0.0f, 10.0f)) effect with Footprint = Vector4(0.0f, 10.0f, 10.0f, 10.0f) }
     let camera pos target = Camera.frustum (Camera.viewProjection (Camera.create pos target))
     let away = camera (Vector3(5.0f, 1.7f, 0.0f)) (Vector3(5.0f, 1.7f, -10.0f))
@@ -527,14 +527,14 @@ let ``turning the camera refreshes residency at the same camera position`` () =
 [<Fact>]
 let ``editing grass appearance refreshes resident patches without rebuilding roots`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f; Height = Constant 0.4f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f; Height = SplatMap.ConstantValue 0.4f }
     let mutable src = source "appearance" Matrix4x4.Identity effect
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.True(batch.ResidentPatches > 0)
     let built = batch.PatchesBuilt
     let rootsBefore = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
-    let edited = { effect with Height = Constant 1.5f; Width = Constant 0.12f; Curvature = Constant 0.6f; Variation = Constant 0.9f; ColourMode = Grass.Tinted; Tint = Vector3(0.7f, 0.8f, 0.6f); WindResponse = Constant 0.4f }
+    let edited = { effect with Height = SplatMap.ConstantValue 1.5f; Width = SplatMap.ConstantValue 0.12f; Curvature = SplatMap.ConstantValue 0.6f; Variation = SplatMap.ConstantValue 0.9f; ColourMode = Grass.Tinted; Tint = Vector3(0.7f, 0.8f, 0.6f); WindResponse = SplatMap.ConstantValue 0.4f }
     src <- { src with Effect = edited }
     GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(built, batch.PatchesBuilt)
@@ -546,9 +546,9 @@ let ``editing grass appearance refreshes resident patches without rebuilding roo
         Assert.Equal<uint16 array>(snd rootsBefore.[i], snd rootsAfter.[i])
 
 [<Fact>]
-let ``switching between PBR and cel refreshes resident technique without rebuilding roots`` () =
+let ``switching techniques refreshes resident technique without rebuilding roots`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let mutable src = { source "pipeline" Matrix4x4.Identity effect with Technique = Surface.StaticLayeredPbr }
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -556,17 +556,17 @@ let ``switching between PBR and cel refreshes resident technique without rebuild
     for patch in batch.Residents.Values do Assert.Equal(Surface.StaticLayeredPbr, patch.Technique)
     let built = batch.PatchesBuilt
     let lookups = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
-    src <- { src with Technique = Surface.StaticLayeredCel }
+    src <- { src with Technique = Surface.StaticDiagnostic }
     GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(built, batch.PatchesBuilt)
-    for patch in batch.Residents.Values do Assert.Equal(Surface.StaticLayeredCel, patch.Technique)
+    for patch in batch.Residents.Values do Assert.Equal(Surface.StaticDiagnostic, patch.Technique)
     let after = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
     for i in 0 .. lookups.Length - 1 do Assert.Equal<uint16 array>(snd lookups.[i], snd after.[i])
 
 [<Fact>]
 let ``small density edits retain the candidate lattice and resident patches`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let mutable src = source "density" Matrix4x4.Identity effect
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -575,7 +575,7 @@ let ``small density edits retain the candidate lattice and resident patches`` ()
     let built = batch.PatchesBuilt
     let evictions = batch.Evictions
     let capacity = batch.Residents.Values |> Seq.head |> fun p -> p.MaxDensity
-    src <- { src with Effect = { effect with Density = Constant 101.0f } }
+    src <- { src with Effect = { effect with Density = SplatMap.ConstantValue 101.0f } }
     GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(residents, batch.ResidentPatches)
     Assert.Equal(built, batch.PatchesBuilt)
@@ -585,14 +585,14 @@ let ``small density edits retain the candidate lattice and resident patches`` ()
 [<Fact>]
 let ``increasing density beyond the lattice rung extends it without evicting resident patches`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let mutable src = source "grow" Matrix4x4.Identity effect
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.True(batch.ResidentPatches > 0)
     let residents = batch.ResidentPatches
     let evictions = batch.Evictions
-    src <- { src with Effect = { effect with Density = Constant 200.0f } }
+    src <- { src with Effect = { effect with Density = SplatMap.ConstantValue 200.0f } }
     for _ in 1 .. 4 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
     Assert.Equal(residents, batch.ResidentPatches)
@@ -607,7 +607,7 @@ let ``painted density keeps roots on every patch segment split from a descriptor
     let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f; 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
     let indices = [| 0; 2; 1; 0; 3; 2; 4; 6; 5; 4; 7; 6 |]
     let map : SplatMap.Map = { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 7.0f; ExtentZ = 7.0f; Width = 1; Height = 1; Weights = [| 255uy; 0uy; 0uy; 0uy |]; Roles = SplatMap.allBlendRoles }
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src =
         { Key = "split"
           Transform = Matrix4x4.Identity
@@ -629,7 +629,7 @@ let ``painted density keeps roots on every patch segment split from a descriptor
 [<Fact>]
 let ``rotation perturbations reuse the directory without eviction`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let mutable src = source "rot" Matrix4x4.Identity effect
     for _ in 1 .. 6 do
         GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
@@ -656,7 +656,7 @@ let ``small painted patches between coarse sample points are not skipped`` () =
         map
     let plan : SplatMap.MapPlan = { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 10.0f; ExtentZ = 10.0f; Width = width; Height = height; Density = 1.0f; Reduced = false }
     let map = paintSquare (SplatMap.createMap plan)
-    let effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+    let effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
     let src = { source "paint" Matrix4x4.Identity effect with PaintKey = "map"; PaintMap = Some map }
     let batch = GrassBatch.create ()
     for _ in 1 .. 6 do
@@ -674,7 +674,7 @@ let ``resident patch bytes are not counted twice in desired set admission`` () =
     let positions = [| 0.0f; 0.0f; 0.0f; size; 0.0f; 0.0f; size; 0.0f; size; 0.0f; 0.0f; size |]
     let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
     let indices = [| 0; 1; 2; 0; 2; 3 |]
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let src =
         { Key = "big"
           Transform = Matrix4x4.Identity
@@ -711,7 +711,13 @@ let ``resident patch bytes are not counted twice in desired set admission`` () =
               Footprint = src.Footprint
               Material = Unchecked.defaultof<Texture.Material>
               Transform = Matrix4x4.Identity
-              WorldBounds = { Min = patch.LocalBounds.Min; Max = patch.LocalBounds.Max } }
+              WorldBounds = { Min = patch.LocalBounds.Min; Max = patch.LocalBounds.Max }
+              DrawData = Unchecked.defaultof<GrassRender.GrassDrawData>
+              DrawValid = false
+              DrawEffect = effect
+              DrawArrayKey = ""
+              DrawImportedBase = false
+              DrawLayerTile = null }
         batch.Residents.[struct ("big", patch.Index)] <- resident
         batch.ZoneBytes <- batch.ZoneBytes + bytes
     // All 169 patches fit in the zone budget (~74 MiB of ~128 MiB); planning must not count the
@@ -729,7 +735,7 @@ let ``pending brush patches retain brush-distance ordering after release`` () =
     let positions = [| 0.0f; 0.0f; 0.0f; size; 0.0f; 0.0f; size; 0.0f; size; 0.0f; 0.0f; size |]
     let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
     let indices = [| 0; 1; 2; 0; 2; 3 |]
-    let effect = { defaultEffect with Density = Constant 100.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
     let src =
         { Key = "pendingBrush|0"
           Transform = Matrix4x4.Identity
@@ -790,7 +796,7 @@ let ``active brush patches are ordered by distance from the latest brush positio
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = ""
-          Effect = { defaultEffect with Density = Constant 400.0f }
+          Effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let batch = GrassBatch.create ()
@@ -816,7 +822,7 @@ let ``active brush intersections outrank retained pending brush work`` () =
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = ""
-          Effect = { defaultEffect with Density = Constant 100.0f }
+          Effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let near = planeSource "near|0" 72.0f Matrix4x4.Identity
@@ -847,7 +853,7 @@ let ``brush priority is retained after stroke release until affected patches gen
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = ""
-          Effect = { defaultEffect with Density = Constant 100.0f }
+          Effect = { defaultEffect with Density = SplatMap.ConstantValue 100.0f }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let batch = GrassBatch.create ()
@@ -884,10 +890,10 @@ let ``density channel switch activates newly eligible patches interactively`` ()
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = "map"
-          Effect = { defaultEffect with Density = Painted (SplatMap.Red, 0.0f, 400.0f) }
+          Effect = { defaultEffect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, 0.0f, 400.0f) }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = Some map }
-    let green = { red with Effect = { red.Effect with Density = Painted (SplatMap.Green, 0.0f, 400.0f) } }
+    let green = { red with Effect = { red.Effect with Density = SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Green, 0.0f, 400.0f) } }
     let batch = GrassBatch.create ()
     for _ in 1 .. 3 do
         GrassBatch.sync IntPtr.Zero batch [| red |] (Vector3(size * 0.5f, 5.0f, size * 0.5f)) ValueNone Ultra defaultWind None None
@@ -923,7 +929,7 @@ let ``moving camera over symmetrical patches allocates nothing`` () =
           Technique = Surface.StaticLayeredPbr
           LayeredKey = "G"
           PaintKey = ""
-          Effect = { defaultEffect with Density = Constant 400.0f }
+          Effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let sources = [| src |]
@@ -959,15 +965,15 @@ let ``density decrease with a newly active grass surface stays within the zone b
           Footprint = Vector4(0.0f, 0.0f, size, size)
           PaintMap = None }
     let batch = GrassBatch.create ()
-    let meadow = bigSource "meadow" 128.0f { defaultEffect with Density = Constant 400.0f }
-    let lawnOff = bigSource "lawn" 64.0f { defaultEffect with Density = Constant 0.0f }
+    let meadow = bigSource "meadow" 128.0f { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
+    let lawnOff = bigSource "lawn" 64.0f { defaultEffect with Density = SplatMap.ConstantValue 0.0f }
     let camera = Vector3(64.0f, 5.0f, 64.0f)
     for _ in 1 .. 280 do
         GrassBatch.sync IntPtr.Zero batch [| meadow; lawnOff |] camera ValueNone Ultra defaultWind None None
     Assert.Equal(256, batch.ResidentPatches)
     Assert.True(batch.Settled)
-    let reduced = { meadow with Effect = { meadow.Effect with Density = Constant 100.0f } }
-    let lawnOn = { lawnOff with Effect = { lawnOff.Effect with Density = Constant 400.0f } }
+    let reduced = { meadow with Effect = { meadow.Effect with Density = SplatMap.ConstantValue 100.0f } }
+    let lawnOn = { lawnOff with Effect = { lawnOff.Effect with Density = SplatMap.ConstantValue 400.0f } }
     for _ in 1 .. 40 do
         GrassBatch.sync IntPtr.Zero batch [| reduced; lawnOn |] camera ValueNone Ultra defaultWind None None
         Assert.True(batch.ZoneBytes <= GrassZonePatchBudgetBytes)
@@ -978,7 +984,7 @@ let ``density decrease with a newly active grass surface stays within the zone b
 [<Fact>]
 let ``directory failures are reported once through diagnostics and discard retained geometry`` () =
     let batch = GrassBatch.create ()
-    let effect = { defaultEffect with Density = Constant 400.0f }
+    let effect = { defaultEffect with Density = SplatMap.ConstantValue 400.0f }
     let sources = [| source "diagBudget" Matrix4x4.Identity effect |]
     batch.ZoneBytes <- GrassZonePatchBudgetBytes - 1024L
     for _ in 1 .. 3 do

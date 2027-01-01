@@ -2302,7 +2302,7 @@ let ``standalone prop surface assignments report unresolved material slots`` () 
           SubmeshIndex = 0
           SubmeshCount = 0
           Surfaces = assignments
-          Paint = None }
+          Paints = Map.empty }
     do ignore (Zone.spawnPropState zone world assets state)
     Assert.Contains("slot material 4 is not present", Diagnostics.lastMessage ())
     do Diagnostics.clear ()
@@ -2419,16 +2419,15 @@ let ``switching an unloaded layer to a fading shader defers validation without c
     Assert.Equal(Some fade, Some (Zone.tryLayer zone layerId).Value.Settings.Shader)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
     // Shared-definition validation also defers unavailable geometry instead of reading cleared renderers.
-    let preview : Surface.Composition =
-        { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) }
+    let preview = TestSupport.windowProgram Vector3.UnitX
     Assert.True(Selection.editShaderDefinition shared &state "SchoolGlass" preview)
-    Assert.Equal(Some preview, ShaderLibrary.tryFind "SchoolGlass" state.Shaders |> Option.map (fun d -> d.Composition))
+    Assert.Equal(Some preview, ShaderLibrary.tryFind "SchoolGlass" state.Shaders |> Option.map (fun d -> d.Program))
     // Reloading reattaches the parts and resolves the selected fade.
     do Zone.setLayerSettings zone world assets layerId { (Zone.tryLayer zone layerId).Value.Settings with Streaming = Manual true }
     do Zone.reconcileLayers GameplayState.startZone zone world assets
     let reloaded = (Zone.tryLayer zone layerId).Value
     Assert.Equal(LayerState.Active, reloaded.State)
-    Assert.Equal(Surface.StaticWindowCel, (reloaded.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
+    Assert.Equal(Surface.StaticWindowPbr, (reloaded.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice.[0].Technique)
 
 [<Fact>]
 let ``layer preview re-resolves inheriting parts without changing authored settings`` () =
@@ -2480,11 +2479,10 @@ let ``setting an actor's shader updates its appearance in place without touching
     let ref = Zone.spawnActor zone world assets authored
     let body = actorBody zone ref
     Assert.True((zone.Actors.Get(handleOf ref)).Renderer.Appearance.Diagnostic)
-    do Zone.setActorShader zone ref (Some "StandardCel")
+    do Zone.setActorShader zone ref (Some (Surface.ActorShaderReference "Anime"))
     let actor = zone.Actors.Get(handleOf ref)
-    Assert.Equal(Some "StandardCel", actor.State.Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), actor.State.Shader)
     Assert.False actor.Renderer.Appearance.Diagnostic
-    Assert.Equal(Surface.actorDefault, actor.Renderer.Appearance.Composition)
     Assert.True actor.Renderer.Appearance.FaceLighting
     Assert.True actor.Renderer.Appearance.Outlines
     Assert.Equal(body, actorBody zone ref)
@@ -2502,25 +2500,25 @@ let ``assignment preview and refresh preserve stored paint roles and layer resol
     let world = Physics.create ()
     let assets = managerWith [] [ "crate", crateAsset () ] []
     let independent =
-        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] None None
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |] (Some (SplatMap.ConstantValue 0.5f)) None
     let blend =
-        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Moss" SplatMap.Blend |] None None
+        TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Moss" SplatMap.Blend |] (Some (SplatMap.ConstantValue 0.5f)) None
     let library =
         zone.Library
-        |> TestSupport.addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr independent)
-        |> TestSupport.addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blend)
+        |> TestSupport.addLayeredDefinition "Ind" (TestSupport.standardProgram independent)
+        |> TestSupport.addLayeredDefinition "Blend" (TestSupport.standardProgram blend)
     zone.Library <- library
     let ref = Zone.spawnProp zone world assets (entity "painted") "crate"
     do Zone.setPropSurfaces zone ref { Whole = Some (TestSupport.testAssignment "Ind"); Slots = [||] }
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend
     let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (Map.ofList [ SplatMap.Primary, SplatMap.Painted map ]) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     let previewAssignments : Surface.Assignments = { Whole = Some (TestSupport.testAssignment "Blend"); Slots = [||] }
     do Zone.previewPropAssignments zone ref previewAssignments
     let prop = zone.Props.Get(handleOf ref)
-    match prop.State.Paint with
+    match Map.tryFind SplatMap.Primary prop.State.Paints with
     | Some (SplatMap.Painted paint) -> Assert.Equal(roles, paint.Roles)
     | _ -> Assert.Fail "preview must not alter stored paint roles"
     Assert.Equal("Blend", prop.Renderer.Slice.[0].LayeredKey)
@@ -2528,6 +2526,6 @@ let ``assignment preview and refresh preserve stored paint roles and layer resol
     do Zone.refreshSurfaces zone
     let refreshed = zone.Props.Get(handleOf ref)
     Assert.Equal("Ind", refreshed.Renderer.Slice.[0].LayeredKey)
-    match refreshed.State.Paint with
+    match Map.tryFind SplatMap.Primary refreshed.State.Paints with
     | Some (SplatMap.Painted paint) -> Assert.Equal(roles, paint.Roles)
     | _ -> Assert.Fail "refresh must preserve stored paint roles"

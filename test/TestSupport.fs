@@ -235,81 +235,94 @@ let headlessShared () : SharedState.SharedState =
 
 /// A headless gameplay state: `Unchecked.defaultof` for the GPU pieces, so every path that reads only
 /// authored/runtime state runs with no device.
-// ── spec 124 shader library fixtures ──
+// ── spec 132 shader program fixtures ──
 
-let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
-let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
-let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }
-let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Surface.canonicalInside) }
+let private definition (name: string) (program: Surface.Program) : ShaderLibrary.ShaderDefinition =
+    { ShaderLibrary.Name = name; Program = program }
+
+let actorDefinition (name: string) : ShaderLibrary.ShaderDefinition =
+    definition name Surface.defaultActor
 
 let testShaderLibrary : ShaderLibrary.ShaderLibrary =
-    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr; ActorSettings = None }
-       { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
-       { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
-       { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ] : ShaderLibrary.ShaderDefinition list)
+    ([ definition "Standard" Surface.defaultStandard
+       definition "SchoolGlass" (Surface.Static (Surface.Window Surface.canonicalInside))
+       actorDefinition "Anime" ] : ShaderLibrary.ShaderDefinition list)
     |> ShaderLibrary.ofList
     |> function Ok library -> library | Error reason -> failwith reason
-
-/// A compatible cel definition with explicit face/outline choices (spec 125 fixtures).
-let compatibleDefinition (name: string) (settings: Surface.ActorSettings) : ShaderLibrary.ShaderDefinition =
-    { ShaderLibrary.Name = name
-      Composition = importedCel
-      ActorSettings = Some settings }
-
-let incompatiblePbrDefinition (name: string) : ShaderLibrary.ShaderDefinition =
-    { ShaderLibrary.Name = name
-      Composition = importedPbr
-      ActorSettings = None }
-
-let incompatibleFadeDefinition (name: string) : ShaderLibrary.ShaderDefinition =
-    { ShaderLibrary.Name = name
-      Composition = fadeCel
-      ActorSettings = None }
 
 let snapshotWith (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (scenarios: ScenarioRegistry.Registry) : Project.Snapshot =
     { Textures = TextureLibrary.empty
       Shaders = library
-      DefaultActorShader = defaultActorShader
+      DefaultActorShader = Option.map Surface.ActorShaderReference defaultActorShader
       Scenarios = scenarios }
 
 let testLayerSettings : Entity.LayerSettings =
-    { Entity.defaultLayerSettings with Shader = Surface.shaderOnly "Standard" }
+    { Entity.defaultLayerSettings with Shader = Surface.staticShaderOnly "Standard" }
 
-let testAssignment (name: string) : Surface.ShaderAssignment = Surface.shaderOnly name
+let testAssignment (name: string) : Surface.StaticAssignment = Surface.staticShaderOnly name
 
-// ── spec 128 paint role, binding and layered shader fixtures ──
+// ── spec 128/132 paint role, binding and program fixtures ──
 
-let declaration (channel: SplatMap.PaintChannel) (name: string) (role: SplatMap.ChannelRole) : Surface.ChannelDeclaration =
+/// Test-side declaration sugar: one primary channel's role and active name.
+type Declaration =
+    { Channel : SplatMap.PaintChannel
+      Name : string
+      Role : SplatMap.ChannelRole }
+
+let declaration (channel: SplatMap.PaintChannel) (name: string) (role: SplatMap.ChannelRole) : Declaration =
     { Channel = channel; Name = name; Role = role }
 
-let layeredSurface
-    (base': Surface.LayeredBase)
+let private channelLane
+    (declarations: Declaration array)
     (textures: Map<SplatMap.PaintChannel, Surface.LayeredTexture>)
-    (declarations: Surface.ChannelDeclaration array)
-    (roughness: Surface.ScalarBinding option)
-    (metallic: Surface.ScalarBinding option) : Surface.LayeredSurface =
-    { Base = base'
-      Red = Map.tryFind SplatMap.Red textures
-      Green = Map.tryFind SplatMap.Green textures
-      Blue = Map.tryFind SplatMap.Blue textures
-      Alpha = Map.tryFind SplatMap.Alpha textures
-      Channels = declarations
-      Roughness = roughness
-      Metallic = metallic
-      Grass = None }
+    (channel: SplatMap.PaintChannel) : Surface.ChannelDefinition =
+    match declarations |> Array.tryFind (fun declaration -> declaration.Channel = channel) with
+    | Some declaration ->
+        match declaration.Role with
+        | SplatMap.Blend -> Surface.Blend (declaration.Name, Map.tryFind channel textures)
+        | SplatMap.Independent -> Surface.Independent declaration.Name
+    | None ->
+        match Map.tryFind channel textures with
+        | Some texture -> Surface.Blend (SplatMap.channelName channel, Some texture)
+        | None -> Surface.Unused
 
-/// A texture-free layered surface over an imported base with the given declarations/bindings.
-let noTextureLayered
-    (declarations: Surface.ChannelDeclaration array)
+let channelsOf (declarations: Declaration array) (textures: Map<SplatMap.PaintChannel, Surface.LayeredTexture>) : Surface.GroundChannels =
+    { Red = channelLane declarations textures SplatMap.Red
+      Green = channelLane declarations textures SplatMap.Green
+      Blue = channelLane declarations textures SplatMap.Blue
+      Alpha = channelLane declarations textures SplatMap.Alpha }
+
+let layeredSurface
+    (base': Surface.GroundBase)
+    (textures: Map<SplatMap.PaintChannel, Surface.LayeredTexture>)
+    (declarations: Declaration array)
     (roughness: Surface.ScalarBinding option)
-    (metallic: Surface.ScalarBinding option) : Surface.LayeredSurface =
+    (metallic: Surface.ScalarBinding option) : Surface.Ground =
+    { Base = base'
+      PrimaryName = "Ground"
+      ExtraMaps = [||]
+      Channels = channelsOf declarations textures
+      Roughness = roughness
+      Metallic = metallic }
+
+/// A texture-free layered ground over an imported base with the given declarations/bindings.
+let noTextureLayered
+    (declarations: Declaration array)
+    (roughness: Surface.ScalarBinding option)
+    (metallic: Surface.ScalarBinding option) : Surface.Ground =
     layeredSurface Surface.ImportedBase Map.empty declarations roughness metallic
 
-let layeredComposition (lighting: Surface.Lighting) (surface: Surface.LayeredSurface) : Surface.Composition =
-    { Lighting = lighting; Surface = Surface.Layered surface }
+let standardProgram (ground: Surface.Ground) : Surface.Program =
+    Surface.Static (Surface.Standard ground)
 
-let addLayeredDefinition (name: string) (composition: Surface.Composition) (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderLibrary =
-    match ShaderLibrary.tryCreate name composition library with
+let grassProgram (ground: Surface.Ground) (effect: Grass.GrassEffect) : Surface.Program =
+    Surface.Static (Surface.Grass (ground, effect))
+
+let windowProgram (inside: Vector3) : Surface.Program =
+    Surface.Static (Surface.Window inside)
+
+let addLayeredDefinition (name: string) (program: Surface.Program) (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderLibrary =
+    match ShaderLibrary.tryCreate name program library with
     | Ok value -> value
     | Error reason -> failwith reason
 
@@ -324,10 +337,21 @@ let mapWith (width: int) (height: int) (weights: byte array) (roles: SplatMap.Ch
     { OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f
       Width = width; Height = height; Weights = weights; Roles = roles }
 
+let paintSetOf (paint: SplatMap.Paint option) : SplatMap.PaintSet =
+    match paint with
+    | Some value -> Map.ofList [ SplatMap.Primary, value ]
+    | None -> Map.empty
+
+let paintOf (paints: SplatMap.PaintSet) : SplatMap.Paint option =
+    Map.tryFind SplatMap.Primary paints
+
+let primarySource (channel: SplatMap.PaintChannel) : SplatMap.PaintSource =
+    { Map = SplatMap.Primary; Channel = channel }
+
 let paintMap (width: int) (height: int) (weights: byte array) : SplatMap.Map =
     mapWith width height weights SplatMap.allBlendRoles
 
-let withInside (inside: Vector3) (assignment: Surface.ShaderAssignment) : Surface.ShaderAssignment =
+let withInside (inside: Vector3) (assignment: Surface.StaticAssignment) : Surface.StaticAssignment =
     { assignment with Overrides = { Inside = Some inside } }
 
 let newZone () : Zone.Zone =
@@ -374,12 +398,12 @@ let actorStateWithShader (name: string) (shader: string option) : Entity.ActorSt
       AssetId = ""
       ShowCollider = false
       Physics = Entity.dynamicPhysics
-      Shader = shader }
+      Shader = Option.map Surface.ActorShaderReference shader }
 
 /// A placed actor carrying an explicit reference or an unassigned state.
 let actorWithShader (name: string) (shader: string option) : Entity.Actor =
     let value = actor name
-    { value with State = { value.State with Shader = shader } }
+    { value with State = { value.State with Shader = Option.map Surface.ActorShaderReference shader } }
 
 /// Repeated actor names in one zone stay distinguishable by placement index.
 let actorStatesWithRepeatedName (name: string) (shaders: string option list) : Entity.ActorState array =
@@ -391,7 +415,7 @@ let prop (name: string) : Entity.Prop =
         { Base = entity name
           AssetId = Some "crate"
           SubmeshIndex = 0
-          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paint = None }
+          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
       Runtime = Entity.noPartRuntimePose }
@@ -402,7 +426,7 @@ let part (name: string) : Entity.Prop =
         { Base = entity name
           AssetId = None
           SubmeshIndex = 0
-          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paint = None }
+          SubmeshCount = 0; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
       Runtime = Entity.noPartRuntimePose }
@@ -706,6 +730,13 @@ let repoFixturePath (relative: string) : string =
     | Some path -> path
     | None -> failwithf "%s not found relative to the test output directory" relative
 
+/// Whether a checked-in repository fixture exists, without throwing when absent.
+let repoFixtureExists (relative: string) : bool =
+    try
+        ignore (repoFixturePath relative)
+        true
+    with _ -> false
+
 /// Copy the project-texture fixture images into a disposable project root under `textures/`, plus
 /// the out-of-directory rejection image under `actors/`.
 let copyProjectTextureFixtures (root: string) : unit =
@@ -833,18 +864,20 @@ let mixedAsset () =
 // ── spec 129 grass fixtures ──
 
 let grassEffect (density: float32) (height: float32) : Grass.GrassEffect =
-    { Grass.defaultEffect with Density = Grass.Constant density; Height = Grass.Constant height }
+    { Grass.defaultEffect with Density = SplatMap.ConstantValue density; Height = SplatMap.ConstantValue height }
+
+let grassGround
+    (base': Surface.GroundBase)
+    (declarations: Declaration array) : Surface.Ground =
+    { Base = base'
+      PrimaryName = "Ground"
+      ExtraMaps = [||]
+      Channels = channelsOf declarations Map.empty
+      Roughness = None
+      Metallic = None }
 
 let grassSurface
-    (base': Surface.LayeredBase)
-    (declarations: Surface.ChannelDeclaration array)
-    (effect: Grass.GrassEffect) : Surface.LayeredSurface =
-    { Base = base'
-      Red = None
-      Green = None
-      Blue = None
-      Alpha = None
-      Channels = declarations
-      Roughness = None
-      Metallic = None
-      Grass = Some effect }
+    (base': Surface.GroundBase)
+    (declarations: Declaration array)
+    (effect: Grass.GrassEffect) : Surface.Program =
+    grassProgram (grassGround base' declarations) effect

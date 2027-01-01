@@ -312,3 +312,34 @@ let ``roles round-trip through reference decode payload patch and equality`` () 
         | Ok (Some (Painted reversed)) -> Assert.Equal(roles, reversed.Roles)
         | _ -> Assert.Fail "expected a reversed patch"
     | _ -> Assert.Fail "expected a created map"
+
+[<Fact>]
+let ``paint map ids canonicalise and order and paint sources and sparse paint sets compare by identity`` () =
+    let extraId = Guid.Parse "B7F3A0C1-2D4E-4F60-8A91-C2D3E4F50617"
+    let otherId = Guid.Parse "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+    // Canonical lowercase GUID keys; Primary sorts first, extras by ascending canonical key.
+    Assert.Equal("", mapIdKey Primary)
+    Assert.Equal("b7f3a0c1-2d4e-4f60-8a91-c2d3e4f50617", mapIdKey (Extra extraId))
+    let ordered = [ Extra otherId; Extra extraId; Primary ] |> List.sortWith compareMapIds
+    Assert.Equal<PaintMapId list>([ Primary; Extra otherId; Extra extraId ], ordered)
+    Assert.Equal("Primary", mapIdName Primary)
+    Assert.Equal("Extra b7f3a0c1-2d4e-4f60-8a91-c2d3e4f50617", mapIdName (Extra extraId))
+    // PaintSource identity is its map identity and channel.
+    let a = { Map = Primary; Channel = Red }
+    let b = { Map = Extra extraId; Channel = Red }
+    Assert.Equal(a, { Map = Primary; Channel = Red })
+    Assert.NotEqual(a, b)
+    Assert.NotEqual(a, { Map = Primary; Channel = Blue })
+    Assert.Equal(3, Set.ofList [ a; b; { Map = Primary; Channel = Blue }; a ] |> Set.count)
+    // Sparse per-map paint: missing maps read zero, updates leave other entries untouched.
+    let mapA = mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] allBlendRoles
+    let mapB = mapWith 1 1 [| 0uy; 0uy; 60uy; 0uy |] (rolesOf Independent Independent Independent Independent)
+    let sparse : PaintSet = Map.ofList [ Primary, Painted mapA; Extra extraId, Painted mapB ]
+    Assert.True(samePaint (Some (Painted mapA)) (Map.tryFind Primary sparse))
+    Assert.Equal(None, Map.tryFind (Extra otherId) sparse)
+    let updated = Map.add (Extra otherId) (Painted mapA) sparse
+    Assert.Equal(3, Map.count updated)
+    Assert.True(samePaint (Some (Painted mapB)) (Map.tryFind (Extra extraId) updated))
+    let removed = Map.remove (Extra extraId) updated
+    Assert.False(removed.ContainsKey (Extra extraId))
+    Assert.True(samePaint (Some (Painted mapA)) (Map.tryFind Primary removed))

@@ -611,8 +611,13 @@ type private PreflightState =
       mutable ReconcileTextures : bool
       mutable Rename : (string * string) option
       PropAssignments : Dictionary<string, Dictionary<EntityRef, Surface.Assignments>>
-      PropPaints : Dictionary<string, Dictionary<EntityRef, SplatMap.Paint option>>
+      PropPaints : Dictionary<string, Dictionary<EntityRef, SplatMap.PaintSet>>
       LayerSettings : Dictionary<string, Dictionary<uint32, LayerSettings>> }
+
+let private withPaintEntry (mapId: SplatMap.PaintMapId) (paint: SplatMap.Paint option) (paints: SplatMap.PaintSet) : SplatMap.PaintSet =
+    match paint with
+    | Some value -> Map.add mapId value paints
+    | None -> Map.remove mapId paints
 
 let private setZoneOverride (table: Dictionary<string, Dictionary<'K, 'V>>) (zoneName: string) (key: 'K) (value: 'V) : unit =
     let inner =
@@ -670,16 +675,24 @@ let rec private collectPreflightState (state: GameplayState.GameplayState) (undo
         pending.Rename <- if undoing then Some (newName, oldName) else Some (oldName, newName)
     | PropSurfacesSet (place, r, before, after) ->
         setZoneOverride pending.PropAssignments place r (candidate before after)
-    | PropPaintSet (place, r, before, after) ->
-        setZoneOverride pending.PropPaints place r (candidate before after)
-    | PropPaintPatch (place, r, hadPaint, layout, roles, changes) ->
+    | PropPaintSet (place, r, mapId, before, after) ->
         let current =
             match getZoneOverride pending.PropPaints place r with
             | Some value -> value
             | None ->
                 match currentPropState state place r with
-                | Some propState -> propState.Paint
-                | None -> None
+                | Some propState -> propState.Paints
+                | None -> Map.empty
+        setZoneOverride pending.PropPaints place r (withPaintEntry mapId (candidate before after) current)
+    | PropPaintPatch (place, r, mapId, hadPaint, layout, roles, changes) ->
+        let currentPaints =
+            match getZoneOverride pending.PropPaints place r with
+            | Some value -> value
+            | None ->
+                match currentPropState state place r with
+                | Some propState -> propState.Paints
+                | None -> Map.empty
+        let current = Map.tryFind mapId currentPaints
         let result =
             if undoing then
                 if not hadPaint then Ok None
@@ -689,9 +702,9 @@ let rec private collectPreflightState (state: GameplayState.GameplayState) (undo
                 elif current.IsNone then SplatMap.applyStrokePatchWithRoles true None layout roles changes
                 else Error "paint patch expected an unpainted prop"
         match result with
-        | Ok paint -> setZoneOverride pending.PropPaints place r paint
+        | Ok paint -> setZoneOverride pending.PropPaints place r (withPaintEntry mapId paint currentPaints)
         | Error _ -> ()
-    | PartPaintSet (place, layerId, name, submeshIndex, submeshCount, before, after) ->
+    | PartPaintSet (place, layerId, name, submeshIndex, submeshCount, mapId, before, after) ->
         let baseSettings =
             match getZoneOverride pending.LayerSettings place layerId with
             | Some settings -> settings
@@ -699,10 +712,11 @@ let rec private collectPreflightState (state: GameplayState.GameplayState) (undo
                 match currentLayerSettings state place layerId with
                 | Some settings -> settings
                 | None -> defaultLayerSettings
-        let paint = candidate before after
-        let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paint baseSettings
+        let currentPaints = PaintTarget.paintOfPart baseSettings name submeshIndex submeshCount
+        let paints = withPaintEntry mapId (candidate before after) currentPaints
+        let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paints baseSettings
         setZoneOverride pending.LayerSettings place layerId settings
-    | PartPaintPatch (place, layerId, name, submeshIndex, submeshCount, hadPaint, layout, roles, changes) ->
+    | PartPaintPatch (place, layerId, name, submeshIndex, submeshCount, mapId, hadPaint, layout, roles, changes) ->
         let baseSettings =
             match getZoneOverride pending.LayerSettings place layerId with
             | Some settings -> settings
@@ -710,7 +724,8 @@ let rec private collectPreflightState (state: GameplayState.GameplayState) (undo
                 match currentLayerSettings state place layerId with
                 | Some settings -> settings
                 | None -> defaultLayerSettings
-        let current = PaintTarget.paintOfPart baseSettings name submeshIndex submeshCount
+        let currentPaints = PaintTarget.paintOfPart baseSettings name submeshIndex submeshCount
+        let current = Map.tryFind mapId currentPaints
         let result =
             if undoing then
                 if not hadPaint then Ok None
@@ -721,7 +736,8 @@ let rec private collectPreflightState (state: GameplayState.GameplayState) (undo
                 else Error "paint patch expected an unpainted part"
         match result with
         | Ok paint ->
-            let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paint baseSettings
+            let paints = withPaintEntry mapId paint currentPaints
+            let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paints baseSettings
             setZoneOverride pending.LayerSettings place layerId settings
         | Error _ -> ()
     | LayerSettingsSet (place, layerId, before, after) ->

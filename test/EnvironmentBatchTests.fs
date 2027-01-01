@@ -17,6 +17,13 @@ open GameplayState
 open TestSupport
 open Zone
 
+
+let private gatherStatic (device: Gpu.Device) (zone: Zone.Zone) (frustum: Camera.Frustum voption) (cameraPos: Vector3) : bool =
+    Zone.gatherStatic device zone frustum cameraPos PaintStore.emptyLayeredView
+
+let private register (lookup: Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string * nativeint), int>) (next: int) (vertexBuffer: nativeint) (technique: Surface.Technique) (mirrored: bool) (resource: string) (layeredKey: string) (paintKey: string) : int =
+    EnvironmentBatch.register lookup next vertexBuffer technique mirrored resource layeredKey paintKey 0n
+
 [<Fact>]
 let ``planOffsets gives start offsets, total, and non-empty group count`` () =
     let counts = [| 2; 0; 3 |]
@@ -39,7 +46,7 @@ let ``planOffsets handles an empty scene`` () =
 let ``register keys on submesh identity and facing class, not index`` () =
     // Two assets can both use submesh index 0; their uploaded buffers differ, so
     // they must land in different groups, while a repeat identity reuses its slot.
-    let lookup = Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string), int>()
+    let lookup = Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string * nativeint), int>()
     let assetA = 1000n
     let assetB = 2000n
     Assert.Equal(0, register lookup 0 assetA Surface.StaticPbr false "" "" "")
@@ -49,12 +56,12 @@ let ``register keys on submesh identity and facing class, not index`` () =
 
 [<Fact>]
 let ``texture groups key by resource while tile sizes share a group`` () =
-    let lookup = Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string), int>()
+    let lookup = Dictionary<struct (nativeint * Surface.Technique * bool * string * string * string * nativeint), int>()
     let buffer = 1000n
     Assert.Equal(0, register lookup 0 buffer Surface.StaticTexturePbr false "Meadow" "" "")
     Assert.Equal(0, register lookup 1 buffer Surface.StaticTexturePbr false "Meadow" "" "")
     Assert.Equal(1, register lookup 1 buffer Surface.StaticTexturePbr false "Path" "" "")
-    Assert.Equal(2, register lookup 2 buffer Surface.StaticTextureCel false "Meadow" "" "")
+    Assert.Equal(2, register lookup 2 buffer Surface.StaticDiagnostic false "Meadow" "" "")
     Assert.Equal(3, register lookup 3 buffer Surface.StaticTexturePbr true "Meadow" "" "")
 
 // ── the dirty/gather contract (F-11) ──
@@ -120,8 +127,8 @@ let ``switching environments resets the batch, so no previous registration survi
 
     do installLinked zone state.Physics assets "a" "a" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, false, "", "", "")))
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, true, "", "", "")))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, false, "", "", "", 0n)))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, true, "", "", "", 0n)))
     Assert.Equal(2, zone.Batch.Registry.Count)
 
     do installLinked zone state.Physics assets "b" "b" |> ignore
@@ -132,8 +139,8 @@ let ``switching environments resets the batch, so no previous registration survi
 
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(4, zone.Batch.Registry.Count)
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, false, "", "", "")))
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (2n, Surface.StaticPbr, false, "", "", "")))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (1n, Surface.StaticPbr, false, "", "", "", 0n)))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (2n, Surface.StaticPbr, false, "", "", "", 0n)))
 
 [<Fact>]
 let ``reset clears every derived count and forces a gather`` () =
@@ -564,14 +571,14 @@ let ``editable source replacement drops stale draw groups when vertex handles ar
     let settings = { TestSupport.testLayerSettings with PartSurfaces = [| paneSelection "pane" 0 1 Vector3.UnitZ |] }
     do Zone.setLayerSettings zone state.Physics assets layerId settings
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    let firstSlot = zone.Batch.Lookup.[struct (901n, Surface.StaticWindowPbr, false, "", "", "")]
+    let firstSlot = zone.Batch.Lookup.[struct (901n, Surface.StaticWindowPbr, false, "", "", "", 0n)]
     Assert.Equal<nativeint>(11n, zone.Batch.Registry.[firstSlot].Submesh.Mesh.IndexBuffer)
 
     // The new revision reuses the vertex-buffer handle but supplies a different index buffer.
     assets.Environments.["glass"] <- glassAssetWithHandles "glass" 901n 22n
     do Zone.reconcileLayers GameplayState.startZone zone state.Physics assets
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    let secondSlot = zone.Batch.Lookup.[struct (901n, Surface.StaticWindowPbr, false, "", "", "")]
+    let secondSlot = zone.Batch.Lookup.[struct (901n, Surface.StaticWindowPbr, false, "", "", "", 0n)]
     Assert.Equal<nativeint>(22n, zone.Batch.Registry.[secondSlot].Submesh.Mesh.IndexBuffer)
     Assert.True((zone.Batch.Registry |> Seq.forall (fun group -> group.Submesh.Mesh.IndexBuffer = 22n)))
 
@@ -614,8 +621,8 @@ let ``blended submeshes split from opaque groups and count as transparent draws`
     Assert.Equal(1, zone.Batch.TransparentDrawCalls)
     Assert.Equal(2, zone.Batch.DrawCalls)
     Assert.Equal(2, zone.Batch.SubmittedTriangles)
-    let opaqueSlot = zone.Batch.Lookup.[struct (101n, Surface.StaticPbr, false, "", "", "")]
-    let transparentSlot = zone.Batch.Lookup.[struct (102n, Surface.StaticPbr, false, "", "", "")]
+    let opaqueSlot = zone.Batch.Lookup.[struct (101n, Surface.StaticPbr, false, "", "", "", 0n)]
+    let transparentSlot = zone.Batch.Lookup.[struct (102n, Surface.StaticPbr, false, "", "", "", 0n)]
     Assert.Equal(1, zone.Batch.Counts.[opaqueSlot])
     Assert.Equal(0, zone.Batch.Counts.[transparentSlot])
     Assert.True(zone.Batch.TransparentItems.Length >= 1)
@@ -884,8 +891,8 @@ let ``single-sided materials split normal and mirrored facing groups`` () =
     let zone = activeZone state
     do installLinked zone state.Physics assets "side" "side" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    let normal = struct (501n, Surface.StaticPbr, false, "", "", "")
-    let mirrored = struct (501n, Surface.StaticPbr, true, "", "", "")
+    let normal = struct (501n, Surface.StaticPbr, false, "", "", "", 0n)
+    let mirrored = struct (501n, Surface.StaticPbr, true, "", "", "", 0n)
     Assert.Equal(2, zone.Batch.Registry.Count)
     Assert.True(zone.Batch.Lookup.ContainsKey normal)
     Assert.True(zone.Batch.Lookup.ContainsKey mirrored)
@@ -909,15 +916,15 @@ let ``double-sided materials stay in one unmirrored group when placed mirrored``
     do installLinked zone state.Physics assets "both" "both" |> ignore
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.Registry.Count)
-    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, Surface.StaticPbr, true, "", "", "")))
-    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, Surface.StaticPbr, false, "", "", "")]])
+    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, Surface.StaticPbr, true, "", "", "", 0n)))
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, Surface.StaticPbr, false, "", "", "", 0n)]])
 
     setLayerPlacementForTest zone zone.Layers.[0].Id { transformIdentity with Scale = Vector3(-1.0f, 1.0f, 1.0f) }
     EnvironmentBatch.markDirty zone.Batch
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.Registry.Count)
-    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, Surface.StaticPbr, false, "", "", "")]])
-    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, Surface.StaticPbr, true, "", "", "")))
+    Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[struct (502n, Surface.StaticPbr, false, "", "", "", 0n)]])
+    Assert.False(zone.Batch.Lookup.ContainsKey (struct (502n, Surface.StaticPbr, true, "", "", "", 0n)))
     Assert.Equal(1, zone.Batch.DrawCalls)
 
 [<Fact>]
@@ -932,8 +939,8 @@ let ``mirrored collapsed and ordinary instances of one mesh keep independent fac
     setLayerPlacementForTest zone collapsedId { transformIdentity with Scale = Vector3(0.0f, 1.0f, 1.0f) }
     EnvironmentBatch.markDirty zone.Batch
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    let normal = struct (503n, Surface.StaticPbr, false, "", "", "")
-    let mirrored = struct (503n, Surface.StaticPbr, true, "", "", "")
+    let normal = struct (503n, Surface.StaticPbr, false, "", "", "", 0n)
+    let mirrored = struct (503n, Surface.StaticPbr, true, "", "", "", 0n)
     Assert.Equal(2, zone.Batch.Registry.Count)
     Assert.Equal(2, zone.Batch.Counts.[zone.Batch.Lookup.[normal]])
     Assert.Equal(1, zone.Batch.Counts.[zone.Batch.Lookup.[mirrored]])
@@ -956,8 +963,8 @@ let ``single-sided transparent normal and mirrored instances stay sorted and dra
     Assert.Equal(2, zone.Batch.TransparentDrawCalls)
     Assert.Equal(2, zone.Batch.DrawCalls)
     Assert.Equal(2, zone.Batch.Registry.Count)
-    let farSlot = zone.Batch.Lookup.[struct (601n, Surface.StaticPbr, false, "", "", "")]
-    let nearSlot = zone.Batch.Lookup.[struct (601n, Surface.StaticPbr, true, "", "", "")]
+    let farSlot = zone.Batch.Lookup.[struct (601n, Surface.StaticPbr, false, "", "", "", 0n)]
+    let nearSlot = zone.Batch.Lookup.[struct (601n, Surface.StaticPbr, true, "", "", "", 0n)]
     Assert.Equal(farSlot, zone.Batch.TransparentItems.[0].Slot)
     Assert.Equal(nearSlot, zone.Batch.TransparentItems.[1].Slot)
     Assert.Equal(-5.0f, zone.Batch.TransparentItems.[0].Center.Z)
@@ -1195,29 +1202,29 @@ let ``an imported finish with no fade modifier stays on the ordinary PBR techniq
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.TransparentCount)
     Assert.False(zone.Batch.TransparentItems.[0].FadeEnabled)
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (721n, Surface.StaticPbr, false, "", "", "")))
-    Assert.False(zone.Batch.Lookup.ContainsKey (struct (721n, Surface.StaticWindowPbr, false, "", "", "")))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (721n, Surface.StaticPbr, false, "", "", "", 0n)))
+    Assert.False(zone.Batch.Lookup.ContainsKey (struct (721n, Surface.StaticWindowPbr, false, "", "", "", 0n)))
     assertDisabledFade zone.Batch.TransparentBuffer.Staging 0
 
 [<Fact>]
-let ``different lighting techniques split draw groups on the same mesh`` () =
+let ``different surface techniques split draw groups on the same mesh`` () =
     let assets = managerWith [] [] [ "pane", paneAsset "pane" ]
     let state = stateWithZone (TestSupport.newZone ())
     let zone = activeZone state
     let pbrId = installLinked zone state.Physics assets "pane" "pbr"
-    let celId = installLinked zone state.Physics assets "pane" "cel"
+    let fadeId = installLinked zone state.Physics assets "pane" "fade"
     let inside = Vector3.UnitZ
-    let pbr = paneSelection "pane" 0 1 inside
-    let cel =
-        { pbr with
-            Assignments =
-              { Whole = Some (TestSupport.withInside inside (TestSupport.testAssignment "SchoolGlassCel"))
-                Slots = [||] } }
+    let pbr : Surface.PartSurface =
+        { Name = "pane"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Assignments = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] } }
+    let fade = paneSelection "pane" 0 1 inside
     do Zone.setLayerSettings zone state.Physics assets pbrId { TestSupport.testLayerSettings with PartSurfaces = [| pbr |] }
-    do Zone.setLayerSettings zone state.Physics assets celId { TestSupport.testLayerSettings with PartSurfaces = [| cel |] }
+    do Zone.setLayerSettings zone state.Physics assets fadeId { TestSupport.testLayerSettings with PartSurfaces = [| fade |] }
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticWindowPbr, false, "", "", "")))
-    Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticWindowCel, false, "", "", "")))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticWindowPbr, false, "", "", "", 0n)))
+    Assert.True(zone.Batch.Lookup.ContainsKey (struct (701n, Surface.StaticPbr, false, "", "", "", 0n)))
     Assert.Equal(2, zone.Batch.TransparentCount)
     Assert.Equal(2, zone.Batch.TransparentDrawCalls)
     Assert.NotEqual(zone.Batch.TransparentItems.[0].Slot, zone.Batch.TransparentItems.[1].Slot)
@@ -1251,14 +1258,15 @@ let ``an A B A transparent order stays three runs`` () =
 let private texturedLibrary () : ShaderLibrary.ShaderLibrary =
     let definition : ShaderLibrary.ShaderDefinition =
         { ShaderLibrary.Name = "Textured"
-          Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.5f) }
-          ActorSettings = None }
+          Program =
+            TestSupport.standardProgram
+                (TestSupport.layeredSurface (Surface.ProjectBase { Resource = "Meadow"; TileMetres = 1.5f }) Map.empty [||] None None) }
     match ShaderLibrary.tryAddDefinition definition ShaderLibrary.empty with
     | Ok value -> value
     | Error reason -> failwith reason
 
 let private texturedSettings : LayerSettings =
-    { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "Textured" }
+    { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "Textured" }
 
 let private texturedLayerScene () : Assets.AssetManager * GameplayState.GameplayState * Zone.Zone * EnvironmentLayer =
     let asset = residentAsset "lawn" [| subWithIdentity 31n |] [| partAt "lawn" 0 (Vector3(0.0f, 0.0f, -5.0f)) |]
@@ -1307,7 +1315,7 @@ let ``textured prop movement rotation and non-uniform scale retain the texture g
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 0
-          Surfaces = assignment; Paint = None }
+          Surfaces = assignment; Paints = Map.empty }
     let ref = Zone.spawnPropState zone state.Physics assets (propState { transformIdentity with Position = Vector3(0.0f, 0.0f, -5.0f) })
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.InstanceCount)
@@ -1344,7 +1352,7 @@ let ``textured prop movement rotation and non-uniform scale retain the texture g
 let ``textured layer visibility toggle and unload reload retain the texture binding`` () =
     let assets, state, zone, layer = texturedLayerScene ()
     let layerId = layer.Id
-    let key = struct (31n, Surface.StaticTexturePbr, false, "Meadow", "", "")
+    let key = struct (31n, Surface.StaticTexturePbr, false, "Meadow", "", "", 0n)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.Equal(1, zone.Batch.PartRetained)
     Assert.True(zone.Batch.Lookup.ContainsKey key)
@@ -1383,7 +1391,7 @@ let ``switching zones retains textured layer bindings and appearance`` () =
     let assets, initial, zone, _ = texturedLayerScene ()
     let mutable state = initial
     let shared = headlessSharedWith assets
-    let key = struct (31n, Surface.StaticTexturePbr, false, "Meadow", "", "")
+    let key = struct (31n, Surface.StaticTexturePbr, false, "Meadow", "", "", 0n)
     Assert.True(gatherStatic 0n zone ValueNone Vector3.Zero)
     Assert.True(zone.Batch.Lookup.ContainsKey key)
     assertTextureTile zone.Batch 0 1.5f
@@ -1416,10 +1424,10 @@ let ``no-map layered bindings group on the layered technique while inactive defi
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
             None None
-    let active = { inactive with Roughness = Some (Surface.Constant 0.7f) }
+    let active = { inactive with Roughness = Some (SplatMap.ConstantValue 0.7f) }
     let library =
-        TestSupport.addLayeredDefinition "Active" (TestSupport.layeredComposition Surface.Pbr active) ShaderLibrary.empty
-        |> TestSupport.addLayeredDefinition "Inactive" (TestSupport.layeredComposition Surface.Pbr inactive)
+        TestSupport.addLayeredDefinition "Active" (TestSupport.standardProgram active) ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "Inactive" (TestSupport.standardProgram inactive)
     zone.Library <- library
     state.Shaders <- library
     let activeRef = Zone.spawnProp zone state.Physics assets (entity "active") "crate"
@@ -1430,8 +1438,8 @@ let ``no-map layered bindings group on the layered technique while inactive defi
     Assert.True(zone.Batch.Registry |> Seq.exists (fun group ->
         group.Technique = Surface.StaticLayeredPbr && group.LayeredKey = "Active" && group.PaintKey = ""))
     Assert.True(zone.Batch.Registry |> Seq.exists (fun group ->
-        group.Technique = Surface.StaticPbr && group.LayeredKey = "Inactive" && group.PaintKey = ""))
-    Assert.False(zone.Batch.Registry |> Seq.exists (fun group -> group.LayeredKey = "Inactive" && group.Technique = Surface.StaticLayeredPbr))
+        group.Technique = Surface.StaticPbr && group.LayeredKey = "" && group.PaintKey = ""))
+    Assert.False(zone.Batch.Registry |> Seq.exists (fun group -> group.LayeredKey = "Inactive"))
     let activeProp = zone.Props.Get { Index = activeRef.Index; Generation = activeRef.Generation }
     let inactiveProp = zone.Props.Get { Index = inactiveRef.Index; Generation = inactiveRef.Generation }
     Assert.Equal(Surface.StaticLayeredPbr, activeProp.Renderer.Slice.[0].Technique)

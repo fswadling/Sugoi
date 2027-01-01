@@ -9,6 +9,7 @@ open System.Numerics
 open System.Runtime.InteropServices
 open SDL3
 open Gpu
+open SplatMap
 open Surface
 
 /// The layered ground material binding fields the grass fragment stage reuses (mirrors
@@ -82,9 +83,9 @@ let templateFor (device: Device) : BladeTemplate =
     match templates.TryGetValue device with
     | true, template -> template
     | false, _ ->
-        let template = if device = IntPtr.Zero then { Device = device; VertexBuffer = IntPtr.Zero; IndexBuffer = IntPtr.Zero; IndexCount = 0 } else createTemplate device
-        templates.[device] <- template
-        template
+    let template = if device = IntPtr.Zero then { Device = device; VertexBuffer = IntPtr.Zero; IndexBuffer = IntPtr.Zero; IndexCount = 0 } else createTemplate device
+    templates.[device] <- template
+    template
 
 // ── triangle descriptors ──
 
@@ -142,20 +143,22 @@ let releaseBuffer (device: Device) (buffer: Buffer) : unit =
 
 // ── per-draw uniforms ──
 
-let private vertexStaging = Array.zeroCreate<byte> 416
-let private fragmentStaging = Array.zeroCreate<byte> 96
+let private vertexStaging = Array.zeroCreate<byte> 624
+let private fragmentStaging = Array.zeroCreate<byte> 64
 let private scratch = Array.zeroCreate<SDL.GPUTextureSamplerBinding> 11
 let private vertexBindings = Array.zeroCreate<SDL.GPUBufferBinding> 2
 let private vertexSplat = Array.zeroCreate<SDL.GPUTextureSamplerBinding> 1
 let private storageBuffer = Array.zeroCreate<Gpu.Buffer> 1
 
-let private channelIndex (channel: SplatMap.PaintChannel) : float32 =
-    float32 (SplatMap.channelIndex channel)
-
-let private bindingVector (binding: Grass.GrassBinding) : Vector4 =
+/// Pack one binding for the vertex uniform: `Constant` bypasses the paint lookup, `Painted`
+/// carries `4 × slice + channel` in `y` and reserves -1 for missing coverage.
+let private bindingVector (sliceOf: SplatMap.PaintSource -> int) (binding: Grass.GrassBinding) : Vector4 =
     match binding with
-    | Grass.Constant value -> Vector4(0.0f, 0.0f, 0.0f, value)
-    | Grass.Painted (channel, zero, full) -> Vector4(1.0f, channelIndex channel, zero, full)
+    | ConstantValue value -> Vector4(0.0f, -1.0f, 0.0f, value)
+    | PaintedValue (source, zero, full) ->
+    let slice = sliceOf source
+    let packed = if slice < 0 then -1.0f else float32 (4 * slice + SplatMap.channelIndex source.Channel)
+    Vector4(1.0f, packed, zero, full)
 
 let private colourModeCode (mode: Grass.GrassColourMode) : float32 =
     match mode with
@@ -163,30 +166,152 @@ let private colourModeCode (mode: Grass.GrassColourMode) : float32 =
     | Grass.Tinted -> 1.0f
     | Grass.Custom -> 2.0f
 
-/// Vertex-stage feature flags packed into the previously unused `maxExtents` uniform: `x` whether
-/// the paint map is sampled (any Painted binding, or an enabled texture layer whose blended ground
-/// albedo reads coverage), `y` the cosine of the slope limit (with the same tiny tolerance the
-/// angle test used) and `z` whether the layered material needs metric-space UVs (project base or
-/// any enabled layer).
+/// Vertex-stage feature flags packed into `maxExtents`: `x` whether the paint maps are sampled
+/// (any of the 21 painted bindings, or an enabled texture layer whose blended ground albedo reads
+/// coverage), `y` the cosine of a constant slope limit (painted limits are mixed in the shader)
+/// and `z` whether the layered material needs metric-space UVs (project base or any enabled layer).
 let featureFlags (effect: Grass.GrassEffect) (binding: GrassLayered) : Vector4 =
     let isPainted (value: Grass.GrassBinding) =
         match value with
-        | Grass.Painted _ -> true
-        | Grass.Constant _ -> false
+        | PaintedValue _ -> true
+        | ConstantValue _ -> false
     let hasEnabledLayer =
         not (isNull binding.LayerTile) && binding.LayerTile |> Array.exists (fun tile -> tile.Y >= 0.5f)
     let usesPaint =
-        isPainted effect.Density || isPainted effect.Height || isPainted effect.Width
-        || isPainted effect.Curvature || isPainted effect.Variation || isPainted effect.WindResponse
+        Grass.bindingFields effect |> List.exists (fun (_, _, value) -> isPainted value)
         || hasEnabledLayer
+    let maxSlopeCosine =
+        match effect.MaxSlopeDegrees with
+        | ConstantValue degrees -> MathF.Cos((degrees + 0.01f) * MathF.PI / 180.0f)
+        | PaintedValue _ -> 0.0f
     let needsMetric = not binding.ImportedBase || hasEnabledLayer
     Vector4(
         (if usesPaint then 1.0f else 0.0f),
-        MathF.Cos((effect.MaxSlopeDegrees + 0.01f) * MathF.PI / 180.0f),
+        maxSlopeCosine,
         (if needsMetric then 1.0f else 0.0f),
         0.0f)
 
-/// Push the grass vertex uniform (slot 0) and fragment grass uniform (slot 1).
+/// Per-draw vertex descriptors and feature flags precomputed when the effect or its slice mapping
+/// changes; the draw path reuses these values so it allocates nothing per patch. `MaxExtents.W`
+/// carries the eligibility-stage paint-slice bitmask and `AppearanceMask` the appearance-stage
+/// mask so each required paint slice is sampled at most once per vertex.
+[<Struct>]
+ type GrassDrawData =
+    { Bindings : Vector4 array
+      MaxExtents : Vector4
+      AppearanceMask : float32 }
+
+/// Bit for one painted binding's paint-array slice in a stage mask (24 layers maximum, so the
+/// integer is exact in a float32 lane). Missing coverage (-1) never samples and sets no bit.
+let private sliceBit (sliceOf: SplatMap.PaintSource -> int) (binding: Grass.GrassBinding) : int =
+    match binding with
+    | ConstantValue _ -> 0
+    | PaintedValue (source, _, _) ->
+    let slice = sliceOf source
+    if slice >= 0 && slice < 24 then 1 <<< slice else 0
+
+/// Pack the 21 binding descriptors, the feature flags and the two paint-slice stage masks once
+/// for one effect and slice mapping.
+let prepareDrawData
+    (effect: Grass.GrassEffect)
+    (importedBase: bool)
+    (layerTile: Vector4 array)
+    (sliceOf: SplatMap.PaintSource -> int) : GrassDrawData =
+    let bindings = Array.zeroCreate<Vector4> 21
+    let mutable painted = false
+    let mutable beforeRejection = 0
+    let mutable afterRejection = 0
+    let write (eligibility: bool) (index: int) (binding: Grass.GrassBinding) =
+        bindings.[index] <- bindingVector sliceOf binding
+        match binding with
+        | PaintedValue _ ->
+            painted <- true
+            let bit = sliceBit sliceOf binding
+            if eligibility then beforeRejection <- beforeRejection ||| bit else afterRejection <- afterRejection ||| bit
+        | ConstantValue _ -> ()
+    let contrast = effect.Contrast
+    let shading = contrast.Shading
+    // Density and maximum slope decide eligibility, so their slices are sampled before rejection.
+    write true 0 effect.Density
+    write false 1 effect.Height
+    write false 2 effect.Width
+    write false 3 effect.Curvature
+    write false 4 effect.Variation
+    write false 5 effect.WindResponse
+    write true 6 effect.MaxSlopeDegrees
+    write false 7 contrast.ClumpBrightness
+    write false 8 contrast.ClumpContrast
+    write false 9 contrast.ColourGrouping
+    write false 10 contrast.ColourPatchScale
+    write false 11 shading.RootShadeSparse
+    write false 12 shading.RootShadeDense
+    write false 13 shading.TipLighten
+    write false 14 shading.Transmission
+    write false 15 shading.LeafGain
+    write false 16 shading.PerBladeLean
+    write false 17 shading.CurvatureLean
+    write false 18 shading.ClumpLean
+    write false 19 shading.DiffuseFloor
+    write false 20 shading.SlopeBias
+    let hasEnabledLayer =
+        not (isNull layerTile) && layerTile |> Array.exists (fun tile -> tile.Y >= 0.5f)
+    let usesPaint = painted || hasEnabledLayer
+    let maxSlopeCosine =
+        match effect.MaxSlopeDegrees with
+        | ConstantValue degrees -> MathF.Cos((degrees + 0.01f) * MathF.PI / 180.0f)
+        | PaintedValue _ -> 0.0f
+    let needsMetric = not importedBase || hasEnabledLayer
+    // When paint is in use the primary layer is sampled for coverage (ground albedo, far fade and
+    // vCoverage), so slice zero joins the eligibility mask. Slices shared with the eligibility
+    // stage are sampled there once and reused by appearance bindings.
+    let eligibilityMask = if usesPaint then beforeRejection ||| 1 else 0
+    let appearanceMask = afterRejection &&& ~~~eligibilityMask
+    { Bindings = bindings
+      MaxExtents =
+        Vector4(
+            (if usesPaint then 1.0f else 0.0f),
+            maxSlopeCosine,
+            (if needsMetric then 1.0f else 0.0f),
+            float32 eligibilityMask)
+      AppearanceMask = float32 appearanceMask }
+
+/// Push the grass vertex uniform (slot 0, 624 bytes) and fragment grass uniform (slot 1, 64 bytes)
+/// from precomputed draw data.
+let pushUniformsWith
+    (cmd: CommandBuffer)
+    (model: Matrix4x4)
+    (viewProjection: Matrix4x4)
+    (cameraPos: Vector3)
+    (windTime: float32)
+    (effect: Grass.GrassEffect)
+    (data: GrassDrawData)
+    (wind: Grass.WindSettings)
+    (quality: Grass.QualityParams)
+    (mapFootprint: Vector4)
+    (candidateDensity: float32) : unit =
+    let bytes = vertexStaging
+    do writeMatrix bytes 0 model
+    do writeMatrix bytes 64 (normalMatrix model)
+    do writeMatrix bytes 128 viewProjection
+    do writeVector4 bytes 192 (Vector4(cameraPos, windTime))
+    for i in 0 .. data.Bindings.Length - 1 do
+        do writeVector4 bytes (208 + 16 * i) data.Bindings.[i]
+    let windDirection = Grass.windVector wind
+    do writeVector4 bytes 544 (Vector4(windDirection.X, windDirection.Z, wind.SpeedMetresPerSecond, wind.Strength))
+    do writeVector4 bytes 560 (Vector4(quality.NearRadius, quality.MaxRange, quality.DensityScale, 0.0f))
+    do writeVector4 bytes 576 mapFootprint
+    do writeVector4 bytes 592 data.MaxExtents
+    do writeVector4 bytes 608 (Vector4(1.0f / max 1e-6f candidateDensity, 1.0f / Grass.MaxSupportedDensity, data.AppearanceMask, 0.0f))
+    do SDL.PushGPUVertexUniformData(cmd, 0u, bytes, 624u)
+    let fragment = fragmentStaging
+    do writeVector4 fragment 0 (Vector4(colourModeCode effect.ColourMode, 0.0f, 0.0f, 0.0f))
+    do writeVector4 fragment 16 (Vector4(effect.Tint, 0.0f))
+    do writeVector4 fragment 32 (Vector4(effect.Custom, 0.0f))
+    do writeVector4 fragment 48 (Vector4(effect.Contrast.WarmTint, 0.0f))
+    do SDL.PushGPUFragmentUniformData(cmd, 1u, fragment, 64u)
+
+/// Push the grass uniforms for one draw, preparing draw data on the spot. Callers that draw many
+/// patches reuse `prepareDrawData`/`pushUniformsWith` instead.
 let pushUniforms
     (cmd: CommandBuffer)
     (model: Matrix4x4)
@@ -198,40 +323,10 @@ let pushUniforms
     (wind: Grass.WindSettings)
     (quality: Grass.QualityParams)
     (mapFootprint: Vector4)
-    (candidateDensity: float32) : unit =
-    let bytes = vertexStaging
-    do writeMatrix bytes 0 model
-    do writeMatrix bytes 64 (normalMatrix model)
-    do writeMatrix bytes 128 viewProjection
-    do writeVector4 bytes 192 (Vector4(cameraPos, windTime))
-    do writeVector4 bytes 208 (bindingVector effect.Density)
-    do writeVector4 bytes 224 (bindingVector effect.Height)
-    do writeVector4 bytes 240 (bindingVector effect.Width)
-    do writeVector4 bytes 256 (bindingVector effect.Curvature)
-    do writeVector4 bytes 272 (bindingVector effect.Variation)
-    do writeVector4 bytes 288 (bindingVector effect.WindResponse)
-    let windDirection = Grass.windVector wind
-    do writeVector4 bytes 304 (Vector4(windDirection.X, windDirection.Z, wind.SpeedMetresPerSecond, wind.Strength))
-    do writeVector4 bytes 320 (Vector4(quality.NearRadius, quality.MaxRange, quality.DensityScale, effect.MaxSlopeDegrees))
-    do writeVector4 bytes 336 mapFootprint
-    do writeVector4 bytes 352 (featureFlags effect binding)
-    // Spec 131 authored contrast: vertex lanes normalise local density, bias slopes and feed the
-    // coherent lighting normal; fragment lanes carry root/tip shading, transmission, bands, the
-    // PBR diffuse floor and the backlight tint.
-    let contrast = effect.Contrast
-    let shading = contrast.Shading
-    do writeVector4 bytes 368 (Vector4(1.0f / max 1e-6f candidateDensity, 1.0f / Grass.MaxSupportedDensity, shading.SlopeBias, 0.0f))
-    do writeVector4 bytes 384 (Vector4(shading.CurvatureLean, shading.ClumpLean, shading.LeafGain, shading.PerBladeLean))
-    do writeVector4 bytes 400 (Vector4(contrast.ClumpBrightness, contrast.ClumpContrast, contrast.ColourGrouping, contrast.ColourPatchScale))
-    do SDL.PushGPUVertexUniformData(cmd, 0u, bytes, 416u)
-    let fragment = fragmentStaging
-    do writeVector4 fragment 0 (Vector4(colourModeCode effect.ColourMode, 0.0f, 0.0f, 0.0f))
-    do writeVector4 fragment 16 (Vector4(effect.Tint, 0.0f))
-    do writeVector4 fragment 32 (Vector4(effect.Custom, 0.0f))
-    do writeVector4 fragment 48 (Vector4(shading.RootShadeSparse, shading.RootShadeDense, shading.Transmission, shading.TipLighten))
-    do writeVector4 fragment 64 (Vector4(shading.BandLow, shading.BandHigh, shading.BandSoftness, shading.DiffuseFloor))
-    do writeVector4 fragment 80 (Vector4(contrast.WarmTint, 0.0f))
-    do SDL.PushGPUFragmentUniformData(cmd, 1u, fragment, 96u)
+    (candidateDensity: float32)
+    (sliceOf: SplatMap.PaintSource -> int) : unit =
+    let data = prepareDrawData effect binding.ImportedBase binding.LayerTile sliceOf
+    pushUniformsWith cmd model viewProjection cameraPos windTime effect data wind quality mapFootprint candidateDensity
 
 /// Draw one grass patch: its sorted root prefix as instances of the shared blade template,
 /// reusing the layered ground material binding and paint splat (vertex sampler 0).
@@ -243,15 +338,12 @@ let drawPatch
     (descriptorBuffer: Buffer)
     (rootBuffer: Buffer)
     (rootCount: int)
-    (technique: Surface.Technique)
     (binding: GrassLayered)
     (material: Texture.Material)
     (light: Texture.Light)
     (cameraPos: Vector3) : unit =
     if rootCount <= 0 || rootBuffer = IntPtr.Zero || descriptorBuffer = IntPtr.Zero then () else
-    let cel = technique = Surface.StaticLayeredCel
-    let pipeline = if cel then pipelines.GrassCel else pipelines.GrassPbr
-    do SDL.BindGPUGraphicsPipeline(renderPass, pipeline)
+    do SDL.BindGPUGraphicsPipeline(renderPass, pipelines.GrassPbr)
 
     // Vertex buffers: template slot 0, root records slot 1 (instance rate).
     let bindings = vertexBindings
@@ -265,7 +357,7 @@ let drawPatch
     indexBinding.Offset <- 0u
     do SDL.BindGPUIndexBuffer(renderPass, &indexBinding, SDL.GPUIndexElementSize.IndexElementSize32Bit)
 
-    // Vertex storage buffer (descriptor array) and vertex paint sampler.
+    // Vertex storage buffer (descriptor array) and vertex paint sampler array.
     storageBuffer.[0] <- descriptorBuffer
     do SDL.BindGPUVertexStorageBuffers(renderPass, 0u, storageBuffer, 1u)
     let splatIndex = binding.Samplers.Length - 1
@@ -274,16 +366,11 @@ let drawPatch
         do SDL.BindGPUVertexSamplers(renderPass, 0u, vertexSplat, 1u)
 
     // Fragment samplers: imported bases prepend the submesh material bindings exactly as the
-    // ground batch does; project bases already carry the complete 11/7 array.
-    let samplerCount = if cel then 7 else 11
+    // ground batch does; project bases already carry the complete 11-sampler array.
+    let samplerCount = 11
     if binding.ImportedBase then
         let baseCount =
-            if cel then
-                scratch.[0] <- material.Bindings.[0]
-                scratch.[1] <- material.Bindings.[0]
-                scratch.[2] <- material.Bindings.[0]
-                3
-            elif material.Bindings.Length > 3 then
+            if material.Bindings.Length > 3 then
                 scratch.[0] <- material.Bindings.[0]
                 scratch.[1] <- material.Bindings.[1]
                 scratch.[2] <- material.Bindings.[3]
@@ -309,7 +396,7 @@ let drawPatch
             let normalMode = if not material.HasNormal then 0.0f elif material.NormalTwoComponent then 2.0f else 1.0f
             let hasEmissive = if material.HasEmissive then 1.0f else 0.0f
             let hasRoughness = if material.HasMetallicRoughness then 1.0f else 0.0f
-            let mode = if cel then Vector4.Zero else Vector4(normalMode, hasEmissive, hasRoughness, 0.0f)
+            let mode = Vector4(normalMode, hasEmissive, hasRoughness, 0.0f)
             material.BaseColor, Vector4(material.Metallic, material.Roughness, material.AlphaCutoff, 0.0f), Vector4(material.Emissive, 0.0f), mode, Vector4.Zero
         else
             binding.BaseColor, binding.Factors, binding.Emissive, binding.BaseMode, binding.BaseInfo

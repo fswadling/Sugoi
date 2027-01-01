@@ -53,15 +53,16 @@ type Command =
     | TriggerSet of ZoneId : string * Ref : EntityRef * Before : TriggerState * After : TriggerState
     | ActorPhysicsSet of ZoneId : string * Ref : EntityRef * Before : ActorPhysics * After : ActorPhysics
     // Actor shader references (spec 125): one placement's optional named definition, before/after.
-    | ActorShaderSet of ZoneId : string * Ref : EntityRef * Before : string option * After : string option * Instance : uint64
+    | ActorShaderSet of ZoneId : string * Ref : EntityRef * Before : Surface.ActorShaderReference option * After : Surface.ActorShaderReference option * Instance : uint64
     // Standalone prop surface assignments (spec 123): a stable entity ref and immutable before/after.
     | PropSurfacesSet of ZoneId : string * Ref : EntityRef * Before : Surface.Assignments * After : Surface.Assignments
-    // Placement paint edits (spec 127): one unified undo step for strokes, map creation and Reset Paint.
-    | PropPaintSet of ZoneId : string * Ref : EntityRef * Before : SplatMap.Paint option * After : SplatMap.Paint option
-    | PartPaintSet of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * Before : SplatMap.Paint option * After : SplatMap.Paint option
+    // Placement paint edits (spec 127, maps spec 132): one unified undo step for strokes, map creation
+    // and Reset Paint; `Map` selects the entry of the target's sparse paint set.
+    | PropPaintSet of ZoneId : string * Ref : EntityRef * Map : SplatMap.PaintMapId * Before : SplatMap.Paint option * After : SplatMap.Paint option
+    | PartPaintSet of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * Map : SplatMap.PaintMapId * Before : SplatMap.Paint option * After : SplatMap.Paint option
     // Ordinary stroke history: compact sample patches instead of retaining whole map versions.
-    | PropPaintPatch of ZoneId : string * Ref : EntityRef * HadPaint : bool * Layout : SplatMap.MapLayout * Roles : SplatMap.ChannelRoles * Changes : SplatMap.SampleChange array
-    | PartPaintPatch of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * HadPaint : bool * Layout : SplatMap.MapLayout * Roles : SplatMap.ChannelRoles * Changes : SplatMap.SampleChange array
+    | PropPaintPatch of ZoneId : string * Ref : EntityRef * Map : SplatMap.PaintMapId * HadPaint : bool * Layout : SplatMap.MapLayout * Roles : SplatMap.ChannelRoles * Changes : SplatMap.SampleChange array
+    | PartPaintPatch of ZoneId : string * LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int * Map : SplatMap.PaintMapId * HadPaint : bool * Layout : SplatMap.MapLayout * Roles : SplatMap.ChannelRoles * Changes : SplatMap.SampleChange array
     // The extend gesture as one step: create `Ref` from `Waypoint` and point `From` at it.
     | LinkSpawn of ZoneId : string * From : EntityRef * Before : EntityRef option * Ref : EntityRef * Waypoint : Waypoint
     // Environment layers (spec 114). Add/remove/reset are state-level because they reassess
@@ -140,8 +141,8 @@ type Command =
     | SetTextureLibrary of Previous : TextureLibrary.TextureLibrary * Next : TextureLibrary.TextureLibrary
     | TextureRename of OldName : string * NewName : string * PreviousTextures : TextureLibrary.TextureLibrary * NextTextures : TextureLibrary.TextureLibrary * PreviousShaders : ShaderLibrary.ShaderLibrary * NextShaders : ShaderLibrary.ShaderLibrary
     | SetShaderLibrary of Previous : ShaderLibrary.ShaderLibrary * Next : ShaderLibrary.ShaderLibrary
-    | SetDefaultActorShader of Previous : string option * Next : string option
-    | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry * PreviousDefault : string option * NextDefault : string option
+    | SetDefaultActorShader of Previous : Surface.ActorShaderReference option * Next : Surface.ActorShaderReference option
+    | ShaderRename of OldName : string * NewName : string * PreviousLibrary : ShaderLibrary.ShaderLibrary * NextLibrary : ShaderLibrary.ShaderLibrary * PreviousScenarios : ScenarioRegistry.Registry * NextScenarios : ScenarioRegistry.Registry * PreviousDefault : Surface.ActorShaderReference option * NextDefault : Surface.ActorShaderReference option
     // The music mix was edited (spec 087): a weight, loop, master or row-set change, as a before/after pair
     // of the whole mix — the mix is immutable, so the pair is a reference snapshot. Like `SetCue`, `Advent`
     // and `SetScenario`, it is not a zone's (the mix is project-wide), so it is a state-level step carried by
@@ -174,10 +175,10 @@ let placeOf (cmd: Command) : string option =
     | ActorPhysicsSet (place, _, _, _)
     | ActorShaderSet (place, _, _, _, _)
     | PropSurfacesSet (place, _, _, _)
-    | PropPaintSet (place, _, _, _)
-    | PartPaintSet (place, _, _, _, _, _, _)
-    | PropPaintPatch (place, _, _, _, _, _)
-    | PartPaintPatch (place, _, _, _, _, _, _, _, _)
+    | PropPaintSet (place, _, _, _, _)
+    | PartPaintSet (place, _, _, _, _, _, _, _)
+    | PropPaintPatch (place, _, _, _, _, _, _)
+    | PartPaintPatch (place, _, _, _, _, _, _, _, _, _)
     | LinkSpawn (place, _, _, _, _)
     | LayerTransform (place, _, _, _)
     | LayerRename (place, _, _, _)
@@ -241,6 +242,13 @@ let private settingsWithMergedPaint (zone: Zone) (layerId: uint32) (source: Laye
     | ValueNone -> stored
     | ValueSome layer -> { stored with PartPaints = mergePartPaints layer.Settings.PartPaints source.PartPaints target.PartPaints }
 
+// Replace one map entry of a target's sparse paint set; `None` removes the entry (a missing entry
+// reads zero). Applied paint edits only touch the entry the command names.
+let private withPaintEntry (mapId: SplatMap.PaintMapId) (paint: SplatMap.Paint option) (paints: SplatMap.PaintSet) : SplatMap.PaintSet =
+    match paint with
+    | Some value -> Map.add mapId value paints
+    | None -> Map.remove mapId paints
+
 let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager) (cmd: Command) : unit =
     match cmd with
     | Transform (_, r, _, after) ->
@@ -292,35 +300,39 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         setActorShader zone r after
     | PropSurfacesSet (place, r, _, after) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r after
-    | PropPaintSet (_, r, _, after) ->
-        match setPropPaint zone r after with
+    | PropPaintSet (_, r, mapId, _, after) ->
+        let paints = withPaintEntry mapId after (getPropPaint zone r)
+        match setPropPaint zone r paints with
         | Ok () -> ()
         | Error reason -> failwith reason
-    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, _, after) ->
-        match setPartPaint zone layerId name submeshIndex submeshCount after with
+    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, mapId, _, after) ->
+        let paints = withPaintEntry mapId after (getPartPaint zone layerId name submeshIndex submeshCount)
+        match setPartPaint zone layerId name submeshIndex submeshCount paints with
         | Ok () -> ()
         | Error reason -> failwith reason
-    | PropPaintPatch (_, r, hadPaint, layout, roles, changes) ->
-        let current = getPropPaint zone r
+    | PropPaintPatch (_, r, mapId, hadPaint, layout, roles, changes) ->
+        let paints = getPropPaint zone r
+        let current = Map.tryFind mapId paints
         let result =
             if hadPaint then SplatMap.applyStrokePatchWithRoles true current layout roles changes
             elif current.IsNone then SplatMap.applyStrokePatchWithRoles true None layout roles changes
             else Error "paint patch expected an unpainted prop"
         match result with
         | Ok paint ->
-            match setPropPaint zone r paint with
+            match setPropPaint zone r (withPaintEntry mapId paint paints) with
             | Ok () -> ()
             | Error reason -> failwith reason
         | Error reason -> failwith reason
-    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, hadPaint, layout, roles, changes) ->
-        let current = getPartPaint zone layerId name submeshIndex submeshCount
+    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, mapId, hadPaint, layout, roles, changes) ->
+        let paints = getPartPaint zone layerId name submeshIndex submeshCount
+        let current = Map.tryFind mapId paints
         let result =
             if hadPaint then SplatMap.applyStrokePatchWithRoles true current layout roles changes
             elif current.IsNone then SplatMap.applyStrokePatchWithRoles true None layout roles changes
             else Error "paint patch expected an unpainted part"
         match result with
         | Ok paint ->
-            match setPartPaint zone layerId name submeshIndex submeshCount paint with
+            match setPartPaint zone layerId name submeshIndex submeshCount (withPaintEntry mapId paint paints) with
             | Ok () -> ()
             | Error reason -> failwith reason
         | Error reason -> failwith reason
@@ -410,37 +422,41 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         setActorShader zone r before
     | PropSurfacesSet (place, r, before, _) ->
         setPropSurfacesWith (EnvironmentLayer.diagnosticContext (ValueSome place)) zone r before
-    | PropPaintSet (_, r, before, _) ->
-        match setPropPaint zone r before with
+    | PropPaintSet (_, r, mapId, before, _) ->
+        let paints = withPaintEntry mapId before (getPropPaint zone r)
+        match setPropPaint zone r paints with
         | Ok () -> ()
         | Error reason -> failwith reason
-    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, before, _) ->
-        match setPartPaint zone layerId name submeshIndex submeshCount before with
+    | PartPaintSet (_, layerId, name, submeshIndex, submeshCount, mapId, before, _) ->
+        let paints = withPaintEntry mapId before (getPartPaint zone layerId name submeshIndex submeshCount)
+        match setPartPaint zone layerId name submeshIndex submeshCount paints with
         | Ok () -> ()
         | Error reason -> failwith reason
-    | PropPaintPatch (_, r, hadPaint, layout, roles, changes) ->
+    | PropPaintPatch (_, r, mapId, hadPaint, layout, roles, changes) ->
+        let paints = getPropPaint zone r
         if not hadPaint then
-            match setPropPaint zone r None with
+            match setPropPaint zone r (withPaintEntry mapId None paints) with
             | Ok () -> ()
             | Error reason -> failwith reason
         else
-            let current = getPropPaint zone r
+            let current = Map.tryFind mapId paints
             match SplatMap.applyStrokePatchWithRoles false current layout roles changes with
             | Ok paint ->
-                match setPropPaint zone r paint with
+                match setPropPaint zone r (withPaintEntry mapId paint paints) with
                 | Ok () -> ()
                 | Error reason -> failwith reason
             | Error reason -> failwith reason
-    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, hadPaint, layout, roles, changes) ->
+    | PartPaintPatch (_, layerId, name, submeshIndex, submeshCount, mapId, hadPaint, layout, roles, changes) ->
+        let paints = getPartPaint zone layerId name submeshIndex submeshCount
         if not hadPaint then
-            match setPartPaint zone layerId name submeshIndex submeshCount None with
+            match setPartPaint zone layerId name submeshIndex submeshCount (withPaintEntry mapId None paints) with
             | Ok () -> ()
             | Error reason -> failwith reason
         else
-            let current = getPartPaint zone layerId name submeshIndex submeshCount
+            let current = Map.tryFind mapId paints
             match SplatMap.applyStrokePatchWithRoles false current layout roles changes with
             | Ok paint ->
-                match setPartPaint zone layerId name submeshIndex submeshCount paint with
+                match setPartPaint zone layerId name submeshIndex submeshCount (withPaintEntry mapId paint paints) with
                 | Ok () -> ()
                 | Error reason -> failwith reason
             | Error reason -> failwith reason

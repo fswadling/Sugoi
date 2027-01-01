@@ -35,7 +35,7 @@ let private withPart (name: string) (submeshIndex: int) (submeshCount: int) : Sl
               AssetId = None
               SubmeshIndex = submeshIndex
               SubmeshCount = submeshCount
-              Surfaces = Surface.emptyAssignments; Paint = None }
+              Surfaces = Surface.emptyAssignments; Paints = Map.empty }
           Physics = None
           Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
           Runtime = noPartRuntimePose }
@@ -370,21 +370,20 @@ let private flatPaneBounds : Gltf.Bounds =
 
 let private insideNegZ = Vector3(0.0f, 0.0f, -1.0f)
 
-let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
-let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
-let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, insideNegZ) }
-let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, insideNegZ) }
-
 let private testLibrary : ShaderLibrary.ShaderLibrary =
-    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr; ActorSettings = None }
-       { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
-       { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
-       { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ] : ShaderLibrary.ShaderDefinition list)
+    ([ { ShaderLibrary.Name = "Standard"; Program = Surface.defaultStandard }
+       { Name = "Standard2"; Program = Surface.defaultStandard }
+       { Name = "SchoolGlass"; Program = TestSupport.windowProgram insideNegZ }
+       { Name = "SchoolGlass2"; Program = TestSupport.windowProgram insideNegZ } ] : ShaderLibrary.ShaderDefinition list)
     |> ShaderLibrary.ofList
     |> function Ok library -> library | Error reason -> failwith reason
 
-let private shader (name: string) : Surface.ShaderAssignment = Surface.shaderOnly name
-let private withInside (inside: Vector3) (assignment: Surface.ShaderAssignment) =
+let private texturedProgram (tileMetres: float32) : Surface.Program =
+    let ground = TestSupport.layeredSurface (Surface.ProjectBase { Resource = "Meadow"; TileMetres = tileMetres }) Map.empty [||] None None
+    TestSupport.standardProgram ground
+
+let private shader (name: string) : Surface.StaticAssignment = Surface.staticShaderOnly name
+let private withInside (inside: Vector3) (assignment: Surface.StaticAssignment) =
     { assignment with Overrides = { Inside = Some inside } }
 let private layerForSurfaces (name: string) =
     layerWith name name transformIdentity { TestSupport.testLayerSettings with Shader = shader "Standard" } Active
@@ -586,10 +585,10 @@ let ``resolution drops the fade on non-blended submeshes and suppresses it on in
     Assert.Equal(Surface.StaticWindowPbr, invalid.[0].Technique)
     Assert.Equal(0.0f, invalid.[0].InstanceData.Data0.W)
 
-    let celAssignments : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    let celAssignments : Surface.Assignments = { Whole = Some (shader "SchoolGlass2"); Slots = [||] }
     let celMixed = SurfaceResolver.resolvePropSlice testLibrary celAssignments bounds subs 0 2
-    Assert.Equal(Surface.StaticWindowCel, celMixed.[0].Technique)
-    Assert.Equal(Surface.StaticCel, celMixed.[1].Technique)
+    Assert.Equal(Surface.StaticWindowPbr, celMixed.[0].Technique)
+    Assert.Equal(Surface.StaticPbr, celMixed.[1].Technique)
     let unassigned = SurfaceResolver.resolvePropSlice testLibrary Surface.emptyAssignments bounds subs 0 2
     Assert.Empty(unassigned)
 
@@ -603,23 +602,23 @@ let ``a slot assignment applies to every primitive sharing its source material``
     Assert.Equal(Vector4(inside, 0.0f), resolved.[1].InstanceData.Data2)
     Assert.Equal(Surface.StaticPbr, resolved.[2].Technique)
     Assert.Equal({ Surface.emptyResolved with Technique = Surface.StaticPbr }, resolved.[2])
-    let celAssignments : Surface.Assignments = { Whole = None; Slots = [| { Surface.MaterialIndex = 3; Assignment = shader "SchoolGlassCel" } |] }
+    let celAssignments : Surface.Assignments = { Whole = None; Slots = [| { Surface.MaterialIndex = 3; Assignment = shader "SchoolGlass2" } |] }
     let celResolved = SurfaceResolver.resolvePartSlice testLibrary (shader "Standard") None celAssignments bounds subs 0 3
-    Assert.Equal(Surface.StaticWindowCel, celResolved.[0].Technique)
-    Assert.Equal(Surface.StaticWindowCel, celResolved.[1].Technique)
+    Assert.Equal(Surface.StaticWindowPbr, celResolved.[0].Technique)
+    Assert.Equal(Surface.StaticWindowPbr, celResolved.[1].Technique)
     Assert.Equal(Surface.StaticPbr, celResolved.[2].Technique)
 
 [<Fact>]
-let ``effectiveComposition omits a fade on opaque or missing material slots`` () =
+let ``effectiveProgram omits a fade on opaque or missing material slots`` () =
     let subs = [| modeSub 3 Gltf.Blend; modeSub 4 Gltf.Opaque |]
     let asset = residentAsset "mix" subs [| environmentPart "door" 0 2 |]
     let renderer = rendererFor asset 2
-    let fade : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) }
-    let plain : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
-    Assert.Equal(fade, SurfaceResolver.effectiveComposition (Some 3) renderer fade)
-    Assert.Equal(plain, SurfaceResolver.effectiveComposition (Some 4) renderer fade)
-    Assert.Equal(plain, SurfaceResolver.effectiveComposition (Some 5) renderer fade)
-    Assert.Equal(fade, SurfaceResolver.effectiveComposition None renderer fade)
+    let fade = TestSupport.windowProgram Vector3.UnitZ
+    let plain = Surface.defaultStandard
+    Assert.Equal(fade, SurfaceResolver.effectiveProgram (Some 3) renderer fade)
+    Assert.Equal(plain, SurfaceResolver.effectiveProgram (Some 4) renderer fade)
+    Assert.Equal(plain, SurfaceResolver.effectiveProgram (Some 5) renderer fade)
+    Assert.Equal(fade, SurfaceResolver.effectiveProgram None renderer fade)
 
 [<Fact>]
 let ``existing unresolved slot fades do not block unrelated edits or removal`` () =
@@ -644,13 +643,13 @@ let ``an explicit fading slot on an opaque material is rejected even when the pa
     let parent = Some (shader "SchoolGlass")
     let slot : Surface.Assignments =
         { Whole = None
-          Slots = [| { MaterialIndex = 4; Assignment = shader "SchoolGlassCel" } |] }
+          Slots = [| { MaterialIndex = 4; Assignment = shader "SchoolGlass2" } |] }
     match SurfaceResolver.validateAssignmentsFor testLibrary parent false renderer Surface.emptyAssignments slot with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected an explicit fade on an opaque slot to be rejected despite an inherited parent fade"
     let opaque = residentAsset "opaque" [| modeSub 4 Gltf.Opaque |] [| environmentPart "frame" 0 1 |]
     let opaqueRenderer = rendererFor opaque 1
-    let whole : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    let whole : Surface.Assignments = { Whole = Some (shader "SchoolGlass2"); Slots = [||] }
     match SurfaceResolver.validateAssignmentsFor testLibrary parent false opaqueRenderer Surface.emptyAssignments whole with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected an explicit whole fade on an opaque part to be rejected despite an inherited parent fade"
@@ -661,7 +660,7 @@ let ``whole-scope fade eligibility excludes independently selected material slot
     let renderer = rendererFor asset 2
     let assignments : Surface.Assignments =
         { Whole = Some (shader "SchoolGlass")
-          Slots = [| { MaterialIndex = 3; Assignment = shader "StandardCel" } |] }
+          Slots = [| { MaterialIndex = 3; Assignment = shader "Standard2" } |] }
     match SurfaceResolver.validateEligibility testLibrary None renderer Surface.emptyAssignments assignments with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected an independently selected glass slot to be excluded from whole eligibility"
@@ -676,14 +675,14 @@ let ``only unresolvable selections receive the diagnostic technique while inheri
     let inheriting = SurfaceResolver.resolvePartSlice testLibrary layerFade None Surface.emptyAssignments bounds subs 0 1
     Assert.Equal(Surface.StaticWindowPbr, inheriting.[0].Technique)
     let overrideOnly : Surface.Assignments =
-        { Whole = Some (withInside Vector3.UnitX Surface.emptyShaderAssignment); Slots = [||] }
+        { Whole = Some (withInside Vector3.UnitX Surface.emptyStaticAssignment); Slots = [||] }
     let overridden = SurfaceResolver.resolvePartSlice testLibrary layerFade overrideOnly.Whole overrideOnly bounds subs 0 1
     Assert.Equal(Surface.StaticWindowPbr, overridden.[0].Technique)
     Assert.Equal(Vector4(Vector3.UnitX, 0.0f), overridden.[0].InstanceData.Data2)
     let unknown : Surface.Assignments = { Whole = Some (shader "Unknown"); Slots = [||] }
     let unresolved = SurfaceResolver.resolvePartSlice testLibrary layerFade unknown.Whole unknown bounds subs 0 1
     Assert.Equal(Surface.StaticDiagnostic, unresolved.[0].Technique)
-    let unselectedParent = SurfaceResolver.resolvePartSlice testLibrary Surface.emptyShaderAssignment None Surface.emptyAssignments bounds subs 0 1
+    let unselectedParent = SurfaceResolver.resolvePartSlice testLibrary Surface.emptyStaticAssignment None Surface.emptyAssignments bounds subs 0 1
     Assert.Equal(Surface.StaticDiagnostic, unselectedParent.[0].Technique)
 
 [<Fact>]
@@ -691,7 +690,7 @@ let ``unresolvedPartSurfaces reports missing material slots carrying ordinary ov
     let asset = residentAsset "elig" [| modeSub 3 Gltf.Blend |] [| environmentPart "pane" 0 1 |]
     let assignments : Surface.Assignments =
         { Whole = None
-          Slots = [| { Surface.MaterialIndex = 5; Assignment = shader "StandardCel" } |] }
+          Slots = [| { Surface.MaterialIndex = 5; Assignment = shader "Standard2" } |] }
     let surface : Surface.PartSurface =
         { Name = "pane"; SubmeshIndex = 0; SubmeshCount = 1; Assignments = assignments }
     let layer = { layerForSurfaces "elig" with Settings = { TestSupport.testLayerSettings with Shader = shader "Standard"; PartSurfaces = [| surface |] } }
@@ -704,7 +703,7 @@ let ``switching between fading definitions revalidates known geometry`` () =
     let opaque = residentAsset "opaque" [| modeSub 4 Gltf.Opaque |] [| environmentPart "frame" 0 1 |]
     let renderer = rendererFor opaque 1
     let previous : Surface.Assignments = { Whole = Some (shader "SchoolGlass"); Slots = [||] }
-    let next : Surface.Assignments = { Whole = Some (shader "SchoolGlassCel"); Slots = [||] }
+    let next : Surface.Assignments = { Whole = Some (shader "SchoolGlass2"); Slots = [||] }
     match SurfaceResolver.validateAssignmentsFor testLibrary None false renderer previous next with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected switching fade definitions on an opaque part to revalidate"
@@ -727,7 +726,7 @@ let ``deferred eligibility excludes independently selected children and accepts 
     Assert.Contains("blended glass", snd rejected.[0])
     let overrideOnly : Surface.Assignments =
         { Whole = Some (shader "SchoolGlass")
-          Slots = [| { Surface.MaterialIndex = 4; Assignment = withInside Vector3.UnitX Surface.emptyShaderAssignment } |] }
+          Slots = [| { Surface.MaterialIndex = 4; Assignment = withInside Vector3.UnitX Surface.emptyStaticAssignment } |] }
     let overrideSurface : Surface.PartSurface =
         { Name = "door"; SubmeshIndex = 0; SubmeshCount = 2; Assignments = overrideOnly }
     let acceptedLayer = { layer with Settings = { layer.Settings with PartSurfaces = [| overrideSurface |] } }
@@ -735,10 +734,7 @@ let ``deferred eligibility excludes independently selected children and accepts 
 
 [<Fact>]
 let ``texture surfaces resolve on opaque geometry and reject blended geometry`` () =
-    let library =
-        match ShaderLibrary.tryAddDefinition { ShaderLibrary.Name = "Textured"; Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.5f) }; ActorSettings = None } ShaderLibrary.empty with
-        | Ok value -> value
-        | Error reason -> failwith reason
+    let library = TestSupport.addLayeredDefinition "Textured" (texturedProgram 1.5f) ShaderLibrary.empty
     let assignments : Surface.Assignments = { Whole = Some (shader "Textured"); Slots = [||] }
     let subs = [| modeSub 0 Gltf.Opaque |]
     let resolved = SurfaceResolver.resolvePropSlice library assignments bounds subs 0 1
@@ -759,14 +755,12 @@ let ``texture surfaces resolve on opaque geometry and reject blended geometry`` 
 
 [<Fact>]
 let ``texture layer resolution retains resource and tile across visibility and streaming settings`` () =
-    let definition (name: string) (lighting: Surface.Lighting) (tile: float32) : ShaderLibrary.ShaderDefinition =
-        { ShaderLibrary.Name = name
-          Composition = { Lighting = lighting; Surface = Surface.Texture ("Meadow", tile) }
-          ActorSettings = None }
+    let definition (name: string) (tile: float32) : ShaderLibrary.ShaderDefinition =
+        { ShaderLibrary.Name = name; Program = texturedProgram tile }
     let library =
         ShaderLibrary.empty
-        |> ShaderLibrary.tryAddDefinition (definition "TexturedPbr" Surface.Pbr 1.5f)
-        |> Result.bind (ShaderLibrary.tryAddDefinition (definition "TexturedCel" Surface.Cel 2.25f))
+        |> ShaderLibrary.tryAddDefinition (definition "TexturedPbr" 1.5f)
+        |> Result.bind (ShaderLibrary.tryAddDefinition (definition "TexturedOther" 2.25f))
         |> function Ok value -> value | Error reason -> failwith reason
     let subs = [| modeSub 0 Gltf.Opaque |]
     let pbrSettings = { TestSupport.testLayerSettings with Shader = shader "TexturedPbr" }
@@ -776,9 +770,9 @@ let ``texture layer resolution retains resource and tile across visibility and s
     Assert.Equal(Surface.StaticTexturePbr, pbrResolved.[0].Technique)
     Assert.Equal("Meadow", pbrResolved.[0].Resource)
     Assert.Equal(1.5f, pbrResolved.[0].InstanceData.Data0.X)
-    let celAssignments : Surface.Assignments = { Whole = Some (shader "TexturedCel"); Slots = [||] }
-    let celResolved = SurfaceResolver.resolvePartSlice library (shader "TexturedCel") None celAssignments bounds subs 0 1
-    Assert.Equal(Surface.StaticTextureCel, celResolved.[0].Technique)
+    let celAssignments : Surface.Assignments = { Whole = Some (shader "TexturedOther"); Slots = [||] }
+    let celResolved = SurfaceResolver.resolvePartSlice library (shader "TexturedOther") None celAssignments bounds subs 0 1
+    Assert.Equal(Surface.StaticTexturePbr, celResolved.[0].Technique)
     Assert.Equal("Meadow", celResolved.[0].Resource)
     Assert.Equal(2.25f, celResolved.[0].InstanceData.Data0.X)
     Assert.Equal(Ok (), SurfaceResolver.validateLayerEligibilityWith library parked.Shader [ (subs, 0, 1, Surface.emptyAssignments) ])
@@ -788,7 +782,7 @@ let ``texture layer resolution retains resource and tile across visibility and s
     | Ok () -> Assert.Fail "expected a texture layer on blended geometry to be rejected"
 
 [<Fact>]
-let ``cel no-map binding stays on the base shortcut and emits no empty-key requirement`` () =
+let ``a layered ground emits its per-definition requirement pair`` () =
     let assets = managerWith [] [] [ "room", roomAsset () ]
     let shared = headlessSharedWith assets
     let zone = newZone ()
@@ -796,28 +790,94 @@ let ``cel no-map binding stays on the base shortcut and emits no empty-key requi
     let surface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Constant 0.7f))
+            (Some (SplatMap.ConstantValue 0.7f))
             None
     let library =
-        TestSupport.addLayeredDefinition "PbrL" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
-        |> TestSupport.addLayeredDefinition "CelL" (TestSupport.layeredComposition Surface.Cel surface)
+        TestSupport.addLayeredDefinition "PbrL" (TestSupport.standardProgram surface) ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "LayeredL" (TestSupport.standardProgram surface)
     zone.Library <- library
     state.Shaders <- library
     let layerId = TestSupport.installLinked zone state.Physics assets "room" "room"
     let layer = (Zone.tryLayer zone layerId).Value
-    do Zone.setLayerSettings zone state.Physics assets layerId { layer.Settings with Shader = testAssignment "CelL" }
+    do Zone.setLayerSettings zone state.Physics assets layerId { layer.Settings with Shader = testAssignment "LayeredL" }
     let requirements = PaintRequirements.cached zone
-    Assert.Empty(requirements.Pairs)
-    let celLayer = (Zone.tryLayer zone layerId).Value
+    let layeredLayer = (Zone.tryLayer zone layerId).Value
     let mutable found = false
-    celLayer.Parts.IteriAlive (fun _ _ part ->
+    layeredLayer.Parts.IteriAlive (fun _ _ part ->
         if not found then
             found <- true
-            Assert.Equal(Surface.StaticCel, part.Renderer.Slice.[0].Technique)
-            Assert.Equal("CelL", part.Renderer.Slice.[0].LayeredKey))
+            Assert.Equal(Surface.StaticLayeredPbr, part.Renderer.Slice.[0].Technique)
+            Assert.Equal("LayeredL", part.Renderer.Slice.[0].LayeredKey))
     Assert.True(found)
-    // Switching to PBR with the active binding creates the empty-key requirement and refreshes.
-    do Zone.setLayerSettings zone state.Physics assets layerId { celLayer.Settings with Shader = testAssignment "PbrL" }
+    // Switching definitions creates the new layered requirement pair and refreshes.
+    do Zone.setLayerSettings zone state.Physics assets layerId { layeredLayer.Settings with Shader = testAssignment "PbrL" }
     let after = PaintRequirements.cached zone
     Assert.False(obj.ReferenceEquals(requirements, after))
     Assert.Contains(struct ("PbrL", ""), after.Pairs)
+    Assert.DoesNotContain(struct ("LayeredL", ""), after.Pairs)
+
+[<Fact>]
+let ``a damaged consumed map renders diagnostically while a damaged dormant map or plain ground renders normally`` () =
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap = { Id = extraId; Name = "Height"; Channels = { SplatMap.Red = Some "Density"; Green = None; Blue = None; Alpha = None } }
+    let layeredGround : Surface.Ground =
+        { TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.Explicit 0.8f, 0.2f)))
+            None with
+            ExtraMaps = [| extra |] }
+    let library =
+        ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "Layered" (TestSupport.standardProgram layeredGround)
+        |> TestSupport.addLayeredDefinition "Plain" (TestSupport.standardProgram Surface.defaultGround)
+    let renderer = rendererFor (TestSupport.crateAsset ()) 1
+    let propState (shader: string) (paints: SplatMap.PaintSet) : PropState =
+        { Base = entity "prop"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (TestSupport.testAssignment shader); Slots = [||] }
+          Paints = paints }
+    let reference : SplatMap.Reference =
+        { Hash = String.replicate 64 "a"
+          OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Roles = SplatMap.allBlendRoles }
+    let damaged = SplatMap.Damaged (reference, "payload is missing")
+    let consumed = SurfaceResolver.propSliceWithKey library (propState "Layered" (Map.ofList [ SplatMap.Primary, damaged ])) renderer ""
+    Assert.Equal(Surface.StaticDiagnostic, consumed.[0].Technique)
+    let dormantRoles = TestSupport.rolesOf SplatMap.Independent SplatMap.Independent SplatMap.Independent SplatMap.Independent
+    let extraDamaged = SplatMap.Damaged ({ reference with Roles = dormantRoles }, "dormant payload is missing")
+    let dormant = SurfaceResolver.propSliceWithKey library (propState "Layered" (Map.ofList [ SplatMap.Extra extraId, extraDamaged ])) renderer ""
+    Assert.Equal(Surface.StaticLayeredPbr, dormant.[0].Technique)
+    let plain = SurfaceResolver.propSliceWithKey library (propState "Plain" (Map.ofList [ SplatMap.Primary, damaged ])) renderer ""
+    Assert.Equal(Surface.StaticPbr, plain.[0].Technique)
+
+
+[<Fact>]
+let ``extra-only paint supplies the shared footprint for rendering`` () =
+    let extraId = Guid.NewGuid()
+    let extra : SplatMap.ExtraMap = { Id = extraId; Name = "Surface"; Channels = { SplatMap.Red = Some "Roughness"; Green = None; Blue = None; Alpha = None } }
+    let extraSource : SplatMap.PaintSource = { Map = SplatMap.Extra extraId; Channel = SplatMap.Red }
+    let ground : Surface.Ground =
+        { Surface.defaultGround with
+            ExtraMaps = [| extra |]
+            Roughness = Some (SplatMap.PaintedValue (extraSource, Surface.Explicit 0.2f, 0.9f)) }
+    let library =
+        ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "Extra" (TestSupport.standardProgram ground)
+    let renderer = rendererFor (TestSupport.crateAsset ()) 1
+    let extraRoles =
+        TestSupport.rolesOf SplatMap.Independent SplatMap.Independent SplatMap.Independent SplatMap.Independent
+    let plan : SplatMap.MapPlan =
+        { OriginX = 4.0f; OriginZ = -2.0f; ExtentX = 8.0f; ExtentZ = 6.0f; Width = 16; Height = 12; Density = 2.0f; Reduced = false }
+    let map = SplatMap.createMapWithRoles plan extraRoles
+    let state : PropState =
+        { Base = entity "prop"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (TestSupport.testAssignment "Extra"); Slots = [||] }
+          Paints = Map.ofList [ SplatMap.Extra extraId, SplatMap.Painted map ] }
+    let resolved = SurfaceResolver.propSliceWithKey library state renderer "key"
+    Assert.Equal(Surface.StaticLayeredPbr, resolved.[0].Technique)
+    Assert.Equal("key", resolved.[0].PaintKey)
+    Assert.Equal(Vector4(4.0f, -2.0f, 8.0f, 6.0f), resolved.[0].InstanceData.Data0)

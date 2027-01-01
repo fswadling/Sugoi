@@ -258,7 +258,7 @@
   <!-- Compiled line shader SPIR-V, loaded from disk at startup. Copied to the
        output dir so the shaders/ path resolves regardless of working dir. -->
   <Target Name="CopyShaders" AfterTargets="Build">
-    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/static-cel.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/window-cel.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv;shaders/texture.vert.spv;shaders/texture-pbr.frag.spv;shaders/texture-cel.frag.spv;shaders/layered.vert.spv;shaders/layered-pbr.frag.spv;shaders/layered-cel.frag.spv" DestinationFolder="$(OutDir)shaders" />
+    <Copy SourceFiles="shaders/line.vert.spv;shaders/line.frag.spv;shaders/mesh.vert.spv;shaders/cel.frag.spv;shaders/outline.frag.spv;shaders/static.vert.spv;shaders/static.frag.spv;shaders/window.vert.spv;shaders/window.frag.spv;shaders/ui.vert.spv;shaders/ui.frag.spv;shaders/skydome.vert.spv;shaders/skydome.frag.spv;shaders/skydome_pano.frag.spv;shaders/texture.vert.spv;shaders/texture-pbr.frag.spv;shaders/layered.vert.spv;shaders/layered-pbr.frag.spv;shaders/grass.vert.spv;shaders/grass-pbr.frag.spv" DestinationFolder="$(OutDir)shaders" />
   </Target>
 
   <ItemGroup>

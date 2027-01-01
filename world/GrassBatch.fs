@@ -11,6 +11,7 @@ open System.Numerics
 open Entity
 open Surface
 open Grass
+open SplatMap
 
 [<Struct>]
 type GrassSource =
@@ -24,6 +25,15 @@ type GrassSource =
       Effect : Grass.GrassEffect
       Footprint : Vector4
       PaintMap : SplatMap.Map option }
+
+/// Resolves a painted source's paint array slice against the current patch binding without
+/// allocating a closure per draw.
+type SliceLookup() =
+    let binding = ref (Unchecked.defaultof<PaintStore.LayeredBinding>)
+    let resolve : SplatMap.PaintSource -> int =
+        fun source -> PaintStore.sliceOf binding.Value source
+    member _.SetBinding(value: PaintStore.LayeredBinding) : unit = binding.Value <- value
+    member _.SliceOf : SplatMap.PaintSource -> int = resolve
 
 /// Per-directory cache of each patch's paint coverage range, keyed by the paint map instance,
 /// channel and footprint it was computed for (a paint edit always installs a new map instance).
@@ -66,7 +76,15 @@ type ResidentPatch =
       mutable Footprint : Vector4
       mutable Material : Texture.Material
       mutable Transform : Matrix4x4
-      mutable WorldBounds : Gltf.Bounds }
+      mutable WorldBounds : Gltf.Bounds
+      // Precomputed grass uniform descriptors and flags; rebuilt only when the effect or the
+      // paint-array slice mapping changes.
+      mutable DrawData : GrassRender.GrassDrawData
+      mutable DrawValid : bool
+      mutable DrawEffect : Grass.GrassEffect
+      mutable DrawArrayKey : string
+      mutable DrawImportedBase : bool
+      mutable DrawLayerTile : Vector4 array }
 
 [<Struct>]
 type SyncSnapshot =
@@ -216,7 +234,8 @@ type GrassBatch =
       ReportedDiagnostics : HashSet<string>
       EvictionKeys : ResizeArray<struct (string * int)>
       Touched : ResizeArray<string>
-      PaintInvalidations : ResizeArray<PaintInvalidation> }
+      PaintInvalidations : ResizeArray<PaintInvalidation>
+      SliceLookup : SliceLookup }
 
 // Global cross-zone resident accounting (directories + patches + priority lookups). One render
 // thread owns all grass batches.
@@ -260,7 +279,8 @@ let create () : GrassBatch =
       ReportedDiagnostics = HashSet()
       EvictionKeys = ResizeArray()
       Touched = ResizeArray()
-      PaintInvalidations = ResizeArray() }
+      PaintInvalidations = ResizeArray()
+      SliceLookup = SliceLookup () }
 
 /// Record an in-place paint edit so cached coverage for patches of the matching paint target
 /// inside the local XZ region is rescanned on the next sync; the rest of the field keeps its
@@ -365,11 +385,13 @@ let private intersects (a: Gltf.Bounds) (b: Gltf.Bounds) : bool =
 
 let private maxPossibleDensity (source: GrassSource) : float32 =
     if not source.Effect.Enabled then 0.0f else
-    let value = Grass.maxBindingValue source.Effect.Density
-    match source.Effect.Density with
-    | Grass.Painted (_, zero, full) when value <= 0.0f -> 0.0f
-    | Grass.Painted (_, zero, _) when zero <= 0.0f && String.IsNullOrEmpty source.PaintKey -> 0.0f
-    | _ -> value
+    let value =
+        match source.Effect.Density with
+        | ConstantValue constant -> constant
+        | PaintedValue (_, zero, full) ->
+            // A map with no paint asset reads zero coverage, so the binding sits at its zero endpoint.
+            if source.PaintMap.IsSome then max zero full else zero
+    if value <= 0.0f then 0.0f else value
 
 /// Conservative paint-coverage range (minimum, maximum) for `channel` over the texels overlapping
 /// the patch's local-XZ footprint. Every texel whose filtered footprint can touch the patch is
@@ -525,10 +547,11 @@ let private mixHashTransform (start: uint64) (m: Matrix4x4) : uint64 =
 
 let private mixGrassBinding (h: uint64) (binding: Grass.GrassBinding) : uint64 =
     match binding with
-    | Grass.Constant v -> mixHashFloat (mixHash64 h 1UL) v
-    | Grass.Painted (channel, zero, full) ->
+    | ConstantValue v -> mixHashFloat (mixHash64 h 1UL) v
+    | PaintedValue (source, zero, full) ->
         let mutable h = mixHash64 h 2UL
-        h <- mixHash64 h (uint64 (SplatMap.channelIndex channel + 1))
+        h <- mixHash64 h (uint64 (String.GetHashCode(SplatMap.mapIdKey source.Map, StringComparison.Ordinal)))
+        h <- mixHash64 h (uint64 (SplatMap.channelIndex source.Channel + 1))
         h <- mixHashFloat h zero
         mixHashFloat h full
 
@@ -536,26 +559,23 @@ let private mixGrassBinding (h: uint64) (binding: Grass.GrassBinding) : uint64 =
 // snapshot hash: a contrast edit must refresh resident patch effects without rebuilding any patch.
 let private mixGrassContrast (h: uint64) (contrast: Grass.GrassContrast) : uint64 =
     let shading = contrast.Shading
-    let mutable h = mixHashFloat h contrast.ClumpBrightness
-    h <- mixHashFloat h contrast.ClumpContrast
-    h <- mixHashFloat h contrast.ColourGrouping
-    h <- mixHashFloat h contrast.ColourPatchScale
+    let mutable h = mixGrassBinding h contrast.ClumpBrightness
+    h <- mixGrassBinding h contrast.ClumpContrast
+    h <- mixGrassBinding h contrast.ColourGrouping
+    h <- mixGrassBinding h contrast.ColourPatchScale
     h <- mixHashFloat h contrast.WarmTint.X
     h <- mixHashFloat h contrast.WarmTint.Y
     h <- mixHashFloat h contrast.WarmTint.Z
-    h <- mixHashFloat h shading.RootShadeSparse
-    h <- mixHashFloat h shading.RootShadeDense
-    h <- mixHashFloat h shading.TipLighten
-    h <- mixHashFloat h shading.Transmission
-    h <- mixHashFloat h shading.LeafGain
-    h <- mixHashFloat h shading.PerBladeLean
-    h <- mixHashFloat h shading.CurvatureLean
-    h <- mixHashFloat h shading.ClumpLean
-    h <- mixHashFloat h shading.BandLow
-    h <- mixHashFloat h shading.BandHigh
-    h <- mixHashFloat h shading.BandSoftness
-    h <- mixHashFloat h shading.DiffuseFloor
-    mixHashFloat h shading.SlopeBias
+    h <- mixGrassBinding h shading.RootShadeSparse
+    h <- mixGrassBinding h shading.RootShadeDense
+    h <- mixGrassBinding h shading.TipLighten
+    h <- mixGrassBinding h shading.Transmission
+    h <- mixGrassBinding h shading.LeafGain
+    h <- mixGrassBinding h shading.PerBladeLean
+    h <- mixGrassBinding h shading.CurvatureLean
+    h <- mixGrassBinding h shading.ClumpLean
+    h <- mixGrassBinding h shading.DiffuseFloor
+    mixGrassBinding h shading.SlopeBias
 
 let private mixGrassEffect (h: uint64) (effect: Grass.GrassEffect) : uint64 =
     let mutable h = mixHash64 h (uint64 (if effect.Enabled then 1 else 0))
@@ -565,7 +585,7 @@ let private mixGrassEffect (h: uint64) (effect: Grass.GrassEffect) : uint64 =
     h <- mixGrassBinding h effect.Curvature
     h <- mixGrassBinding h effect.Variation
     h <- mixGrassBinding h effect.WindResponse
-    h <- mixHashFloat h effect.MaxSlopeDegrees
+    h <- mixGrassBinding h effect.MaxSlopeDegrees
     let colourMode =
         match effect.ColourMode with
         | Grass.Surface -> 1UL
@@ -589,7 +609,6 @@ let private sourceHash (sources: IReadOnlyList<GrassSource>) : uint64 =
         let technique =
             match source.Technique with
             | Surface.StaticLayeredPbr -> 1UL
-            | Surface.StaticLayeredCel -> 2UL
             | _ -> 0UL
         h <- mixHash64 h technique
         h <- mixHash64 h source.GeometryRevision
@@ -598,6 +617,8 @@ let private sourceHash (sources: IReadOnlyList<GrassSource>) : uint64 =
         h <- mixHashFloat h source.Footprint.Y
         h <- mixHashFloat h source.Footprint.Z
         h <- mixHashFloat h source.Footprint.W
+        // The effect hash carries each binding's source map identity and channel (the packed slice
+        // mapping), so a source or slice mapping change refreshes resident patch bindings.
         h <- mixGrassEffect h source.Effect
         h <- mixHash64 h (uint64 (String.GetHashCode(source.LayeredKey, StringComparison.Ordinal)))
         h <- mixHash64 h (uint64 (String.GetHashCode(source.PaintKey, StringComparison.Ordinal)))
@@ -692,7 +713,13 @@ let private createPatch (device: Gpu.Device) (batch: GrassBatch) (candidate: Can
       Footprint = candidate.Source.Footprint
       Material = candidate.Source.Submesh.Material
       Transform = candidate.Source.Transform
-      WorldBounds = candidate.WorldBounds }
+      WorldBounds = candidate.WorldBounds
+      DrawData = Unchecked.defaultof<GrassRender.GrassDrawData>
+      DrawValid = false
+      DrawEffect = candidate.Source.Effect
+      DrawArrayKey = ""
+      DrawImportedBase = false
+      DrawLayerTile = null }
 
 /// Sync one zone's grass sources for the frame: reuse/rebuild directories, rank relevant patches
 /// into the desired resident set within budgets, evict out-of-set patches, and build newly
@@ -757,8 +784,8 @@ let private syncCore
         let binding = source.Effect.Density
         let bindingIsPainted (value: GrassBinding) =
             match value with
-            | Painted _ -> true
-            | Constant _ -> false
+            | PaintedValue _ -> true
+            | ConstantValue _ -> false
         let mutable previousBinding = binding
         let bindingChanged =
             lastBinding.TryGetValue(source.Key, &previousBinding)
@@ -818,9 +845,9 @@ let private syncCore
             let mutable inspectZero = 0.0f
             let mutable inspectFull = 0.0f
             match source.Effect.Density with
-            | Painted (channel, zero, full) when not (zero > 0.0f && full > 0.0f) && max zero full > 0.0f ->
+            | PaintedValue (paintSource, zero, full) when not (zero > 0.0f && full > 0.0f) && max zero full > 0.0f ->
                 inspect <- true
-                inspectChannel <- channel
+                inspectChannel <- paintSource.Channel
                 inspectZero <- zero
                 inspectFull <- full
             | _ -> ()
@@ -1144,7 +1171,7 @@ let draw
         let mutable directoryEntry = Unchecked.defaultof<DirectoryEntry>
         if batch.Directories.TryGetValue(patch.SourceKey, &directoryEntry) && directoryEntry.Failure.IsNone then
             let entry = directoryEntry
-            if layered.ContainsKey patch.BindingKey then
+            if patch.Effect.Enabled && layered.ContainsKey patch.BindingKey then
                 let binding = layered.[patch.BindingKey]
                 let grassBinding : GrassRender.GrassLayered =
                     { ImportedBase = binding.ImportedBase
@@ -1177,7 +1204,21 @@ let draw
                     if usePrefix then Grass.prefixCountForThreshold patch.Lookup threshold
                     else patch.RootCount
                 if prefix > 0 then
-                    GrassRender.pushUniforms cmd patch.Transform viewProjection cameraPos windTime patch.Effect grassBinding wind parameters patch.Footprint latticeDensity
-                    GrassRender.drawPatch renderPass cmd pipelines template entry.DescriptorBuffer patch.RootBuffer prefix patch.Technique grassBinding patch.Material light cameraPos
+                    let needsDrawData =
+                        not patch.DrawValid
+                        || patch.DrawEffect <> patch.Effect
+                        || patch.DrawArrayKey <> binding.PaintArrayKey
+                        || patch.DrawImportedBase <> grassBinding.ImportedBase
+                        || not (obj.ReferenceEquals(patch.DrawLayerTile, binding.LayerTile))
+                    if needsDrawData then
+                        batch.SliceLookup.SetBinding binding
+                        patch.DrawData <- GrassRender.prepareDrawData patch.Effect grassBinding.ImportedBase binding.LayerTile batch.SliceLookup.SliceOf
+                        patch.DrawEffect <- patch.Effect
+                        patch.DrawArrayKey <- binding.PaintArrayKey
+                        patch.DrawImportedBase <- grassBinding.ImportedBase
+                        patch.DrawLayerTile <- binding.LayerTile
+                        patch.DrawValid <- true
+                    GrassRender.pushUniformsWith cmd patch.Transform viewProjection cameraPos windTime patch.Effect patch.DrawData wind parameters patch.Footprint latticeDensity
+                    GrassRender.drawPatch renderPass cmd pipelines template entry.DescriptorBuffer patch.RootBuffer prefix grassBinding patch.Material light cameraPos
                     draws <- draws + 1
     batch.DrawCalls <- draws

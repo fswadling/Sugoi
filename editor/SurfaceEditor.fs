@@ -1,76 +1,36 @@
 module SurfaceEditor
 
-// Shared recursive composition controls (spec 123 extracted for spec 124): the Shaders panel edits
-// a named definition's supported static composition, with live transient preview while dragging a
-// shared default inside direction. Spec 128 adds layered channel declarations and PBR parameter
-// bindings; a layered surface can now be created without any project texture resource.
+// Program editors for the Shaders panel (spec 132): each definition carries exactly one program,
+// so the panel renders only that program's settings. Standard and Grass share the ground editor
+// (base, four primary channel definitions, map controls, roughness/metallic bindings); Grass adds
+// the grass effect rows. Standard ↔ Grass conversion is in place and keeps identity and paint.
 
 open System
 open System.Numerics
+open SplatMap
 open Surface
 
-let private applyComposition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (next: Surface.Composition) : unit =
-    do ignore (Selection.editShaderDefinition shared &state name next)
+let private commitProgram (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (program: Surface.Program) : unit =
+    do ignore (Selection.editShaderDefinition shared &state name program)
 
-let private previewComposition (state: byref<GameplayState.GameplayState>) (name: string) (next: Surface.Composition option) : unit =
-    match next with
-    | Some draftComposition ->
-        match ShaderLibrary.tryEdit name draftComposition state.Shaders with
-        | Ok draft -> do GameplayState.previewShaderLibrary draft &state
-        | Error _ -> ()
-    | None -> do GameplayState.restoreShaderLibrary &state
+let private previewProgram (state: byref<GameplayState.GameplayState>) (name: string) (program: Surface.Program) : unit =
+    match Surface.validateProgram program with
+    | Error _ -> ()
+    | Ok () ->
+    match ShaderLibrary.tryEdit name program state.Shaders with
+    | Ok draft -> do GameplayState.previewShaderLibrary draft &state
+    | Error _ -> ()
 
-let private layeredChannelOrder =
-    [ SplatMap.Red; SplatMap.Green; SplatMap.Blue; SplatMap.Alpha ]
+let private clearPreview (state: byref<GameplayState.GameplayState>) : unit =
+    do GameplayState.restoreShaderLibrary &state
 
-let private channelTexture (layered: Surface.LayeredSurface) (channel: SplatMap.PaintChannel) : Surface.LayeredTexture option =
-    match channel with
-    | SplatMap.Red -> layered.Red
-    | SplatMap.Green -> layered.Green
-    | SplatMap.Blue -> layered.Blue
-    | SplatMap.Alpha -> layered.Alpha
+let private standardProgram (ground: Ground) : Surface.Program =
+    Surface.Static (Surface.Standard ground)
 
-let private withChannel (channel: SplatMap.PaintChannel) (texture: Surface.LayeredTexture option) (layered: Surface.LayeredSurface) : Surface.LayeredSurface =
-    match channel with
-    | SplatMap.Red -> { layered with Red = texture }
-    | SplatMap.Green -> { layered with Green = texture }
-    | SplatMap.Blue -> { layered with Blue = texture }
-    | SplatMap.Alpha -> { layered with Alpha = texture }
+let private grassProgram (ground: Ground) (effect: Grass.GrassEffect) : Surface.Program =
+    Surface.Static (Surface.Grass (ground, effect))
 
-let private withDeclaration (channel: SplatMap.PaintChannel) (declaration: Surface.ChannelDeclaration option) (layered: Surface.LayeredSurface) : Surface.LayeredSurface =
-    let without = layered.Channels |> Array.filter (fun current -> current.Channel <> channel)
-    match declaration with
-    | None -> { layered with Channels = without }
-    | Some value ->
-        let combined = Array.append without [| value |]
-        let ordered =
-            layeredChannelOrder
-            |> List.choose (fun candidate -> combined |> Array.tryFind (fun current -> current.Channel = candidate))
-            |> List.toArray
-        { layered with Channels = ordered }
-
-/// A layered surface conversion never requires a project texture: imported bases start with one
-/// default declared channel; a project texture base retains its base resource with layers optional.
-let private initialLayered (baseValue: Surface.LayeredBase) : Surface.LayeredSurface =
-    { Base = baseValue
-      Red = None
-      Green = None
-      Blue = None
-      Alpha = None
-      Channels =
-        [| { Channel = SplatMap.Red
-             Name = SplatMap.channelName SplatMap.Red
-             Role = SplatMap.Blend } |]
-      Roughness = None
-      Metallic = None
-      Grass = None }
-
-let private commitLayered (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) (next: Surface.LayeredSurface) : unit =
-    match Surface.validateLayeredSurface next with
-    | Ok () -> do applyComposition shared &state name { composition with Surface = Surface.Layered next }
-    | Error reason -> do Diagnostics.reportf "shader '%s': %s" name reason
-
-/// Reused drag helper for binding numeric fields: keeps an in-progress value across frames while a
+/// Reused drag helper for numeric fields: keeps an in-progress value across frames while a
 /// drag is live and commits once on release (one shared-edit/undo step).
 let private dragBindingValue
     (state: byref<GameplayState.GameplayState>)
@@ -98,81 +58,232 @@ let private dragBindingValue
         if edited then state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = v } }
         struct (v, edited || hasDraft, false)
 
-let private declarationLabel
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (channel: SplatMap.PaintChannel)
-    (currentRole: SplatMap.ChannelRole)
-    (currentName: string) : unit =
-    let key = sprintf "%s#%s" name (SplatMap.channelName channel)
+/// Per-field text buffers, keyed by the field's stable logical key; the panel reuses one buffer
+/// per field so concurrent fields never overwrite an edit in progress.
+let private declarationBuffers = System.Collections.Generic.Dictionary<string, byte[]>()
+
+let private bufferForField (key: string) : byte[] =
+    match declarationBuffers.TryGetValue key with
+    | true, buffer -> buffer
+    | _ ->
+        let buffer = Array.zeroCreate EditorState.entityNameBufferSize
+        declarationBuffers.[key] <- buffer
+        buffer
+
+/// Single-line text field keyed by `key`: re-seeds while it is not the live field, so an edit in
+/// progress is never overwritten by the committed value. Returns the new trimmed text when finished.
+let private inlineNameField (state: byref<GameplayState.GameplayState>) (key: string) (current: string) (label: string) : string option =
     let editing = state.Editor.ShaderDeclarationEditing && state.Editor.ShaderDeclarationKey = Some key
-    let buffer = state.Editor.ShaderDeclarationBuffers.[SplatMap.channelIndex channel]
-    if not editing then do ImGui.seedText buffer EditorState.entityNameMaxChars currentName
-    let submitted = ImGui.inputText("Label##layer_label", buffer, unativeint buffer.Length, ImGui.enterReturnsTrue ||| ImGui.autoSelectAll, IntPtr.Zero, IntPtr.Zero)
+    let buffer = bufferForField key
+    if not editing then do ImGui.seedText buffer EditorState.entityNameMaxChars current
+    let submitted = ImGui.inputText(label, buffer, unativeint buffer.Length, ImGui.enterReturnsTrue ||| ImGui.autoSelectAll, IntPtr.Zero, IntPtr.Zero)
     let finished = submitted || ImGui.isItemDeactivatedAfterEdit()
+    let active = ImGui.isItemActive()
+    if active then
+        state.Editor <- { state.Editor with ShaderDeclarationKey = Some key; ShaderDeclarationEditing = true }
+    elif state.Editor.ShaderDeclarationEditing && state.Editor.ShaderDeclarationKey = Some key then
+        state.Editor <- { state.Editor with ShaderDeclarationKey = None; ShaderDeclarationEditing = false }
     if finished then
         let text = (ImGui.bufferText buffer).Trim()
-        if text = "" then
-            do Diagnostics.reportf "shader '%s': %s declaration name must be nonblank" name (SplatMap.channelName channel)
-        elif not (String.Equals(text, currentName, StringComparison.Ordinal)) then
-            let declaration : Surface.ChannelDeclaration = { Channel = channel; Name = text; Role = currentRole }
-            do commitLayered shared &state name composition (withDeclaration channel (Some declaration) layered)
-    state.Editor <- { state.Editor with ShaderDeclarationKey = Some key; ShaderDeclarationEditing = ImGui.isItemActive() }
+        if text <> "" && not (String.Equals(text, current, StringComparison.Ordinal)) then Some text else None
+    else None
 
-/// One layered resource row: enable toggle (guarding the last surface channel), resource picker,
-/// tile and Open in Textures, followed by its channel declaration label/role controls.
-let private drawLayeredChannel
+// ── active paint sources ──
+
+/// Every active (map, channel) pair on a ground, in map then channel order, with a display label.
+let activeSources (ground: Ground) : (PaintSource * string) list =
+    let primary =
+        PaintRoles.channelOrder
+        |> Array.choose (fun channel ->
+            match Surface.activeChannelName (Surface.channelDefinition ground.Channels channel) with
+            | Some name -> Some ({ Map = SplatMap.Primary; Channel = channel }, sprintf "%s / %s" ground.PrimaryName name)
+            | None -> None)
+        |> Array.toList
+    let extras =
+        ground.ExtraMaps
+        |> Array.toList
+        |> List.collect (fun map ->
+            PaintRoles.channelOrder
+            |> Array.toList
+            |> List.choose (fun channel ->
+                let lane =
+                    match channel with
+                    | SplatMap.Red -> map.Channels.Red
+                    | SplatMap.Green -> map.Channels.Green
+                    | SplatMap.Blue -> map.Channels.Blue
+                    | SplatMap.Alpha -> map.Channels.Alpha
+                match lane with
+                | Some name -> Some ({ Map = SplatMap.Extra map.Id; Channel = channel }, sprintf "%s / %s" map.Name name)
+                | None -> None))
+    primary @ extras
+
+let private sourceDisplayLabel (sources: (PaintSource * string) list) (source: PaintSource) : string =
+    match sources |> List.tryFind (fun (candidate, _) -> candidate = source) with
+    | Some (_, label) -> label
+    | None -> sprintf "%s %s" (SplatMap.mapIdName source.Map) (SplatMap.channelName source.Channel)
+
+// ── map controls ──
+
+let private consumerDescription (source: PaintSource) (consumer: PaintRoles.ChannelConsumer) : string =
+    let setting =
+        match consumer with
+        | PaintRoles.TextureLayer (_, resource) -> sprintf "texture '%s'" resource
+        | PaintRoles.ScalarSetting (_, setting, _, _) -> sprintf "%s mapping" setting
+        | PaintRoles.GrassSetting (_, setting, _, _) -> sprintf "grass %s" setting
+    sprintf "%s (%s %s)" setting (SplatMap.mapIdName source.Map) (SplatMap.channelName source.Channel)
+
+let private mapConsumers (ground: Ground) (effect: Grass.GrassEffect option) (mapId: SplatMap.PaintMapId) : string list =
+    PaintRoles.consumersOf 0 ground effect
+    |> List.choose (fun (source, consumer) ->
+        if source.Map = mapId then Some (consumerDescription source consumer) else None)
+    |> List.distinct
+
+let private mapNameTaken (ground: Ground) (except: SplatMap.PaintMapId option) (name: string) : bool =
+    let key = name.Trim().ToLowerInvariant()
+    let primaryTaken =
+        match except with
+        | Some SplatMap.Primary -> false
+        | _ -> String.Equals(ground.PrimaryName.Trim().ToLowerInvariant(), key, StringComparison.Ordinal)
+    primaryTaken
+    || ground.ExtraMaps
+       |> Array.exists (fun map ->
+           match except with
+           | Some (SplatMap.Extra id) when id = map.Id -> false
+           | _ -> String.Equals(map.Name.Trim().ToLowerInvariant(), key, StringComparison.Ordinal))
+
+let private freshMapName (ground: Ground) : string =
+    let mutable index = 1
+    let mutable candidate = "Extra"
+    while mapNameTaken ground None candidate do
+        index <- index + 1
+        candidate <- sprintf "Extra %d" index
+    candidate
+
+let private updateExtra (id: Guid) (change: SplatMap.ExtraMap -> SplatMap.ExtraMap) (ground: Ground) : Ground =
+    { ground with ExtraMaps = ground.ExtraMaps |> Array.map (fun map -> if map.Id = id then change map else map) }
+
+let private setExtraLane (channel: SplatMap.PaintChannel) (lane: string option) (map: SplatMap.ExtraMap) : SplatMap.ExtraMap =
+    let channels =
+        match channel with
+        | SplatMap.Red -> { map.Channels with Red = lane }
+        | SplatMap.Green -> { map.Channels with Green = lane }
+        | SplatMap.Blue -> { map.Channels with Blue = lane }
+        | SplatMap.Alpha -> { map.Channels with Alpha = lane }
+    { map with Channels = channels }
+
+let private extraLane (map: SplatMap.ExtraMap) (channel: SplatMap.PaintChannel) : string option =
+    match channel with
+    | SplatMap.Red -> map.Channels.Red
+    | SplatMap.Green -> map.Channels.Green
+    | SplatMap.Blue -> map.Channels.Blue
+    | SplatMap.Alpha -> map.Channels.Alpha
+
+let private drawMapControls
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (channel: SplatMap.PaintChannel) : unit =
-    let label = SplatMap.channelName channel
-    let textures = TextureLibrary.names state.Textures
-    let existing = channelTexture layered channel
-    let explicitBefore = layered.Channels |> Array.tryFind (fun declaration -> declaration.Channel = channel)
-    let independentDeclared = existing.IsNone && (match explicitBefore with Some declaration when declaration.Role = SplatMap.Independent -> true | _ -> false)
-    let enabledCount = Surface.layeredChannels layered |> List.length
-    do ImGui.pushId ("layer_" + label)
-    let mutable enabled = existing.IsSome
-    let lastChannel = existing.IsSome && enabledCount <= 1 && layered.Channels.Length = 0
-    do ImGui.beginDisabled ((not enabled && textures.IsEmpty) || lastChannel || independentDeclared)
-    if ImGui.checkbox(label + " texture layer##layer_enable", &enabled) && enabled <> existing.IsSome then
-        if enabled then
-            match textures with
-            | first :: _ ->
-                let withTexture = withChannel channel (Some { Resource = first; TileMetres = 1.0f }) layered
-                let normalized =
-                    if withTexture.Channels |> Array.exists (fun declaration -> declaration.Channel = channel && declaration.Role <> SplatMap.Blend) then
-                        { withTexture with
-                            Channels =
-                                withTexture.Channels
-                                |> Array.map (fun declaration ->
-                                    if declaration.Channel = channel then { declaration with Role = SplatMap.Blend } else declaration) }
-                    else withTexture
-                commitLayered shared &state name composition normalized
-            | [] -> ()
-        else commitLayered shared &state name composition (withChannel channel None layered)
-    do ImGui.endDisabled()
-    if independentDeclared then
-        do ImGui.textUnformatted (sprintf "%s is Independent: leave the texture layer off. Change its role to Blend first to enable a texture." label)
-    match channelTexture layered channel with
+    (ground: Ground)
+    (effect: Grass.GrassEffect option)
+    (rebuild: Ground -> Surface.Program) : unit =
+    do ImGui.separator()
+    do ImGui.textUnformatted "Maps"
+    do ImGui.pushId "maps_primary"
+    do ImGui.textUnformatted (sprintf "Primary map: %s" ground.PrimaryName)
+    match inlineNameField &state (sprintf "%s#map#primary" name) ground.PrimaryName "Primary name##map_primary_name" with
+    | Some next ->
+        if mapNameTaken ground (Some SplatMap.Primary) next then
+            do Diagnostics.reportf "shader '%s': map name '%s' is duplicated" name next
+        else
+            commitProgram shared &state name (rebuild { ground with PrimaryName = next })
     | None -> ()
-    | Some texture ->
+    do ImGui.textUnformatted "  The primary map cannot be removed."
+    do ImGui.popId()
+    for index in 0 .. ground.ExtraMaps.Length - 1 do
+        let map = ground.ExtraMaps.[index]
+        let id = map.Id
+        do ImGui.pushId (sprintf "map_%s" (id.ToString("N")))
+        do ImGui.separator()
+        do ImGui.textUnformatted (sprintf "Map: %s" map.Name)
+        match inlineNameField &state (sprintf "%s#map#%s" name (id.ToString("N"))) map.Name "Name##map_name" with
+        | Some next ->
+            if mapNameTaken ground (Some (SplatMap.Extra id)) next then
+                do Diagnostics.reportf "shader '%s': map name '%s' is duplicated" name next
+            else
+                commitProgram shared &state name (rebuild (updateExtra id (fun current -> { current with Name = next }) ground))
+        | None -> ()
         do ImGui.sameLine(0.0f, 8.0f)
-        let mutable picked = texture.Resource
-        if ImGui.beginCombo("Resource##layer_resource", texture.Resource, 0) then
-            for candidate in textures do
-                if ImGui.selectable candidate (candidate = texture.Resource) then picked <- candidate
-            do ImGui.endCombo()
-        if picked <> texture.Resource then
-            commitLayered shared &state name composition (withChannel channel (Some { texture with Resource = picked }) layered)
+        do ImGui.beginDisabled (index = 0)
+        if ImGui.smallButton("Up##map_up") then
+            let maps = Array.copy ground.ExtraMaps
+            maps.[index - 1] <- ground.ExtraMaps.[index]
+            maps.[index] <- ground.ExtraMaps.[index - 1]
+            commitProgram shared &state name (rebuild { ground with ExtraMaps = maps })
+        do ImGui.endDisabled()
+        do ImGui.sameLine(0.0f, 8.0f)
+        do ImGui.beginDisabled (index = ground.ExtraMaps.Length - 1)
+        if ImGui.smallButton("Down##map_down") then
+            let maps = Array.copy ground.ExtraMaps
+            maps.[index + 1] <- ground.ExtraMaps.[index]
+            maps.[index] <- ground.ExtraMaps.[index + 1]
+            commitProgram shared &state name (rebuild { ground with ExtraMaps = maps })
+        do ImGui.endDisabled()
+        let blockers = mapConsumers ground effect (SplatMap.Extra id)
+        do ImGui.sameLine(0.0f, 8.0f)
+        do ImGui.beginDisabled (not blockers.IsEmpty)
+        if ImGui.smallButton("Remove##map_remove") then
+            commitProgram shared &state name (rebuild { ground with ExtraMaps = ground.ExtraMaps |> Array.filter (fun current -> current.Id <> id) })
+        do ImGui.endDisabled()
+        if not blockers.IsEmpty then
+            do ImGui.setItemTooltip ("Used by: " + String.concat ", " blockers)
+            do ImGui.textUnformatted (sprintf "  Cannot remove: used by %s" (String.concat ", " blockers))
+        for channel in PaintRoles.channelOrder do
+            do ImGui.pushId (sprintf "lane_%s" (SplatMap.channelName channel))
+            let lane = extraLane map channel
+            let mutable active = lane.IsSome
+            if ImGui.checkbox(sprintf "%s##lane_active" (SplatMap.channelName channel), &active) then
+                let nextLane = if active then Some (SplatMap.channelName channel) else None
+                commitProgram shared &state name (rebuild (updateExtra id (setExtraLane channel nextLane) ground))
+            match lane with
+            | None -> ()
+            | Some current ->
+                do ImGui.sameLine(0.0f, 8.0f)
+                match inlineNameField &state (sprintf "%s#map#%s#lane#%s" name (id.ToString("N")) (SplatMap.channelName channel)) current "Channel name##lane_name" with
+                | Some next -> commitProgram shared &state name (rebuild (updateExtra id (setExtraLane channel (Some next)) ground))
+                | None -> ()
+            do ImGui.popId()
+        do ImGui.popId()
+    if ImGui.button("Add map##map_add", ImGui.ImVec2(0.0f, 0.0f)) then
+        let extra : SplatMap.ExtraMap =
+            { Id = Guid.NewGuid()
+              Name = freshMapName ground
+              Channels = { Red = None; Green = None; Blue = None; Alpha = None } }
+        commitProgram shared &state name (rebuild { ground with ExtraMaps = Array.append ground.ExtraMaps [| extra |] })
+
+// ── ground editor ──
+
+let private drawGroundBase
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (ground: Ground)
+    (rebuild: Ground -> Surface.Program) : unit =
+    let textures = TextureLibrary.names state.Textures
+    do ImGui.textUnformatted "Base"
+    if ImGui.button("Imported base##ground_base", ImGui.ImVec2(0.0f, 0.0f)) && (match ground.Base with ImportedBase -> false | ProjectBase _ -> true) then
+        commitProgram shared &state name (rebuild { ground with Base = Surface.ImportedBase })
+    do ImGui.sameLine(0.0f, 8.0f)
+    let baseName = match ground.Base with ImportedBase -> "(imported)" | ProjectBase texture -> texture.Resource
+    if ImGui.beginCombo("Project base texture##ground_base", baseName, 0) then
+        for candidate in textures do
+            if ImGui.selectable candidate (baseName = candidate) then
+                let tile = match ground.Base with ProjectBase texture -> texture.TileMetres | ImportedBase -> 1.0f
+                commitProgram shared &state name (rebuild { ground with Base = Surface.ProjectBase { Resource = candidate; TileMetres = tile } })
+        do ImGui.endCombo()
+    match ground.Base with
+    | ImportedBase -> ()
+    | ProjectBase texture ->
         let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
-        let keyName = name + "#" + label
+        let keyName = name + "#Base"
         let key : EditorState.TileEdit = { Name = keyName; Committed = texture.TileMetres; History = history; Value = texture.TileMetres }
         let working, clearTile =
             match state.Editor.TextureTileEdit with
@@ -181,315 +292,428 @@ let private drawLayeredChannel
             | _ -> texture.TileMetres, false
         if clearTile then state.Editor <- { state.Editor with TextureTileEdit = None }
         let mutable value = working
-        let edited = ImGui.dragFloat("Tile metres##layer_tile", &value, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
+        let edited = ImGui.dragFloat("Base tile metres##ground_base", &value, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
         let released = ImGui.isItemDeactivatedAfterEdit()
-        let nextLayered = withChannel channel (Some { texture with TileMetres = value }) layered
-        let nextComposition = { composition with Surface = Surface.Layered nextLayered }
+        let nextGround = { ground with Base = Surface.ProjectBase { texture with TileMetres = value } }
         if released then
             state.Editor <- { state.Editor with TextureTileEdit = None }
-            do previewComposition &state name None
-            do commitLayered shared &state name composition nextLayered
+            clearPreview &state
+            commitProgram shared &state name (rebuild nextGround)
         elif edited then
             state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = value } }
-            do previewComposition &state name (Some nextComposition)
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Open in Textures##layer_open", ImGui.ImVec2(0.0f, 0.0f)) then
+            previewProgram &state name (rebuild nextGround)
+        if ImGui.button("Open base in Textures##ground_base", ImGui.ImVec2(0.0f, 0.0f)) then
             state.Editor <- EditorState.openTexture texture.Resource state.Editor
 
-    // Declaration authoring: an explicit declaration can exist without a texture (a scalar-only
-    // control); a textured channel's effective declaration is implicit Blend unless overridden.
-    let explicitDeclaration = layered.Channels |> Array.tryFind (fun declaration -> declaration.Channel = channel)
-    let effectiveDeclaration = Surface.declarationFor layered channel
-    match explicitDeclaration, effectiveDeclaration with
-    | Some declaration, _ ->
-        do declarationLabel shared &state name composition layered channel declaration.Role declaration.Name
-        if existing.IsSome then
-            do ImGui.textUnformatted "Role: Blend (texture channel)"
-        else
-            let roleLabel = if declaration.Role = SplatMap.Blend then "Blend" else "Independent"
-            let mutable chosenRole : SplatMap.ChannelRole option = None
-            if ImGui.beginCombo("Role##layer_role", roleLabel, 0) then
-                if ImGui.selectable("Blend") (declaration.Role = SplatMap.Blend) then chosenRole <- Some SplatMap.Blend
-                if ImGui.selectable("Independent") (declaration.Role = SplatMap.Independent) then chosenRole <- Some SplatMap.Independent
-                do ImGui.endCombo()
-            match chosenRole with
-            | Some role when role <> declaration.Role ->
-                let next : Surface.ChannelDeclaration = { Channel = channel; Name = declaration.Name; Role = role }
-                commitLayered shared &state name composition (withDeclaration channel (Some next) layered)
-            | _ -> ()
-        if ImGui.button("Remove declaration##layer_undeclare", ImGui.ImVec2(0.0f, 0.0f)) then
-            commitLayered shared &state name composition (withDeclaration channel None layered)
-    | None, Some declaration when existing.IsSome ->
-        do declarationLabel shared &state name composition layered channel SplatMap.Blend declaration.Name
-        do ImGui.textUnformatted "Role: Blend (texture channel)"
-    | None, _ ->
-        if ImGui.button("Add declaration##layer_declare", ImGui.ImVec2(0.0f, 0.0f)) then
-            let declaration : Surface.ChannelDeclaration =
-                { Channel = channel
-                  Name = label
-                  Role = SplatMap.Blend }
-            commitLayered shared &state name composition (withDeclaration channel (Some declaration) layered)
+let private drawChannelRow
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (ground: Ground)
+    (rebuild: Ground -> Surface.Program)
+    (channel: SplatMap.PaintChannel) : unit =
+    let textures = TextureLibrary.names state.Textures
+    let label = SplatMap.channelName channel
+    let definition = Surface.channelDefinition ground.Channels channel
+    let channelProgram (next: ChannelDefinition) =
+        let channels = Surface.withChannelDefinition ground.Channels channel next
+        rebuild { ground with Channels = channels }
+    do ImGui.pushId ("channel_" + label)
+    do ImGui.textUnformatted label
+    let roleLabel =
+        match definition with
+        | Unused -> "Unused"
+        | Blend _ -> "Blend"
+        | Independent _ -> "Independent"
+    let mutable chosenRole : int option = None
+    if ImGui.beginCombo("Role##channel_role", roleLabel, 0) then
+        if ImGui.selectable("Unused") (definition = Unused) then chosenRole <- Some 0
+        if ImGui.selectable("Blend") (match definition with Blend _ -> true | _ -> false) then chosenRole <- Some 1
+        if ImGui.selectable("Independent") (match definition with Independent _ -> true | _ -> false) then chosenRole <- Some 2
+        do ImGui.endCombo()
+    match chosenRole with
+    | Some 0 -> commitProgram shared &state name (channelProgram Unused)
+    | Some 1 ->
+        match definition with
+        | Blend _ -> ()
+        | _ ->
+            let defaultName = match Surface.activeChannelName definition with Some current -> current | None -> label
+            commitProgram shared &state name (channelProgram (Blend (defaultName, None)))
+    | Some 2 ->
+        match definition with
+        | Independent _ -> ()
+        | _ ->
+            let defaultName = match Surface.activeChannelName definition with Some current -> current | None -> label
+            commitProgram shared &state name (channelProgram (Independent defaultName))
+    | _ -> ()
+    match definition with
+    | Unused -> ()
+    | Blend (currentName, texture) ->
+        do ImGui.sameLine(0.0f, 8.0f)
+        match inlineNameField &state (sprintf "%s#channel#%s#name" name label) currentName "Name##channel_name" with
+        | Some next -> commitProgram shared &state name (channelProgram (Blend (next, texture)))
+        | None -> ()
+        let textureName = match texture with Some value -> value.Resource | None -> "(none)"
+        if ImGui.beginCombo("Blend texture##channel_texture", textureName, 0) then
+            if ImGui.selectable "(none)" texture.IsNone then commitProgram shared &state name (channelProgram (Blend (currentName, None)))
+            for candidate in textures do
+                if ImGui.selectable candidate (textureName = candidate) then
+                    let tile = match texture with Some value -> value.TileMetres | None -> 1.0f
+                    commitProgram shared &state name (channelProgram (Blend (currentName, Some { Resource = candidate; TileMetres = tile })))
+            do ImGui.endCombo()
+        match texture with
+        | None -> ()
+        | Some value ->
+            let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
+            let keyName = sprintf "%s#channel#%s#tile" name label
+            let key : EditorState.TileEdit = { Name = keyName; Committed = value.TileMetres; History = history; Value = value.TileMetres }
+            let working, clearTile =
+                match state.Editor.TextureTileEdit with
+                | Some current when current.Name = keyName && current.Committed = value.TileMetres && current.History = history -> current.Value, false
+                | Some current when current.Name = keyName -> value.TileMetres, true
+                | _ -> value.TileMetres, false
+            if clearTile then state.Editor <- { state.Editor with TextureTileEdit = None }
+            let mutable tile = working
+            let edited = ImGui.dragFloat("Tile metres##channel_tile", &tile, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
+            let released = ImGui.isItemDeactivatedAfterEdit()
+            let nextGround = { ground with Channels = Surface.withChannelDefinition ground.Channels channel (Blend (currentName, Some { value with TileMetres = tile })) }
+            if released then
+                state.Editor <- { state.Editor with TextureTileEdit = None }
+                clearPreview &state
+                commitProgram shared &state name (rebuild nextGround)
+            elif edited then
+                state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = tile } }
+                previewProgram &state name (rebuild nextGround)
+            do ImGui.sameLine(0.0f, 8.0f)
+            if ImGui.button("Open in Textures##channel_open", ImGui.ImVec2(0.0f, 0.0f)) then
+                state.Editor <- EditorState.openTexture value.Resource state.Editor
+    | Independent currentName ->
+        do ImGui.sameLine(0.0f, 8.0f)
+        match inlineNameField &state (sprintf "%s#channel#%s#name" name label) currentName "Name##channel_name" with
+        | Some next -> commitProgram shared &state name (channelProgram (Independent next))
+        | None -> ()
     do ImGui.popId()
 
-let private layeredWithBinding (setting: string) (next: Surface.ScalarBinding option) (layered: Surface.LayeredSurface) : Surface.LayeredSurface =
-    if setting = "Roughness" then { layered with Roughness = next } else { layered with Metallic = next }
+type private GroundBinding =
+    { Label : string
+      Range : float32 * float32
+      Get : Ground -> Surface.ScalarBinding option
+      Set : Surface.ScalarBinding option -> Ground -> Ground }
 
-let private commitBinding
+let private roughnessBinding : GroundBinding =
+    { Label = "Roughness"
+      Range = 0.05f, 1.0f
+      Get = fun ground -> ground.Roughness
+      Set = fun binding ground -> { ground with Roughness = binding } }
+
+let private metallicBinding : GroundBinding =
+    { Label = "Metallic"
+      Range = 0.0f, 1.0f
+      Get = fun ground -> ground.Metallic
+      Set = fun binding ground -> { ground with Metallic = binding } }
+
+let private drawGroundBinding
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (setting: string)
-    (next: Surface.ScalarBinding option) : unit =
-    do commitLayered shared &state name composition (layeredWithBinding setting next layered)
-
-let private previewBinding
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (setting: string)
-    (next: Surface.ScalarBinding option) : unit =
-    let nextLayered = layeredWithBinding setting next layered
-    do previewComposition &state name (Some { composition with Surface = Surface.Layered nextLayered })
-
-/// One PBR scalar binding row: source (None/Constant/Painted), effective declared channel, zero
-/// endpoint (OriginalMaterial or explicit) and numeric endpoints, range-checked by the shared
-/// layered validation on commit.
-let private drawBinding
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (setting: string) : unit =
-    let binding =
-        if setting = "Roughness" then layered.Roughness else layered.Metallic
-    let minimum, maximum = if setting = "Roughness" then 0.05f, 1.0f else 0.0f, 1.0f
-    do ImGui.pushId ("binding_" + setting)
-    do ImGui.textUnformatted setting
-    let declarations = Surface.effectiveDeclarations layered
+    (ground: Ground)
+    (rebuild: Ground -> Surface.Program)
+    (field: GroundBinding) : unit =
+    let binding = field.Get ground
+    let minimum, maximum = field.Range
+    let sources = activeSources ground
+    let programWith (next: Surface.ScalarBinding option) = rebuild (field.Set next ground)
+    do ImGui.pushId ("ground_binding_" + field.Label)
+    do ImGui.textUnformatted field.Label
     let sourceLabel =
         match binding with
         | None -> "None"
-        | Some (Constant _) -> "Constant"
-        | Some (Painted _) -> "Painted"
+        | Some (ConstantValue _) -> "Constant"
+        | Some (PaintedValue _) -> "Painted"
     let mutable chosenSource : int option = None
-    if ImGui.beginCombo("Source##binding_source", sourceLabel, 0) then
+    if ImGui.beginCombo("Source##ground_binding_source", sourceLabel, 0) then
         if ImGui.selectable("None") binding.IsNone then chosenSource <- Some 0
-        if ImGui.selectable("Constant") (match binding with Some (Constant _) -> true | _ -> false) then chosenSource <- Some 1
-        if declarations.Length = 0 then do ImGui.beginDisabled true
-        if ImGui.selectable("Painted") (match binding with Some (Painted _) -> true | _ -> false) then chosenSource <- Some 2
-        if declarations.Length = 0 then do ImGui.endDisabled()
+        if ImGui.selectable("Constant") (match binding with Some (ConstantValue _) -> true | _ -> false) then chosenSource <- Some 1
+        if sources.IsEmpty then do ImGui.beginDisabled true
+        if ImGui.selectable("Painted") (match binding with Some (PaintedValue _) -> true | _ -> false) then chosenSource <- Some 2
+        if sources.IsEmpty then do ImGui.endDisabled()
         do ImGui.endCombo()
     match chosenSource with
-    | Some 0 -> do commitBinding shared &state name composition layered setting None
+    | Some 0 -> commitProgram shared &state name (programWith None)
     | Some 1 ->
         let value =
             match binding with
-            | Some (Constant current) -> current
-            | Some (Painted (_, _, full)) -> full
-            | None -> 0.5f
-        do commitBinding shared &state name composition layered setting (Some (Constant value))
+            | Some (ConstantValue current) -> min maximum (max minimum current)
+            | Some (PaintedValue (_, _, full)) -> min maximum (max minimum full)
+            | None -> min maximum (max minimum 0.5f)
+        commitProgram shared &state name (programWith (Some (ConstantValue value)))
     | Some 2 ->
         match binding with
-        | Some (Painted _) -> ()
+        | Some (PaintedValue _) -> ()
         | _ ->
-            match declarations |> Array.tryHead with
-            | Some declaration ->
+            match sources with
+            | (source, _) :: _ ->
                 let full =
                     match binding with
-                    | Some (Constant current) -> current
-                    | _ -> 0.5f
-                do commitBinding shared &state name composition layered setting (Some (Painted (declaration.Channel, OriginalMaterial, full)))
-            | None -> ()
+                    | Some (ConstantValue current) -> min maximum (max minimum current)
+                    | _ -> min maximum (max minimum 0.5f)
+                commitProgram shared &state name (programWith (Some (PaintedValue (source, Surface.OriginalMaterial, full))))
+            | [] -> ()
     | _ -> ()
     match binding with
     | None -> ()
-    | Some (Constant value) ->
+    | Some (ConstantValue value) ->
         let struct (working, draftActive, released) =
-            dragBindingValue &state (sprintf "%s#%s#Constant" name setting) "Value##binding_value" value 0.01f minimum maximum
-        let nextBinding = Some (Constant working)
+            dragBindingValue &state (sprintf "%s#ground#%s#Constant" name field.Label) "Value##ground_binding_value" value 0.01f minimum maximum
+        let next = Some (ConstantValue working)
         if released then
-            do previewComposition &state name None
-            do commitBinding shared &state name composition layered setting nextBinding
+            clearPreview &state
+            commitProgram shared &state name (programWith next)
         elif draftActive then
-            do previewBinding &state name composition layered setting nextBinding
-    | Some (Painted (channel, zero, full)) ->
-        let channelText =
-            match declarations |> Array.tryFind (fun declaration -> declaration.Channel = channel) with
-            | Some declaration -> sprintf "%s (%s)" declaration.Name (SplatMap.channelName channel)
-            | None -> SplatMap.channelName channel
-        let mutable pickedChannel : SplatMap.PaintChannel option = None
-        if ImGui.beginCombo("Channel##binding_channel", channelText, 0) then
-            for declaration in declarations do
-                let label = sprintf "%s##ch_%s" declaration.Name (SplatMap.channelName declaration.Channel)
-                if ImGui.selectable(label) (declaration.Channel = channel) then pickedChannel <- Some declaration.Channel
+            previewProgram &state name (programWith next)
+    | Some (PaintedValue (source, zero, full)) ->
+        let mutable pickedSource : PaintSource option = None
+        if ImGui.beginCombo("Source channel##ground_binding_channel", sourceDisplayLabel sources source, 0) then
+            for (candidate, label) in sources do
+                do ImGui.pushId label
+                if ImGui.selectable(label) (candidate = source) then pickedSource <- Some candidate
+                do ImGui.popId()
             do ImGui.endCombo()
-        match pickedChannel with
-        | Some nextChannel when nextChannel <> channel ->
-            do commitBinding shared &state name composition layered setting (Some (Painted (nextChannel, zero, full)))
+        match pickedSource with
+        | Some nextSource when nextSource <> source ->
+            commitProgram shared &state name (programWith (Some (PaintedValue (nextSource, zero, full))))
         | _ -> ()
-        let zeroLabel = match zero with OriginalMaterial -> "OriginalMaterial" | Explicit _ -> "Explicit"
+        let zeroLabel = match zero with Surface.OriginalMaterial -> "OriginalMaterial" | Surface.Explicit _ -> "Explicit"
         let mutable pickedZero : Surface.ScalarEndpoint option = None
-        if ImGui.beginCombo("Zero##binding_zero", zeroLabel, 0) then
-            if ImGui.selectable("OriginalMaterial") (match zero with OriginalMaterial -> true | _ -> false) then
+        if ImGui.beginCombo("Zero##ground_binding_zero", zeroLabel, 0) then
+            if ImGui.selectable("OriginalMaterial") (match zero with Surface.OriginalMaterial -> true | _ -> false) then
                 match zero with
-                | OriginalMaterial -> ()
-                | Explicit _ -> pickedZero <- Some OriginalMaterial
-            if ImGui.selectable("Explicit") (match zero with Explicit _ -> true | _ -> false) then
+                | Surface.OriginalMaterial -> ()
+                | Surface.Explicit _ -> pickedZero <- Some Surface.OriginalMaterial
+            if ImGui.selectable("Explicit") (match zero with Surface.Explicit _ -> true | _ -> false) then
                 match zero with
-                | Explicit _ -> ()
-                | OriginalMaterial -> pickedZero <- Some (Explicit 0.5f)
+                | Surface.Explicit _ -> ()
+                | Surface.OriginalMaterial -> pickedZero <- Some (Surface.Explicit (min maximum (max minimum 0.5f)))
             do ImGui.endCombo()
         match pickedZero with
-        | Some nextZero -> do commitBinding shared &state name composition layered setting (Some (Painted (channel, nextZero, full)))
+        | Some nextZero -> commitProgram shared &state name (programWith (Some (PaintedValue (source, nextZero, full))))
         | None -> ()
         match zero with
-        | OriginalMaterial -> ()
-        | Explicit zeroValue ->
+        | Surface.OriginalMaterial -> ()
+        | Surface.Explicit zeroValue ->
             let struct (working, draftActive, released) =
-                dragBindingValue &state (sprintf "%s#%s#Zero" name setting) "Zero value##binding_zero_value" zeroValue 0.01f minimum maximum
-            let nextBinding = Some (Painted (channel, Explicit working, full))
+                dragBindingValue &state (sprintf "%s#ground#%s#Zero" name field.Label) "Zero value##ground_binding_zero_value" zeroValue 0.01f minimum maximum
+            let next = Some (PaintedValue (source, Surface.Explicit working, full))
             if released then
-                do previewComposition &state name None
-                do commitBinding shared &state name composition layered setting nextBinding
+                clearPreview &state
+                commitProgram shared &state name (programWith next)
             elif draftActive then
-                do previewBinding &state name composition layered setting nextBinding
+                previewProgram &state name (programWith next)
         let struct (workingFull, draftFull, releasedFull) =
-            dragBindingValue &state (sprintf "%s#%s#Full" name setting) "Full value##binding_full_value" full 0.01f minimum maximum
-        let nextFullBinding = Some (Painted (channel, zero, workingFull))
+            dragBindingValue &state (sprintf "%s#ground#%s#Full" name field.Label) "Full value##ground_binding_full_value" full 0.01f minimum maximum
+        let nextFull = Some (PaintedValue (source, zero, workingFull))
         if releasedFull then
-            do previewComposition &state name None
-            do commitBinding shared &state name composition layered setting nextFullBinding
+            clearPreview &state
+            commitProgram shared &state name (programWith nextFull)
         elif draftFull then
-            do previewBinding &state name composition layered setting nextFullBinding
+            previewProgram &state name (programWith nextFull)
     do ImGui.popId()
 
-// ── grass effect controls (spec 129) ──
+let private drawGround
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (ground: Ground)
+    (effect: Grass.GrassEffect option)
+    (rebuild: Ground -> Surface.Program) : unit =
+    do drawGroundBase shared &state name ground rebuild
+    do ImGui.separator()
+    do ImGui.textUnformatted "Channels (Red, Green, Blue, Alpha)"
+    for channel in PaintRoles.channelOrder do
+        do drawChannelRow shared &state name ground rebuild channel
+    do drawMapControls shared &state name ground effect rebuild
+    do ImGui.separator()
+    do ImGui.textUnformatted "Parameter bindings (PBR)"
+    do drawGroundBinding shared &state name ground rebuild roughnessBinding
+    do drawGroundBinding shared &state name ground rebuild metallicBinding
 
-/// A layered surface created directly by Enabling grass: the existing base, default grass and NO
-/// added channel declarations (never reuses `initialLayered`'s implicit Red).
-let private grassLayeredBase (baseValue: Surface.LayeredBase) : Surface.LayeredSurface =
-    { Base = baseValue
-      Red = None
-      Green = None
-      Blue = None
-      Alpha = None
-      Channels = [||]
-      Roughness = None
-      Metallic = None
-      Grass = Some Grass.defaultEffect }
+// ── grass effect controls ──
 
-let private withGrassBinding (setting: string) (binding: Grass.GrassBinding) (effect: Grass.GrassEffect) : Grass.GrassEffect =
-    match setting with
+let private withGrassBinding (field: string) (binding: Grass.GrassBinding) (effect: Grass.GrassEffect) : Grass.GrassEffect =
+    match field with
     | "Density" -> { effect with Density = binding }
     | "Height" -> { effect with Height = binding }
     | "Width" -> { effect with Width = binding }
     | "Curvature" -> { effect with Curvature = binding }
     | "Variation" -> { effect with Variation = binding }
-    | _ -> { effect with WindResponse = binding }
+    | "WindResponse" -> { effect with WindResponse = binding }
+    | "MaxSlopeDegrees" -> { effect with MaxSlopeDegrees = binding }
+    | "ClumpBrightness" -> { effect with Contrast = { effect.Contrast with ClumpBrightness = binding } }
+    | "ClumpContrast" -> { effect with Contrast = { effect.Contrast with ClumpContrast = binding } }
+    | "ColourGrouping" -> { effect with Contrast = { effect.Contrast with ColourGrouping = binding } }
+    | "ColourPatchScale" -> { effect with Contrast = { effect.Contrast with ColourPatchScale = binding } }
+    | "RootShadeSparse" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with RootShadeSparse = binding } } }
+    | "RootShadeDense" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with RootShadeDense = binding } } }
+    | "TipLighten" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with TipLighten = binding } } }
+    | "Transmission" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with Transmission = binding } } }
+    | "LeafGain" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with LeafGain = binding } } }
+    | "PerBladeLean" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with PerBladeLean = binding } } }
+    | "CurvatureLean" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with CurvatureLean = binding } } }
+    | "ClumpLean" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with ClumpLean = binding } } }
+    | "DiffuseFloor" -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with DiffuseFloor = binding } } }
+    | _ -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with SlopeBias = binding } } }
 
-let private grassRange (setting: string) : float32 * float32 * float32 * string =
-    match setting with
-    | "Density" -> Grass.densityRange |> fun (lo, hi) -> lo, hi, 1.0f, "blades/m\u00b2 0\u2013400"
-    | "Height" -> Grass.heightRange |> fun (lo, hi) -> lo, hi, 1.0f, "metres 0.02\u20132.0"
-    | "Width" -> Grass.widthRange |> fun (lo, hi) -> lo, hi, 1.0f, "metres 0.005\u20130.25"
-    | _ -> Grass.percentRange |> fun (lo, hi) -> lo, hi, 100.0f, "0\u2013100%"
+let private getGrassBinding (field: string) (effect: Grass.GrassEffect) : Grass.GrassBinding =
+    let contrast = effect.Contrast
+    let shading = contrast.Shading
+    match field with
+    | "Density" -> effect.Density
+    | "Height" -> effect.Height
+    | "Width" -> effect.Width
+    | "Curvature" -> effect.Curvature
+    | "Variation" -> effect.Variation
+    | "WindResponse" -> effect.WindResponse
+    | "MaxSlopeDegrees" -> effect.MaxSlopeDegrees
+    | "ClumpBrightness" -> contrast.ClumpBrightness
+    | "ClumpContrast" -> contrast.ClumpContrast
+    | "ColourGrouping" -> contrast.ColourGrouping
+    | "ColourPatchScale" -> contrast.ColourPatchScale
+    | "RootShadeSparse" -> shading.RootShadeSparse
+    | "RootShadeDense" -> shading.RootShadeDense
+    | "TipLighten" -> shading.TipLighten
+    | "Transmission" -> shading.Transmission
+    | "LeafGain" -> shading.LeafGain
+    | "PerBladeLean" -> shading.PerBladeLean
+    | "CurvatureLean" -> shading.CurvatureLean
+    | "ClumpLean" -> shading.ClumpLean
+    | "DiffuseFloor" -> shading.DiffuseFloor
+    | _ -> shading.SlopeBias
 
-let private commitGrass
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (effect: Grass.GrassEffect) : unit =
-    do commitLayered shared &state name composition { layered with Grass = Some effect }
+type private GrassRow =
+    { Field : string
+      Label : string
+      Units : string
+      Range : float32 * float32
+      Scale : float32 }
 
-let private previewGrass
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (effect: Grass.GrassEffect) : unit =
-    let next = { layered with Grass = Some effect }
-    do previewComposition &state name (Some { composition with Surface = Surface.Layered next })
+let private grassRow (field: string) (label: string) (units: string) (rangeValue: float32 * float32) (scale: float32) : GrassRow =
+    { Field = field; Label = label; Units = units; Range = rangeValue; Scale = scale }
+
+let private appearanceRows =
+    [ grassRow "Density" "Density" "blades/m\u00b2 0\u2013400" Grass.densityRange 1.0f
+      grassRow "Height" "Height" "metres 0.02\u20132.0" Grass.heightRange 1.0f
+      grassRow "Width" "Width" "metres 0.005\u20130.25" Grass.widthRange 1.0f
+      grassRow "Curvature" "Curvature" "0\u2013100%" Grass.percentRange 100.0f
+      grassRow "Variation" "Variation" "0\u2013100%" Grass.percentRange 100.0f
+      grassRow "WindResponse" "WindResponse" "0\u2013100%" Grass.percentRange 100.0f
+      grassRow "MaxSlopeDegrees" "Max slope degrees" "" Grass.maxSlopeRange 1.0f ]
+
+let private contrastRows =
+    [ grassRow "ClumpBrightness" "Average brightness" "0.5\u20131.25" Grass.clumpBrightnessRange 1.0f
+      grassRow "ClumpContrast" "Clump colour contrast" "0\u20130.75" Grass.clumpContrastRange 1.0f
+      grassRow "ColourPatchScale" "Colour patch scale" "0.02\u20131" Grass.colourPatchScaleRange 1.0f
+      grassRow "ColourGrouping" "Shape grouping" "0\u20131" Grass.colourGroupingRange 1.0f ]
+
+let private shadingContrastRows =
+    [ grassRow "RootShadeSparse" "Sparse root shade" "0.01\u20131" Grass.rootShadeRange 1.0f
+      grassRow "RootShadeDense" "Dense root shade" "0.01\u20131" Grass.rootShadeRange 1.0f
+      grassRow "TipLighten" "Tip lighten" "1.01\u20133" Grass.tipLightenRange 1.0f
+      grassRow "Transmission" "Transmission" "0\u20132" Grass.transmissionRange 1.0f ]
+
+let private diffuseRow =
+    grassRow "DiffuseFloor" "Minimum direct light" "0\u20130.95" Grass.diffuseFloorRange 1.0f
+
+let private shapingRows =
+    [ grassRow "CurvatureLean" "Curvature lean" "0\u20132" Grass.leanRange 1.0f
+      grassRow "ClumpLean" "Clump lean" "0\u20132" Grass.leanRange 1.0f
+      grassRow "LeafGain" "Leaf gain" "0.01\u20138" Grass.leafGainRange 1.0f
+      grassRow "PerBladeLean" "Per-blade lean" "0\u20130.5" Grass.perBladeLeanRange 1.0f
+      grassRow "SlopeBias" "Slope bias" "0\u20138" Grass.slopeBiasRange 1.0f ]
 
 let private drawGrassBindingRow
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
+    (ground: Ground)
     (effect: Grass.GrassEffect)
-    (setting: string)
-    (binding: Grass.GrassBinding) : unit =
-    let minimum, maximum, scale, units = grassRange setting
-    let declarations = Surface.effectiveDeclarations layered
-    do ImGui.pushId ("grass_" + setting)
-    do ImGui.textUnformatted (sprintf "%s (%s)" setting units)
-    let sourceLabel = match binding with Grass.Constant _ -> "Constant" | Grass.Painted _ -> "Painted"
-    let mutable chosenSource : int option = None
+    (row: GrassRow) : unit =
+    let binding = getGrassBinding row.Field effect
+    let minimum, maximum = row.Range
+    let scale = row.Scale
+    let sources = activeSources ground
+    let programWith (b: Grass.GrassBinding) = grassProgram ground (withGrassBinding row.Field b effect)
+    do ImGui.pushId ("grass_" + row.Field)
+    let label = if row.Units = "" then row.Label else sprintf "%s (%s)" row.Label row.Units
+    do ImGui.textUnformatted label
+    let sourceLabel = match binding with ConstantValue _ -> "Constant" | PaintedValue _ -> "Painted"
+    let mutable changedMode = false
     if ImGui.beginCombo("Source##grass_source", sourceLabel, 0) then
-        if ImGui.selectable("Constant") (match binding with Grass.Constant _ -> true | _ -> false) then chosenSource <- Some 0
-        if declarations.Length = 0 then do ImGui.beginDisabled true
-        if ImGui.selectable("Painted") (match binding with Grass.Painted _ -> true | _ -> false) then chosenSource <- Some 1
-        if declarations.Length = 0 then do ImGui.endDisabled()
+        if ImGui.selectable("Constant") (match binding with ConstantValue _ -> true | _ -> false) then
+            match binding with
+            | ConstantValue _ -> ()
+            | PaintedValue (_, zero, _) ->
+                // Switching back proposes the zero endpoint; the whole definition must stay valid.
+                let candidate = withGrassBinding row.Field (ConstantValue zero) effect
+                match Surface.validateProgram (grassProgram ground candidate) with
+                | Ok () ->
+                    clearPreview &state
+                    commitProgram shared &state name (grassProgram ground candidate)
+                    changedMode <- true
+                | Error reason ->
+                    do Diagnostics.reportf "shader '%s': %s" name reason
+        if sources.IsEmpty then do ImGui.beginDisabled true
+        if ImGui.selectable("Painted") (match binding with PaintedValue _ -> true | _ -> false) then
+            match binding with
+            | PaintedValue _ -> ()
+            | ConstantValue value ->
+                match sources with
+                | (source, _) :: _ ->
+                    clearPreview &state
+                    commitProgram shared &state name (programWith (PaintedValue (source, value, value)))
+                    changedMode <- true
+                | [] -> ()
+        if sources.IsEmpty then do ImGui.endDisabled()
         do ImGui.endCombo()
-    match chosenSource with
-    | Some 0 ->
-        let value = match binding with Grass.Constant v -> v | Grass.Painted (_, _, full) -> full
-        do commitGrass shared &state name composition layered (withGrassBinding setting (Grass.Constant value) effect)
-    | Some 1 ->
+    if not changedMode then
         match binding with
-        | Grass.Painted _ -> ()
-        | Grass.Constant value ->
-            match declarations |> Array.tryHead with
-            | Some declaration -> do commitGrass shared &state name composition layered (withGrassBinding setting (Grass.Painted (declaration.Channel, value, value)) effect)
-            | None -> ()
-    | _ -> ()
-    match binding with
-    | Grass.Constant value ->
-        let struct (working, draftActive, released) =
-            dragBindingValue &state (sprintf "%s#Grass#%s#Constant" name setting) "Value##grass_value" (value * scale) 0.5f (minimum * scale) (maximum * scale)
-        let next = withGrassBinding setting (Grass.Constant (working / scale)) effect
-        if released then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered next
-        elif draftActive then
-            do previewGrass &state name composition layered next
-    | Grass.Painted (channel, zero, full) ->
-        let channelText =
-            match declarations |> Array.tryFind (fun declaration -> declaration.Channel = channel) with
-            | Some declaration -> sprintf "%s (%s)" declaration.Name (SplatMap.channelName declaration.Channel)
-            | None -> SplatMap.channelName channel
-        let mutable pickedChannel : SplatMap.PaintChannel option = None
-        if ImGui.beginCombo("Channel##grass_channel", channelText, 0) then
-            for declaration in declarations do
-                let label = sprintf "%s##grass_ch_%s" declaration.Name (SplatMap.channelName declaration.Channel)
-                if ImGui.selectable(label) (declaration.Channel = channel) then pickedChannel <- Some declaration.Channel
-            do ImGui.endCombo()
-        match pickedChannel with
-        | Some nextChannel when nextChannel <> channel ->
-            do commitGrass shared &state name composition layered (withGrassBinding setting (Grass.Painted (nextChannel, zero, full)) effect)
-        | _ -> ()
-        let struct (zeroWork, zeroDraft, zeroReleased) =
-            dragBindingValue &state (sprintf "%s#Grass#%s#Zero" name setting) "Zero coverage##grass_zero" (zero * scale) 0.5f (minimum * scale) (maximum * scale)
-        let nextZero = withGrassBinding setting (Grass.Painted (channel, zeroWork / scale, full)) effect
-        if zeroReleased then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered nextZero
-        elif zeroDraft then
-            do previewGrass &state name composition layered nextZero
-        let struct (fullWork, fullDraft, fullReleased) =
-            dragBindingValue &state (sprintf "%s#Grass#%s#Full" name setting) "Full coverage##grass_full" (full * scale) 0.5f (minimum * scale) (maximum * scale)
-        let nextFull = withGrassBinding setting (Grass.Painted (channel, zero, fullWork / scale)) effect
-        if fullReleased then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered nextFull
-        elif fullDraft then
-            do previewGrass &state name composition layered nextFull
+        | ConstantValue value ->
+            let struct (working, draftActive, released) =
+                dragBindingValue &state (sprintf "%s#Grass#%s#Constant" name row.Field) "Value##grass_value" (value * scale) 0.5f (minimum * scale) (maximum * scale)
+            let next = ConstantValue (working / scale)
+            if released then
+                clearPreview &state
+                commitProgram shared &state name (programWith next)
+            elif draftActive then
+                previewProgram &state name (programWith next)
+        | PaintedValue (source, zero, full) ->
+            let mutable pickedSource : PaintSource option = None
+            if ImGui.beginCombo("Source channel##grass_channel", sourceDisplayLabel sources source, 0) then
+                for (candidate, label) in sources do
+                    do ImGui.pushId label
+                    if ImGui.selectable(label) (candidate = source) then pickedSource <- Some candidate
+                    do ImGui.popId()
+                do ImGui.endCombo()
+            match pickedSource with
+            | Some nextSource when nextSource <> source ->
+                clearPreview &state
+                commitProgram shared &state name (programWith (PaintedValue (nextSource, zero, full)))
+            | _ -> ()
+            let struct (zeroWork, zeroDraft, zeroReleased) =
+                dragBindingValue &state (sprintf "%s#Grass#%s#Zero" name row.Field) "Zero coverage##grass_zero" (zero * scale) 0.5f (minimum * scale) (maximum * scale)
+            let nextZero = PaintedValue (source, zeroWork / scale, full)
+            if zeroReleased then
+                clearPreview &state
+                commitProgram shared &state name (programWith nextZero)
+            elif zeroDraft then
+                previewProgram &state name (programWith nextZero)
+            let struct (fullWork, fullDraft, fullReleased) =
+                dragBindingValue &state (sprintf "%s#Grass#%s#Full" name row.Field) "Full coverage##grass_full" (full * scale) 0.5f (minimum * scale) (maximum * scale)
+            let nextFull = PaintedValue (source, zero, fullWork / scale)
+            if fullReleased then
+                clearPreview &state
+                commitProgram shared &state name (programWith nextFull)
+            elif fullDraft then
+                previewProgram &state name (programWith nextFull)
     do ImGui.popId()
 
 /// One grass colour picker over a reused buffer (spec 129/131): seeded from the authored colour
@@ -507,8 +731,7 @@ let private drawGrassColour
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
+    (ground: Ground)
     (effect: Grass.GrassEffect) : unit =
     let modeLabel =
         match effect.ColourMode with
@@ -522,7 +745,7 @@ let private drawGrassColour
         if ImGui.selectable("Custom") (effect.ColourMode = Grass.Custom) then chosenMode <- Some Grass.Custom
         do ImGui.endCombo()
     match chosenMode with
-    | Some mode when mode <> effect.ColourMode -> do commitGrass shared &state name composition layered { effect with ColourMode = mode }
+    | Some mode when mode <> effect.ColourMode -> commitProgram shared &state name (grassProgram ground { effect with ColourMode = mode })
     | _ -> ()
     match effect.ColourMode with
     | Grass.Surface -> ()
@@ -531,226 +754,64 @@ let private drawGrassColour
         let buffer = state.Editor.GrassTintColorBuffer
         let next = { effect with Tint = Vector3(buffer.[0], buffer.[1], buffer.[2]) }
         if committed then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered next
+            clearPreview &state
+            commitProgram shared &state name (grassProgram ground next)
         elif live then
-            do previewGrass &state name composition layered next
+            previewProgram &state name (grassProgram ground next)
         state.Editor <- { state.Editor with GrassTintColorEditing = live }
     | Grass.Custom ->
         let committed, live = grassColourPicker "Custom colour##grass_custom" state.Editor.GrassCustomColorBuffer state.Editor.GrassCustomColorEditing effect.Custom
         let buffer = state.Editor.GrassCustomColorBuffer
         let next = { effect with Custom = Vector3(buffer.[0], buffer.[1], buffer.[2]) }
         if committed then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered next
+            clearPreview &state
+            commitProgram shared &state name (grassProgram ground next)
         elif live then
-            do previewGrass &state name composition layered next
+            previewProgram &state name (grassProgram ground next)
         state.Editor <- { state.Editor with GrassCustomColorEditing = live }
-
-/// One authored contrast row: dragging previews the draft composition and release commits one
-/// shared-definition undo step, exactly like the binding drags above.
-let private drawContrastRow
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (effect: Grass.GrassEffect)
-    (key: string)
-    (label: string)
-    (value: float32)
-    ((minimum, maximum): float32 * float32)
-    (set: float32 -> Grass.GrassContrast -> Grass.GrassContrast) : unit =
-    do ImGui.pushId ("grass_contrast_" + key)
-    let text = sprintf "%s (%.3g\u2013%.3g)##grass_contrast" label minimum maximum
-    let struct (working, draftActive, released) =
-        dragBindingValue &state (sprintf "%s#GrassContrast#%s" name key) text value 0.005f minimum maximum
-    let next = { effect with Contrast = set working effect.Contrast }
-    if released then
-        do previewComposition &state name None
-        do commitGrass shared &state name composition layered next
-    elif draftActive then
-        do previewGrass &state name composition layered next
-    do ImGui.popId()
-
-/// The contrast field a row edits, selected by its record field name.
-let private withContrastField (field: string) (value: float32) (contrast: Grass.GrassContrast) : Grass.GrassContrast =
-    match field with
-    | "ClumpBrightness" -> { contrast with ClumpBrightness = value }
-    | "ClumpContrast" -> { contrast with ClumpContrast = value }
-    | "ColourGrouping" -> { contrast with ColourGrouping = value }
-    | "ColourPatchScale" -> { contrast with ColourPatchScale = value }
-    | "RootShadeSparse" -> { contrast with Shading = { contrast.Shading with RootShadeSparse = value } }
-    | "RootShadeDense" -> { contrast with Shading = { contrast.Shading with RootShadeDense = value } }
-    | "TipLighten" -> { contrast with Shading = { contrast.Shading with TipLighten = value } }
-    | "Transmission" -> { contrast with Shading = { contrast.Shading with Transmission = value } }
-    | "DiffuseFloor" -> { contrast with Shading = { contrast.Shading with DiffuseFloor = value } }
-    | "BandLow" -> { contrast with Shading = { contrast.Shading with BandLow = value } }
-    | "BandHigh" -> { contrast with Shading = { contrast.Shading with BandHigh = value } }
-    | "BandSoftness" -> { contrast with Shading = { contrast.Shading with BandSoftness = value } }
-    | "CurvatureLean" -> { contrast with Shading = { contrast.Shading with CurvatureLean = value } }
-    | "ClumpLean" -> { contrast with Shading = { contrast.Shading with ClumpLean = value } }
-    | "LeafGain" -> { contrast with Shading = { contrast.Shading with LeafGain = value } }
-    | "PerBladeLean" -> { contrast with Shading = { contrast.Shading with PerBladeLean = value } }
-    | _ -> { contrast with Shading = { contrast.Shading with SlopeBias = value } }
-
-let private drawGrassContrast
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface)
-    (effect: Grass.GrassEffect) : unit =
-    let contrast = effect.Contrast
-    let shading = contrast.Shading
-    do ImGui.separator()
-    do ImGui.textUnformatted "Colour contrast"
-    do drawContrastRow shared &state name composition layered effect "brightness" "Average brightness" contrast.ClumpBrightness Grass.clumpBrightnessRange (withContrastField "ClumpBrightness")
-    do drawContrastRow shared &state name composition layered effect "contrast" "Clump colour contrast" contrast.ClumpContrast Grass.clumpContrastRange (withContrastField "ClumpContrast")
-    do drawContrastRow shared &state name composition layered effect "patch_scale" "Colour patch scale" contrast.ColourPatchScale Grass.colourPatchScaleRange (withContrastField "ColourPatchScale")
-    do drawContrastRow shared &state name composition layered effect "grouping" "Shape grouping" contrast.ColourGrouping Grass.colourGroupingRange (withContrastField "ColourGrouping")
-    do ImGui.separator()
-    do ImGui.textUnformatted "Shading contrast"
-    do drawContrastRow shared &state name composition layered effect "root_sparse" "Sparse root shade" shading.RootShadeSparse Grass.rootShadeRange (withContrastField "RootShadeSparse")
-    do drawContrastRow shared &state name composition layered effect "root_dense" "Dense root shade" shading.RootShadeDense Grass.rootShadeRange (withContrastField "RootShadeDense")
-    do drawContrastRow shared &state name composition layered effect "tip_lighten" "Tip lighten" shading.TipLighten Grass.tipLightenRange (withContrastField "TipLighten")
-    do drawContrastRow shared &state name composition layered effect "transmission" "Transmission" shading.Transmission Grass.transmissionRange (withContrastField "Transmission")
-    let committed, live = grassColourPicker "Backlight colour (0\u20131)##grass_contrast_backlight" state.Editor.GrassBacklightColorBuffer state.Editor.GrassBacklightColorEditing contrast.WarmTint
-    let warmBuffer = state.Editor.GrassBacklightColorBuffer
-    let nextWarm = { effect with Contrast = { contrast with WarmTint = Vector3(warmBuffer.[0], warmBuffer.[1], warmBuffer.[2]) } }
-    if committed then
-        do previewComposition &state name None
-        do commitGrass shared &state name composition layered nextWarm
-    elif live then
-        do previewGrass &state name composition layered nextWarm
-    state.Editor <- { state.Editor with GrassBacklightColorEditing = live }
-    do drawContrastRow shared &state name composition layered effect "diffuse_floor" "Minimum direct light" shading.DiffuseFloor Grass.diffuseFloorRange (withContrastField "DiffuseFloor")
-    do drawContrastRow shared &state name composition layered effect "band_low" "Band low" shading.BandLow Grass.bandThresholdRange (withContrastField "BandLow")
-    do drawContrastRow shared &state name composition layered effect "band_high" "Band high" shading.BandHigh Grass.bandThresholdRange (withContrastField "BandHigh")
-    let softnessRange = Grass.bandSoftnessMinimum, Grass.bandSoftnessMaximum shading
-    do drawContrastRow shared &state name composition layered effect "band_softness" "Band softness" shading.BandSoftness softnessRange (withContrastField "BandSoftness")
-    do ImGui.separator()
-    do ImGui.textUnformatted "Lighting shaping"
-    do drawContrastRow shared &state name composition layered effect "curvature_lean" "Curvature lean" shading.CurvatureLean Grass.leanRange (withContrastField "CurvatureLean")
-    do drawContrastRow shared &state name composition layered effect "clump_lean" "Clump lean" shading.ClumpLean Grass.leanRange (withContrastField "ClumpLean")
-    do drawContrastRow shared &state name composition layered effect "leaf_gain" "Leaf gain" shading.LeafGain Grass.leafGainRange (withContrastField "LeafGain")
-    do drawContrastRow shared &state name composition layered effect "per_blade_lean" "Per-blade lean" shading.PerBladeLean Grass.perBladeLeanRange (withContrastField "PerBladeLean")
-    do drawContrastRow shared &state name composition layered effect "slope_bias" "Slope bias" shading.SlopeBias Grass.slopeBiasRange (withContrastField "SlopeBias")
-    if ImGui.button("Reset contrast to defaults##grass_contrast_reset", ImGui.ImVec2(0.0f, 0.0f)) && contrast <> Grass.defaultContrast then
-        do commitGrass shared &state name composition layered { effect with Contrast = Grass.defaultContrast }
 
 let private drawGrass
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface) : unit =
+    (ground: Ground)
+    (effect: Grass.GrassEffect) : unit =
     do ImGui.separator()
     do ImGui.textUnformatted "Grass"
-    match layered.Grass with
-    | None ->
-        if ImGui.button("Enable grass##grass_enable", ImGui.ImVec2(0.0f, 0.0f)) then
-            do commitLayered shared &state name composition { layered with Grass = Some Grass.defaultEffect }
-    | Some effect ->
-        let mutable enabled = effect.Enabled
-        if ImGui.checkbox("Enabled##grass_enabled", &enabled) && enabled <> effect.Enabled then
-            do commitGrass shared &state name composition layered { effect with Enabled = enabled }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Remove grass##grass_remove", ImGui.ImVec2(0.0f, 0.0f)) then
-            let nextExpression = Surface.removeGrass (Surface.Layered layered)
-            do ignore (Selection.editShaderDefinitionRemovingGrass shared &state name { composition with Surface = nextExpression })
-        for setting, binding in
-            [ "Density", effect.Density
-              "Height", effect.Height
-              "Width", effect.Width
-              "Curvature", effect.Curvature
-              "Variation", effect.Variation
-              "WindResponse", effect.WindResponse ] do
-            do drawGrassBindingRow shared &state name composition layered effect setting binding
-        let struct (slopeWork, slopeDraft, slopeReleased) =
-            dragBindingValue &state (sprintf "%s#Grass#MaxSlope" name) "Max slope degrees##grass_slope" effect.MaxSlopeDegrees 0.5f 0.0f 90.0f
-        let nextSlope = { effect with MaxSlopeDegrees = slopeWork }
-        if slopeReleased then
-            do previewComposition &state name None
-            do commitGrass shared &state name composition layered nextSlope
-        elif slopeDraft then
-            do previewGrass &state name composition layered nextSlope
-        do drawGrassColour shared &state name composition layered effect
-        do drawGrassContrast shared &state name composition layered effect
+    let mutable enabled = effect.Enabled
+    if ImGui.checkbox("Enabled##grass_enabled", &enabled) && enabled <> effect.Enabled then
+        commitProgram shared &state name (grassProgram ground { effect with Enabled = enabled })
+    for row in appearanceRows do
+        do drawGrassBindingRow shared &state name ground effect row
+    do drawGrassColour shared &state name ground effect
+    let contrast = effect.Contrast
+    do ImGui.separator()
+    do ImGui.textUnformatted "Colour contrast"
+    for row in contrastRows do
+        do drawGrassBindingRow shared &state name ground effect row
+    do ImGui.separator()
+    do ImGui.textUnformatted "Shading contrast"
+    for row in shadingContrastRows do
+        do drawGrassBindingRow shared &state name ground effect row
+    let committedBacklight, liveBacklight = grassColourPicker "Backlight colour (0\u20131)##grass_contrast_backlight" state.Editor.GrassBacklightColorBuffer state.Editor.GrassBacklightColorEditing contrast.WarmTint
+    let warmBuffer = state.Editor.GrassBacklightColorBuffer
+    let nextWarm = { effect with Contrast = { contrast with WarmTint = Vector3(warmBuffer.[0], warmBuffer.[1], warmBuffer.[2]) } }
+    if committedBacklight then
+        clearPreview &state
+        commitProgram shared &state name (grassProgram ground nextWarm)
+    elif liveBacklight then
+        previewProgram &state name (grassProgram ground nextWarm)
+    state.Editor <- { state.Editor with GrassBacklightColorEditing = liveBacklight }
+    do drawGrassBindingRow shared &state name ground effect diffuseRow
+    do ImGui.separator()
+    do ImGui.textUnformatted "Lighting shaping"
+    for row in shapingRows do
+        do drawGrassBindingRow shared &state name ground effect row
+    if ImGui.button("Reset contrast to defaults##grass_contrast_reset", ImGui.ImVec2(0.0f, 0.0f)) && contrast <> Grass.defaultContrast then
+        clearPreview &state
+        commitProgram shared &state name (grassProgram ground { effect with Contrast = Grass.defaultContrast })
 
-let private drawLayered
-    (shared: SharedState.SharedState)
-    (state: byref<GameplayState.GameplayState>)
-    (name: string)
-    (composition: Surface.Composition)
-    (layered: Surface.LayeredSurface) : unit =
-    let textures = TextureLibrary.names state.Textures
-    do ImGui.textUnformatted (sprintf "Layered surface (shared definition '%s'); placement paint weights stay on each target." name)
-    // Base: imported or a project texture with its own tile.
-    do ImGui.textUnformatted "Base"
-    if ImGui.button("Imported base##layered", ImGui.ImVec2(0.0f, 0.0f)) && (match layered.Base with ImportedBase -> false | ProjectBase _ -> true) then
-        do commitLayered shared &state name composition { layered with Base = Surface.ImportedBase }
-    do ImGui.sameLine(0.0f, 8.0f)
-    let baseName = match layered.Base with ImportedBase -> "(imported)" | ProjectBase texture -> texture.Resource
-    if ImGui.beginCombo("Project base texture##layered", baseName, 0) then
-        for candidate in textures do
-            if ImGui.selectable candidate (baseName = candidate) then
-                let tile = match layered.Base with ProjectBase texture -> texture.TileMetres | ImportedBase -> 1.0f
-                do commitLayered shared &state name composition { layered with Base = Surface.ProjectBase { Resource = candidate; TileMetres = tile } }
-        do ImGui.endCombo()
-    match layered.Base with
-    | ImportedBase -> ()
-    | ProjectBase texture ->
-        let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
-        let keyName = name + "#Base"
-        let key : EditorState.TileEdit = { Name = keyName; Committed = texture.TileMetres; History = history; Value = texture.TileMetres }
-        let working, clearTile =
-            match state.Editor.TextureTileEdit with
-            | Some current when current.Name = keyName && current.Committed = texture.TileMetres && current.History = history -> current.Value, false
-            | Some current when current.Name = keyName -> texture.TileMetres, true
-            | _ -> texture.TileMetres, false
-        if clearTile then state.Editor <- { state.Editor with TextureTileEdit = None }
-        let mutable value = working
-        let edited = ImGui.dragFloat("Base tile metres##layered", &value, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
-        let released = ImGui.isItemDeactivatedAfterEdit()
-        let nextComposition = { composition with Surface = Surface.Layered { layered with Base = Surface.ProjectBase { texture with TileMetres = value } } }
-        if released then
-            state.Editor <- { state.Editor with TextureTileEdit = None }
-            do previewComposition &state name None
-            do commitLayered shared &state name composition { layered with Base = Surface.ProjectBase { texture with TileMetres = value } }
-        elif edited then
-            state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = value } }
-            do previewComposition &state name (Some nextComposition)
-        if ImGui.button("Open base in Textures##layered", ImGui.ImVec2(0.0f, 0.0f)) then
-            state.Editor <- EditorState.openTexture texture.Resource state.Editor
-    do ImGui.separator()
-    do ImGui.textUnformatted "Channels (Red, Green, Blue, Alpha)"
-    for channel in layeredChannelOrder do
-        do drawLayeredChannel shared &state name composition layered channel
-    match composition.Lighting with
-    | Surface.Cel ->
-        do ImGui.separator()
-        do ImGui.textUnformatted "Roughness/Metallic bindings are hidden under Cel lighting (retained)."
-    | Surface.Pbr ->
-        do ImGui.separator()
-        do ImGui.textUnformatted "Parameter bindings (PBR)"
-        do drawBinding shared &state name composition layered "Roughness"
-        do drawBinding shared &state name composition layered "Metallic"
-    do ImGui.separator()
-    do drawGrass shared &state name composition layered
-    do ImGui.separator()
-    if ImGui.button("Remove layered (imported)##layered", ImGui.ImVec2(0.0f, 0.0f)) then
-        if layered.Grass.IsSome then do Diagnostics.reportf "shader '%s': remove grass before switching away from a layered surface" name
-        else do applyComposition shared &state name { composition with Surface = Surface.Imported }
-    do ImGui.sameLine(0.0f, 8.0f)
-    do ImGui.beginDisabled textures.IsEmpty
-    if ImGui.button("Remove layered (texture)##layered", ImGui.ImVec2(0.0f, 0.0f)) then
-        if layered.Grass.IsSome then do Diagnostics.reportf "shader '%s': remove grass before switching away from a layered surface" name
-        else
-            match textures with
-            | first :: _ -> do applyComposition shared &state name { composition with Surface = Surface.Texture (first, 1.0f) }
-            | [] -> ()
-    do ImGui.endDisabled()
+// ── window editor ──
 
 /// Decide how a stored shared shader draft applies to the definition currently drawn. A draft for
 /// this definition whose committed basis or history changed is cleared; another definition's draft
@@ -762,137 +823,80 @@ let shaderDraft (edit: EditorState.ShaderEdit option) (key: EditorState.ShaderEd
     | Some current when current.Name = key.Name -> struct (committedInside, true)
     | _ -> struct (committedInside, false)
 
-let drawComposition
+let private drawWindowInside
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
     (name: string)
-    (composition: Surface.Composition) : unit =
+    (inside: Vector3) : unit =
     let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
-    do ImGui.pushId name
-    // Cached per definition so drawing compatible composition controls allocates nothing per frame.
-    let notices = ShaderUsage.conversionWarningLinesCached &state name
-    if not notices.IsEmpty then
-        do ImGui.pushTextWrapPos(0.0f)
-        for notice in notices do
-            do ImGui.textUnformatted notice
-        do ImGui.popTextWrapPos()
-    let lighting = composition.Lighting
-    if ImGui.button("PBR##lighting", ImGui.ImVec2(0.0f, 0.0f)) && lighting <> Surface.Pbr then
-        do applyComposition shared &state name { composition with Lighting = Surface.Pbr }
-    do ImGui.sameLine(0.0f, 8.0f)
-    if ImGui.button("Cel##lighting", ImGui.ImVec2(0.0f, 0.0f)) && lighting <> Surface.Cel then
-        do applyComposition shared &state name { composition with Lighting = Surface.Cel }
-
-    match composition.Surface with
-    | Surface.Imported ->
-        if ImGui.button("Enable grass##surface_grass", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.Layered (grassLayeredBase Surface.ImportedBase) }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Use texture##surface", ImGui.ImVec2(0.0f, 0.0f)) then
-            match TextureLibrary.names state.Textures with
-            | first :: _ -> do applyComposition shared &state name { composition with Surface = Surface.Texture (first, 1.0f) }
-            | [] -> state.Editor <- { state.Editor with PendingFocus = Some "Textures" }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Use layered##surface", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.Layered (initialLayered Surface.ImportedBase) }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Add window fade", ImGui.ImVec2(0.0f, 0.0f)) then
-            match Surface.tryWrapFade Surface.canonicalInside Surface.Imported with
-            | Ok wrapped -> do applyComposition shared &state name { composition with Surface = wrapped }
-            | Error reason -> do Diagnostics.reportf "shader '%s': %s" name reason
-    | Surface.Texture (resource, tileMetres) ->
-        do ImGui.textUnformatted (sprintf "Shared resource '%s' (map edits affect all definitions); tile metres apply only to '%s'." resource name)
-        let names = TextureLibrary.names state.Textures
-        let mutable picked = resource
-        if ImGui.beginCombo("Texture resource##surface", resource, 0) then
-            for candidate in names do
-                if ImGui.selectable candidate (candidate = resource) then picked <- candidate
-            do ImGui.endCombo()
-        if picked <> resource then
-            do applyComposition shared &state name { composition with Surface = Surface.Texture (picked, tileMetres) }
-        let history = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
-        let key : EditorState.TileEdit = { Name = name; Committed = tileMetres; History = history; Value = tileMetres }
-        let working, clearTile =
-            match state.Editor.TextureTileEdit with
-            | Some current when current.Name = name && current.Committed = tileMetres && current.History = history -> current.Value, false
-            | Some current when current.Name = name -> tileMetres, true
-            | _ -> tileMetres, false
-        if clearTile then state.Editor <- { state.Editor with TextureTileEdit = None }
-        let mutable value = working
-        let edited = ImGui.dragFloat("Tile metres##surface", &value, 0.05f, 0.01f, 1000.0f, "%.2f", 0)
-        let released = ImGui.isItemDeactivatedAfterEdit()
-        let nextComposition = { composition with Surface = Surface.Texture (resource, value) }
-        if released then
-            state.Editor <- { state.Editor with TextureTileEdit = None }
-            do previewComposition &state name None
-            do applyComposition shared &state name nextComposition
-        elif edited then
-            state.Editor <- { state.Editor with TextureTileEdit = Some { key with Value = value } }
-            do previewComposition &state name (Some nextComposition)
-        if ImGui.button("Open in Textures##surface", ImGui.ImVec2(0.0f, 0.0f)) then
-            state.Editor <- EditorState.openTexture resource state.Editor
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Enable grass##surface_grass", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.Layered (grassLayeredBase (Surface.ProjectBase { Resource = resource; TileMetres = tileMetres })) }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Use layered##surface", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.Layered (initialLayered (Surface.ProjectBase { Resource = resource; TileMetres = tileMetres })) }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Restore imported##surface", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.Imported }
-    | Surface.WindowFade (input, inside) ->
-        do ImGui.textUnformatted "Window fade (shared default inside)"
-        let key : EditorState.ShaderEdit =
-            { Name = name
-              Committed = inside
-              History = history
-              Inside = inside }
-        let draftOwned =
-            match state.Editor.ShaderEdit with
-            | Some current -> current.Name = key.Name && current.Committed = key.Committed && current.History = key.History
-            | None -> false
-        let struct (working, clearDraft) = shaderDraft state.Editor.ShaderEdit key inside
-        if clearDraft then state.Editor <- { state.Editor with ShaderEdit = None }
-        let mutable vx = working.X
-        let mutable vy = working.Y
-        let mutable vz = working.Z
-        let mutable edited = false
-        let mutable released = false
-        if ImGui.dragFloat("Inside X##shared", &vx, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
-        if ImGui.isItemDeactivatedAfterEdit() then released <- true
-        if ImGui.dragFloat("Inside Y##shared", &vy, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
-        if ImGui.isItemDeactivatedAfterEdit() then released <- true
-        if ImGui.dragFloat("Inside Z##shared", &vz, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
-        if ImGui.isItemDeactivatedAfterEdit() then released <- true
-        let draft = Vector3(vx, vy, vz)
-        if released && not (not clearDraft && (draftOwned || edited)) then
-            // A cancelled or stale gesture does not commit on release; restore the committed view.
-            state.Editor <- { state.Editor with ShaderEdit = None }
-            do previewComposition &state name None
-        elif edited || released then
-            match Surface.validateInside draft with
-            | Ok () ->
-                let draftComposition = { composition with Surface = Surface.WindowFade (input, draft) }
-                if released then
-                    do state.Editor <- { state.Editor with ShaderEdit = None }
-                    do applyComposition shared &state name draftComposition
-                    do previewComposition &state name None
-                else
-                    state.Editor <- { state.Editor with ShaderEdit = Some { key with Inside = draft } }
-                    do previewComposition &state name (Some draftComposition)
-            | Error reason ->
-                // Retain the draft (even invalid) so a release acts on the value the author sees;
-                // preview only valid intermediates, leaving the last valid appearance otherwise.
+    let key : EditorState.ShaderEdit =
+        { Name = name
+          Committed = inside
+          History = history
+          Inside = inside }
+    let draftOwned =
+        match state.Editor.ShaderEdit with
+        | Some current -> current.Name = key.Name && current.Committed = key.Committed && current.History = key.History
+        | None -> false
+    let struct (working, clearDraft) = shaderDraft state.Editor.ShaderEdit key inside
+    if clearDraft then state.Editor <- { state.Editor with ShaderEdit = None }
+    let mutable vx = working.X
+    let mutable vy = working.Y
+    let mutable vz = working.Z
+    let mutable edited = false
+    let mutable released = false
+    if ImGui.dragFloat("Inside X##shared", &vx, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+    if ImGui.isItemDeactivatedAfterEdit() then released <- true
+    if ImGui.dragFloat("Inside Y##shared", &vy, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+    if ImGui.isItemDeactivatedAfterEdit() then released <- true
+    if ImGui.dragFloat("Inside Z##shared", &vz, 0.05f, -1.0f, 1.0f, "%.3f", 0) then edited <- true
+    if ImGui.isItemDeactivatedAfterEdit() then released <- true
+    let draft = Vector3(vx, vy, vz)
+    if released && not (not clearDraft && (draftOwned || edited)) then
+        state.Editor <- { state.Editor with ShaderEdit = None }
+        clearPreview &state
+    elif edited || released then
+        match Surface.validateInside draft with
+        | Ok () ->
+            let draftProgram = Surface.Static (Surface.Window draft)
+            if released then
+                state.Editor <- { state.Editor with ShaderEdit = None }
+                commitProgram shared &state name draftProgram
+                clearPreview &state
+            else
                 state.Editor <- { state.Editor with ShaderEdit = Some { key with Inside = draft } }
-                if released then
-                    do Diagnostics.reportf "shader '%s': %s" name reason
-                    state.Editor <- { state.Editor with ShaderEdit = None }
-                    do previewComposition &state name None
-        if ImGui.button("Flip inside##shared", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = Surface.WindowFade (input, -inside) }
-        do ImGui.sameLine(0.0f, 8.0f)
-        if ImGui.button("Remove fade##shared", ImGui.ImVec2(0.0f, 0.0f)) then
-            do applyComposition shared &state name { composition with Surface = input }
-    | Surface.Layered layered ->
-        do drawLayered shared &state name composition layered
+                previewProgram &state name draftProgram
+        | Error reason ->
+            // Retain the draft (even invalid) so a release acts on the value the author sees;
+            // preview only valid intermediates, leaving the last valid appearance otherwise.
+            state.Editor <- { state.Editor with ShaderEdit = Some { key with Inside = draft } }
+            if released then
+                do Diagnostics.reportf "shader '%s': %s" name reason
+                state.Editor <- { state.Editor with ShaderEdit = None }
+                clearPreview &state
+    if ImGui.button("Flip inside##shared", ImGui.ImVec2(0.0f, 0.0f)) then
+        commitProgram shared &state name (Surface.Static (Surface.Window -inside))
+
+// ── program host ──
+
+let drawProgram
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (program: Surface.Program) : unit =
+    do ImGui.pushId name
+    match program with
+    | Surface.Static (Surface.Standard ground) ->
+        if ImGui.button("Add grass##surface_add_grass", ImGui.ImVec2(0.0f, 0.0f)) then
+            do ignore (Selection.convertShaderToGrass shared &state name)
+        do drawGround shared &state name ground None standardProgram
+    | Surface.Static (Surface.Window inside) ->
+        do drawWindowInside shared &state name inside
+    | Surface.Static (Surface.Grass (ground, effect)) ->
+        if ImGui.button("Remove grass##surface_remove_grass", ImGui.ImVec2(0.0f, 0.0f)) then
+            do ignore (Selection.convertShaderToStandard shared &state name)
+        do drawGround shared &state name ground (Some effect) (fun current -> grassProgram current effect)
+        do drawGrass shared &state name ground effect
+    | Surface.Actor Surface.AnimeActor ->
+        do ImGui.textUnformatted "AnimeActor: skinned cel body with face-region lighting and outline pass, always. No settings."
     do ImGui.popId()

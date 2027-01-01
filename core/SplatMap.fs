@@ -32,6 +32,53 @@ let tryChannel (name: string) : PaintChannel option =
     | "alpha" -> Some Alpha
     | _ -> None
 
+/// Identity of one authored paint map on a definition (spec 132). Primary has a fixed identity;
+/// extra maps carry a persistent GUID so rename, reorder and reassignment never redirect paint.
+type PaintMapId =
+    | Primary
+    | Extra of Guid
+
+let mapIdKey (id: PaintMapId) : string =
+    match id with
+    | Primary -> ""
+    | Extra guid -> guid.ToString("D")
+
+/// Deterministic order for GPU array layers, batch keys and cache keys: Primary first, then
+/// extras by ascending canonical lowercase GUID string compared ordinally.
+let compareMapIds (a: PaintMapId) (b: PaintMapId) : int =
+    String.CompareOrdinal(mapIdKey a, mapIdKey b)
+
+let mapIdName (id: PaintMapId) : string =
+    match id with
+    | Primary -> "Primary"
+    | Extra guid -> "Extra " + guid.ToString("D")
+
+/// A painted source: a map identity and a channel on that map.
+[<Struct>]
+type PaintSource =
+    { Map : PaintMapId
+      Channel : PaintChannel }
+
+/// Shared Constant/Painted scalar binding. The zero endpoint type belongs to the owner: ground
+/// properties allow explicit values or the original material, grass uses numbers.
+type ScalarBinding<'Zero> =
+    | ConstantValue of float32
+    | PaintedValue of PaintSource * Zero : 'Zero * Full : float32
+
+/// One additional map's four channel names: None is unused, Some names an Independent channel.
+/// Textures and Blend cannot be expressed here.
+[<Struct>]
+type ExtraChannels =
+    { Red : string option
+      Green : string option
+      Blue : string option
+      Alpha : string option }
+
+type ExtraMap =
+    { Id : Guid
+      Name : string
+      Channels : ExtraChannels }
+
 type ChannelRole =
     | Blend
     | Independent
@@ -101,11 +148,14 @@ type Paint =
     | Painted of Map
     | Damaged of Reference * Reason : string
 
+/// Sparse per-target paint keyed by map identity. A missing entry reads zero.
+type PaintSet = Map<PaintMapId, Paint>
+
 type PartPaint =
     { Name : string
       SubmeshIndex : int
       SubmeshCount : int
-      Paint : Paint option }
+      Paints : PaintSet }
 
 [<Struct>]
 type SampleChange =
@@ -568,10 +618,21 @@ let validatePartPaint (partPaint: PartPaint) : Result<unit, string> =
     match validatePartPaintIdentity partPaint with
     | Error reason -> Error reason
     | Ok () ->
-    match partPaint.Paint with
-    | None -> Ok ()
-    | Some (Painted map) -> validateMap map
-    | Some (Damaged (reference, _)) -> validateReference reference
+    partPaint.Paints
+    |> Map.toList
+    |> List.tryPick (fun (_, paint) ->
+        match paint with
+        | Painted map ->
+            match validateMap map with
+            | Error reason -> Some reason
+            | Ok () -> None
+        | Damaged (reference, _) ->
+            match validateReference reference with
+            | Error reason -> Some reason
+            | Ok () -> None)
+    |> function
+        | Some reason -> Error reason
+        | None -> Ok ()
 
 /// Project-open validation: the part identity and any live map must be valid, while a retained
 /// `Damaged` reference is kept for recovery even when its stored metadata is invalid.
@@ -579,6 +640,15 @@ let validateRetainedPartPaint (partPaint: PartPaint) : Result<unit, string> =
     match validatePartPaintIdentity partPaint with
     | Error reason -> Error reason
     | Ok () ->
-    match partPaint.Paint with
-    | Some (Painted map) -> validateMap map
-    | Some (Damaged _) | None -> Ok ()
+    partPaint.Paints
+    |> Map.toList
+    |> List.tryPick (fun (_, paint) ->
+        match paint with
+        | Painted map ->
+            match validateMap map with
+            | Error reason -> Some reason
+            | Ok () -> None
+        | Damaged _ -> None)
+    |> function
+        | Some reason -> Error reason
+        | None -> Ok ()

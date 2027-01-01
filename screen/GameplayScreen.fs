@@ -195,38 +195,39 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 // they are occluded by geometry in front of them).
 /// Cancel an affected stroke, release/invalidate its GPU paint binding and restore the pre-stroke
 /// paint after a texture creation/upload failure. History is untouched.
-let handlePaintFailure (state: byref<GameplayState.GameplayState>) (store: PaintStore.PaintStore) (key: string) (reason: string) : unit =
-    PaintTool.handlePaintFailure &state store key reason
+let handlePaintFailure (state: byref<GameplayState.GameplayState>) (store: PaintStore.PaintStore) (key: string) (map: SplatMap.PaintMapId) (reason: string) : unit =
+    PaintTool.handlePaintFailure &state store key map reason
 
 let private syncPaintStore (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) : unit =
     match state.PaintStore with
     | Some store ->
-        let activeKey =
-            match state.Editor.PaintStroke with
-            | Some stroke -> Some stroke.Key
-            | _ -> GameplayState.noPaintKey
+        let activeStroke = state.Editor.PaintStroke
+        let isActiveStroke (targetKey: string) (mapId: SplatMap.PaintMapId) =
+            match activeStroke with
+            | Some stroke -> stroke.Key = targetKey && stroke.Map = mapId
+            | _ -> false
         let live = System.Collections.Generic.HashSet<string>()
-        let failures = ResizeArray<string * string>()
+        let failures = ResizeArray<string * SplatMap.PaintMapId * string>()
         let requirements = PaintRequirements.cached zone
         for target in requirements.Targets do
-            live.Add target.Key |> ignore
-            if activeKey <> Some target.Key then
-                match PaintStore.syncPaint store target.Key target.Map with
+            live.Add(PaintStore.paintKeyOf target.Key target.Map) |> ignore
+            if not (isActiveStroke target.Key target.Map) then
+                match PaintStore.syncPaint store target.Key target.Map target.Data with
                 | Ok () -> ()
-                | Error reason -> failures.Add((target.Key, reason))
-        for (key, reason) in failures do handlePaintFailure &state store key reason
-        match state.Editor.PaintStroke with
+                | Error reason -> failures.Add((target.Key, target.Map, reason))
+        for (key, mapId, reason) in failures do handlePaintFailure &state store key mapId reason
+        match activeStroke with
         | Some stroke ->
             match stroke.Draft with
             | Some draft when stroke.PendingMaxX >= stroke.PendingMinX && stroke.PendingMaxZ >= stroke.PendingMinZ ->
                 let minX, minZ, maxX, maxZ = stroke.PendingMinX, stroke.PendingMinZ, stroke.PendingMaxX, stroke.PendingMaxZ
-                match PaintStore.syncPaintRegion store stroke.Key draft minX minZ maxX maxZ with
+                match PaintStore.syncPaintRegion store stroke.Key stroke.Map draft minX minZ maxX maxZ with
                 | Ok () ->
                     stroke.PendingMinX <- System.Int32.MaxValue
                     stroke.PendingMinZ <- System.Int32.MaxValue
                     stroke.PendingMaxX <- -1
                     stroke.PendingMaxZ <- -1
-                | Error reason -> handlePaintFailure &state store stroke.Key reason
+                | Error reason -> handlePaintFailure &state store stroke.Key stroke.Map reason
             | _ -> ()
         | _ -> ()
         let stale = ResizeArray<string>()
@@ -247,11 +248,12 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
     let zone = GameplayState.activeZone state
     do syncPaintStore &state zone
     let viewProjection = Camera.viewProjection state.Camera
+    let layeredView = match state.PaintStore with Some store -> store.Layered | _ -> PaintStore.emptyLayeredView
     let frustumOpt =
         if state.Editor.FrustumCulling then ValueSome (Camera.frustum viewProjection)
         else ValueNone
     // Gather only when the static scene or retained membership changed; upload only what was gathered (FR-005/FR-009).
-    let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt state.Camera.Position
+    let gathered = Zone.gatherStatic shared.Gpu.Device zone frustumOpt state.Camera.Position layeredView
     if gathered then do EnvironmentBatch.upload shared.Gpu.Device zone.Batch pass.Cmd
     state.DebugDraw <- DebugDraw.upload state.DebugDraw pass.Cmd
     state.GizmoDraw <- DebugDraw.upload state.GizmoDraw pass.Cmd
@@ -355,7 +357,6 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 
     // Static scene: props (placed assets + imported environment parts) batched into
     // one instanced draw per distinct submesh, then the animated actors.
-    let layeredView = match state.PaintStore with Some store -> store.Layered | _ -> PaintStore.emptyLayeredView
     do EnvironmentBatch.render zone.Batch scenePass pass.Cmd (ProjectTextures.bindingView state.TextureStore) layeredView shared.Gpu.StaticPipelines viewProjection light cameraPos
 
     let actorPipelines = shared.Gpu.ActorPipelines

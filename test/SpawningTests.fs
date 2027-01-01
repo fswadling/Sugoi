@@ -36,10 +36,8 @@ let private gameplayState (zone: Zone.Zone) : GameplayState.GameplayState =
     stateWithZone zone
 
 let private addAltCel (state: byref<GameplayState.GameplayState>) : unit =
-    let settings : Surface.ActorSettings = { FaceLighting = true; Outlines = false }
     let library =
-        ShaderLibrary.tryCreate "AltCel" Surface.actorDefault state.Shaders
-        |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "AltCel" settings library)
+        ShaderLibrary.tryCreate "AltAnime" Surface.defaultActor state.Shaders
         |> function Ok library -> library | Error reason -> failwith reason
     GameplayState.setShaderLibrary library &state
 
@@ -103,13 +101,12 @@ let ``new actors receive the project default and explicit choices override it`` 
     let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
     addAltCel &state
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "Anime")))
     let depth = state.Editor.Undo.Applied.Length
     Spawning.spawnActor shared &state (entity "A") "aiko"
     let first = state.Editor.Selection.Value
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone first).Shader)
     let firstAppearance = appearanceOf zone first
-    Assert.Equal(Surface.actorDefault, firstAppearance.Composition)
     Assert.True(firstAppearance.FaceLighting && firstAppearance.Outlines && not firstAppearance.Diagnostic)
     Assert.Equal(Surface.ActorCel, ActorRender.surfaceTechnique (zone.Actors.Get(handleOf first)).Renderer)
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
@@ -117,23 +114,23 @@ let ``new actors receive the project default and explicit choices override it`` 
     Assert.False(Zone.isAlive zone first)
     do Undo.redoHistory shared &state
     Assert.True(Zone.isAlive zone first)
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone first).Shader)
     Assert.False((appearanceOf zone first).Diagnostic)
-    Spawning.spawnActorWith shared &state (entity "B") "aiko" (Some "AltCel")
+    Spawning.spawnActorWith shared &state (entity "B") "aiko" (Some (Surface.ActorShaderReference "AltAnime"))
     let second = state.Editor.Selection.Value
-    Assert.Equal(Some "AltCel", (Zone.captureActor zone second).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), (Zone.captureActor zone second).Shader)
     Assert.True((appearanceOf zone second).FaceLighting)
-    Assert.False((appearanceOf zone second).Outlines)
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.True((appearanceOf zone second).Outlines)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone first).Shader)
     // Changing the default later is non-retroactive; new actors follow it, and duplication copies the source.
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "AltCel"))
+    Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "AltAnime")))
     Spawning.spawnActor shared &state (entity "C") "aiko"
     let third = state.Editor.Selection.Value
-    Assert.Equal(Some "AltCel", (Zone.captureActor zone third).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), (Zone.captureActor zone third).Shader)
     Spawning.duplicate shared &state first (entity "Copy")
     let copy = state.Editor.Selection.Value
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone copy).Shader)
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone first).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone copy).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone first).Shader)
     Assert.False((appearanceOf zone copy).Diagnostic)
     // No default leaves a new actor unassigned with the fixed diagnostic appearance and lighting.
     Assert.True(Selection.setDefaultActorShader shared &state None)
@@ -167,7 +164,7 @@ let ``unassigned actors show the diagnostic and block registration until assigne
     | Error reason ->
         Assert.Contains("zone 'start' actor 'Hero' (placement 0)", reason)
         Assert.Contains("no shader definition selected", reason)
-    match Selection.setActorShader shared &state ref (Some "StandardCel") with
+    match Selection.setActorShader shared &state ref (Some (Surface.ActorShaderReference "Anime")) with
     | Ok true -> ()
     | other -> Assert.Fail(sprintf "expected assignment, got %A" other)
     Assert.False((appearanceOf zone ref).Diagnostic)
@@ -175,12 +172,12 @@ let ``unassigned actors show the diagnostic and block registration until assigne
     | Error reason -> Assert.Fail reason
     | Ok contents ->
         let captured = (Map.find "start" contents.Zones).Actors.[0]
-        Assert.Equal(Some "StandardCel", captured.Shader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), captured.Shader)
     // An incompatible reference is rejected too.
-    match Selection.setActorShader shared &state ref (Some "Standard") with
+    match Selection.setActorShader shared &state ref (Some (Surface.ActorShaderReference "Standard")) with
     | Error reason -> Assert.Contains("not compatible with actors", reason)
     | Ok _ -> Assert.Fail "expected incompatible actor assignment to fail"
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone ref).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone ref).Shader)
 
 [<Fact>]
 let ``restore and zone switches preserve actor shader references`` () =
@@ -188,7 +185,7 @@ let ``restore and zone switches preserve actor shader references`` () =
     let shared = sharedState assets
     let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "Anime")))
     Spawning.spawnActor shared &state (entity "Hero") "aiko"
     let ref = state.Editor.Selection.Value
     let contents = Zone.captureZone zone
@@ -197,12 +194,12 @@ let ``restore and zone switches preserve actor shader references`` () =
     restored.Active <- true
     Zone.occupyZone restored state.Physics shared.Assets contents
     let restoredActor = (Zone.tryActorByName restored "Hero").Value
-    Assert.Equal(Some "StandardCel", (Zone.captureActor restored restoredActor).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor restored restoredActor).Shader)
     Assert.False((appearanceOf restored restoredActor).Diagnostic)
     do GameplayState.addZone shared &state "Hall"
     do GameplayState.switchZone shared &state "Hall"
     do GameplayState.switchZone shared &state GameplayState.startZone
-    Assert.Equal(Some "StandardCel", (Zone.captureActor zone ref).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone ref).Shader)
     Assert.False((appearanceOf zone ref).Diagnostic)
 
 [<Fact>]
@@ -218,7 +215,7 @@ let ``actor creation history refuses missing actors and occupied slots`` () =
     // Gameplay reuses the freed slot with a newer generation before redo.
     let handle =
         zone.Actors.Add
-            { State = actorStateWithShader "Replacement" (Some "StandardCel")
+            { State = actorStateWithShader "Replacement" (Some "Anime")
               Physics = None
               Renderer = Unchecked.defaultof<ActorRender.ActorRender> }
     let replacement = actorRef handle.Index handle.Generation
@@ -304,7 +301,7 @@ let ``resolved actor appearance drives draw selection without re-resolving the l
     let shared = sharedState assets
     let zone = TestSupport.newZone ()
     let mutable state = gameplayState zone
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+    Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "Anime")))
     Spawning.spawnActor shared &state (entity "Hero") "aiko"
     let ref = state.Editor.Selection.Value
     let before = (zone.Actors.Get(handleOf ref)).Renderer

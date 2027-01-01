@@ -135,11 +135,14 @@ let private hasRoom (kind: string) (place: string) (map: SlotMap.SlotMap<'T>) : 
 // Spawn a whole actor into the active zone. A name is a label, not an identity (spec 072), so this places an
 // actor named by `entity` and records nothing else: a duplicate name is a legitimate scene, and the Asset
 // Browser is the one surface that places an actor, so there is only this one rule.
-let spawnActorWith (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) (explicitShader: string option) : unit =
+let spawnActorWith (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (entity: Entity) (assetId: string) (explicitShader: Surface.ActorShaderReference option) : unit =
     let zone = GameplayState.activeZone state
     if not (hasRoom "actor" state.ActiveZone zone.Actors) then () else
 
-    let shader = match explicitShader with Some name -> Some name | None -> state.DefaultActorShader
+    let shader =
+        match explicitShader with
+        | Some _ -> explicitShader
+        | None -> state.DefaultActorShader
     let ref = Zone.spawnActor zone state.Physics shared.Assets { Base = entity; AssetId = assetId; ShowCollider = false; Physics = kinematicPhysics; Shader = shader }
     do commit &state (ActorCreate (state.ActiveZone, ref, Zone.captureActor zone ref, zone.Instance)) ref
 
@@ -302,7 +305,7 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
             match EnvironmentLayer.partResolutionIn layer.Parts original.Base.Name original.SubmeshIndex original.SubmeshCount with
             | EnvironmentLayer.Unique ->
                 match EnvironmentLayer.findPartPaint layer.Settings.PartPaints original.Base.Name original.SubmeshIndex original.SubmeshCount with
-                | ValueSome entry when entry.Paint.IsSome -> Some entry
+                | ValueSome entry when not (Map.isEmpty entry.Paints) -> Some entry
                 | _ -> None
             | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> None
         let afterSettings =
@@ -321,7 +324,7 @@ let duplicate (shared: SharedState.SharedState) (state: byref<GameplayState.Game
                     { Name = copyName
                       SubmeshIndex = entry.SubmeshIndex
                       SubmeshCount = entry.SubmeshCount
-                      Paint = entry.Paint }
+                      Paints = entry.Paints }
                 { withSurfaces with PartPaints = EnvironmentLayer.upsertPartPaint withSurfaces.PartPaints copied }
         let settingsCommand =
             if afterSettings = layer.Settings then None else

@@ -291,7 +291,7 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
 [<Fact>]
 let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
     let legacy : Project.Project =
-        { Version = 12
+        { Version = 14
           Textures = None
           Shaders = [||]
           DefaultActorShader = None

@@ -41,7 +41,7 @@ let ``statistics and SC-005 acceptance use the 16.67 ms 95 percent rule`` () =
     let frames = Array.init 100 (fun i -> if i < 95 then 16.0f else 30.0f)
     Assert.Equal(95.0, percentWithin 16.67f frames, 4)
     Assert.True(percentile frames 50.0 <= 16.67f)
-    let passing = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let passing = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     Assert.True(passesSC005 Final passing)
     Assert.True(isValid passing)
     Assert.Equal(0, exitCode Final passing)
@@ -57,7 +57,7 @@ let ``statistics and SC-005 acceptance use the 16.67 ms 95 percent rule`` () =
 [<Fact>]
 let ``early checkpoint reports measurements without SC-005 acceptance`` () =
     let frames = Array.init 100 (fun _ -> 16.0f)
-    let passing = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 2.5f; PatchBuildMs = 50.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let passing = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 2.5f; PatchBuildMs = 50.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     let slow = { passing with FrameMs = Array.init 100 (fun _ -> 20.0f) }
     let earlyReport = report Early passing
     Assert.Contains("SC-005 acceptance: not applicable", earlyReport)
@@ -77,7 +77,7 @@ let ``early checkpoint reports measurements without SC-005 acceptance`` () =
 [<Fact>]
 let ``empty or invalid benchmark samples are rejected`` () =
     let frames = Array.init 100 (fun _ -> 16.0f)
-    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     Assert.Equal(0.0, percentWithin 16.67f [||], 4)
     let empty = { valid with FrameMs = [||] }
     Assert.False(passesSC005 Final empty)
@@ -104,7 +104,7 @@ let ``traversal frames must render gameplay at the reference resolution`` () =
     Assert.Contains("1280x720", traversalIssue true 1280u 720u)
     Assert.Contains("1920x1080", traversalIssue true 1280u 720u)
     let frames = Array.init 100 (fun _ -> 16.0f)
-    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     let interrupted = { valid with TraversalError = traversalIssue false ReferenceWidth ReferenceHeight }
     Assert.False(isValid interrupted)
     Assert.False(passesSC005 Final interrupted)
@@ -134,14 +134,11 @@ let ``reference benchmark fixture is a 100 m meadow at 400 blades per square met
     | Ok library ->
         match ShaderLibrary.tryFind fixtureShaderName library with
         | Some definition ->
-            match definition.Composition.Surface with
-            | Surface.Layered layered ->
-                match layered.Grass with
-                | Some grass ->
-                    Assert.True(grass.Enabled)
-                    Assert.Equal(Grass.Constant ReferenceDensity, grass.Density)
-                | None -> Assert.Fail "fixture grass missing"
-            | _ -> Assert.Fail "fixture must be layered"
+            match definition.Program with
+            | Surface.Static (Surface.Grass (_, grass)) ->
+                Assert.True(grass.Enabled)
+                Assert.Equal(SplatMap.ConstantValue ReferenceDensity, grass.Density)
+            | _ -> Assert.Fail "fixture must be a Grass program"
         | None -> Assert.Fail "fixture shader missing"
     | Error reason -> Assert.Fail reason
     // Replacing an existing fixture definition is deterministic.
@@ -213,7 +210,7 @@ let ``benchmark quality option is parsed from argv`` () =
 [<Fact>]
 let ``benchmark report records the resolved quality and fixed camera route`` () =
     let frames = Array.init 100 (fun _ -> 16.0f)
-    let sample = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.Medium; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let sample = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.Medium; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     let reportText = report Final sample
     Assert.Contains("quality: Medium", reportText)
     Assert.Contains("camera route: warm-up 10 s at (10.0, 1.7, 10.0) facing +X", reportText)
@@ -236,7 +233,7 @@ let ``cold completion is only accepted during the opening-camera warm-up`` () =
     Assert.False(coldInWarmUp 12.0f 4 4)
     Assert.False(coldInWarmUp 9.0f 4 3)
     let frames = Array.init 100 (fun _ -> 16.0f)
-    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    let valid = { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3; PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference"; Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
     let incomplete = { valid with ColdFirstEnableMs = 0.0f; TraversalError = ColdIncompleteError }
     Assert.False(isValid incomplete)
     Assert.False(passesSC005 Final incomplete)
@@ -245,15 +242,99 @@ let ``cold completion is only accepted during the opening-camera warm-up`` () =
 
 [<Fact>]
 let ``benchmark preview enables disabled grass effects`` () =
-    let layered = TestSupport.grassSurface Surface.ImportedBase [||] { Grass.defaultEffect with Enabled = false }
-    let library = TestSupport.addLayeredDefinition "G" (TestSupport.layeredComposition Surface.Pbr layered) ShaderLibrary.empty
+    let grass = TestSupport.grassSurface Surface.ImportedBase [||] { Grass.defaultEffect with Enabled = false }
+    let library = TestSupport.addLayeredDefinition "G" grass ShaderLibrary.empty
     let enabled = enableGrass library
     match ShaderLibrary.tryFind "G" enabled with
     | Some definition ->
-        match definition.Composition.Surface with
-        | Surface.Layered value ->
-            match value.Grass with
-            | Some grass -> Assert.True(grass.Enabled)
-            | None -> Assert.Fail "grass missing"
-        | _ -> Assert.Fail "layered surface expected"
+        match definition.Program with
+        | Surface.Static (Surface.Grass (_, effect)) -> Assert.True(effect.Enabled)
+        | _ -> Assert.Fail "grass program expected"
     | None -> Assert.Fail "definition missing"
+
+
+[<Fact>]
+let ``fixture selection parses standard multi-map and painted-lighting modes`` () =
+    Assert.Equal(Ok Standard, parseFixture [||])
+    Assert.Equal(Ok Standard, parseFixture [| "--benchmark-fixture"; "standard" |])
+    Assert.Equal(Ok MultiMap, parseFixture [| "--benchmark-fixture"; "multi-map" |])
+    Assert.Equal(Ok PaintedLighting, parseFixture [| "--benchmark-fixture=painted-lighting" |])
+    match parseFixture [| "--benchmark-fixture"; "extreme" |] with
+    | Error message -> Assert.Contains("extreme", message)
+    | Ok _ -> Assert.Fail "invalid fixture must be rejected"
+    match parseFixture [| "--benchmark-fixture" |] with
+    | Error message -> Assert.Contains("--benchmark-fixture requires", message)
+    | Ok _ -> Assert.Fail "missing fixture value must be rejected"
+
+[<Fact>]
+let ``fixture paint maps share one layout and validate`` () =
+    let multi = fixturePaints 0.0f 0.0f 100.0f 100.0f MultiMap
+    Assert.Equal(3, multi.Count)
+    let layouts =
+        multi
+        |> Map.toList
+        |> List.map (fun (_, paint) ->
+            match paint with
+            | SplatMap.Painted map -> SplatMap.layoutOf map
+            | SplatMap.Damaged _ -> failwith "fixture paint must not be damaged")
+    let firstLayout = layouts |> List.head
+    for layout in layouts do Assert.Equal(firstLayout, layout)
+    for KeyValue (_, paint) in multi do
+        match paint with
+        | SplatMap.Painted map -> Assert.Equal(Ok (), SplatMap.validateMap map)
+        | SplatMap.Damaged _ -> Assert.Fail "damaged fixture paint"
+    let lighting = fixturePaints 0.0f 0.0f 100.0f 100.0f PaintedLighting
+    Assert.Equal(1, lighting.Count)
+    match lighting |> Map.toList |> List.head |> snd with
+    | SplatMap.Painted map -> Assert.Equal(Ok (), SplatMap.validateMap map)
+    | SplatMap.Damaged _ -> Assert.Fail "damaged fixture paint"
+    Assert.Empty(fixturePaints 0.0f 0.0f 100.0f 100.0f Standard)
+
+[<Fact>]
+let ``fixture benchmarks require and report resident paint layers and memory`` () =
+    let frames = Array.init 100 (fun _ -> 16.0f)
+    let multiSample : Sample =
+        { FrameMs = frames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High
+          Fixture = MultiMap; PaintLayers = 3; PaintBytes = 1024L; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3
+          PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    Assert.True(isValid multiSample)
+    let text = report Final multiSample
+    Assert.Contains("fixture: multi-map", text)
+    Assert.Contains("resident paint layers: 3", text)
+    Assert.Contains("resident paint texture bytes: 1024", text)
+    Assert.False(isValid { multiSample with PaintLayers = 2 })
+    Assert.False(isValid { multiSample with PaintBytes = 0L })
+    let lightingSample = { multiSample with Fixture = PaintedLighting; PaintLayers = 2 }
+    Assert.True(isValid lightingSample)
+    Assert.False(isValid { lightingSample with PaintLayers = 1 })
+
+
+[<Fact>]
+let ``informational fixtures report measurements without the SC-005 performance gate`` () =
+    let slowFrames = Array.init 100 (fun _ -> 30.0f)
+    let multiSample : Sample =
+        { FrameMs = slowFrames; ColdFirstEnableMs = 5.0f; DirectoryBuildMs = 1.5f; PatchBuildMs = 12.0f; Quality = Grass.High
+          Fixture = MultiMap; PaintLayers = 3; PaintBytes = 1024L; ResidentBytes = 1024L; Evictions = 0; DrawCalls = 3
+          PeakResidentPatches = 4; FixtureValid = true; TraversalError = ""; Hardware = "reference" }
+    Assert.True(isValid multiSample)
+    Assert.False(passesSC005 Final multiSample)
+    Assert.Equal(0, exitCode Final multiSample)
+    Assert.Contains("SC-005 acceptance: not applicable (fixture multi-map is informational)", report Final multiSample)
+    Assert.DoesNotContain("SC-005 pass", report Final multiSample)
+    let lightingSample = { multiSample with Fixture = PaintedLighting; PaintLayers = 2 }
+    Assert.False(passesSC005 Final lightingSample)
+    Assert.Equal(0, exitCode Final lightingSample)
+    Assert.Contains("fixture painted-lighting is informational", report Final lightingSample)
+    let standardSample = { multiSample with Fixture = Standard; PaintLayers = 0; PaintBytes = 0L }
+    Assert.False(passesSC005 Final standardSample)
+    Assert.Equal(2, exitCode Final standardSample)
+
+
+[<Fact>]
+let ``multi-map fixture density channel renders full grass coverage`` () =
+    let multi = fixturePaints 0.0f 0.0f 100.0f 100.0f MultiMap
+    match Map.tryFind (SplatMap.Extra fixtureExtraGrassMapId) multi with
+    | Some (SplatMap.Painted map) ->
+        Assert.Equal(255uy, map.Weights.[0])
+        Assert.Equal(1.0f, float32 map.Weights.[0] / 255.0f)
+    | _ -> Assert.Fail "the multi-map fixture must paint its density map"

@@ -71,7 +71,7 @@ let ``presentZone makes an absent place present with its template and leaves the
     let activeBefore = state.ActiveZone
     let cameraBefore = state.Camera
 
-    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
+    let part : PropState = { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
     let layerTemplate : ZoneTemplate.LayerTemplate =
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
           Settings = TestSupport.testLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
@@ -113,7 +113,7 @@ let ``identical unresolved props in separate zones report distinct diagnostics w
           SubmeshIndex = 0
           SubmeshCount = 0
           Surfaces = assignments
-          Paint = None }
+          Paints = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
         { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |]; Wind = Grass.defaultWind }
 
@@ -1560,11 +1560,11 @@ let ``a hidden loaded layer stays resident and becomes renderable again when sho
     Assert.True(shared.Assets.PinnedIds.Contains "room")
     Assert.True(Assets.isEnvironmentResident shared.Assets "room")
     Assert.Equal(EnvironmentLayer.EnvironmentReady, Zone.environmentStatus mainPlace zone)
-    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero PaintStore.emptyLayeredView)
     Assert.Equal(0, zone.Batch.PartEligible)
 
     do Zone.setLayerSettings zone state.Physics shared.Assets layer.Id TestSupport.testLayerSettings
-    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero PaintStore.emptyLayeredView)
     Assert.Equal(1, zone.Batch.PartEligible)
     Assert.Equal(1, zone.Batch.InstanceCount)
     Assert.Equal(LayerState.Active, (Zone.tryLayer zone layer.Id).Value.State)
@@ -2600,7 +2600,7 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
         { Zone.createLayer zone "glass" "glass" with
             Settings = { TestSupport.testLayerSettings with PartSurfaces = [| pane |] } }
     GameplayState.addLayer shared &state mainPlace layer
-    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero)
+    Assert.True(Zone.gatherStatic 0n zone ValueNone Vector3.Zero PaintStore.emptyLayeredView)
     zone.Batch.OpaqueUploadDirty <- false
     zone.Batch.TransparentUploadDirty <- false
     let fadeBefore = zone.Batch.TransparentItems.[0].Data
@@ -2608,7 +2608,7 @@ let ``camera motion over a selected pane in an active zone allocates nothing and
     TestSupport.assertAllocatesNothing 50 600 (fun () ->
         let camera = Vector3(float32 (frame % 10) * 0.1f, 0.0f, float32 (frame % 5) * 0.2f)
         frame <- frame + 1
-        if Zone.gatherStatic 0n zone ValueNone camera then failwith "a camera-only move gathered")
+        if Zone.gatherStatic 0n zone ValueNone camera PaintStore.emptyLayeredView then failwith "a camera-only move gathered")
     Assert.False zone.Batch.OpaqueUploadDirty
     Assert.False zone.Batch.TransparentUploadDirty
     Assert.Equal(fadeBefore, zone.Batch.TransparentItems.[0].Data)
@@ -2769,21 +2769,21 @@ let private roleExternalFixture () =
     let independentSurface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
             None
     let blendSurface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration SplatMap.Blue "Moss" SplatMap.Blend |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
             None
     let baseLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr independentSurface)
-        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blendSurface)
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram independentSurface)
+        |> addLayeredDefinition "Blend" (TestSupport.standardProgram blendSurface)
     let candidate =
         testShaderLibrary
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr blendSurface)
-        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blendSurface)
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram blendSurface)
+        |> addLayeredDefinition "Blend" (TestSupport.standardProgram blendSurface)
     zone.Library <- baseLibrary
     state.Shaders <- baseLibrary
     let ref = Zone.spawnProp zone state.Physics assets (entity "live") "crate"
@@ -2797,7 +2797,7 @@ let private roleScenarioContents (name: string) (map: SplatMap.Map) : ScenarioRe
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = { Whole = Some (testAssignment "Ind"); Slots = [||] }
-          Paint = Some (SplatMap.Painted map) }
+          Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     let zone : ScenarioZone.ScenarioZone =
         { Staging = { ZoneTemplate.empty with Props = [| propState |] }
           Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -2810,7 +2810,7 @@ let ``external reload rejects over-budget role changes across live and registere
     let liveMap =
         TestSupport.mapWith 1 1 [| 100uy; 0uy; 50uy; 0uy |]
             (TestSupport.rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted liveMap)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted liveMap))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     let overMap =
@@ -2824,7 +2824,7 @@ let ``external reload rejects over-budget role changes across live and registere
         Assert.Contains("Blue", reason)
         Assert.Contains("Blend budget", reason)
     Assert.True(obj.ReferenceEquals(baseLibrary, state.Shaders))
-    Assert.Equal(Some (SplatMap.Painted liveMap), Zone.getPropPaint zone ref)
+    Assert.Equal<SplatMap.PaintSet>(TestSupport.paintSetOf (Some (SplatMap.Painted liveMap)), Zone.getPropPaint zone ref)
     // With a within-budget registered paint the reload succeeds and updates both retained roles.
     let validMap =
         TestSupport.mapWith 1 1 [| 100uy; 0uy; 40uy; 0uy |]
@@ -2834,14 +2834,14 @@ let ``external reload rejects over-budget role changes across live and registere
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     GameplayState.acceptExternalReloadWith shared.Assets state.Textures candidate None validRegistry &state
-    match Zone.getPropPaint zone ref with
+    match TestSupport.paintOf (Zone.getPropPaint zone ref) with
     | Some (SplatMap.Painted updated) ->
         Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
         Assert.Equal<byte array>(liveMap.Weights, updated.Weights)
     | _ -> Assert.Fail "expected live roles updated on accepted reload"
     let registeredProp =
         (Map.find GameplayState.startZone ((ScenarioRegistry.tryContents "Intro" state.Scenarios).Value).Zones).Staging.Props.[0]
-    match registeredProp.Paint with
+    match TestSupport.paintOf registeredProp.Paints with
     | Some (SplatMap.Painted updated) ->
         Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
         Assert.Equal<byte array>(validMap.Weights, updated.Weights)
@@ -2853,14 +2853,14 @@ let ``external reload accepts label-only changes for unloaded scenario candidate
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let oldLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "SlotA" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
-        |> addLayeredDefinition "SlotB" (TestSupport.layeredComposition Surface.Pbr (red "Polish2" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "SlotA" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "SlotB" (TestSupport.standardProgram (red "Polish2" SplatMap.Independent))
     let newLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "SlotA" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
-        |> addLayeredDefinition "SlotB" (TestSupport.layeredComposition Surface.Pbr (red "Polish2" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "SlotA" (TestSupport.standardProgram (red "PolishRenamed" SplatMap.Independent))
+        |> addLayeredDefinition "SlotB" (TestSupport.standardProgram (red "Polish2" SplatMap.Independent))
     let assignments : Surface.Assignments =
         { Whole = Some (testAssignment "Whole")
           Slots =
@@ -2872,7 +2872,7 @@ let ``external reload accepts label-only changes for unloaded scenario candidate
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = assignments
-          Paint = None }
+          Paints = Map.empty }
     let zone : ScenarioZone.ScenarioZone =
         { Staging = { ZoneTemplate.empty with Props = [| prop |] }
           Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -2892,12 +2892,12 @@ let ``external reload accepts simultaneous shader and scenario assignment change
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let previousLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "A" (TestSupport.layeredComposition Surface.Pbr (red "A" SplatMap.Blend))
-        |> addLayeredDefinition "C" (TestSupport.layeredComposition Surface.Pbr (red "C" SplatMap.Independent))
+        |> addLayeredDefinition "A" (TestSupport.standardProgram (red "A" SplatMap.Blend))
+        |> addLayeredDefinition "C" (TestSupport.standardProgram (red "C" SplatMap.Independent))
     let nextLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "A" (TestSupport.layeredComposition Surface.Pbr (red "A" SplatMap.Independent))
-        |> addLayeredDefinition "C" (TestSupport.layeredComposition Surface.Pbr (red "C" SplatMap.Independent))
+        |> addLayeredDefinition "A" (TestSupport.standardProgram (red "A" SplatMap.Independent))
+        |> addLayeredDefinition "C" (TestSupport.standardProgram (red "C" SplatMap.Independent))
     let assignments (whole: string) (slots: (int * string) array) : Surface.Assignments =
         { Whole = Some (testAssignment whole)
           Slots = slots |> Array.map (fun (index, name) -> { MaterialIndex = index; Assignment = testAssignment name }) }
@@ -2911,7 +2911,7 @@ let ``external reload accepts simultaneous shader and scenario assignment change
                              SubmeshIndex = 0
                              SubmeshCount = 1
                              Surfaces = a
-                             Paint = None } |] }
+                             Paints = Map.empty } |] }
               Actors = [||]; Waypoints = [||]; Triggers = [||] }
         { Zones = Map.ofList [ GameplayState.startZone, zone ]; Cue = Cue.Fin }
     let previousRegistry = ScenarioRegistry.setContents "Intro" (Some (contents (assignments "A" [| 0, "A"; 1, "A" |]))) (ScenarioRegistry.create ())
@@ -2930,8 +2930,8 @@ let ``scenario prop role validation uses the whole prop asset material membershi
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let library =
         testShaderLibrary
-        |> addLayeredDefinition "BlendRole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "IndRole" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "BlendRole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "IndRole" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let asset =
         TestSupport.residentAsset "twoslot"
             [| { TestSupport.triangleSubmesh () with MaterialIndex = 0 }
@@ -2947,7 +2947,7 @@ let ``scenario prop role validation uses the whole prop asset material membershi
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = assignments
-          Paint = None }
+          Paints = Map.empty }
     let zone : ScenarioZone.ScenarioZone =
         { Staging = { ZoneTemplate.empty with Props = [| prop |] }
           Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -2968,19 +2968,19 @@ let ``duplicate scenario prop names match previous instances by occurrence`` () 
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let previousLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let nextLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "PolishRenamed" SplatMap.Independent))
     let makeProp (surfaces: Surface.Assignments) : PropState =
         { Base = entity "duplicate"
           AssetId = None
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = surfaces
-          Paint = None }
+          Paints = Map.empty }
     let firstAssignments =
         { Whole = Some (testAssignment "Whole"); Slots = [||] } : Surface.Assignments
     let secondAssignments : Surface.Assignments =
@@ -3006,12 +3006,12 @@ let ``duplicate scenario layer names match previous instances by content signatu
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let previousLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let nextLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "PolishRenamed" SplatMap.Independent))
     let assignments (whole: string) (slots: (int * string) array) : Surface.Assignments =
         { Whole = Some (testAssignment whole)
           Slots = slots |> Array.map (fun (index, name) -> { MaterialIndex = index; Assignment = testAssignment name }) }
@@ -3044,19 +3044,19 @@ let ``removing the first duplicate scenario prop still matches the remaining pro
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let previousLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let nextLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "PolishRenamed" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "PolishRenamed" SplatMap.Independent))
     let makeProp (a: Surface.Assignments) : PropState =
         { Base = entity "duplicate"
           AssetId = None
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = a
-          Paint = None }
+          Paints = Map.empty }
     let first : Surface.Assignments = { Whole = Some (testAssignment "Whole"); Slots = [||] }
     let second : Surface.Assignments =
         { Whole = Some (testAssignment "Whole")
@@ -3084,10 +3084,10 @@ let ``registered scenario missing part uses conservative stored role validation`
             None None
     let previousLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (blue SplatMap.Independent))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (blue SplatMap.Independent))
     let nextLibrary =
         testShaderLibrary
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (blue SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (blue SplatMap.Blend))
     let assets = managerWith [] [] [ "room", roomAsset () ]
     let overBudget =
         TestSupport.mapWith 1 1 [| 255uy; 0uy; 204uy; 0uy |]
@@ -3103,7 +3103,7 @@ let ``registered scenario missing part uses conservative stored role validation`
               Settings =
                 { TestSupport.testLayerSettings with
                     Shader = testAssignment "Ind"
-                    PartPaints = [| { Name = "ghost"; SubmeshIndex = 5; SubmeshCount = 1; Paint = Some (SplatMap.Painted map) } |] }
+                    PartPaints = [| { Name = "ghost"; SubmeshIndex = 5; SubmeshCount = 1; Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) } |] }
               Link = Linked
               Parts = [||]
               PartMotions = Map.empty }
@@ -3130,7 +3130,7 @@ let ``registered scenario missing part uses conservative stored role validation`
         let layer = (Map.find GameplayState.startZone ((ScenarioRegistry.tryContents "Intro" safeState.Scenarios).Value).Zones).Staging.Layers.[0]
         match EnvironmentLayer.findPartPaint layer.Settings.PartPaints "ghost" 5 1 with
         | ValueSome entry ->
-            match entry.Paint with
+            match TestSupport.paintOf entry.Paints with
             | Some (SplatMap.Painted updated) ->
                 Assert.Equal(SplatMap.Blend, updated.Roles.Blue)
                 Assert.Equal<byte array>(safe.Weights, updated.Weights)
@@ -3143,8 +3143,8 @@ let ``editable scenario layer parts resolve exact material membership from resid
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let library =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let assets =
         managerWith [] []
             [ "two",
@@ -3156,7 +3156,7 @@ let ``editable scenario layer parts resolve exact material membership from resid
           SubmeshIndex = index
           SubmeshCount = 1
           Surfaces = Surface.emptyAssignments
-          Paint = None }
+          Paints = Map.empty }
     let overrideFor (name: string) (index: int) : Surface.PartSurface =
         { Name = name
           SubmeshIndex = index
@@ -3191,8 +3191,8 @@ let ``editable scenario layer rejects stored parts missing from the asset part t
         TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Red name role |] None None
     let library =
         testShaderLibrary
-        |> addLayeredDefinition "Whole" (TestSupport.layeredComposition Surface.Pbr (red "Dirt" SplatMap.Blend))
-        |> addLayeredDefinition "Ind" (TestSupport.layeredComposition Surface.Pbr (red "Polish" SplatMap.Independent))
+        |> addLayeredDefinition "Whole" (TestSupport.standardProgram (red "Dirt" SplatMap.Blend))
+        |> addLayeredDefinition "Ind" (TestSupport.standardProgram (red "Polish" SplatMap.Independent))
     let assets =
         managerWith [] []
             [ "two",
@@ -3204,7 +3204,7 @@ let ``editable scenario layer rejects stored parts missing from the asset part t
           SubmeshIndex = 0
           SubmeshCount = 2
           Surfaces = Surface.emptyAssignments
-          Paint = None }
+          Paints = Map.empty }
     let assignments =
         { Whole = None
           Slots =

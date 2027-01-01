@@ -10,6 +10,10 @@ open ScenarioRegistry
 open TextureCompression
 open TestSupport
 
+let private textureProgram (textureName: string) (tileMetres: float32) : Surface.Program =
+    let ground = TestSupport.layeredSurface (Surface.ProjectBase { Resource = textureName; TileMetres = tileMetres }) Map.empty [||] None None
+    TestSupport.standardProgram ground
+
 [<Fact>]
 let ``texture resource map editing preserves independent maps`` () =
     let library =
@@ -35,8 +39,7 @@ let ``renaming a texture rewrites every definition reference`` () =
         | Error reason -> failwith reason
     let def (name: string) : ShaderLibrary.ShaderDefinition =
         { Name = name
-          Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
-          ActorSettings = None }
+          Program = textureProgram "Meadow" 1.0f }
     let shaders =
         ShaderLibrary.empty
         |> ShaderLibrary.tryAddDefinition (def "Ground")
@@ -57,8 +60,7 @@ let ``deleting a referenced texture is refused`` () =
         | Error reason -> failwith reason
     let definition : ShaderLibrary.ShaderDefinition =
         { Name = "Ground"
-          Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
-          ActorSettings = None }
+          Program = textureProgram "Meadow" 1.0f }
     let shaders = match ShaderLibrary.tryAddDefinition definition ShaderLibrary.empty with Ok value -> value | Error reason -> failwith reason
     Assert.NotEmpty(ShaderLibrary.definitionsUsingTexture "Meadow" shaders)
     let emptyShaders = ShaderLibrary.empty
@@ -110,19 +112,22 @@ let private closeFixtureProject (fixture: FixtureProject) : unit =
     try ProjectTextures.release fixture.Assets fixture.Store with _ -> ()
     try Directory.Delete(fixture.Root, true) with _ -> ()
 
+let private baseOf (program: Surface.Program) : Surface.GroundBase option =
+    match program with
+    | Surface.Static (Surface.Standard ground) -> Some ground.Base
+    | _ -> None
+
 let private addTextureShaders (state: GameplayState.GameplayState) : GameplayState.GameplayState =
-    let define (name: string) (lighting: Surface.Lighting) (tileMetres: float32) : ShaderLibrary.ShaderDefinition =
-        { Name = name
-          Composition = { Lighting = lighting; Surface = Surface.Texture ("Meadow", tileMetres) }
-          ActorSettings = None }
+    let define (name: string) (tileMetres: float32) : ShaderLibrary.ShaderDefinition =
+        { Name = name; Program = textureProgram "Meadow" tileMetres }
     let add (definition: ShaderLibrary.ShaderDefinition) (library: ShaderLibrary.ShaderLibrary) =
         match ShaderLibrary.tryAddDefinition definition library with
         | Ok value -> value
         | Error reason -> failwith reason
     let library =
         state.Shaders
-        |> add (define "Ground" Surface.Pbr 1.0f)
-        |> add (define "GroundCel" Surface.Cel 2.0f)
+        |> add (define "Ground" 1.0f)
+        |> add (define "GroundTwo" 2.0f)
     let mutable next = state
     next.Shaders <- library
     for KeyValue (_, zone) in next.Zones do zone.Library <- library
@@ -182,7 +187,7 @@ let ``texture surface applies to opaque static geometry and can return to import
         Assert.Equal(Surface.StaticTexturePbr, prop.Renderer.Slice.[0].Technique)
         Assert.Equal("Meadow", prop.Renderer.Slice.[0].Resource)
         Assert.Equal(1.0f, prop.Renderer.Slice.[0].InstanceData.Data0.X)
-        Assert.True(Selection.editShaderDefinition shared &state "Ground" { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 2.0f) })
+        Assert.True(Selection.editShaderDefinition shared &state "Ground" (textureProgram "Meadow" 2.0f))
         Assert.Equal(3, state.Editor.Undo.Applied.Length)
         Assert.Equal(2.0f, (zone.Props.Get(handleOf ref)).Renderer.Slice.[0].InstanceData.Data0.X)
         Undo.undoHistory shared &state
@@ -219,21 +224,21 @@ let ``shared image replacement updates both definitions while tile sizes stay pe
         let second = Zone.spawnProp zone state.Physics fixture.Assets (entity "second") "crate"
         let unrelated = Zone.spawnProp zone state.Physics fixture.Assets (entity "unrelated") "crate"
         Selection.setPropAssignments shared &state first { Whole = Some (testAssignment "Ground"); Slots = [||] }
-        Selection.setPropAssignments shared &state second { Whole = Some (testAssignment "GroundCel"); Slots = [||] }
+        Selection.setPropAssignments shared &state second { Whole = Some (testAssignment "GroundTwo"); Slots = [||] }
         Selection.setPropAssignments shared &state unrelated { Whole = Some (testAssignment "Standard"); Slots = [||] }
         let before = (fixture.Store |> ProjectTextures.bindingView |> Map.find "Meadow").Bindings.[0].Texture
         Assert.True(Selection.setTextureMap shared &state "Meadow" TextureLibrary.Albedo (Some "textures/replacement.png"))
         let after = (fixture.Store |> ProjectTextures.bindingView |> Map.find "Meadow").Bindings.[0].Texture
         Assert.NotEqual(before, after)
         Assert.Equal(Surface.StaticTexturePbr, (zone.Props.Get(handleOf first)).Renderer.Slice.[0].Technique)
-        Assert.Equal(Surface.StaticTextureCel, (zone.Props.Get(handleOf second)).Renderer.Slice.[0].Technique)
+        Assert.Equal(Surface.StaticTexturePbr, (zone.Props.Get(handleOf second)).Renderer.Slice.[0].Technique)
         Assert.Equal("Meadow", (zone.Props.Get(handleOf first)).Renderer.Slice.[0].Resource)
         Assert.Equal("Meadow", (zone.Props.Get(handleOf second)).Renderer.Slice.[0].Resource)
         Assert.Equal(1.0f, (zone.Props.Get(handleOf first)).Renderer.Slice.[0].InstanceData.Data0.X)
         Assert.Equal(2.0f, (zone.Props.Get(handleOf second)).Renderer.Slice.[0].InstanceData.Data0.X)
         Assert.Equal(Surface.StaticPbr, (zone.Props.Get(handleOf unrelated)).Renderer.Slice.[0].Technique)
         Assert.Equal("", (zone.Props.Get(handleOf unrelated)).Renderer.Slice.[0].Resource)
-        Assert.True(Selection.editShaderDefinition shared &state "Ground" { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 3.0f) })
+        Assert.True(Selection.editShaderDefinition shared &state "Ground" (textureProgram "Meadow" 3.0f))
         Assert.Equal(3.0f, (zone.Props.Get(handleOf first)).Renderer.Slice.[0].InstanceData.Data0.X)
         Assert.Equal(2.0f, (zone.Props.Get(handleOf second)).Renderer.Slice.[0].InstanceData.Data0.X)
     finally
@@ -281,15 +286,15 @@ let ``rename rewrites references atomically and delete requires no references wh
         Assert.Equal(2, state.Editor.Undo.Applied.Length)
         Assert.True((TextureLibrary.tryFind "Meadow" state.Textures).IsNone)
         Assert.True((TextureLibrary.tryFind "Pasture" state.Textures).IsSome)
-        Assert.Equal(Surface.Texture ("Pasture", 1.0f), (ShaderLibrary.tryFind "Ground" state.Shaders).Value.Composition.Surface)
+        Assert.Equal(Some (Surface.ProjectBase { Resource = "Pasture"; TileMetres = 1.0f }), baseOf (ShaderLibrary.tryFind "Ground" state.Shaders).Value.Program)
         Assert.True((ProjectTextures.bindingView fixture.Store |> Map.containsKey "Pasture"))
         Assert.False(Selection.deleteTextureResource shared &state "Pasture")
         Undo.undoHistory shared &state
         Assert.True((TextureLibrary.tryFind "Meadow" state.Textures).IsSome)
-        Assert.Equal(Surface.Texture ("Meadow", 1.0f), (ShaderLibrary.tryFind "Ground" state.Shaders).Value.Composition.Surface)
+        Assert.Equal(Some (Surface.ProjectBase { Resource = "Meadow"; TileMetres = 1.0f }), baseOf (ShaderLibrary.tryFind "Ground" state.Shaders).Value.Program)
         Undo.redoHistory shared &state
-        Assert.True(Selection.editShaderDefinition shared &state "Ground" { Lighting = Surface.Pbr; Surface = Surface.Imported })
-        Assert.True(Selection.editShaderDefinition shared &state "GroundCel" { Lighting = Surface.Cel; Surface = Surface.Imported })
+        Assert.True(Selection.editShaderDefinition shared &state "Ground" Surface.defaultStandard)
+        Assert.True(Selection.editShaderDefinition shared &state "GroundTwo" Surface.defaultStandard)
         Assert.True(Selection.deleteTextureResource shared &state "Pasture")
         Assert.True((TextureLibrary.tryFind "Pasture" state.Textures).IsNone)
         Assert.True(File.Exists(Path.Combine(fixture.Root, "textures", "checker.png")))
@@ -351,14 +356,14 @@ let ``duplicating a texture shader keeps its resource and duplicating a prop kee
         state <- addTextureShaders state
         Assert.True(Selection.duplicateShaderDefinition shared &state "Ground" "GroundCopy")
         let copy = (ShaderLibrary.tryFind "GroundCopy" state.Shaders).Value
-        Assert.Equal(Surface.Texture ("Meadow", 1.0f), copy.Composition.Surface)
+        Assert.Equal(Some (Surface.ProjectBase { Resource = "Meadow"; TileMetres = 1.0f }), baseOf copy.Program)
         let zone = GameplayState.activeZone state
         let ref = Zone.spawnProp zone state.Physics fixture.Assets (entity "crate") "crate"
         Selection.setPropAssignments shared &state ref { Whole = Some (testAssignment "Ground"); Slots = [||] }
         Selection.duplicateRef shared &state ref
         let copyRef = state.Editor.Selection.Value
         let copied = zone.Props.Get(handleOf copyRef)
-        Assert.Equal(Some (Surface.shaderOnly "Ground"), copied.State.Surfaces.Whole)
+        Assert.Equal(Some (Surface.staticShaderOnly "Ground"), copied.State.Surfaces.Whole)
         Assert.Equal(Surface.StaticTexturePbr, copied.Renderer.Slice.[0].Technique)
         Assert.Equal("Meadow", copied.Renderer.Slice.[0].Resource)
     finally

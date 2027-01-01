@@ -121,7 +121,7 @@ let ``definition create duplicate rename and delete commit undo and persist`` ()
         let shared, initial, zone, layerId = glassRig ()
         let mutable state = initial
         let depth = state.Editor.Undo.Applied.Length
-        Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.importedPbr)
+        Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.defaultStandard)
         Assert.True((ShaderLibrary.tryFind "Extra" state.Shaders).IsSome)
         Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
@@ -130,7 +130,7 @@ let ``definition create duplicate rename and delete commit undo and persist`` ()
         // Duplicate, select the copy on the layer and register a scenario that references it.
         Assert.True(Selection.duplicateShaderDefinition shared &state "Extra" "Copy")
         let layer = (Zone.tryLayer zone layerId).Value
-        Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = Surface.shaderOnly "Copy" }
+        Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = Surface.staticShaderOnly "Copy" }
         match ScenarioPanel.tryRegisterContents state with
         | Error reason -> Assert.Fail reason
         | Ok contents -> state.Scenarios <- ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
@@ -140,15 +140,15 @@ let ``definition create duplicate rename and delete commit undo and persist`` ()
         Assert.True(Selection.renameShaderDefinition shared &state "Copy" "Renamed")
         Assert.True((ShaderLibrary.tryFind "Copy" state.Shaders).IsNone)
         Assert.True((ShaderLibrary.tryFind "Renamed" state.Shaders).IsSome)
-        Assert.Equal(Some "Renamed", (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference "Renamed"), (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
         let registered = ScenarioRegistry.tryContents "Intro" state.Scenarios |> Option.get
-        Assert.Equal(Some "Renamed", (Map.find "start" registered.Zones).Staging.Layers.[0].Settings.Shader.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference "Renamed"), (Map.find "start" registered.Zones).Staging.Layers.[0].Settings.Shader.Shader)
         Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
         do Undo.undoHistory shared &state
         Assert.True((ShaderLibrary.tryFind "Copy" state.Shaders).IsSome)
-        Assert.Equal(Some "Copy", (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference "Copy"), (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
         do Undo.redoHistory shared &state
-        Assert.Equal(Some "Renamed", (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference "Renamed"), (Zone.tryLayer zone layerId).Value.Settings.Shader.Shader)
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Contains("Renamed", File.ReadAllText Project.projectPath)
 
@@ -156,7 +156,7 @@ let ``definition create duplicate rename and delete commit undo and persist`` ()
         Assert.False(Selection.deleteShaderDefinition shared &state "Renamed")
         Assert.True((ShaderLibrary.tryFind "Renamed" state.Shaders).IsSome)
         Assert.Contains("cannot delete", Diagnostics.lastMessage ())
-        Selection.setLayerSettings shared &state layerId { (Zone.tryLayer zone layerId).Value.Settings with Shader = Surface.shaderOnly "Standard" }
+        Selection.setLayerSettings shared &state layerId { (Zone.tryLayer zone layerId).Value.Settings with Shader = Surface.staticShaderOnly "Standard" }
         Assert.False(Selection.deleteShaderDefinition shared &state "Renamed")
         Assert.True((ShaderLibrary.tryFind "Renamed" state.Shaders).IsSome)
         state.Scenarios <- ScenarioRegistry.setContents "Intro" None state.Scenarios
@@ -166,7 +166,7 @@ let ``definition create duplicate rename and delete commit undo and persist`` ()
         Assert.True((ShaderLibrary.tryFind "Renamed" state.Shaders).IsSome))
 
 [<Fact>]
-let ``an edit invalidating an explicit override is refused with no partial change`` () =
+let ``a program-changing edit is refused with no partial change`` () =
     do Diagnostics.clear ()
     let shared, initial, zone, layerId = glassRig ()
     let mutable state = initial
@@ -177,10 +177,14 @@ let ``an edit invalidating an explicit override is refused with no partial chang
     Selection.setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = [| pane |] }
     let depth = state.Editor.Undo.Applied.Length
     let before = state.Shaders
-    Assert.False(Selection.editShaderDefinition shared &state "SchoolGlass" Surface.importedPbr)
+    Assert.False(Selection.editShaderDefinition shared &state "SchoolGlass" Surface.defaultStandard)
     Assert.True((before = state.Shaders), "expected the library to stay unchanged")
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
-    Assert.Contains("inside override", Diagnostics.lastMessage ())
+    Assert.Contains("cannot change program", Diagnostics.lastMessage ())
+    // A program-preserving Window edit keeps the assignment override valid.
+    Assert.True(Selection.editShaderDefinition shared &state "SchoolGlass" (TestSupport.windowProgram Vector3.UnitX))
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Assert.Equal(Some (TestSupport.windowProgram Vector3.UnitX), ShaderLibrary.tryFind "SchoolGlass" state.Shaders |> Option.map (fun d -> d.Program))
 
 [<Fact>]
 let ``an ambiguous unresolved fade does not block an unrelated external reload`` () =
@@ -196,7 +200,7 @@ let ``an ambiguous unresolved fade does not block an unrelated external reload``
           Assignments = { Whole = Some (TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass")); Slots = [||] } }
     Selection.setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = [| ambiguous |] }
     let incoming =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } state.Shaders with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitZ) state.Shaders with
         | Ok library -> library
         | Error reason -> failwith reason
     match GameplayState.validateExternalReload incoming None state.Scenarios assets state with
@@ -223,7 +227,7 @@ let ``ambiguous part references in a registered scenario are ignored for reload 
     let contents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", registeredZone ]; Cue = Fin }
     state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some contents) (ScenarioRegistry.create ())
     let incoming =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } state.Shaders with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitZ) state.Shaders with
         | Ok library -> library
         | Error reason -> failwith reason
     match GameplayState.validateExternalReload incoming None state.Scenarios assets state with
@@ -281,9 +285,9 @@ let ``a missing material slot with an independent fade does not block parent edi
                            Assignment = TestSupport.withInside Vector3.UnitZ (TestSupport.testAssignment "SchoolGlass") } |] } }
     Selection.setLayerSettings shared &state layerId { layer.Settings with PartSurfaces = [| missing |] }
     let before = state.Shaders
-    let edited : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
+    let edited = TestSupport.standardProgram { Surface.defaultGround with PrimaryName = "Edited" }
     Assert.True(Selection.editShaderDefinition shared &state "Standard" edited)
-    Assert.Equal(Some edited, ShaderLibrary.tryFind "Standard" state.Shaders |> Option.map (fun d -> d.Composition))
+    Assert.Equal(Some edited, ShaderLibrary.tryFind "Standard" state.Shaders |> Option.map (fun d -> d.Program))
     // Reloading the previous library (an unrelated parent edit) is accepted despite the missing slot.
     match GameplayState.validateExternalReload before None state.Scenarios assets state with
     | Error reason -> Assert.Fail reason
@@ -295,30 +299,32 @@ let ``failed shader naming operations return false and leave the library unchang
     let mutable state = initial
     let before = state.Shaders
     let depth = state.Editor.Undo.Applied.Length
-    Assert.False(Selection.createShaderDefinition shared &state "Standard" Surface.importedPbr)
+    Assert.False(Selection.createShaderDefinition shared &state "Standard" Surface.defaultStandard)
     Assert.False(Selection.duplicateShaderDefinition shared &state "Standard" "Standard")
     Assert.False(Selection.renameShaderDefinition shared &state "Standard" "SchoolGlass")
     // Names that cannot round-trip through manifest S-syntax are refused before committing.
     Assert.False(Selection.renameShaderDefinition shared &state "Standard" "Cloud \"Bright\"")
     Assert.False(Selection.duplicateShaderDefinition shared &state "Standard" "Line\nBreak")
-    Assert.False(Selection.createShaderDefinition shared &state "Bad\"Name" Surface.importedPbr)
+    Assert.False(Selection.createShaderDefinition shared &state "Bad\"Name" Surface.defaultStandard)
     // ImGui label separators are reserved even though they round-trip through the manifest.
     Assert.False(Selection.renameShaderDefinition shared &state "Standard" "Glass##Day")
     Assert.False(Selection.duplicateShaderDefinition shared &state "Standard" "Red###Glass")
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
     Assert.True((before = state.Shaders))
-    Assert.True(Selection.createShaderDefinition shared &state "Fresh" Surface.importedPbr)
+    Assert.True(Selection.createShaderDefinition shared &state "Fresh" Surface.defaultStandard)
     Assert.True((ShaderLibrary.tryFind "Fresh" state.Shaders).IsSome)
 
 [<Fact>]
-let ``shared edit refuses a fade on a resident registered opaque target`` () =
-    let assets = managerWith [] [] [ "room", roomAsset () ]
+let ``shared edit refuses a layered ground on a resident registered non-opaque target`` () =
+    let baseSub = triangleSubmesh ()
+    let blendSub = { baseSub with Material = { baseSub.Material with AlphaMode = Gltf.Blend } }
+    let assets = managerWith [] [] [ "pane", residentAsset "pane" [| blendSub |] [| environmentPart "pane" 0 1 |] ]
     let shared = headlessSharedWith assets
     let zone = TestSupport.newZone ()
     let mutable state = stateWithZone zone
     let layer : ZoneTemplate.LayerTemplate =
-        { Name = "room"; AssetId = "room"; Placement = transformIdentity
-          Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "Standard" }
+        { Name = "pane"; AssetId = "pane"; Placement = transformIdentity
+          Settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "Standard" }
           Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let registeredZone : ScenarioZone.ScenarioZone =
         { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
@@ -327,9 +333,10 @@ let ``shared edit refuses a fade on a resident registered opaque target`` () =
     state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some contents) (ScenarioRegistry.create ())
     let before = state.Shaders
     do Diagnostics.clear ()
-    Assert.False(Selection.editShaderDefinition shared &state "Standard" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) })
-    Assert.True((before = state.Shaders), "expected the resident registered opaque target to block the edit")
-    Assert.Contains("blended glass", Diagnostics.lastMessage ())
+    let layered = TestSupport.standardProgram { Surface.defaultGround with Roughness = Some (SplatMap.ConstantValue 0.4f) }
+    Assert.False(Selection.editShaderDefinition shared &state "Standard" layered)
+    Assert.True((before = state.Shaders), "expected the registered non-opaque target to block the edit")
+    Assert.Contains("opaque", Diagnostics.lastMessage ())
 
 [<Fact>]
 let ``an unassigned prop does not block unrelated definition edits`` () =
@@ -339,9 +346,12 @@ let ``an unassigned prop does not block unrelated definition edits`` () =
     let mutable state = stateWithZone zone
     do Zone.spawnProp zone state.Physics assets (entity "plain") "crate" |> ignore
     let depth = state.Editor.Undo.Applied.Length
-    Assert.True(Selection.editShaderDefinition shared &state "StandardCel" Surface.importedPbr)
+    let edited = TestSupport.standardProgram { Surface.defaultGround with Roughness = Some (SplatMap.ConstantValue 0.4f) }
+    Assert.True(Selection.editShaderDefinition shared &state "SchoolGlass" (TestSupport.windowProgram Vector3.UnitY))
     Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-    Assert.Equal(Some Surface.importedPbr, ShaderLibrary.tryFind "StandardCel" state.Shaders |> Option.map (fun d -> d.Composition))
+    Assert.Equal(Some (TestSupport.windowProgram Vector3.UnitY), ShaderLibrary.tryFind "SchoolGlass" state.Shaders |> Option.map (fun d -> d.Program))
+    Assert.True(Selection.editShaderDefinition shared &state "Standard" edited)
+    Assert.Equal(Some edited, ShaderLibrary.tryFind "Standard" state.Shaders |> Option.map (fun d -> d.Program))
 
 [<Fact>]
 let ``usage discovery caches until authored state changes`` () =
@@ -369,6 +379,7 @@ let ``usage discovery caches until authored state changes`` () =
 let ``shared preview re-resolves only placements using the changed definition`` () =
     let shared, initial, zone, layerId = glassRig ()
     let mutable state = initial
+    Assert.True(Selection.createShaderDefinition shared &state "SchoolGlass2" (TestSupport.windowProgram Surface.canonicalInside))
     let secondId = installLinked zone state.Physics shared.Assets "glass" "second"
     let layer = (Zone.tryLayer zone layerId).Value
     Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = TestSupport.testAssignment "SchoolGlass" }
@@ -376,7 +387,7 @@ let ``shared preview re-resolves only placements using the changed definition`` 
     let beforeFirst = sliceOf layerId
     let beforeSecond = sliceOf secondId
     let unused =
-        match ShaderLibrary.tryEdit "SchoolGlassCel" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) } state.Shaders with
+        match ShaderLibrary.tryEdit "SchoolGlass2" (TestSupport.windowProgram Vector3.UnitX) state.Shaders with
         | Ok library -> library
         | Error reason -> failwith reason
     GameplayState.previewShaderLibrary unused &state
@@ -384,7 +395,7 @@ let ``shared preview re-resolves only placements using the changed definition`` 
     Assert.True((obj.ReferenceEquals(beforeSecond, sliceOf secondId)), "expected the unused definition preview to leave the second layer alone")
     GameplayState.restoreShaderLibrary &state
     let used =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) } state.Shaders with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitX) state.Shaders with
         | Ok library -> library
         | Error reason -> failwith reason
     GameplayState.previewShaderLibrary used &state
@@ -443,7 +454,7 @@ let ``editing a shader definition to its existing composition records nothing`` 
     let mutable state = initial
     let before = state.Shaders
     let depth = state.Editor.Undo.Applied.Length
-    let composition = (ShaderLibrary.tryFind "SchoolGlass" state.Shaders).Value.Composition
+    let composition = (ShaderLibrary.tryFind "SchoolGlass" state.Shaders).Value.Program
     Assert.True(Selection.editShaderDefinition shared &state "SchoolGlass" composition)
     Assert.True((obj.ReferenceEquals(before, state.Shaders)), "expected the library reference to stay unchanged")
     Assert.Equal(depth, state.Editor.Undo.Applied.Length)
@@ -493,13 +504,40 @@ let ``idle Inspector and Shaders frames preserve assignments undo depth and pers
             do ImGui.destroyContext context)
 
 [<Fact>]
+let ``recovery selects a lone stored additional map while the target is hidden`` () =
+    withTempDir (fun _ ->
+        let assets = managerWith [] [ "crate", crateAsset () ] []
+        let shared = headlessSharedWith assets
+        let zone = TestSupport.newZone ()
+        let mutable state = stateWithZone zone
+        let ref = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
+        let extraId = System.Guid.NewGuid()
+        match PaintStore.writeMap "." (SplatMap.emptyMap 1 1) with
+        | Error reason -> Assert.Fail reason
+        | Ok reference ->
+            match Zone.setPropPaint zone ref (Map.ofList [ SplatMap.Extra extraId, SplatMap.Damaged (reference, "payload is missing") ]) with
+            | Error reason -> Assert.Fail reason
+            | Ok () -> ()
+            // Hiding the target keeps its stored paint while refusing normal target resolution.
+            do Zone.setFlags zone ref { Enabled = true; Visible = false; Selectable = true; Draggable = true }
+            state.Editor <- { state.Editor with Selection = Some ref; PaintMap = SplatMap.Primary; PaintMode = true }
+            withNativeImGui (fun _ ->
+                do runFrame shared &state zeroInput
+                Assert.Equal(SplatMap.Extra extraId, state.Editor.PaintMap)
+                match PaintTool.selectedPaint state with
+                | Ok (_, mapId, Some (SplatMap.Damaged (_, reason))) ->
+                    Assert.Equal(SplatMap.Extra extraId, mapId)
+                    Assert.Contains("payload is missing", reason)
+                | other -> Assert.Fail (sprintf "expected the damaged additional map, got %A" other)))
+
+[<Fact>]
 let ``the grass contrast rows draw in idle shader frames without recording history`` () =
     withTempDir (fun _ ->
         let shared = headlessShared ()
         let zone = TestSupport.newZone ()
         let mutable state = stateWithZone zone
         let layered = TestSupport.grassSurface Surface.ImportedBase [||] { Grass.defaultEffect with Enabled = false }
-        Assert.True(Selection.createShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+        Assert.True(Selection.createShaderDefinition shared &state "Grass" layered)
         state.Editor <- { state.Editor with SelectedShader = Some "Grass" }
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         do File.Delete Project.projectPath
@@ -668,7 +706,7 @@ let ``Escape cancels local and shared shader previews before returning to the ma
     // Shared definition preview with an active draft.
     let authored = state.Shaders
     let draft =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) } authored with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitX) authored with
         | Ok library -> library
         | Error reason -> failwith reason
     GameplayState.previewShaderLibrary draft &state
@@ -744,7 +782,7 @@ let ``leaving editing mode restores the committed shader library after a shared 
     Selection.setLayerSettings shared &state layerId { layer.Settings with Shader = fade }
     let authored = state.Shaders
     let draft =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) } authored with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitX) authored with
         | Ok library -> library
         | Error reason -> failwith reason
     GameplayState.previewShaderLibrary draft &state
@@ -777,7 +815,7 @@ let ``shared definition preview updates live uses without history and accepted r
     let depth = state.Editor.Undo.Applied.Length
     let authored = state.Shaders
     let next =
-        match ShaderLibrary.tryEdit "SchoolGlass" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitX) } state.Shaders with
+        match ShaderLibrary.tryEdit "SchoolGlass" (TestSupport.windowProgram Vector3.UnitX) state.Shaders with
         | Ok library -> library
         | Error reason -> failwith reason
     GameplayState.previewShaderLibrary next &state
@@ -811,251 +849,89 @@ let private partSlice (zone: Zone.Zone) (layerId: uint32) : Surface.ResolvedEntr
     ((Zone.tryLayer zone layerId).Value.Parts.Get { Index = 0u; Generation = 0u }).Renderer.Slice
 
 [<Fact>]
-let ``settings-only external reload skips static resolution unless a static preview must be cancelled`` () =
-    let shared, initial, zone, layerId = glassRig ()
-    let mutable state = initial
-    Selection.setLayerSettings shared &state layerId { (Zone.tryLayer zone layerId).Value.Settings with Shader = TestSupport.testAssignment "SchoolGlass" }
-    let actorRef = addActorTo zone "Hero" (Some "StandardCel")
-    let beforeSlice = partSlice zone layerId
-    Assert.False((zone.Actors.Get(handleOf actorRef)).Renderer.Appearance.Diagnostic)
-    let settings : Surface.ActorSettings = { FaceLighting = false; Outlines = true }
-    let next =
-        ShaderLibrary.trySetActorSettings "StandardCel" settings state.Shaders
-        |> function Ok library -> library | Error reason -> failwith reason
-    GameplayState.acceptExternalReload next None state.Scenarios &state
-    Assert.True(obj.ReferenceEquals(beforeSlice, partSlice zone layerId), "settings-only reload must not re-resolve static surfaces")
-    let refreshed = (zone.Actors.Get(handleOf actorRef)).Renderer.Appearance
-    Assert.False refreshed.Diagnostic
-    Assert.False refreshed.FaceLighting
-    Assert.True refreshed.Outlines
-    Assert.True(obj.ReferenceEquals(next, zone.Library))
-
-    // With a live static preview/draft, the accepted reload cancels it and restores the authored slice.
-    let preview : Surface.Assignments =
-        { Whole = Some (TestSupport.withInside Vector3.UnitX (TestSupport.testAssignment "SchoolGlass")); Slots = [||] }
-    Selection.previewPartAssignments &state layerId "pane" 0 1 preview
-    Assert.Equal(Vector4(Vector3.UnitX, 0.0f), (partSlice zone layerId).[0].InstanceData.Data2)
-    state.Editor <-
-        { state.Editor with
-            LayerShaderEdit =
-                Some { LayerId = layerId
-                       Committed = Surface.canonicalInside
-                       History = (state.Editor.Undo.Applied.Length, state.Editor.Undo.Redo.Length)
-                       Inside = Vector3.UnitX } }
-    let next2 =
-        ShaderLibrary.trySetActorSettings "StandardCel" { FaceLighting = true; Outlines = false } state.Shaders
-        |> function Ok library -> library | Error reason -> failwith reason
-    GameplayState.acceptExternalReload next2 None state.Scenarios &state
-    Assert.True state.Editor.LayerShaderEdit.IsNone
-    Assert.Equal(Vector4(Surface.canonicalInside, 0.0f), (partSlice zone layerId).[0].InstanceData.Data2)
-    Assert.True(obj.ReferenceEquals(next2, zone.Library))
-
-[<Fact>]
 let ``default changes persist one step and leave existing actors untouched`` () =
     withTempDir (fun _ ->
         let shared, initial, zone, _ = glassRig ()
         let mutable state = initial
-        Assert.True(Selection.createShaderDefinition shared &state "AltCel" Surface.actorDefault)
-        let actor = addActorTo zone "Hero" (Some "StandardCel")
+        Assert.True(Selection.createShaderDefinition shared &state "AltAnime" Surface.defaultActor)
+        let hero = addActorTo zone "Hero" (Some "Anime")
         let depth = state.Editor.Undo.Applied.Length
-        Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
+        Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "Anime")))
         Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-        Assert.Equal(Some "StandardCel", state.DefaultActorShader)
-        Assert.Equal(Some "StandardCel", (Zone.captureActor zone actor).Shader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), state.DefaultActorShader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone hero).Shader)
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Contains("DefaultActorShader", File.ReadAllText Project.projectPath)
         let depth = state.Editor.Undo.Applied.Length
-        Assert.True(Selection.setDefaultActorShader shared &state (Some "AltCel"))
+        Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "AltAnime")))
         Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-        Assert.Equal(Some "AltCel", state.DefaultActorShader)
-        Assert.Equal(Some "StandardCel", (Zone.captureActor zone actor).Shader)
-        Assert.True(Selection.setDefaultActorShader shared &state (Some "AltCel"))
+        Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), state.DefaultActorShader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Zone.captureActor zone hero).Shader)
+        Assert.True(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "AltAnime")))
         Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         Assert.Contains("DefaultActorShader", File.ReadAllText Project.projectPath)
-        Assert.Equal(Some "AltCel", (Project.loadFrom Project.projectPath).DefaultActorShader)
+        Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), (Project.loadFrom Project.projectPath).DefaultActorShader)
         do Undo.undoHistory shared &state
-        Assert.Equal(Some "StandardCel", state.DefaultActorShader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), state.DefaultActorShader)
         do Undo.redoHistory shared &state
-        Assert.Equal(Some "AltCel", state.DefaultActorShader)
-        Assert.False(Selection.setDefaultActorShader shared &state (Some "Standard"))
-        Assert.Equal(Some "AltCel", state.DefaultActorShader)
+        Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), state.DefaultActorShader)
+        // A static definition is refused for the actor default and names the definition.
+        Assert.False(Selection.setDefaultActorShader shared &state (Some (Surface.ActorShaderReference "Standard")))
+        Assert.Equal(Some (Surface.ActorShaderReference "AltAnime"), state.DefaultActorShader)
         Assert.Contains("default actor shader", Diagnostics.lastMessage ()))
 
 [<Fact>]
-let ``actor settings toggle is one shared undoable persisted edit and conversion removes settings in one step`` () =
-    withTempDir (fun _ ->
-        let shared, initial, zone, _ = glassRig ()
-        let mutable state = initial
-        let depth = state.Editor.Undo.Applied.Length
-        let offOutlines : Surface.ActorSettings = { FaceLighting = false; Outlines = true }
-        Assert.True(Selection.setActorSettings shared &state "StandardCel" offOutlines)
-        Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-        let settings = ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value
-        Assert.Equal(offOutlines, settings)
-        do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-        Assert.Contains("FaceLighting", File.ReadAllText Project.projectPath)
-        Assert.True(Selection.setActorSettings shared &state "StandardCel" offOutlines)
-        Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-        Assert.False(Selection.setActorSettings shared &state "Standard" offOutlines)
-        Assert.Contains("not compatible with actors", Diagnostics.lastMessage ())
-        // Conversion without actor uses removes both settings; undo restores them with the composition.
-        Assert.True(Selection.editShaderDefinition shared &state "StandardCel" Surface.importedPbr)
-        let converted = (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value
-        Assert.Equal(None, converted.ActorSettings)
-        Assert.Equal(Surface.importedPbr, converted.Composition)
-        do Undo.undoHistory shared &state
-        let restored = (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value
-        Assert.Equal(Some offOutlines, restored.ActorSettings)
-        Assert.Equal(Surface.actorDefault, restored.Composition)
-        do Undo.redoHistory shared &state
-        Assert.Equal(None, (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value.ActorSettings))
-
-[<Fact>]
-let ``usage display lists live saved actor and project default references with conversion context`` () =
+let ``usage display lists live saved actor and project default references`` () =
     let shared, initial, zone, _ = glassRig ()
     let mutable state = initial
-    let live = addActorTo zone "Hero" (Some "StandardCel")
+    let live = addActorTo zone "Hero" (Some "Anime")
     let savedZone : ScenarioZone.ScenarioZone =
         { Staging = ZoneTemplate.empty
-          Actors = actorStatesWithRepeatedName "Hero" [ Some "StandardCel" ]
+          Actors = actorStatesWithRepeatedName "Hero" [ Some "Anime" ]
           Waypoints = [||]
           Triggers = [||] }
     let savedContents : ScenarioRegistry.ScenarioContents = { Zones = Map.ofList [ "start", savedZone ]; Cue = Cue.Fin }
     state.Scenarios <- ScenarioRegistry.setContents "Saved" (Some savedContents) (ScenarioRegistry.create ())
-    state.DefaultActorShader <- Some "StandardCel"
-    let lines = ShaderPanel.usageLinesCached &state "StandardCel"
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "Anime")
+    let lines = ShaderPanel.usageLinesCached &state "Anime"
     Assert.Contains(lines, fun line -> line.Contains "live zone 'start' actor 'Hero' (placement 0)")
     Assert.Contains(lines, fun line -> line.Contains "scenario 'Saved' zone 'start' actor 'Hero' (placement 0)")
     Assert.Contains(lines, fun line -> line.Contains "project default actor shader (Default)")
-    match Selection.compositionConversionNotice state "StandardCel" Surface.importedPbr with
-    | Some notice ->
-        Assert.Contains("live zone 'start' actor 'Hero' (placement 0)", notice)
-        Assert.Contains("scenario 'Saved' zone 'start' actor 'Hero' (placement 0)", notice)
-        Assert.Contains("default actor shader", notice)
-    | None -> Assert.Fail "expected the conversion refusal context"
-    let warningLines = ShaderUsage.conversionWarningLinesCached &state "StandardCel"
-    Assert.Equal(4, warningLines.Length)
-    Assert.Contains("referenced by 3 actor use(s)", warningLines.[0])
-    Assert.Contains(warningLines, fun line -> line.StartsWith("  ") && line.Contains "live zone 'start' actor 'Hero' (placement 0)")
-    Assert.Contains(warningLines, fun line -> line.StartsWith("  ") && line.Contains "scenario 'Saved' zone 'start' actor 'Hero' (placement 0)")
-    Assert.Contains(warningLines, fun line -> line.StartsWith("  ") && line.Contains "default actor shader")
-    Assert.True(Selection.renameShaderDefinition shared &state "StandardCel" "CelRenamed")
-    Assert.Equal(Some "CelRenamed", state.DefaultActorShader)
-    Assert.Equal(Some "CelRenamed", (Zone.captureActor zone live).Shader)
-    let renamedLines = ShaderPanel.usageLinesCached &state "CelRenamed"
+    Assert.True(Selection.renameShaderDefinition shared &state "Anime" "AnimeRenamed")
+    Assert.Equal(Some (Surface.ActorShaderReference "AnimeRenamed"), state.DefaultActorShader)
+    Assert.Equal(Some (Surface.ActorShaderReference "AnimeRenamed"), (Zone.captureActor zone live).Shader)
+    let renamedLines = ShaderPanel.usageLinesCached &state "AnimeRenamed"
     Assert.Contains(renamedLines, fun line -> line.Contains "default actor shader (Default)")
-    Assert.False(Selection.deleteShaderDefinition shared &state "CelRenamed")
+    Assert.False(Selection.deleteShaderDefinition shared &state "AnimeRenamed")
     Assert.Contains("project default actor shader", Diagnostics.lastMessage ())
-    Assert.True((ShaderLibrary.tryFind "CelRenamed" state.Shaders).IsSome)
+    Assert.True((ShaderLibrary.tryFind "AnimeRenamed" state.Shaders).IsSome)
 
 let private drawShaderFrame (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     do ImGui.newFrame()
     ShaderPanel.draw shared &state
     ImGui.render()
 
-let private clickControl (io: nativeint) (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (minRect: ImGui.ImVec2) (maxRect: ImGui.ImVec2) : unit =
-    let x = (minRect.x + maxRect.x) * 0.5f
-    let y = (minRect.y + maxRect.y) * 0.5f
-    do NativeCimgui.addMousePos(io, x, y)
-    do drawShaderFrame shared &state
-    do NativeCimgui.addMouseButton(io, 0, true)
-    do drawShaderFrame shared &state
-    do NativeCimgui.addMouseButton(io, 0, false)
-    do drawShaderFrame shared &state
-
 [<Fact>]
-let ``native face and outline toggles update sharing actors undo redo and persist without idle writes`` () =
+let ``native shader frames over each program editor stay inert`` () =
     withTempDir (fun _ ->
-        let shared, initial, zone, layerId = glassRig ()
+        let shared, initial, _, _ = glassRig ()
         let mutable state = initial
-        let alt =
-            ShaderLibrary.tryCreate "AltCel" Surface.actorDefault state.Shaders
-            |> function Ok library -> library | Error reason -> failwith reason
-        GameplayState.setShaderLibrary alt &state
-        let first = addActorTo zone "A" (Some "StandardCel")
-        let second = addActorTo zone "B" (Some "StandardCel")
-        let other = addActorTo zone "C" (Some "AltCel")
-        Zone.refreshActors zone
-        state.Editor <- { state.Editor with SelectedShader = Some "StandardCel" }
-        let sliceBefore = partSlice zone layerId
-        do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-        let fileBefore = File.ReadAllText Project.projectPath
-        let timeBefore = File.GetLastWriteTimeUtc Project.projectPath
-        let depth = state.Editor.Undo.Applied.Length
-        withNativeImGui (fun io ->
-            for _ in 1 .. 4 do
-                do drawShaderFrame shared &state
+        let programs =
+            [ "NativeStandard", Surface.defaultStandard
+              "NativeWindow", Surface.defaultWindow
+              "NativeGrass", Surface.defaultGrass
+              "NativeActor", Surface.defaultActor ]
+        withNativeImGui (fun _ ->
+            for (name, program) in programs do
+                Assert.True(Selection.createShaderDefinition shared &state name program)
+                state.Editor <- { state.Editor with SelectedShader = Some name }
                 do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-            Assert.Equal(depth, state.Editor.Undo.Applied.Length)
-            Assert.Equal(fileBefore, File.ReadAllText Project.projectPath)
-            Assert.Equal(timeBefore, File.GetLastWriteTimeUtc Project.projectPath)
-            do ImGui.newFrame()
-            let mutable captured = ShaderPanel.drawCapturingActorSettings shared &state
-            ImGui.render()
-            match captured with
-            | None -> Assert.Fail "expected the actor setting controls to be drawn"
-            | Some (faceRect, outlineRect) ->
-                clickControl io shared &state (fst faceRect) (snd faceRect)
-                let afterFace = ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value
-                Assert.False afterFace.FaceLighting
-                Assert.True afterFace.Outlines
-                Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-                Assert.False((zone.Actors.Get(handleOf first)).Renderer.Appearance.FaceLighting)
-                Assert.False((zone.Actors.Get(handleOf second)).Renderer.Appearance.FaceLighting)
-                Assert.True((zone.Actors.Get(handleOf other)).Renderer.Appearance.FaceLighting)
-                Assert.True(obj.ReferenceEquals(sliceBefore, partSlice zone layerId))
-                // One persistence write for the edit, then four idle frames add nothing.
-                do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-                let savedFile = File.ReadAllText Project.projectPath
-                let savedTime = File.GetLastWriteTimeUtc Project.projectPath
-                for _ in 1 .. 4 do
-                    do drawShaderFrame shared &state
-                    do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-                Assert.Equal(savedFile, File.ReadAllText Project.projectPath)
-                Assert.Equal(savedTime, File.GetLastWriteTimeUtc Project.projectPath)
-                Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
-                // Toggle outlines off through the second native control.
-                do ImGui.newFrame()
-                captured <- ShaderPanel.drawCapturingActorSettings shared &state
-                ImGui.render()
-                match captured with
-                | None -> Assert.Fail "expected the actor setting controls to be redrawn"
-                | Some (_, outlineRect2) ->
-                    clickControl io shared &state (fst outlineRect2) (snd outlineRect2)
-                    let afterOutline = ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value
-                    Assert.False afterOutline.FaceLighting
-                    Assert.False afterOutline.Outlines
-                    Assert.Equal(depth + 2, state.Editor.Undo.Applied.Length)
-                    Assert.False((zone.Actors.Get(handleOf first)).Renderer.Appearance.Outlines)
-                    Assert.False((zone.Actors.Get(handleOf second)).Renderer.Appearance.Outlines)
-                    Assert.True((zone.Actors.Get(handleOf other)).Renderer.Appearance.Outlines)
-                    Assert.True(obj.ReferenceEquals(sliceBefore, partSlice zone layerId))
-                // Undo and redo restore both settings and the sharing actors together.
-                do Undo.undoHistory shared &state
-                Assert.True((ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value).Outlines)
-                Assert.True((zone.Actors.Get(handleOf first)).Renderer.Appearance.Outlines)
-                do Undo.undoHistory shared &state
-                Assert.True((ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value).FaceLighting)
-                Assert.True((zone.Actors.Get(handleOf first)).Renderer.Appearance.FaceLighting)
-                do Undo.redoHistory shared &state
-                Assert.False((ShaderLibrary.actorSettingsOf (ShaderLibrary.tryFind "StandardCel" state.Shaders).Value).FaceLighting)
-                Assert.False((zone.Actors.Get(handleOf first)).Renderer.Appearance.FaceLighting)))
+                let persisted = File.ReadAllText Project.projectPath
+                let depth = state.Editor.Undo.Applied.Length
+                let shaders = state.Shaders
+                for _ in 1 .. 3 do do drawShaderFrame shared &state
+                Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+                Assert.True((obj.ReferenceEquals(shaders, state.Shaders)), "expected idle frames over the program editor to leave the library untouched")
+                Assert.Equal(persisted, File.ReadAllText Project.projectPath)))
 
-[<Fact>]
-let ``cached conversion warning lines allocate nothing and refresh from cached uses`` () =
-    let shared, initial, _zone, _ = glassRig ()
-    let mutable state = initial
-    let unused = ShaderUsage.conversionWarningLinesCached &state "StandardCel"
-    Assert.Equal(1, unused.Length)
-    Assert.Contains("removes actor settings", unused.[0])
-    Assert.True(Selection.setDefaultActorShader shared &state (Some "StandardCel"))
-    let used = ShaderUsage.conversionWarningLinesCached &state "StandardCel"
-    Assert.Equal(2, used.Length)
-    Assert.Contains("Cannot switch 'StandardCel'", used.[0])
-    Assert.Contains("referenced by 1 actor use", used.[0])
-    Assert.Contains("default actor shader", used.[1])
-    Assert.StartsWith("  ", used.[1])
-    TestSupport.assertAllocatesNothing 50 1000 (fun () ->
-        let lines = ShaderUsage.conversionWarningLinesCached &state "StandardCel"
-        if lines.IsEmpty then failwith "expected a cached conversion warning")

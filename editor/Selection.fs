@@ -199,22 +199,44 @@ let updateTriggerRef (shared: SharedState.SharedState) (state: byref<GameplaySta
     let cmd = TriggerSet (state.ActiveZone, ref, before, after)
     do Undo.commit shared &state cmd
 
+/// Definitions a static target may select: Standard, Window and Grass programs only.
+let staticDefinitions (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderDefinition list =
+    ShaderLibrary.definitions library
+    |> List.filter (fun definition -> match definition.Program with Surface.Static _ -> true | Surface.Actor _ -> false)
+
+/// Definitions an actor target or the project default may select: AnimeActor programs only.
+let actorDefinitions (library: ShaderLibrary.ShaderLibrary) : ShaderLibrary.ShaderDefinition list =
+    ShaderLibrary.definitions library
+    |> List.filter (fun definition -> match definition.Program with Surface.Actor Surface.AnimeActor -> true | Surface.Static _ -> false)
+
+let private trimActorReference (reference: Surface.ActorShaderReference option) : Surface.ActorShaderReference option =
+    match reference with
+    | Some (Surface.ActorShaderReference name) -> Some (Surface.ActorShaderReference (ShaderLibrary.trimName name))
+    | None -> None
+
 /// Assign or reassign one actor's named shader as one local undoable step.
-let setActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (shader: string option) : Result<bool, string> =
-    let shader = Option.map ShaderLibrary.trimName shader
+let setActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (shader: Surface.ActorShaderReference option) : Result<bool, string> =
+    let shader = trimActorReference shader
     let zone = GameplayState.activeZone state
     if ref.Kind <> EntityKind.Actor || not (Zone.isAlive zone ref) then Error "actor shader assignment requires a live actor" else
-    match ShaderLibrary.resolveActor state.Shaders shader with
-    | Error reason -> Error reason
-    | Ok _ ->
-    let before = (Zone.captureActor zone ref).Shader
-    if before = shader then Ok false else
-    do Undo.commit shared &state (ActorShaderSet (state.ActiveZone, ref, before, shader, zone.Instance))
-    Ok true
+    match shader with
+    | Some _ ->
+        match ShaderLibrary.resolveActor state.Shaders shader with
+        | Error reason -> Error reason
+        | Ok _ ->
+        let before = (Zone.captureActor zone ref).Shader
+        if before = shader then Ok false else
+        do Undo.commit shared &state (ActorShaderSet (state.ActiveZone, ref, before, shader, zone.Instance))
+        Ok true
+    | None ->
+        let before = (Zone.captureActor zone ref).Shader
+        if before = shader then Ok false else
+        do Undo.commit shared &state (ActorShaderSet (state.ActiveZone, ref, before, shader, zone.Instance))
+        Ok true
 
 /// Set or clear the project default actor shader as one state-level undoable step.
-let setDefaultActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (shader: string option) : bool =
-    let shader = Option.map ShaderLibrary.trimName shader
+let setDefaultActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (shader: Surface.ActorShaderReference option) : bool =
+    let shader = trimActorReference shader
     match ShaderLibrary.validateDefaultActorShader state.Shaders shader with
     | Error reason ->
         do Diagnostics.reportf "shader library: %s" reason
@@ -237,6 +259,18 @@ let private dedupePaints (paints: struct (string * SplatMap.Map) seq) : struct (
     let seen = System.Collections.Generic.HashSet<string>()
     paints |> Seq.filter (fun (struct (key, _)) -> seen.Add key) |> Seq.toArray
 
+/// One map-keyed paint command per entry that differs between two sparse paint sets.
+let private changedPaintCommands (previous: SplatMap.PaintSet) (next: SplatMap.PaintSet) (make: SplatMap.PaintMapId -> SplatMap.Paint option -> SplatMap.Paint option -> Command) : Command list =
+    let keys =
+        Seq.append (previous |> Map.toSeq |> Seq.map fst) (next |> Map.toSeq |> Seq.map fst)
+        |> Set.ofSeq
+        |> Set.toList
+    keys
+    |> List.choose (fun mapId ->
+        let before = Map.tryFind mapId previous
+        let after = Map.tryFind mapId next
+        if before = after then None else Some (make mapId before after))
+
 let private preflightRaw (state: GameplayState.GameplayState) (textures: TextureLibrary.TextureLibrary) (shaders: ShaderLibrary.ShaderLibrary) (pairs: struct (string * string) array) (paints: struct (string * SplatMap.Map) array) : bool =
     match state.PaintStore with
     | None -> true
@@ -247,7 +281,7 @@ let private preflightRaw (state: GameplayState.GameplayState) (textures: Texture
     for reason in reasons do Diagnostics.reportf "paint store: %s" reason
     false
 
-let private requirementsFor (state: GameplayState.GameplayState) (library: ShaderLibrary.ShaderLibrary) (overrideZone: string option) (propAssignments: Map<EntityRef, Surface.Assignments>) (propPaints: Map<EntityRef, SplatMap.Paint option>) (layerSettings: Map<uint32, LayerSettings>) : PaintRequirements.Requirements list =
+let private requirementsFor (state: GameplayState.GameplayState) (library: ShaderLibrary.ShaderLibrary) (overrideZone: string option) (propAssignments: Map<EntityRef, Surface.Assignments>) (propPaints: Map<EntityRef, SplatMap.PaintSet>) (layerSettings: Map<uint32, LayerSettings>) : PaintRequirements.Requirements list =
     [ for KeyValue (zoneName, zone) in state.Zones do
         if Some zoneName = overrideZone then
             yield PaintRequirements.collectWith library propAssignments propPaints layerSettings zone
@@ -271,7 +305,7 @@ let private preflightLayered (state: GameplayState.GameplayState) (textures: Tex
 
 // ── role validation and retained-role planning helpers ──
 
-let private propRoleTarget (zoneName: string) (prop: Prop) (assignments: Surface.Assignments) (paint: SplatMap.Paint option) : PaintRoles.RoleTarget =
+let private propRoleTarget (zoneName: string) (prop: Prop) (assignments: Surface.Assignments) (paints: SplatMap.PaintSet) : PaintRoles.RoleTarget =
     let state = prop.State
     let membership =
         let r = prop.Renderer
@@ -281,19 +315,19 @@ let private propRoleTarget (zoneName: string) (prop: Prop) (assignments: Surface
     { Context = sprintf "zone '%s' prop '%s'" zoneName state.Base.Name
       Parent = None
       Assignments = assignments
-      Paint = paint
+      Paint = paints
       Membership = membership }
 
-let private partPaintIn (layer: EnvironmentLayer) (settings: LayerSettings) (state: PropState) : SplatMap.Paint option =
+let private partPaintIn (layer: EnvironmentLayer) (settings: LayerSettings) (state: PropState) : SplatMap.PaintSet =
     let resolution = EnvironmentLayer.partResolutionIn layer.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
     match resolution with
     | EnvironmentLayer.Unique ->
         match EnvironmentLayer.findPartPaint settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
-        | ValueSome entry -> entry.Paint
-        | ValueNone -> state.Paint
-    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paint
+        | ValueSome entry -> entry.Paints
+        | ValueNone -> state.Paints
+    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paints
 
-let private partRoleTarget (zoneName: string) (layer: EnvironmentLayer) (settings: LayerSettings) (part: Prop) (paint: SplatMap.Paint option) : PaintRoles.RoleTarget =
+let private partRoleTarget (zoneName: string) (layer: EnvironmentLayer) (settings: LayerSettings) (part: Prop) (paints: SplatMap.PaintSet) : PaintRoles.RoleTarget =
     let state = part.State
     let proposedLayer = { layer with Settings = settings }
     let lookup = EnvironmentLayer.buildPartLookup proposedLayer
@@ -306,19 +340,8 @@ let private partRoleTarget (zoneName: string) (layer: EnvironmentLayer) (setting
     { Context = sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d)" zoneName layer.Name state.Base.Name state.SubmeshIndex (state.SubmeshIndex + state.SubmeshCount - 1)
       Parent = Some settings.Shader
       Assignments = assignments
-      Paint = paint
+      Paint = paints
       Membership = membership }
-
-let private setPartPaintRole (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) (settings: LayerSettings) : LayerSettings =
-    match EnvironmentLayer.findPartPaint settings.PartPaints name submeshIndex submeshCount with
-    | ValueSome entry ->
-        { settings with PartPaints = EnvironmentLayer.upsertPartPaint settings.PartPaints { entry with Paint = paint } }
-    | ValueNone ->
-        match paint with
-        | Some _ ->
-            let entry : SplatMap.PartPaint = { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Paint = paint }
-            { settings with PartPaints = EnvironmentLayer.upsertPartPaint settings.PartPaints entry }
-        | None -> settings
 
 /// Validate a layer settings/assignment change across every live and stored part, returning the
 /// proposed settings with any role-changing live part's retained role metadata updated.
@@ -345,7 +368,7 @@ let private planLayerRoleChange (zoneName: string) (zone: Zone.Zone) (layer: Env
                 match PaintRoles.validateAssignmentRoleChange zone.Library before after with
                 | Error reason -> failure <- Some reason
                 | Ok result when result.Changed ->
-                    next <- setPartPaintRole state.Base.Name state.SubmeshIndex state.SubmeshCount result.UpdatedPaint next
+                    next <- PaintTarget.withPartPaint state.Base.Name state.SubmeshIndex state.SubmeshCount result.UpdatedPaint next
                 | Ok _ -> ()
         k <- k + 1
     let unavailable = PaintRoles.Unavailable (sprintf "layer '%s' is not loaded" layer.Name)
@@ -360,13 +383,13 @@ let private planLayerRoleChange (zoneName: string) (zone: Zone.Zone) (layer: Env
                         | ValueNone -> Surface.emptyAssignments
                     let context = sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d)" zoneName layer.Name entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
                     let before : PaintRoles.RoleTarget =
-                        { Context = context; Parent = Some beforeSettings.Shader; Assignments = assignmentsFor beforeSettings; Paint = entry.Paint; Membership = unavailable }
+                        { Context = context; Parent = Some beforeSettings.Shader; Assignments = assignmentsFor beforeSettings; Paint = entry.Paints; Membership = unavailable }
                     let after : PaintRoles.RoleTarget =
-                        { Context = context; Parent = Some afterSettings.Shader; Assignments = assignmentsFor afterSettings; Paint = entry.Paint; Membership = unavailable }
+                        { Context = context; Parent = Some afterSettings.Shader; Assignments = assignmentsFor afterSettings; Paint = entry.Paints; Membership = unavailable }
                     match PaintRoles.validateAssignmentRoleChange zone.Library before after with
                     | Error reason -> failure <- Some reason
                     | Ok result when result.Changed ->
-                        next <- setPartPaintRole entry.Name entry.SubmeshIndex entry.SubmeshCount result.UpdatedPaint next
+                        next <- PaintTarget.withPartPaint entry.Name entry.SubmeshIndex entry.SubmeshCount result.UpdatedPaint next
                     | Ok _ -> ()
     if failure.IsNone then
         for entry in beforeSettings.PartSurfaces do
@@ -379,28 +402,15 @@ let private planLayerRoleChange (zoneName: string) (zone: Zone.Zone) (layer: Env
                         | ValueNone -> Surface.emptyAssignments
                     let context = sprintf "zone '%s' layer '%s' part '%s' (submeshes %d..%d)" zoneName layer.Name entry.Name entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
                     let before : PaintRoles.RoleTarget =
-                        { Context = context; Parent = Some beforeSettings.Shader; Assignments = assignmentsFor beforeSettings; Paint = None; Membership = unavailable }
+                        { Context = context; Parent = Some beforeSettings.Shader; Assignments = assignmentsFor beforeSettings; Paint = Map.empty; Membership = unavailable }
                     let after : PaintRoles.RoleTarget =
-                        { Context = context; Parent = Some afterSettings.Shader; Assignments = assignmentsFor afterSettings; Paint = None; Membership = unavailable }
+                        { Context = context; Parent = Some afterSettings.Shader; Assignments = assignmentsFor afterSettings; Paint = Map.empty; Membership = unavailable }
                     match PaintRoles.validateAssignmentRoleChange zone.Library before after with
                     | Error reason -> failure <- Some reason
                     | Ok _ -> ()
     match failure with
     | Some reason -> Error reason
     | None -> Ok next
-
-/// Update actor presentation choices on a compatible shared definition (one undo step, persisted).
-let setActorSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (settings: Surface.ActorSettings) : bool =
-    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
-    match ShaderLibrary.trySetActorSettings name settings state.Shaders with
-    | Error reason ->
-        do Diagnostics.reportf "shader library: %s" reason
-        false
-    | Ok next when obj.ReferenceEquals(next, state.Shaders) -> true
-    | Ok next ->
-        if not (preflightLayered state state.Textures next) then false else
-        do Undo.commit shared &state (SetShaderLibrary (state.Shaders, next))
-        true
 
 // Apply `change` to an actor's authored physics as one undoable step, recorded against the
 // ref the edit was made for. No-op when the ref no longer resolves or the change is a no-op,
@@ -578,7 +588,7 @@ let private reportPruneWarnings (prefix: string) (warnings: string list) : unit 
 let private pruneLayerSettings (library: ShaderLibrary.ShaderLibrary) (settings: LayerSettings) : LayerSettings * string list =
     let single : Surface.Assignments = { Whole = Some settings.Shader; Slots = [||] }
     let prunedSingle, layerWarnings = ShaderLibrary.pruneAssignments library None single
-    let layerShader = prunedSingle.Whole |> Option.defaultValue Surface.emptyShaderAssignment
+    let layerShader = prunedSingle.Whole |> Option.defaultValue Surface.emptyStaticAssignment
     let partWarnings = ResizeArray<string>()
     let parts =
         settings.PartSurfaces
@@ -616,7 +626,7 @@ let setLayerSettings (shared: SharedState.SharedState) (state: byref<GameplaySta
         | Ok () when settings.Shader.Shader.IsNone && settings.Shader.Overrides.Inside.IsNone -> Ok ()
         | Ok () when settings.Shader = layer.Settings.Shader && settings.PartSurfaces = layer.Settings.PartSurfaces -> Ok ()
         | Ok () ->
-        match Surface.validateAssignment settings.Shader with
+        match Surface.validateStaticAssignment settings.Shader with
         | Error reason -> Error reason
         | Ok () ->
         match SurfaceResolver.validateLayerEligibilityFor zone.Library layer settings with
@@ -718,8 +728,8 @@ let setPropAssignments (shared: SharedState.SharedState) (state: byref<GameplayS
     | Error reason -> do Diagnostics.reportf "zone '%s' prop '%s': %s" state.ActiveZone prop.State.Base.Name reason
     | Ok () ->
     if prop.State.Surfaces = assignments then () else
-    let before = propRoleTarget state.ActiveZone prop prop.State.Surfaces prop.State.Paint
-    let after = propRoleTarget state.ActiveZone prop assignments prop.State.Paint
+    let before = propRoleTarget state.ActiveZone prop prop.State.Surfaces prop.State.Paints
+    let after = propRoleTarget state.ActiveZone prop assignments prop.State.Paints
     match PaintRoles.validateAssignmentRoleChange zone.Library before after with
     | Error reason -> do Diagnostics.reportf "zone '%s' prop '%s': %s" state.ActiveZone prop.State.Base.Name reason
     | Ok roleResult ->
@@ -727,14 +737,14 @@ let setPropAssignments (shared: SharedState.SharedState) (state: byref<GameplayS
         if roleResult.Changed then Map.ofList [ ref, roleResult.UpdatedPaint ] else Map.empty
     let requirements = requirementsFor state state.Shaders (Some state.ActiveZone) (Map.ofList [ ref, assignments ]) paintOverride Map.empty
     if preflightRequirements state state.Textures state.Shaders requirements then
+        let activeZone = state.ActiveZone
+        let paintCommands = changedPaintCommands prop.State.Paints roleResult.UpdatedPaint (fun mapId beforePaint afterPaint -> PropPaintSet (activeZone, ref, mapId, beforePaint, afterPaint))
         let cmd =
-            if roleResult.Changed && roleResult.UpdatedPaint.IsSome then
-                Batch [ PropSurfacesSet (state.ActiveZone, ref, prop.State.Surfaces, assignments)
-                        PropPaintSet (state.ActiveZone, ref, prop.State.Paint, roleResult.UpdatedPaint) ]
-            else PropSurfacesSet (state.ActiveZone, ref, prop.State.Surfaces, assignments)
+            if paintCommands.IsEmpty then PropSurfacesSet (activeZone, ref, prop.State.Surfaces, assignments)
+            else Batch (PropSurfacesSet (activeZone, ref, prop.State.Surfaces, assignments) :: paintCommands)
         do Undo.commit shared &state cmd
 
-let private assignmentAtScope (scope: int option) (assignments: Surface.Assignments) : Surface.ShaderAssignment option =
+let private assignmentAtScope (scope: int option) (assignments: Surface.Assignments) : Surface.StaticAssignment option =
     match scope with
     | None -> assignments.Whole
     | Some index ->
@@ -742,14 +752,14 @@ let private assignmentAtScope (scope: int option) (assignments: Surface.Assignme
     | ValueSome slot -> Some slot.Assignment
     | ValueNone -> None
 
-let private withAssignmentScope (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
+let private withAssignmentScope (scope: int option) (assignment: Surface.StaticAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
     | None -> { assignments with Whole = Some assignment }
     | Some index -> Surface.setSlot index assignment assignments
 
 /// Warnings that choosing `assignment` at `scope` would remove from `assignments` (calculated
 /// before committing so the Inspector can show the consequences alongside each shader choice).
-let switchWarnings (library: ShaderLibrary.ShaderLibrary) (parent: Surface.ShaderAssignment option) (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : string list =
+let switchWarnings (library: ShaderLibrary.ShaderLibrary) (parent: Surface.StaticAssignment option) (scope: int option) (assignment: Surface.StaticAssignment) (assignments: Surface.Assignments) : string list =
     let next = withAssignmentScope scope assignment assignments
     let _, warnings = ShaderLibrary.pruneAssignments library parent next
     warnings
@@ -761,7 +771,7 @@ let layerSwitchWarnings (library: ShaderLibrary.ShaderLibrary) (settings: LayerS
 
 /// Switch or clear one part/slot shader selection, preserving compatible overrides and removing
 /// incompatible ones with a warning in the same undoable commit.
-let switchPartAssignment (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (scope: int option) (assignment: Surface.ShaderAssignment) : unit =
+let switchPartAssignment (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (layerId: uint32) (partName: string) (submeshIndex: int) (submeshCount: int) (scope: int option) (assignment: Surface.StaticAssignment) : unit =
     let zone = GameplayState.activeZone state
     match Zone.tryLayer zone layerId with
     | ValueNone -> ()
@@ -777,7 +787,7 @@ let switchPartAssignment (shared: SharedState.SharedState) (state: byref<Gamepla
 
 /// Switch or clear one prop/slot shader selection, preserving compatible overrides and removing
 /// incompatible ones with a warning in the same undoable commit.
-let switchPropAssignment (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (scope: int option) (assignment: Surface.ShaderAssignment) : unit =
+let switchPropAssignment (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (ref: EntityRef) (scope: int option) (assignment: Surface.StaticAssignment) : unit =
     if ref.Kind <> EntityKind.Prop then () else
     let zone = GameplayState.activeZone state
     if not (zone.Props.IsAlive(handleOf ref)) then () else
@@ -789,7 +799,7 @@ let switchPropAssignment (shared: SharedState.SharedState) (state: byref<Gamepla
 
 /// Transient layer parameter preview (spec 124): no authored state, history or persistence.
 let previewLayerSettings (state: byref<GameplayState.GameplayState>) (layerId: uint32) (settings: LayerSettings) : unit =
-    match Surface.validateAssignment settings.Shader with
+    match Surface.validateStaticAssignment settings.Shader with
     | Error _ -> ()
     | Ok () -> do Zone.previewLayerSettings (GameplayState.activeZone state) layerId settings
 
@@ -883,7 +893,7 @@ let removeLayer (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
 let private zoneRegions (state: GameplayState.GameplayState) : (string * Zone.Zone) list =
     [ for KeyValue (name, zone) in state.Zones -> name, zone ]
 
-let private withScope (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
+let private withScope (scope: int option) (assignment: Surface.StaticAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
     | None -> { assignments with Whole = Some assignment }
     | Some index -> Surface.setSlot index assignment assignments
@@ -903,9 +913,9 @@ let private commitLibraryCandidate (shared: SharedState.SharedState) (state: byr
     for update in plan.LiveUpdates do
         match update with
         | ShaderUses.PropRoleUpdate (zoneName, ref, before, after) ->
-            commands.Add(PropPaintSet (zoneName, ref, before, after))
+            commands.AddRange(changedPaintCommands before after (fun mapId beforePaint afterPaint -> PropPaintSet (zoneName, ref, mapId, beforePaint, afterPaint)))
         | ShaderUses.PartRoleUpdate (zoneName, layerId, name, submeshIndex, submeshCount, before, after) ->
-            commands.Add(PartPaintSet (zoneName, layerId, name, submeshIndex, submeshCount, before, after))
+            commands.AddRange(changedPaintCommands before after (fun mapId beforePaint afterPaint -> PartPaintSet (zoneName, layerId, name, submeshIndex, submeshCount, mapId, beforePaint, afterPaint)))
     if plan.ScenariosChanged then
         commands.Add(SetScenario (state.Scenarios, plan.Scenarios))
     commands.Add(SetShaderLibrary (state.Shaders, next))
@@ -915,27 +925,9 @@ let private commitLibraryCandidate (shared: SharedState.SharedState) (state: byr
     do Undo.commit shared &state cmd
     true
 
-/// Create a definition in the project library (one undo step; persisted on the next frame).
-let createShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
+/// Validate a candidate library against textures, live/registered uses and paint requirements, then commit.
+let private commitEditedLibrary (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (edited: Result<ShaderLibrary.ShaderLibrary, string>) : bool =
     if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
-    match ShaderLibrary.tryCreate name composition state.Shaders with
-    | Error reason ->
-        do Diagnostics.reportf "shader library: %s" reason
-        false
-    | Ok next ->
-    match ShaderLibrary.validateTextureReferences state.Textures next with
-    | Error reason ->
-        do Diagnostics.reportf "shader library: %s" reason
-        false
-    | Ok () ->
-        commitLibraryCandidate shared &state next
-
-/// Edit a definition's composition, refusing as a whole when live or registered uses would be invalidated.
-let private editShaderDefinitionCore (allowGrassRemoval: bool) (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
-    if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
-    let edited =
-        if allowGrassRemoval then ShaderLibrary.tryEditRemovingGrass name composition state.Shaders
-        else ShaderLibrary.tryEdit name composition state.Shaders
     match edited with
     | Error reason ->
         do Diagnostics.reportf "shader library: %s" reason
@@ -954,13 +946,21 @@ let private editShaderDefinitionCore (allowGrassRemoval: bool) (shared: SharedSt
         false
     | Ok () -> commitLibraryCandidate shared &state next
 
-let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
-    editShaderDefinitionCore false shared &state name composition
+/// Create a definition in the project library (one undo step; persisted on the next frame).
+let createShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (program: Surface.Program) : bool =
+    commitEditedLibrary shared &state (ShaderLibrary.tryCreate name program state.Shaders)
 
-/// Explicit Remove-grass edit: the only path that may convert a grass-configured layered
-/// definition back to imported/texture (one undoable shared edit).
-let editShaderDefinitionRemovingGrass (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
-    editShaderDefinitionCore true shared &state name composition
+/// Edit a definition's program, refusing as a whole when live or registered uses would be invalidated.
+let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (program: Surface.Program) : bool =
+    commitEditedLibrary shared &state (ShaderLibrary.tryEdit name program state.Shaders)
+
+/// In-place Standard → Grass conversion (one undo step, identity and ground/paint preserved).
+let convertShaderToGrass (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
+    commitEditedLibrary shared &state (ShaderLibrary.convertToGrass name state.Shaders)
+
+/// In-place Grass → Standard conversion (discards only the grass effect; one undo step).
+let convertShaderToStandard (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) : bool =
+    commitEditedLibrary shared &state (ShaderLibrary.convertToStandard name state.Shaders)
 
 /// Duplicate a definition under a new unique name (no placements).
 let duplicateShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (newName: string) : bool =
@@ -1144,6 +1144,3 @@ let deleteTextureResource (shared: SharedState.SharedState) (state: byref<Gamepl
         false
     | Ok next -> applyTextureCandidate shared &state state.Textures next None
 
-/// Inline warning/refusal shown before a composition switch that would remove actor settings.
-let compositionConversionNotice (state: GameplayState.GameplayState) (name: string) (candidate: Surface.Composition) : string option =
-    ShaderUsage.compositionConversionNotice state name candidate

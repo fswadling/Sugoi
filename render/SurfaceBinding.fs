@@ -24,12 +24,10 @@ let private alphaModeCode (mode: Gltf.AlphaMode) : float32 =
 
 let samplerCount (technique: Technique) : uint32 =
     match technique with
-    | StaticCel | StaticWindowCel | StaticDiagnostic | ActorCel | ActorOutline -> 1u
-    | StaticPbr | StaticWindowPbr -> 4u
-    | StaticTextureCel -> 3u
+    | StaticPbr | StaticWindowPbr | StaticDiagnostic -> 4u
     | StaticTexturePbr -> 5u
-    | StaticLayeredCel -> 7u
     | StaticLayeredPbr -> 11u
+    | ActorCel | ActorOutline -> 1u
 
 /// Fixed conspicuous diagnostic material for the engine-owned missing-shader presentation.
 let diagnosticMaterial (material: Material) : Material =
@@ -137,15 +135,10 @@ let staticPipeline (pipelines: StaticPipelineSet) (technique: Technique) (materi
         match technique with
         | StaticPbr ->
             if material.AlphaMode = Gltf.Blend then pipelines.PbrBlend else pipelines.PbrOpaque
-        | StaticCel ->
-            if material.AlphaMode = Gltf.Blend then pipelines.CelBlend else pipelines.CelOpaque
         | StaticWindowPbr -> pipelines.PbrWindow
-        | StaticWindowCel -> pipelines.CelWindow
         | StaticTexturePbr -> pipelines.TexturePbrOpaque
-        | StaticTextureCel -> pipelines.TextureCelOpaque
         | StaticLayeredPbr -> pipelines.LayeredPbrOpaque
-        | StaticLayeredCel -> pipelines.LayeredCelOpaque
-        | StaticDiagnostic -> pipelines.CelOpaque
+        | StaticDiagnostic -> pipelines.PbrOpaque
         | ActorCel | ActorOutline ->
             invalidOp (sprintf "surface binding: technique %A is not a static technique" technique)
     if material.DoubleSided then set.DoubleSided

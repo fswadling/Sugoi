@@ -77,12 +77,19 @@ let captureStaging (zone: Zone) : ZoneStaging =
 // identical pixels/layout, so staging comparisons use semantic paint equality rather than the
 // reference equality Map carries for runtime change detection. ──
 
+let private samePaintSet (a: SplatMap.PaintSet) (b: SplatMap.PaintSet) : bool =
+    Map.count a = Map.count b &&
+    Map.forall (fun mapId paint ->
+        match Map.tryFind mapId b with
+        | Some other -> SplatMap.samePaint (Some paint) (Some other)
+        | None -> false) a
+
 let private samePartPaints (a: SplatMap.PartPaint array) (b: SplatMap.PartPaint array) : bool =
     a.Length = b.Length &&
     Array.forall (fun (x: SplatMap.PartPaint) ->
         match EnvironmentLayer.findPartPaint b x.Name x.SubmeshIndex x.SubmeshCount with
         | ValueNone -> false
-        | ValueSome y -> SplatMap.samePaint x.Paint y.Paint) a
+        | ValueSome y -> samePaintSet x.Paints y.Paints) a
 
 let private sameLayerSettings (a: LayerSettings) (b: LayerSettings) : bool =
     a.Visible = b.Visible
@@ -98,7 +105,7 @@ let private samePropState (a: PropState) (b: PropState) : bool =
     && a.SubmeshIndex = b.SubmeshIndex
     && a.SubmeshCount = b.SubmeshCount
     && a.Surfaces = b.Surfaces
-    && SplatMap.samePaint a.Paint b.Paint
+    && samePaintSet a.Paints b.Paints
 
 let private sameLayerTemplate (a: LayerTemplate) (b: LayerTemplate) : bool =
     a.Name = b.Name

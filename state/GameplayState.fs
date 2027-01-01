@@ -46,8 +46,8 @@ type GameplayState =
       mutable TextureStore : ProjectTextures.Store
       // GPU paint textures and layer arrays (spec 127), opened with the project.
       mutable PaintStore : PaintStore.PaintStore option
-      // The project's default actor shader name (spec 125); None means no default is designated.
-      mutable DefaultActorShader : string option
+      // The project's default actor shader reference (spec 125, typed spec 132); None means no default is designated.
+      mutable DefaultActorShader : Surface.ActorShaderReference option
       // The project file's persistence/watch state (spec 105): a reference store owned here so copies of
       // this struct share one watch state rather than forking it.
       Project : Project.Store
@@ -414,7 +414,13 @@ let cancelPaintStroke (state: byref<GameplayState>) : unit =
     match state.Editor.PaintStroke with
     | None -> ()
     | Some stroke ->
-        ignore (Zone.setPaintUnchecked (activeZone state) stroke.Scope stroke.StartPaint)
+        let zone = activeZone state
+        let paints = Zone.getPaint zone stroke.Scope
+        let restored =
+            match stroke.StartPaint with
+            | Some paint -> Map.add stroke.Map paint paints
+            | None -> Map.remove stroke.Map paints
+        ignore (Zone.setPaintUnchecked zone stroke.Scope restored)
         state.Editor <- { state.Editor with PaintStroke = None }
 
 /// Apply a transient library value to live resolution only (shared-default drag preview, spec 124).
@@ -479,7 +485,7 @@ let private applyLiveRoleUpdates (plan: ShaderUses.LibraryRolePlan) (state: byre
 
 /// Validate an incoming external project snapshot: texture references/availability, default actor
 /// shader, registry and shared-edit eligibility.
-let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
     match Project.damagedPaintInRegistry registry with
     | Some detail -> Error (sprintf "external reload refused: damaged paint (%s); repair or reset it first" detail)
     | None ->
@@ -529,13 +535,13 @@ let validateExternalReloadWith (textures: TextureLibrary.TextureLibrary) (librar
             Error (List.head reasons)
     | _ -> Ok ()
 
-let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
+let validateExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: ScenarioRegistry.Registry) (assets: Assets.AssetManager) (state: GameplayState) : Result<unit, string> =
     validateExternalReloadWith state.Textures library defaultActorShader registry assets state
 
 /// Accept a validated external reload: replace library/default/scenarios, refresh affected live uses
 /// and clear history/drafts. Static surfaces refresh only for composition changes or an active static
 /// preview/draft that must be cancelled.
-let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLibrary.TextureLibrary) (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
     let hadStaticPreview = hasShaderPreviews state
     let zones = state.Zones
     let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }
@@ -573,7 +579,7 @@ let acceptExternalReloadWith (assets: Assets.AssetManager) (textures: TextureLib
             SkyPickError = None
             SkyPendingPanoramic = false }
 
-let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: string option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
+let acceptExternalReload (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: Surface.ActorShaderReference option) (registry: ScenarioRegistry.Registry) (state: byref<GameplayState>) : unit =
     let hadStaticPreview = hasShaderPreviews state
     let zones = state.Zones
     let regions = seq { for KeyValue (name, zone) in zones do yield name, zone }

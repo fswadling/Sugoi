@@ -62,8 +62,8 @@ void main() {
 
     // PBR scalar parameter bindings evaluate after texture blending and before lighting, including
     // at zero coverage without a paint map (constants, explicit zero, OriginalMaterial).
-    roughness = clamp(evalBinding(mat.uRoughBinding, roughness, coverage), 0.05, 1.0);
-    metallic = clamp(evalBinding(mat.uMetalBinding, metallic, coverage), 0.0, 1.0);
+    roughness = clamp(evalBinding(mat.uRoughBinding, roughness, vSplatUV), 0.05, 1.0);
+    metallic = clamp(evalBinding(mat.uMetalBinding, metallic, vSplatUV), 0.0, 1.0);
 
     vec3 color = pbrLighting(albedo, N, roughness, metallic, emissive, vWorldPos);
     color = pow(color, vec3(1.0 / 2.2));

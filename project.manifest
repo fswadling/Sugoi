@@ -1,4 +1,4 @@
-[[Version 13]
+[[Version 14]
  [Textures
   [Some
    [[[Name "Worn earth"]
@@ -14,66 +14,115 @@
      [Metallic None]
      [Emissive None]]]]]
  [Shaders
-  [[[Name ActorStandard]
-    [Composition
-     [[Lighting Cel] [Surface Imported]]]
-    [ActorSettings
-     [Some
-      [[FaceLighting [Some True]]
-       [Outlines [Some True]]]]]]
+  [[[Name ActorStandard] [Program AnimeActor]]
    [[Name Grass]
-    [Composition
-     [[Lighting Pbr]
-      [Surface
-       [Layered
-        [[Base ImportedBase]
-         [Red None]
-         [Green None]
+    [Program
+     [Grass
+      [[Base ImportedBase]
+       [PrimaryName Ground]
+       [ExtraMaps
+        [[[Id 136bad34-1b7b-4985-b1d6-97f435426c13]
+          [Name Meadow]
+          [Channels
+           [[Red [Some "Sunlit clearings"]]
+            [Green [Some "Wind exposure"]]
+            [Blue [Some "Honey tips"]]
+            [Alpha [Some "Long sweeps"]]]]]]]
+       [Channels
+        [[Red [Independent "Lawn density"]]
+         [Green [Independent "Blade height"]]
          [Blue
-          [Some
-           [[Resource "Worn earth"] [TileMetres 2]]]]
-         [Alpha None]
-         [Channels
-          [[[Channel Red] [Name "Lawn density"] [Role Independent]]
-           [[Channel Green] [Name "Blade height"] [Role Independent]]]]
-         [Roughness
-          [Some [Constant 1]]]
-         [Metallic None]
-         [Grass
-          [Some
-           [[Enabled True]
-            [Density [Painted Red 0 250]]
-            [Height [Painted Green 0.055 0.39]]
-            [Width [Constant 0.032]]
-            [Curvature [Constant 0.32]]
-            [Variation [Constant 0.62]]
-            [WindResponse [Constant 0.85]]
-            [MaxSlopeDegrees 60]
-            [ColourMode Surface]
-            [Tint
-             [[X 1] [Y 1] [Z 1]]]
-            [Custom
-             [[X 0.25] [Y 0.55] [Z 0.15]]]
-            [Contrast
-             [Some
-              [[ClumpBrightness 1]
-               [ClumpContrast 0.075]
-               [ColourGrouping 0.6]
-               [ColourPatchScale 0.18]
-               [WarmTint
-                [[X 1] [Y 0.85] [Z 0.6]]]
-               [Shading
-                [[RootShadeSparse 0.9] [RootShadeDense 0.78] [TipLighten 1.06] [Transmission 0.4] [LeafGain 1.6] [PerBladeLean 0.1] [CurvatureLean 0.45] [ClumpLean 0.45] [BandLow 0.58] [BandHigh 0.78] [BandSoftness 0.06] [DiffuseFloor 0.15] [SlopeBias 3]]]]]]]]]]]]]]]
+          [Blend
+           Blue
+           [Some
+            [[Resource "Worn earth"] [TileMetres 2]]]]]
+         [Alpha Unused]]]
+       [Roughness
+        [Some [Constant 1]]]
+       [Metallic None]]
+      [[Enabled True]
+       [Density
+        [Painted
+         [[Map Primary] [Channel Red]]
+         0
+         250]]
+       [Height
+        [Painted
+         [[Map Primary] [Channel Green]]
+         0.055
+         0.39]]
+       [Width [Constant 0.032]]
+       [Curvature
+        [Painted
+         [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+          [Channel Alpha]]
+         0.17
+         0.52]]
+       [Variation
+        [Painted
+         [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+          [Channel Alpha]]
+         0.48
+         0.78]]
+       [WindResponse
+        [Painted
+         [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+          [Channel Green]]
+         0.29
+         1]]
+       [MaxSlopeDegrees [Constant 60]]
+       [ColourMode Tinted]
+       [Tint
+        [[X 0.86] [Y 1] [Z 0.51]]]
+       [Custom
+        [[X 0.25] [Y 0.55] [Z 0.15]]]
+       [Contrast
+        [[ClumpBrightness
+          [Painted
+           [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+            [Channel Red]]
+           0.76
+           1.19]]
+         [ClumpContrast [Constant 0.135]]
+         [ColourGrouping [Constant 0.73]]
+         [ColourPatchScale [Constant 0.29]]
+         [WarmTint
+          [[X 1] [Y 0.87] [Z 0.46]]]
+         [Shading
+          [[RootShadeSparse [Constant 0.88]]
+           [RootShadeDense [Constant 0.54]]
+           [TipLighten
+            [Painted
+             [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+              [Channel Blue]]
+             1.04
+             1.39]]
+           [Transmission
+            [Painted
+             [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+              [Channel Blue]]
+             0.24
+             0.83]]
+           [LeafGain [Constant 1.6]]
+           [PerBladeLean [Constant 0.1]]
+           [CurvatureLean [Constant 0.45]]
+           [ClumpLean [Constant 0.45]]
+           [DiffuseFloor [Constant 0.15]]
+           [SlopeBias [Constant 3]]]]]]]]]]
    [[Name SchoolGlass]
-    [Composition
-     [[Lighting Pbr]
-      [Surface
-       [WindowFade
-        Imported
-        [[X 0] [Y 0] [Z -1]]]]]]]
+    [Program
+     [Window
+      [[X 0] [Y 0] [Z -1]]]]]
    [[Name Standard]
-    [Composition
-     [[Lighting Pbr] [Surface Imported]]]]]]
+    [Program
+     [Standard
+      [[Base ImportedBase]
+       [PrimaryName Ground]
+       [ExtraMaps []]
+       [Channels
+        [[Red Unused] [Green Unused] [Blue Unused] [Alpha Unused]]]
+       [Roughness None]
+       [Metallic None]]]]]]]
  [DefaultActorShader [Some ActorStandard]]
  [Scenarios
   [[[Name "Midori School"]
@@ -2048,17 +2097,29 @@
                     [[[Name Lawn]
                       [SubmeshIndex 133]
                       [SubmeshCount 1]
-                      [Paint
-                       [Some
-                        [[Hash eb3554716e4a7f06e089042886c7097a472518102607e62792ffe0a51531db29]
-                         [OriginX -57.5]
-                         [OriginZ -45]
-                         [ExtentX 115]
-                         [ExtentZ 90]
-                         [Width 944]
-                         [Height 944]
-                         [Roles
-                          [[Red Independent] [Green Independent] [Blue Blend] [Alpha Blend]]]]]]]]]]]
+                      [Paints
+                       [[[Map Primary]
+                         [Reference
+                          [[Hash eb3554716e4a7f06e089042886c7097a472518102607e62792ffe0a51531db29]
+                           [OriginX -57.5]
+                           [OriginZ -45]
+                           [ExtentX 115]
+                           [ExtentZ 90]
+                           [Width 944]
+                           [Height 944]
+                           [Roles
+                            [[Red Independent] [Green Independent] [Blue Blend] [Alpha Blend]]]]]]
+                        [[Map [Extra 136bad34-1b7b-4985-b1d6-97f435426c13]]
+                         [Reference
+                          [[Hash fc36a77bcebcecdcbe0fe0f84b86b12e54c929529dcef66dbab1f80aab4e15ef]
+                           [OriginX -57.5]
+                           [OriginZ -45]
+                           [ExtentX 115]
+                           [ExtentZ 90]
+                           [Width 944]
+                           [Height 944]
+                           [Roles
+                            [[Red Independent] [Green Independent] [Blue Independent] [Alpha Independent]]]]]]]]]]]]]
                  [Link Linked]
                  [Parts []]
                  [PartMotions

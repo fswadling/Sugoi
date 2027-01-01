@@ -222,7 +222,7 @@ let ``staging capture preserves loaded and unloaded settings across a mixed seve
     let zone = TestSupport.newZone ()
     let state = stateWithZone zone
     let savedPart : PropState =
-        { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
+        { Base = entity "wall"; AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
     for i in 0 .. 16 do
         let assetId = if i % 2 = 0 then "room" else "twin"
         let link = if i % 3 = 0 then Editable else Linked
@@ -456,13 +456,13 @@ let ``registration captures dormant paint roles and staging equality compares th
     do Zone.setPropSurfaces zone ref { Whole = Some (testAssignment "Standard"); Slots = [||] }
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Independent SplatMap.Blend
     let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] roles
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted map)) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted map))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     do register shared &state
     let captured = (tryContents "Intro" state.Scenarios).Value
     let capturedProp = (Map.find GameplayState.startZone captured.Zones).Staging.Props.[0]
-    match capturedProp.Paint with
+    match TestSupport.paintOf capturedProp.Paints with
     | Some (SplatMap.Painted capturedMap) ->
         Assert.Equal(roles, capturedMap.Roles)
         Assert.Equal<byte array>(map.Weights, capturedMap.Weights)
@@ -470,18 +470,18 @@ let ``registration captures dormant paint roles and staging equality compares th
     // Staging equality distinguishes retained roles while keeping bytes/layout equal.
     let withOtherRoles =
         { ZoneTemplate.empty with
-            Props = [| { capturedProp with Paint = Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles }) } |] }
+            Props = [| { capturedProp with Paints = TestSupport.paintSetOf (Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles })) } |] }
     let withRoles = { ZoneTemplate.empty with Props = [| capturedProp |] }
-    Assert.True(ScenarioZone.sameStaging withRoles { ZoneTemplate.empty with Props = [| { capturedProp with Paint = Some (SplatMap.Painted map) } |] })
+    Assert.True(ScenarioZone.sameStaging withRoles { ZoneTemplate.empty with Props = [| { capturedProp with Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) } |] })
     Assert.False(ScenarioZone.sameStaging withRoles withOtherRoles)
     // A new registration captures the current live retained roles.
-    match Zone.setPropPaint zone ref (Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles })) with
+    match Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some (SplatMap.Painted { map with Roles = SplatMap.allBlendRoles }))) with
     | Error reason -> Assert.Fail reason
     | Ok () -> ()
     do register shared &state
     let reRegistered = (tryContents "Intro" state.Scenarios).Value
     let reProp = (Map.find GameplayState.startZone reRegistered.Zones).Staging.Props.[0]
-    match reProp.Paint with
+    match TestSupport.paintOf reProp.Paints with
     | Some (SplatMap.Painted updated) -> Assert.Equal(SplatMap.allBlendRoles, updated.Roles)
     | _ -> Assert.Fail "re-registration must capture updated roles"
 

@@ -1,8 +1,9 @@
 #ifndef LAYERED_MATERIAL_GLSL
 #define LAYERED_MATERIAL_GLSL
 
-// Layered material block and sampling (spec 127). Define LAYERED_CEL before including to omit
-// the PBR-only roughness/metallic samplers.
+// Layered material block and sampling (spec 127/132), PBR only. The paint sampler is a 2D array:
+// layer zero is always the primary map, consumed extras follow in canonical order, and painted
+// scalar bindings carry `4 × slice + channel` in their `y` lane (-1 = missing coverage).
 
 layout(set = 3, binding = 0) uniform LayeredMaterialUniform {
     vec4 uBaseColor;
@@ -16,15 +17,14 @@ layout(set = 3, binding = 0) uniform LayeredMaterialUniform {
     vec4 uLightColor;
     vec4 uAmbient;
     vec4 uCameraPos;
-    vec4 uChannelRole;    // x/y/z/w = Red/Green/Blue/Alpha: 0 Blend, 1 Independent
-    vec4 uRoughBinding;   // x mode, y channel index, z explicit zero, w constant/full
-    vec4 uMetalBinding;   // x mode, y channel index, z explicit zero, w constant/full
+    vec4 uChannelRole;    // x/y/z/w = Red/Green/Blue/Alpha: 0 Blend, 1 Independent or Unused
+    vec4 uRoughBinding;   // x mode, y packed 4*slice+channel, z explicit zero, w constant/full
+    vec4 uMetalBinding;   // x mode, y packed 4*slice+channel, z explicit zero, w constant/full
 } mat;
 
 layout(set = 2, binding = 0) uniform sampler2D uBaseAlbedo;
 layout(set = 2, binding = 1) uniform sampler2D uBaseNormal;
 layout(set = 2, binding = 2) uniform sampler2D uBaseEmissive;
-#ifndef LAYERED_CEL
 layout(set = 2, binding = 3) uniform sampler2D uBaseRoughness;
 layout(set = 2, binding = 4) uniform sampler2D uBaseMetallic;
 layout(set = 2, binding = 5) uniform sampler2DArray uLayerAlbedo;
@@ -32,20 +32,21 @@ layout(set = 2, binding = 6) uniform sampler2DArray uLayerNormal;
 layout(set = 2, binding = 7) uniform sampler2DArray uLayerEmissive;
 layout(set = 2, binding = 8) uniform sampler2DArray uLayerRoughness;
 layout(set = 2, binding = 9) uniform sampler2DArray uLayerMetallic;
-layout(set = 2, binding = 10) uniform sampler2D uSplatMap;
-#else
-layout(set = 2, binding = 3) uniform sampler2DArray uLayerAlbedo;
-layout(set = 2, binding = 4) uniform sampler2DArray uLayerNormal;
-layout(set = 2, binding = 5) uniform sampler2DArray uLayerEmissive;
-layout(set = 2, binding = 6) uniform sampler2D uSplatMap;
-#endif
+layout(set = 2, binding = 10) uniform sampler2DArray uSplatMap;
 
-// Raw channel coverage at the clamped local-XZ UV; zero outside the paint footprint.
-vec4 splatCoverage(vec2 uv) {
+// Raw channel coverage of one paint-array slice at the clamped local-XZ UV; zero outside the paint
+// footprint, and zero coverage for a missing slice.
+vec4 splatCoverageAt(vec2 uv, int slice) {
+    if (slice < 0) return vec4(0.0);
     vec2 clamped = clamp(uv, vec2(0.0), vec2(1.0));
-    vec4 coverage = texture(uSplatMap, clamped);
+    vec4 coverage = texture(uSplatMap, vec3(clamped, float(slice)));
     coverage *= step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
     return coverage;
+}
+
+// The primary map's coverage drives layer weights and the grass ground albedo.
+vec4 splatCoverage(vec2 uv) {
+    return splatCoverageAt(uv, 0);
 }
 
 // Texture-blend weights use only channels that have an enabled texture layer and Blend role.
@@ -70,15 +71,22 @@ vec4 splatWeights(vec2 uv) {
     return splatWeights(splatCoverage(uv));
 }
 
-float evalBinding(vec4 binding, float underlying, vec4 coverage) {
+// Scalar parameter binding at a sample: no override returns the underlying value, a constant
+// bypasses lookup, and a painted binding samples the coverage of its own source slice and channel
+// (missing coverage evaluates the zero endpoint without sampling).
+float evalBinding(vec4 binding, float underlying, vec2 uv) {
     int mode = int(binding.x + 0.5);
     if (mode == 0) return underlying;
     if (mode == 1) return binding.w;
-    int channel = int(binding.y + 0.5);
+    float zero = mode == 3 ? underlying : binding.z;
+    if (binding.y < -0.5) return zero;
+    int index = int(binding.y + 0.5);
+    int slice = index / 4;
+    int channel = index - slice * 4;
+    vec4 coverage = splatCoverageAt(uv, slice);
     float w = clamp(channel == 0 ? coverage.r :
                     channel == 1 ? coverage.g :
                     channel == 2 ? coverage.b : coverage.a, 0.0, 1.0);
-    float zero = mode == 3 ? underlying : binding.z;
     return mix(zero, binding.w, w);
 }
 
@@ -154,7 +162,6 @@ vec3 layeredGroundAlbedo(vec2 importedUV, vec2 metric, vec4 coverage) {
     return albedo;
 }
 
-#ifndef LAYERED_CEL
 float baseRoughness(vec2 uv) {
     if (mat.uBaseInfo.x > 0.5) {
         return mat.uBaseMode.z > 0.5 ? clamp(texture(uBaseRoughness, uv).r, 0.05, 1.0) : 0.8;
@@ -168,6 +175,5 @@ float baseMetallic(vec2 uv) {
     }
     return mat.uFactors.x * (mat.uBaseMode.z > 0.5 ? texture(uBaseRoughness, uv).b : 1.0);
 }
-#endif
 
 #endif

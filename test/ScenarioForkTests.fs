@@ -34,7 +34,7 @@ let private triggerState (name: string) : TriggerState =
 /// A scenario zone with an actor, a chained waypoint pair and a trigger.
 let private fullZone () : ScenarioZone =
     { Staging = ZoneTemplate.empty
-      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some "StandardCel" } |]
+      Actors = [| { Base = entity "pupil"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some (Surface.ActorShaderReference "Anime") } |]
       Waypoints =
         [| { Base = entity "wp-a"; Next = Some 1 }
            { Base = entity "wp-b"; Next = None } |]
@@ -257,7 +257,7 @@ let ``redoing a fork that creates a zone with an actor succeeds`` () =
     match Zone.tryActorByName restored "pupil" with
     | Some ref ->
         let actor = &restored.Actors.Get(handleOf ref)
-        Assert.Equal(Some "StandardCel", actor.State.Shader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), actor.State.Shader)
     | None -> Assert.Fail "expected the forked actor after redo"
 
 [<Fact>]
@@ -568,13 +568,13 @@ let ``forking restages retained paint roles and undo restores prior staging`` ()
           SubmeshIndex = 0
           SubmeshCount = 1
           Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-          Paint = Some (SplatMap.Painted map) }
+          Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     let scenarioStaging = { ZoneTemplate.empty with Props = [| propState |] }
     do register shared &state (contents [ GameplayState.startZone, { emptyZone with Staging = scenarioStaging } ] Cue.Fin)
     do ScenarioPanel.fork shared &state "Intro"
     Assert.Equal<ZoneStaging>(scenarioStaging, ScenarioZone.captureStaging start)
     let liveProp = start.Props.Get { Index = 0u; Generation = 0u }
-    match liveProp.State.Paint with
+    match TestSupport.paintOf liveProp.State.Paints with
     | Some (SplatMap.Painted live) ->
         Assert.Equal(roles, live.Roles)
         Assert.Equal<byte array>(map.Weights, live.Weights)
@@ -621,7 +621,7 @@ let ``a fork refuses a target whose props the scenario's staging would not fit``
     let start = GameplayState.activeZone state
     let bigProps =
         Array.init (int start.Props.Capacity + 1) (fun i ->
-            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None })
+            { Base = entity (sprintf "p%d" i); AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty })
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = { (staging ()) with Props = bigProps } } ] Cue.Fin
     do register shared &state c
 
@@ -646,7 +646,7 @@ let private editablePart (name: string) (x: float32) : PropState =
     { Base = { entity name with Transform = { transformIdentity with Position = Vector3(x, 0.0f, 0.0f) } }
       AssetId = None
       SubmeshIndex = 0
-      SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
+      SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
 
 let private requireSome (value: 'T option) : 'T =
     match value with
@@ -1203,7 +1203,7 @@ let ``identical unresolved props in the same zone across scenarios report distin
               SubmeshIndex = 0
               SubmeshCount = 0
               Surfaces = assignments
-              Paint = None }
+              Paints = Map.empty }
         { Staging = { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |]; Wind = Grass.defaultWind }
           Actors = [||]
           Waypoints = [||]

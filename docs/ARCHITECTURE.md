@@ -58,16 +58,16 @@ heap-allocated per entity.
     `Dynamic` is a Jolt dynamic capsule; `Kinematic` is a kinematic capsule whose
     cue movement is shape-cast against geometry; `NoPhysics` has no body. New
     placements default to `Kinematic`, and a record without the field (an older
-    project) is `Dynamic`. An actor also carries an optional `Shader : string option`
-    reference to one actor-compatible project definition (`specs/125-integrate-actor-shaders`),
-    resolved into its renderer's `Appearance` on spawn, occupy, reassignment and shared-edit
-    refresh. The project's `DefaultActorShader` supplies an explicit reference for newly
-    created actors when set and is never retroactive; an unassigned actor renders the
-    fixed diagnostic material with scene-independent lighting and blocks registration.
-    Actor-compatible definitions are imported `Cel` without a window fade; their optional
-    `ActorSettings` group independently selects face lighting and outlines (both enabled by
-    default). Actors keep the separate skinned submission path, with `ActorCel` always and
-    `ActorOutline` only when outlines are enabled and the actor is not diagnostic.
+    project) is `Dynamic`. An actor also carries an optional `Shader : Surface.ActorShaderReference option`
+    reference to one `AnimeActor` project definition (`specs/125-integrate-actor-shaders`,
+    `specs/132-simplify-shader-programs`), resolved into its renderer's `Appearance` on spawn, occupy,
+    reassignment and shared-edit refresh. The project's `DefaultActorShader` (`ActorShaderReference
+    option`) supplies an explicit reference for newly created actors when set and is never
+    retroactive; an unassigned actor renders the fixed diagnostic material with scene-independent
+    lighting and blocks registration. An actor definition is exactly `AnimeActor`: no settings and
+    no toggles. Actors keep the separate skinned submission path, with `ActorCel` (body and face
+    lighting) always and `ActorOutline` for the outline pass; a diagnostic appearance submits no
+    outline.
   - `EnvironmentLayer` (`specs/114-environment-layers`, `specs/118-layer-proximity-streaming`) — one placed copy
     of an environment asset: stable `Id`, name, `AssetId`, `Placement` (translation, rotation, positive
     uniform scale), `Settings` (`Visible`, `Collision`, `Streaming`, `Shader`, `PartSurfaces`), `Link` (`Linked` or `Editable`),
@@ -76,24 +76,30 @@ heap-allocated per entity.
     `ProximityDwellSeconds`. `Streaming` is `Manual of Loaded : bool` (the editor toggle) or
     `Proximity of LayerProximity` (load/unload margins and dwell, evaluated per frame against the
     active zone's bound player and the layer's world AABB from the source's JSON scene bounds).
-    `Shader` is the layer's required explicit shader selection (`Surface.ShaderAssignment`: a definition
-    name plus optional parameter overrides), inherited by every part and material slot unless they select
+    `Shader` is the layer's required explicit shader selection (`Surface.StaticAssignment`: an optional
+    `StaticShaderReference` plus optional `ParameterOverrides`), inherited by every part and material slot unless they select
     their own. There is no implicit PBR default: an unselected layer, standalone prop or unresolved
     selection renders the engine-owned diagnostic presentation (`StaticDiagnostic`, fixed magenta material),
     while an unselected part or slot with a valid parent is valid inheritance. `PartSurfaces` holds
     layer-owned surface assignments (`Surface.PartSurface`: exact part name, submesh range and whole/slot
-    `Assignments`) for composable surfaces (`specs/123-compose-surface-shading`, `specs/124-add-shader-library`).
-    A composition pairs `Pbr | Cel` lighting with a recursive surface expression (`Imported` or
-    `WindowFade (input, inside)`); the directional 6–7 m fade is eligible only on `Gltf.Blend` submeshes,
-    independently of the lighting choice. A fade definition contributes both its window and base-lighting
-    techniques to `ShaderLibrary.requiredPrograms` because opaque or ineligible submeshes omit the fade and
-    retain lighting. Layer-scope eligibility evaluates the inheriting scope: a mixed layer is eligible when
+    `Assignments`) for the four programs (`specs/123-compose-surface-shading`,
+    `specs/124-add-shader-library`, `specs/132-simplify-shader-programs`).
+    A definition carries exactly one `Surface.Program`: `Static (Standard of Ground | Window of Inside |
+    Grass of Ground * Grass.GrassEffect)` or `Actor AnimeActor` — no lighting selector, no expression
+    tree and no actor settings. The Standard/Grass `Ground` is a base (`ImportedBase` or
+    `ProjectBase of LayeredTexture`), a fixed four-field `GroundChannels` record
+    (`ChannelDefinition = Unused | Blend of Name * Texture option | Independent of Name`), ordered
+    `ExtraMaps` (independent-only lanes) and optional roughness/metallic `ScalarBinding`s whose painted
+    sources name a `PaintMapId` (`Primary | Extra of Guid`) and channel (`PaintSource`). A `Window`'s
+    directional 6–7 m fade applies only to `Gltf.Blend` submeshes; `Overrides.Inside` is honoured only
+    when the resolved definition is a `Window`. Layer-scope eligibility evaluates the inheriting scope: a
+    mixed layer is eligible when
     at least one inheriting submesh supports the fade, independently selected children are excluded, and an
     entirely opaque known scope rejects the fade. Editing, registration, reload and deferred geometry diagnostics share one eligibility rule:
     explicit whole/slot fade selections are targets, parameter-only overrides inherit their parent scope, a
     missing material slot or unavailable layout defers, and a child shader-ownership change revalidates the
     affected parent scope. Assignments are validated; unresolved targets and missing
-    material slots are kept and reported rather than dropped, including ordinary lighting overrides,
+    material slots are kept and reported rather than dropped, including parameter-only overrides,
     for both environment parts and standalone props. An assignment whose part key matches multiple live
     parts is ambiguous: it never binds to any of them (all inherit their layer selection), reports an
     ambiguity diagnostic and refuses new edits. Eligibility, shared-edit and reload validation use the
@@ -111,9 +117,9 @@ heap-allocated per entity.
     removal. Derived resolved slices live on `EnvironmentRender.Slice` (placement-owned, refreshed by
     `world/SurfaceResolver.fs`) and never mutate shared submeshes; entirely unassigned slices share
     `Array.empty`. Surface diagnostics identify the scenario (known through scenario materialisation,
-    staging and project decode), zone, owner, assignment scope (`Whole` or `Slot N`), expression path
-    (`WindowFade > Imported`) and reason, so identically named owners in separate zones and scenarios
-    stay distinct. Unloaded layers keep authored settings
+    staging and project decode), zone, owner, assignment scope (`Whole` or `Slot N`), the named
+    definition (`Whole > Shader '<name>': reason`) and cause, so identically named owners in separate
+    zones and scenarios stay distinct. Unloaded layers keep authored settings
     and resolve when they next attach; restoring
     a deleted part on a non-active layer restores authored state only, and standalone prop state
     (including surfaces) is preserved through staging by `Zone.spawnPropState`. Destroying a layer's
@@ -124,28 +130,31 @@ heap-allocated per entity.
     pose; definitions are validated (`0 < |degrees| < 180`), survive rename/duplicate/reset/link changes,
     and are persisted with the project (`specs/122-part-motion`).
     A zone holds an ordered compact array of layers; inactive zones are not requested, streamed or pinned.
-  - **Project shader library** (`core/ShaderLibrary.fs`, `specs/124-add-shader-library`, `specs/125-integrate-actor-shaders`) — the project-owned
-    ordered map of reusable `ShaderDefinition` values (`Name`, `Composition`, optional `ActorSettings`), shared by every scenario and
-    zone. Definitions are trimmed case-sensitive unique names with one of the four supported static
-    compositions; they never reference one another. Names are validated by round-tripping through Prime's
-    manifest S-syntax codec, so untrimmed names, control characters, embedded double quotes and atoms that
-    parse as numbers or comments (for example `#1` or `;Glass`) are refused on create, duplicate, rename and
-    decode. Names containing `##` are also refused because ImGui labels reserve it as the display/id separator.
-    Imported cel definitions carry an optional `ActorSettings` group (`FaceLighting`, `Outlines`); any
-    settings supplied on PBR or window-fade definitions are rejected whole, and converting eligible cel to
-    an incompatible composition removes them after an inline warning (one undo restores both).
-    `DefaultActorShader` names an optional compatible default and counts as a use. Live and saved actors
+  - **Project shader library** (`core/ShaderLibrary.fs`, `specs/124-add-shader-library`, `specs/125-integrate-actor-shaders`, `specs/132-simplify-shader-programs`) — the project-owned
+    ordered map of reusable `ShaderDefinition` values (`Name`, `Program`), shared by every scenario and
+    zone. Definitions are trimmed case-sensitive unique names, each carrying exactly one of the four
+    programs (`Standard`, `Window`, `Grass`, `AnimeActor`); they never reference one another. Names are
+    validated by round-tripping through Prime's manifest S-syntax codec, so untrimmed names, control
+    characters, embedded double quotes and atoms that parse as numbers or comments (for example `#1` or
+    `;Glass`) are refused on create, duplicate, rename and decode. Names containing `##` are also refused
+    because ImGui labels reserve it as the display/id separator. `StaticShaderReference` resolves only to
+    a `Standard`, `Window` or `Grass` definition and `ActorShaderReference` only to an `AnimeActor`
+    definition, with a diagnostic naming the definition and the target family. A definition keeps its
+    program, and the only conversion is in-place `Standard ground ↔ Grass` (`Grass` conversion supplies
+    `Grass.defaultEffect`; removing grass discards only the `GrassEffect`; `Enabled = false` is not a
+    conversion) — grounds, channel definitions, bindings and paint are preserved. There is no `Lighting`
+    choice, no expression tree, no `ActorSettings` group and no `requiredPrograms` projection; static cel
+    rendering and the cel grass variant are deleted, and `Surface.Technique` is the single technique list.
+    `DefaultActorShader` names an optional `AnimeActor` default and counts as a use. Live and saved actors
     participate in usage discovery with placement identity, rename rewriting, deletion protection and
     validation; the default and every actor reference are rewritten atomically on rename and validated
     before mutation, including history undo/redo against current live/gameplay-created actors. Zone history steps
     record the zone incarnation and the exact actor set they may remove, so undo/redo refuses after gameplay
     recreates a zone or leaves unrelated actors in a zone the step would destroy. Layer/prop/part/slot assignments store references plus
-    nearest-scope parameter overrides, so a shared edit updates every inheriting use while local overrides
+    nearest-scope `Overrides.Inside`, so a shared edit updates every inheriting use while local overrides
     and explicit selections stay independent. Definition edits validate against live and registered uses
     before mutation; rename rewrites every live and registered reference atomically; delete is refused while
-    any use remains. `requiredPrograms` is the pure deterministic program discovery projection (eligible cel
-    contributes static cel and `ActorCel`, plus `ActorOutline` when outlines are enabled; no runtime shader
-    compilation is added).
+    any use remains. No runtime shader compilation is added.
   - `Prop_Entity` — a placed prop: collision data, render-transform cache, water
     params, and reference-based surface assignments (`Surfaces : Surface.Assignments`) for standalone props;
     a standalone prop requires its own explicit selection.
@@ -313,15 +322,20 @@ redo of a change; the file is read once at startup and, **while editing**, polle
 (`specs/096-external-reload`) — an edit made outside the game, by the author or an agent, is picked up within a
 fraction of a second, the game's own writes are recognised and never reloaded, and a damaged or deleted file leaves
 the running library alone (play itself does no file I/O). A missing file is not an error; a damaged one at startup is
-reported and leaves an empty library. The format is version 8 (`specs/125-integrate-actor-shaders`): top-level `Shaders`
-carries the project shader definitions (including optional compatible `ActorSettings`), `DefaultActorShader`
-names the optional project default, `LayerDto.Settings.Shader` is the required layer selection,
-`LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry reference-based assignments with optional
-parameter overrides, `ActorDto.Shader` carries an actor's optional definition reference, and
-`LayerDto.PartMotions` remains. Decode validates names, compositions, actor settings, the default, actor
-references, parameters and mandatory layer/prop selections; versions 1–7 are rejected (there is no legacy
-reader); the shipped `project.manifest` is format 8 and carries the Midori School definitions plus the
-bundled compatible default (`ActorStandard`) without changing its layout. Scenario registration validates
+reported and leaves an empty library. The format is version 14 (`specs/132-simplify-shader-programs`): top-level
+`Shaders` carries the project shader definitions as `{ Name; Program }` with `ProgramDto = Standard of GroundDto
+| Window of Vec3Dto | Grass of GroundDto * GrassDto | AnimeActor`, a ground's base, `PrimaryName`, ordered
+`ExtraMaps` (independent-only lanes) and four-field `Channels : GroundChannelsDto`, all 21 grass scalars as
+tagged `GrassBindingDto`s, `DefaultActorShader` names the optional `AnimeActor` default, `LayerDto.Settings.Shader`
+is the required layer selection, `LayerDto.Settings.PartSurfaces` and `PropDto.Surfaces` carry reference-based
+assignments with optional inside overrides, `PropDto.Paints`/`PartPaintDto.Paints` carry the sparse map-keyed
+paint set (`MapPaintDto` per present `PaintMapId`), `ActorDto.Shader` carries an actor's optional definition
+reference, and `LayerDto.PartMotions` remains. Decode validates names, programs, channel definitions, map IDs,
+qualified bindings, the default, actor references, parameters and mandatory layer/prop selections; every
+version other than 14 is rejected with `project: unsupported version N (expected 14)` (there is no legacy
+reader); the shipped `project.manifest` is format 14 and carries the Midori School definitions (`Standard`,
+`SchoolGlass` as `Window`, `Grass` with its channel definitions and painted primary bindings, `ActorStandard`
+as `AnimeActor`) plus the bundled default. Scenario registration validates
 the live scene's mandatory selections and actor references through both the editor and MCP before filing it,
 leaving the registered scenario and manifest unchanged on refusal. The project snapshot is
 `(Shaders, DefaultActorShader, Scenarios)`; startup transfers all three together.

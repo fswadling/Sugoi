@@ -1,24 +1,9 @@
 #ifndef GRASS_GLSL
 #define GRASS_GLSL
 
-// Shared grass vertex/fragment helpers (spec 129): binding evaluation, blade orientation,
-// deterministic variation and the world-space zone wind gust field.
-
-struct GrassBinding {
-    vec4 value; // x mode (0 constant, 1 painted), y channel index, z zero, w constant/full
-};
-
-float grassChannel(vec4 coverage, int channel) {
-    return clamp(channel == 0 ? coverage.r :
-                 channel == 1 ? coverage.g :
-                 channel == 2 ? coverage.b : coverage.a, 0.0, 1.0);
-}
-
-float evalGrassBinding(vec4 binding, vec4 coverage) {
-    int mode = int(binding.x + 0.5);
-    if (mode == 0) return binding.w;
-    return mix(binding.z, binding.w, grassChannel(coverage, int(binding.y + 0.5)));
-}
+// Shared grass vertex/fragment helpers (spec 129/132): blade orientation, deterministic variation
+// and the world-space zone wind gust field. Paint-array sampling and binding evaluation live with
+// the vertex sampler in `grass.vert`.
 
 float grassHash(vec3 p) {
     vec3 q = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -90,8 +75,10 @@ float grassBacklight(vec3 viewToCamera, vec3 lightDirection) {
 
 // Geometry-coherent blade lighting vector (spec 130): the static lean follows the same
 // placement-relative clump yaw/tilt and curvature orientation the geometry uses (mean identity),
-// and the wind term carries the world-space gust bend. SlopeBias strengthens the supporting
-// normal on slopes; level ground has zero horizontal supporting component so its bias is 1.
+// and the wind term carries the world-space gust bend. `leanParams` is the resolved
+// (CurvatureLean, ClumpLean, LeafGain, PerBladeLean) vector and `slopeBias` is the resolved scalar
+// SlopeBias, which strengthens the supporting normal on slopes; level ground has zero horizontal
+// supporting component so its bias is 1.
 vec3 grassLightingVector(
     vec3 worldNormal,
     vec3 restDir,
@@ -133,15 +120,6 @@ vec3 grassLightingNormal(
     vec3 windLean) {
     return normalize(grassLightingVector(worldNormal, restDir, clump, identity, identity2,
         variation, curvature, leanParams, slopeBias, windLean));
-}
-
-// Softened cel grass bands (spec 130): distinct 0.45 / 0.70 / 1.00 levels with smoothstep edges.
-float grassCelBand(float ndl, vec4 banding) {
-    float n = clamp(ndl, 0.0, 1.0);
-    float w = banding.z;
-    return 0.45
-        + 0.25 * smoothstep(banding.x - w, banding.x + w, n)
-        + 0.30 * smoothstep(banding.y - w, banding.y + w, n);
 }
 
 #endif

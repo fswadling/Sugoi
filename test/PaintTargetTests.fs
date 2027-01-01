@@ -51,15 +51,15 @@ let ``unique visible environment part resolves a target and part paint stays in 
     | Ok target ->
         Assert.Equal(part.State.Base.Name, target.Name)
         Assert.StartsWith("e|", target.Key)
-        Assert.True(part.State.Paint = None)
+        Assert.True(Map.isEmpty part.State.Paints)
         let map = emptyMap 2 1
-        let updated = withPartPaint part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount (Some (Painted map)) layer.Settings
+        let updated = withPartPaint part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount (TestSupport.paintSetOf (Some (SplatMap.Painted map))) layer.Settings
         let entry = EnvironmentLayer.findPartPaint updated.PartPaints part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount
         Assert.True(entry.IsSome)
         let resolved = paintOfPart updated part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount
-        Assert.Equal(Some (Painted map), resolved)
-        Assert.Equal(None, paintOfProp part.State)
-        let cleared = withPartPaint part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount None updated
+        Assert.Equal(Some (SplatMap.Painted map), Map.tryFind SplatMap.Primary resolved)
+        Assert.True(Map.isEmpty (paintOfProp part.State))
+        let cleared = withPartPaint part.State.Base.Name part.State.SubmeshIndex part.State.SubmeshCount Map.empty updated
         Assert.Empty(cleared.PartPaints)
 
 [<Fact>]
@@ -105,7 +105,7 @@ let ``prop target uses renderer world matrix including asset orientation`` () =
               SubmeshIndex = 0
               SubmeshCount = 1
               Surfaces = Surface.emptyAssignments
-              Paint = None }
+              Paints = Map.empty }
           Physics = None
           Renderer = renderer
           Runtime = Entity.noPartRuntimePose }
@@ -126,7 +126,7 @@ let ``occlusion uses nearest surface distance and hidden targets are misses`` ()
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = crateAsset (); SubmeshIndex = 0; SubmeshCount = 1
-          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = Some (Painted map) }
+          Slots = [||]; Maps = Map.empty; Paint = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     Assert.True(isOccluded target 2.0f (Some 1.0f))
     Assert.False(isOccluded target 1.0f (Some 2.0f))
     Assert.False(isOccluded target 1.0f None)
@@ -141,7 +141,7 @@ let ``rays ignore transparent geometry when testing occlusion`` () =
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = asset; SubmeshIndex = 0; SubmeshCount = 2
-          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = None }
+          Slots = [||]; Maps = Map.empty; Paint = Map.empty }
     // The transparent submesh sits in front of the opaque one; the hit must skip it.
     match rayHit target (System.Numerics.Vector3(0.25f, 0.25f, -1.0f)) (System.Numerics.Vector3.UnitZ) with
     | Some (_, distance) -> Assert.InRange(distance, 0.9f, 1.1f)
@@ -156,7 +156,7 @@ let ``ray hit returns local point and world distance`` () =
         { Key = "k"; ZoneInstance = 1UL; Scope = PropScope (propRef 0u 0u); Name = "p"
           Bounds = bounds; WorldTransform = System.Numerics.Matrix4x4.Identity
           Asset = crateAsset (); SubmeshIndex = 0; SubmeshCount = 1
-          Slots = [||]; Channels = []; ChannelSummaries = [||]; Roles = allBlendRoles; RoleVector = allBlendRoles; Paint = None }
+          Slots = [||]; Maps = Map.empty; Paint = Map.empty }
     // The shared crate fixture is a triangle on the XY plane at z = 0.
     match rayHit target (System.Numerics.Vector3(0.25f, 0.25f, -1.0f)) (System.Numerics.Vector3.UnitZ) with
     | Some (local, distance) ->
@@ -172,7 +172,7 @@ let private propTargetFor
     (library: ShaderLibrary.ShaderLibrary)
     (asset: EnvironmentAsset.EnvironmentAsset)
     (assignments: Surface.Assignments)
-    (paint: Paint option) : Result<PaintTarget, string> =
+    (paint: SplatMap.Paint option) : Result<PaintTarget, string> =
     let assets = managerWith [] [ "crate", asset ] []
     let shared = headlessSharedWith assets
     let zone = newZone ()
@@ -182,7 +182,7 @@ let private propTargetFor
     let ref = Zone.spawnProp zone state.Physics assets (entity "crate") "crate"
     do Zone.setPropSurfaces zone ref assignments
     match paint with
-    | Some value -> ignore (Zone.setPropPaint zone ref (Some value))
+    | Some value -> ignore (Zone.setPropPaint zone ref (TestSupport.paintSetOf (Some value)))
     | None -> ()
     let prop = zone.Props.Get { Index = ref.Index; Generation = ref.Generation }
     PaintTarget.propTargetWith library zone.Instance ref prop
@@ -198,9 +198,9 @@ let ``target summarizes layered channels labels settings roles and excludes unus
             [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent
                TestSupport.declaration SplatMap.Green "Unused" SplatMap.Blend
                TestSupport.declaration SplatMap.Alpha "Metal" SplatMap.Independent |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
-            (Some (Surface.Painted (SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)))
-    let library = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr surface) ShaderLibrary.empty
+            (Some (PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)))
+    let library = addLayeredDefinition "L" (TestSupport.standardProgram surface) ShaderLibrary.empty
     match propTargetFor library (crateAsset ()) { Whole = Some (testAssignment "L"); Slots = [||] } None with
     | Error reason -> Assert.Fail reason
     | Ok target ->
@@ -209,38 +209,39 @@ let ``target summarizes layered channels labels settings roles and excludes unus
         Assert.Equal("L", slot.Definition)
         Assert.Equal<Map<PaintChannel, string>>(Map.ofList [ SplatMap.Red, "grass" ], slot.ChannelTexture)
         Assert.Equal<PaintChannel list>([ SplatMap.Red ], slot.EnabledChannels)
-        Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), slot.Roughness)
-        Assert.Equal(Some (Surface.Painted (SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)), slot.Metallic)
+        Assert.Equal(Some (PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), slot.Roughness)
+        Assert.Equal(Some (PaintedValue (TestSupport.primarySource SplatMap.Alpha, Surface.Explicit 0.0f, 1.0f)), slot.Metallic)
         Assert.Equal("Polish", Map.find SplatMap.Blue slot.Labels)
         Assert.Equal(SplatMap.Independent, slot.Roles.Blue)
-        Assert.Equal(4, target.ChannelSummaries.Length)
-        let green = target.ChannelSummaries |> Array.find (fun summary -> summary.Channel = SplatMap.Green)
+        Assert.Equal(4, (channelSummariesFor SplatMap.Primary target).Length)
+        let green = (channelSummariesFor SplatMap.Primary target) |> Array.find (fun summary -> summary.Channel = SplatMap.Green)
         Assert.False(green.Used)
         Assert.Equal<string list>([ "Unused" ], green.Names)
-        Assert.Equal<PaintChannel list>([ SplatMap.Red; SplatMap.Blue; SplatMap.Alpha ], target.Channels)
-        Assert.Equal(SplatMap.Independent, target.RoleVector.Blue)
-        Assert.Equal(SplatMap.Independent, target.RoleVector.Alpha)
-        Assert.Equal(SplatMap.Blend, target.RoleVector.Red)
+        Assert.Equal<PaintChannel list>([ SplatMap.Red; SplatMap.Blue; SplatMap.Alpha ], channelsFor SplatMap.Primary target)
+        Assert.Equal(SplatMap.Independent, (roleVectorFor SplatMap.Primary target).Blue)
+        Assert.Equal(SplatMap.Independent, (roleVectorFor SplatMap.Primary target).Alpha)
+        Assert.Equal(SplatMap.Blend, (roleVectorFor SplatMap.Primary target).Red)
+        Assert.Equal<PaintMapId list>([ SplatMap.Primary ], mapIds target)
     // Declared-but-unused channels are not offered; retained dormant roles stay in the role vector.
     let onlyRed = TestSupport.layeredSurface Surface.ImportedBase (Map.ofList [ SplatMap.Red, grassTexture ]) [||] None None
-    let dormantLibrary = addLayeredDefinition "L" (TestSupport.layeredComposition Surface.Pbr onlyRed) ShaderLibrary.empty
+    let dormantLibrary = addLayeredDefinition "L" (TestSupport.standardProgram onlyRed) ShaderLibrary.empty
     let map = mapWith 1 1 [| 0uy; 0uy; 0uy; 0uy |] (rolesOf SplatMap.Blend SplatMap.Blend SplatMap.Independent SplatMap.Blend)
-    match propTargetFor dormantLibrary (crateAsset ()) { Whole = Some (testAssignment "L"); Slots = [||] } (Some (Painted map)) with
+    match propTargetFor dormantLibrary (crateAsset ()) { Whole = Some (testAssignment "L"); Slots = [||] } (Some (SplatMap.Painted map)) with
     | Error reason -> Assert.Fail reason
     | Ok target ->
-        Assert.Equal(SplatMap.Independent, target.RoleVector.Blue)
-        Assert.Equal(SplatMap.Independent, target.Roles.Blue)
-        Assert.Equal<PaintChannel list>([ SplatMap.Red ], target.Channels)
-        Assert.Equal(1, target.ChannelSummaries.Length)
+        Assert.Equal(SplatMap.Independent, (roleVectorFor SplatMap.Primary target).Blue)
+        Assert.Equal(SplatMap.Independent, (rolesFor SplatMap.Primary target).Blue)
+        Assert.Equal<PaintChannel list>([ SplatMap.Red ], channelsFor SplatMap.Primary target)
+        Assert.Equal(1, (channelSummariesFor SplatMap.Primary target).Length)
 
 [<Fact>]
 let ``targets reject conflicting slot channel roles naming both slots`` () =
-    let old = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Old" SplatMap.Independent |] None None
-    let blend = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "New" SplatMap.Blend |] None None
+    let old = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "Old" SplatMap.Independent |] (Some (SplatMap.ConstantValue 0.5f)) None
+    let blend = TestSupport.noTextureLayered [| TestSupport.declaration SplatMap.Blue "New" SplatMap.Blend |] (Some (SplatMap.ConstantValue 0.5f)) None
     let library =
         ShaderLibrary.empty
-        |> addLayeredDefinition "Old" (TestSupport.layeredComposition Surface.Pbr old)
-        |> addLayeredDefinition "Blend" (TestSupport.layeredComposition Surface.Pbr blend)
+        |> addLayeredDefinition "Old" (TestSupport.standardProgram old)
+        |> addLayeredDefinition "Blend" (TestSupport.standardProgram blend)
     let asset =
         residentAsset "twin"
             [| { triangleSubmesh () with MaterialIndex = 0 }

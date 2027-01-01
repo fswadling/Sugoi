@@ -1,11 +1,11 @@
 module PaintRequirements
 
-// Live GPU paint requirements (spec 127, extended spec 128): one traversal over resolved renderer
-// slices collects the painted targets that need textures and the actual (layered definition, paint
-// key) binding combinations, including map-less parameterized layered PBR bindings (empty paint
-// key / shared zero sampler). Environment part paints resolve through a per-layer PartIndex so the
-// pass is O(n). Proposed-state helpers re-resolve candidate libraries/assignments without mutating
-// live zones or caches.
+// Live GPU paint requirements (spec 127, extended spec 128, maps spec 132): one traversal over
+// resolved renderer slices collects the painted target maps that need textures and the actual
+// (layered definition, paint key) binding combinations, including map-less parameterized layered
+// PBR bindings (empty paint key / shared zero sampler). Environment part paints resolve through a
+// per-layer PartIndex so the pass is O(n). Proposed-state helpers re-resolve candidate
+// libraries/assignments without mutating live zones or caches.
 
 open System
 open System.Collections.Generic
@@ -17,7 +17,8 @@ open Surface
 [<Struct>]
 type RequiredPaint =
     { Key : string
-      Map : SplatMap.Map }
+      Map : SplatMap.PaintMapId
+      Data : SplatMap.Map }
 
 type Requirements =
     { Targets : RequiredPaint array
@@ -31,41 +32,49 @@ let private sortPairs (pairs: HashSet<struct (string * string)>) : struct (strin
         | 0 -> System.String.CompareOrdinal(b1, b2)
         | result -> result)
 
-let private addTargetPairs (key: string) (slice: ResolvedEntry array) (pairs: HashSet<struct (string * string)>) : bool =
-    let mutable used = false
+/// Collect (definition, paint key) pairs for every layered slice entry, including the empty paint
+/// key used by map-less parameterized bindings. Returns whether any entry binds this target's paint.
+let private addSlicePairs (key: string) (slice: ResolvedEntry array) (pairs: HashSet<struct (string * string)>) : bool =
+    let mutable usesPaint = false
     for entry in slice do
-        if entry.PaintKey = key && entry.LayeredKey <> "" then
-            used <- true
+        if entry.LayeredKey <> "" then
             pairs.Add(struct (entry.LayeredKey, entry.PaintKey)) |> ignore
-    used
+            if entry.PaintKey = key then usesPaint <- true
+    usesPaint
 
-/// A layered PBR slice entry with no paint map still needs its definition/seam binding when the
-/// definition carries an active parameter binding; its paint key is the empty zero-coverage key.
-let private addNoMapPairs (slice: ResolvedEntry array) (pairs: HashSet<struct (string * string)>) : unit =
-    for entry in slice do
-        if (entry.Technique = Surface.StaticLayeredPbr || entry.Technique = Surface.StaticLayeredCel) && entry.LayeredKey <> "" && entry.PaintKey = "" then
-            pairs.Add(struct (entry.LayeredKey, "")) |> ignore
+let private addPaintedTargets
+    (seen: HashSet<struct (string * SplatMap.PaintMapId)>)
+    (key: string)
+    (paints: SplatMap.PaintSet)
+    (targets: ResizeArray<RequiredPaint>) : unit =
+    let ordered =
+        paints
+        |> Map.toList
+        |> List.sortWith (fun (left, _) (right, _) -> SplatMap.compareMapIds left right)
+    for mapId, paint in ordered do
+        match paint with
+        | SplatMap.Painted data ->
+            if seen.Add (struct (key, mapId)) then
+                targets.Add { Key = key; Map = mapId; Data = data }
+        | SplatMap.Damaged _ -> ()
 
-let private partPaintFor (resolution: PartResolution) (settings: LayerSettings) (state: PropState) : SplatMap.Paint option =
+let private partPaintsFor (resolution: PartResolution) (settings: LayerSettings) (state: PropState) : SplatMap.PaintSet =
     match resolution with
-    | Unique ->
+    | EnvironmentLayer.Unique ->
         match EnvironmentLayer.findPartPaint settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
-        | ValueSome entry -> entry.Paint
-        | ValueNone -> state.Paint
-    | Missing | Ambiguous -> state.Paint
+        | ValueSome entry -> entry.Paints
+        | ValueNone -> state.Paints
+    | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> state.Paints
 
 let collect (zone: Zone.Zone) : Requirements =
     let targets = ResizeArray<RequiredPaint>()
     let pairs = HashSet<struct (string * string)>()
+    let seen = HashSet<struct (string * SplatMap.PaintMapId)>()
     zone.Props.IteriAlive (fun index generation prop ->
         if EnvironmentAsset.isResident prop.Renderer.Asset then
-            let slice = prop.Renderer.Slice
-            match prop.State.Paint with
-            | Some (SplatMap.Painted map) ->
-                let key = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope (Entity.propRef index generation))
-                if addTargetPairs key slice pairs then
-                    targets.Add { Key = key; Map = map }
-            | _ -> addNoMapPairs slice pairs)
+            let key = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope (Entity.propRef index generation))
+            if addSlicePairs key prop.Renderer.Slice pairs then
+                addPaintedTargets seen key prop.State.Paints targets)
     for li in 0 .. zone.LayerCount - 1 do
         let layer = zone.Layers.[li]
         if layer.State = Active && layer.Settings.Visible then
@@ -78,13 +87,12 @@ let collect (zone: Zone.Zone) : Requirements =
                     if EnvironmentAsset.isResident part.Renderer.Asset then
                         let state = part.State
                         let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-                        let paint = partPaintFor resolution layer.Settings state
-                        match paint, resolution with
-                        | Some (SplatMap.Painted map), Unique ->
-                            let key = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
-                            if addTargetPairs key part.Renderer.Slice pairs then
-                                targets.Add { Key = key; Map = map }
-                        | _ -> addNoMapPairs part.Renderer.Slice pairs
+                        let key = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
+                        if addSlicePairs key part.Renderer.Slice pairs then
+                            match resolution with
+                            | EnvironmentLayer.Unique ->
+                                addPaintedTargets seen key (partPaintsFor resolution layer.Settings state) targets
+                            | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> ()
     { Targets = targets.ToArray()
       Pairs = sortPairs pairs }
 
@@ -98,6 +106,18 @@ let private mixRef (acc: uint64) (value: obj) : uint64 =
 let private mixString (acc: uint64) (value: string) : uint64 =
     mixHash acc (uint64 (uint32 (String.GetHashCode value)))
 
+let private mixPaintSet (acc: uint64) (paints: SplatMap.PaintSet) : uint64 =
+    if Map.isEmpty paints then mixHash acc 0UL else
+    let mutable h = mixHash acc 1UL
+    for KeyValue (mapId, paint) in paints do
+        h <- mixString h (SplatMap.mapIdKey mapId)
+        match paint with
+        | SplatMap.Painted map ->
+            h <- mixHash h 1UL
+            h <- mixRef h map
+        | SplatMap.Damaged _ -> h <- mixHash h 2UL
+    h
+
 let private fingerprint (zone: Zone.Zone) : uint64 =
     let mutable h = 14695981039346656037UL
     h <- mixHash h (uint64 zone.Instance)
@@ -109,12 +129,7 @@ let private fingerprint (zone: Zone.Zone) : uint64 =
             let prop = slot.Value
             h <- mixHash h (uint64 (uint32 i))
             h <- mixHash h (uint64 slot.Generation)
-            match prop.State.Paint with
-            | Some (SplatMap.Painted map) ->
-                h <- mixHash h 1UL
-                h <- mixRef h map
-            | Some (SplatMap.Damaged _) -> h <- mixHash h 2UL
-            | None -> h <- mixHash h 0UL
+            h <- mixPaintSet h prop.State.Paints
             h <- mixRef h prop.Renderer.Slice
             h <- mixRef h prop.Renderer.Asset
             h <- mixHash h (if EnvironmentAsset.isResident prop.Renderer.Asset then 1UL else 0UL)
@@ -181,11 +196,12 @@ let cached (zone: Zone.Zone) : Requirements =
 let collectWith
     (library: ShaderLibrary.ShaderLibrary)
     (propAssignments: Map<EntityRef, Surface.Assignments>)
-    (propPaints: Map<EntityRef, SplatMap.Paint option>)
+    (propPaints: Map<EntityRef, SplatMap.PaintSet>)
     (layerSettings: Map<uint32, LayerSettings>)
     (zone: Zone.Zone) : Requirements =
     let targets = ResizeArray<RequiredPaint>()
     let pairs = HashSet<struct (string * string)>()
+    let seen = HashSet<struct (string * SplatMap.PaintMapId)>()
     zone.Props.IteriAlive (fun index generation prop ->
         if EnvironmentAsset.isResident prop.Renderer.Asset then
             let ref = Entity.propRef index generation
@@ -193,18 +209,15 @@ let collectWith
                 match Map.tryFind ref propAssignments with
                 | Some value -> value
                 | None -> prop.State.Surfaces
-            let paint =
+            let paints =
                 match Map.tryFind ref propPaints with
                 | Some value -> value
-                | None -> prop.State.Paint
+                | None -> prop.State.Paints
             let key = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref)
-            let state = { prop.State with Surfaces = assignments; Paint = paint }
+            let state = { prop.State with Surfaces = assignments; Paints = paints }
             let slice = SurfaceResolver.propSliceWithKey library state prop.Renderer key
-            match paint with
-            | Some (SplatMap.Painted map) ->
-                if addTargetPairs key slice pairs then
-                    targets.Add { Key = key; Map = map }
-            | _ -> addNoMapPairs slice pairs)
+            if addSlicePairs key slice pairs then
+                addPaintedTargets seen key paints targets)
     for li in 0 .. zone.LayerCount - 1 do
         let layer = zone.Layers.[li]
         let settings =
@@ -223,13 +236,12 @@ let collectWith
                         let state = part.State
                         let key = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
                         let resolution = EnvironmentLayer.partResolution lookup.Parts state.Base.Name state.SubmeshIndex state.SubmeshCount
-                        let paint = partPaintFor resolution settings state
+                        let paints = partPaintsFor resolution settings state
                         let slice = SurfaceResolver.partSliceWithKey library proposedLayer lookup state part.Renderer key
-                        match paint, resolution with
-                        | Some (SplatMap.Painted map), Unique ->
-                            if addTargetPairs key slice pairs then
-                                targets.Add { Key = key; Map = map }
-                        | _ -> addNoMapPairs slice pairs
+                        if addSlicePairs key slice pairs then
+                            match resolution with
+                            | EnvironmentLayer.Unique -> addPaintedTargets seen key paints targets
+                            | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> ()
     { Targets = targets.ToArray()
       Pairs = sortPairs pairs }
 
@@ -240,10 +252,10 @@ let collectWithLibrary (library: ShaderLibrary.ShaderLibrary) (zone: Zone.Zone) 
 let collectProposed (library: ShaderLibrary.ShaderLibrary) (zone: Zone.Zone) : Requirements =
     collectWithLibrary library zone
 
-/// The proposed required non-empty paint-key maps as preflight input.
+/// The proposed required non-empty paint maps as preflight input, keyed by composite target/map key.
 let requiredPaintMaps (requirements: Requirements) : struct (string * SplatMap.Map) array =
     requirements.Targets
-    |> Array.map (fun target -> struct (target.Key, target.Map))
+    |> Array.map (fun target -> struct (PaintStore.paintKeyOf target.Key target.Map, target.Data))
 
 /// The union of required binding pairs across zones (preflight/undo validation).
 let collectPairs (zones: seq<Zone.Zone>) : struct (string * string) array =

@@ -243,7 +243,7 @@ type Staging =
 type Copy =
     | BufferCopy of SrcOffset : int * Dest : Buffer * DestOffset : uint32 * Size : uint32
     | TextureCopy of SrcOffset : int * Tex : Texture * W : uint32 * Y : uint32 * H : uint32 * Layer : uint32
-    | TextureRegionCopy of SrcOffset : int * Tex : Texture * X : uint32 * Y : uint32 * W : uint32 * H : uint32
+    | TextureRegionCopy of SrcOffset : int * Tex : Texture * X : uint32 * Y : uint32 * W : uint32 * H : uint32 * Layer : uint32
     | TextureLevelCopy of SrcOffset : int * Tex : Texture * MipLevel : uint32 * W : uint32 * H : uint32 * Layer : uint32
 
 // One asset's uploads. Recording packs copies into the current staging buffer and flushes it (one
@@ -336,7 +336,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         region.H <- h
                         region.D <- 1u
                         SDL.UploadToGPUTexture(copyPass, &transferInfo, &region, false)
-                    | TextureRegionCopy (srcOffset, tex, x, y, w, h) ->
+                    | TextureRegionCopy (srcOffset, tex, x, y, w, h, layer) ->
                         let mutable transferInfo = SDL.GPUTextureTransferInfo()
                         transferInfo.TransferBuffer <- transfer
                         transferInfo.Offset <- uint32 srcOffset
@@ -345,7 +345,7 @@ let private submit (batch: UploadBatch) (final: bool) : unit =
                         let mutable region = SDL.GPUTextureRegion()
                         region.Texture <- tex
                         region.MipLevel <- 0u
-                        region.Layer <- 0u
+                        region.Layer <- layer
                         region.X <- x
                         region.Y <- y
                         region.Z <- 0u
@@ -468,9 +468,8 @@ let recordCompressedLevel (batch: UploadBatch) (tex: Texture) (mipLevel: int) (w
     write batch srcOffset data 0 data.Length
     batch.Copies.Add(TextureLevelCopy(srcOffset, tex, uint32 mipLevel, width, height, 0u))
 
-// Record one rectangular RGBA8 update of a 2D texture from a full-width source map.
-// Copies packed rows of the requested sub-rectangle into staging and uploads it at (x, y).
-let recordTextureUpdate (batch: UploadBatch) (tex: Texture) (data: byte array) (mapWidth: uint32) (x: uint32) (y: uint32) (width: uint32) (height: uint32) : unit =
+// Record one rectangular RGBA8 update of a 2D array texture slice at (x, y).
+let recordTextureUpdateSlice (batch: UploadBatch) (tex: Texture) (layer: uint32) (data: byte array) (mapWidth: uint32) (x: uint32) (y: uint32) (width: uint32) (height: uint32) : unit =
     let rowBytes = int width * 4
     let sourceRowBytes = int mapWidth * 4
     let rowsPerChunk = max 1 (StagingCapacity / max 1 rowBytes)
@@ -484,8 +483,13 @@ let recordTextureUpdate (batch: UploadBatch) (tex: Texture) (data: byte array) (
             let sourceOffset = int (y + band + uint32 row) * sourceRowBytes + int x * 4
             Marshal.Copy(data, sourceOffset, mapped, rowBytes)
             mapped <- IntPtr.Add(mapped, rowBytes)
-        batch.Copies.Add(TextureRegionCopy(srcOffset, tex, x, y + band, width, rows))
+        batch.Copies.Add(TextureRegionCopy(srcOffset, tex, x, y + band, width, rows, layer))
         band <- band + rows
+
+// Record one rectangular RGBA8 update of a 2D texture from a full-width source map.
+// Copies packed rows of the requested sub-rectangle into staging and uploads it at (x, y).
+let recordTextureUpdate (batch: UploadBatch) (tex: Texture) (data: byte array) (mapWidth: uint32) (x: uint32) (y: uint32) (width: uint32) (height: uint32) : unit =
+    recordTextureUpdateSlice batch tex 0u data mapWidth x y width height
 
 // Record one uncompressed level-0 slice of a 2D array texture, splitting into row bands.
 let recordTextureSlice (batch: UploadBatch) (tex: Texture) (layer: uint32) (data: byte array) (width: uint32) (height: uint32) (mipLevels: uint32) : unit =
@@ -800,13 +804,8 @@ type StaticPipelineSet =
     { PbrOpaque : CullPipelines
       PbrBlend : CullPipelines
       PbrWindow : CullPipelines
-      CelOpaque : CullPipelines
-      CelBlend : CullPipelines
-      CelWindow : CullPipelines
       TexturePbrOpaque : CullPipelines
-      TextureCelOpaque : CullPipelines
-      LayeredPbrOpaque : CullPipelines
-      LayeredCelOpaque : CullPipelines }
+      LayeredPbrOpaque : CullPipelines }
 
 // Depth-tested triangle pipeline for static position/normal/uv geometry (no
 // blend attributes, no bone storage buffer). Used by environments and props,
@@ -896,9 +895,9 @@ let private createCullPipelines (device: Device) (vertexShader: Shader) (fragmen
       SingleSided = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Back layout
       Mirrored = createStaticPipelineWith device vertexShader fragmentShader swapchainFormat depthFormat blend depthWrite SDL.GPUCullMode.Front layout }
 
-// Build the 18 static pipeline variants from shared shader stages: PBR/Cel ordinary have
-// opaque/mask and blend passes; PBR/Cel window have the blend pass only; each pass has the
-// three facing classes (no-cull, back-cull, mirrored front-cull).
+// Build the static pipeline variants from shared shader stages: PBR ordinary has opaque/mask
+// and blend passes; window has the blend pass only; each pass has the three facing classes
+// (no-cull, back-cull, mirrored front-cull).
 let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : StaticPipelineSet =
     let mutable shaders : Shader list = []
     let mutable created : Pipeline list = []
@@ -918,14 +917,10 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
         let windowVert = load SDL.GPUShaderStage.Vertex "shaders/window.vert.spv" 1u 0u
         let textureVert = load SDL.GPUShaderStage.Vertex "shaders/texture.vert.spv" 1u 0u
         let pbrFrag = load SDL.GPUShaderStage.Fragment "shaders/static.frag.spv" 1u 4u
-        let celFrag = load SDL.GPUShaderStage.Fragment "shaders/static-cel.frag.spv" 1u 1u
         let windowPbrFrag = load SDL.GPUShaderStage.Fragment "shaders/window.frag.spv" 1u 4u
-        let windowCelFrag = load SDL.GPUShaderStage.Fragment "shaders/window-cel.frag.spv" 1u 1u
         let texturePbrFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-pbr.frag.spv" 1u 5u
-        let textureCelFrag = load SDL.GPUShaderStage.Fragment "shaders/texture-cel.frag.spv" 1u 3u
         let layeredVert = load SDL.GPUShaderStage.Vertex "shaders/layered.vert.spv" 1u 0u
         let layeredPbrFrag = load SDL.GPUShaderStage.Fragment "shaders/layered-pbr.frag.spv" 1u 11u
-        let layeredCelFrag = load SDL.GPUShaderStage.Fragment "shaders/layered-cel.frag.spv" 1u 7u
         let mutable blend = SDL.GPUColorTargetBlendState()
         blend.EnableBlend <- true
         blend.SrcColorBlendFactor <- SDL.GPUBlendFactor.SrcAlpha
@@ -938,13 +933,8 @@ let private createStaticPipelines (device: Device) (swapchainFormat: SDL.GPUText
             { PbrOpaque = makeCull staticVert pbrFrag ValueNone true plainInstanceLayout
               PbrBlend = makeCull staticVert pbrFrag (ValueSome blend) false plainInstanceLayout
               PbrWindow = makeCull windowVert windowPbrFrag (ValueSome blend) false windowInstanceLayout
-              CelOpaque = makeCull staticVert celFrag ValueNone true plainInstanceLayout
-              CelBlend = makeCull staticVert celFrag (ValueSome blend) false plainInstanceLayout
-              CelWindow = makeCull windowVert windowCelFrag (ValueSome blend) false windowInstanceLayout
               TexturePbrOpaque = makeCull textureVert texturePbrFrag ValueNone true textureInstanceLayout
-              TextureCelOpaque = makeCull textureVert textureCelFrag ValueNone true textureInstanceLayout
-              LayeredPbrOpaque = makeCull layeredVert layeredPbrFrag ValueNone true textureInstanceLayout
-              LayeredCelOpaque = makeCull layeredVert layeredCelFrag ValueNone true textureInstanceLayout }
+              LayeredPbrOpaque = makeCull layeredVert layeredPbrFrag ValueNone true textureInstanceLayout }
         for shader in shaders do
             if shader <> IntPtr.Zero then do SDL.ReleaseGPUShader(device, shader)
         result
@@ -1018,8 +1008,7 @@ let createSkydomePanoramicPipeline (device: Device) (swapchainFormat: SDL.GPUTex
 
 [<Struct>]
 type GrassPipelineSet =
-    { GrassPbr : Pipeline
-      GrassCel : Pipeline }
+    { GrassPbr : Pipeline }
 
 // Opaque double-sided depth-tested/written blade pipeline: slot 0 is the shared blade template
 // (two shorts per vertex: side -1/1, t 0/1), slot 1 the 16-byte root instance record. The vertex
@@ -1086,9 +1075,8 @@ let private createGrassPipelines (device: Device) (swapchainFormat: SDL.GPUTextu
     if vertexShader = IntPtr.Zero then failwith "gpu: failed to load grass vertex shader"
     try
         let pbr = createGrassPipeline device vertexShader swapchainFormat depthFormat "shaders/grass-pbr.frag.spv" 11u
-        let cel = createGrassPipeline device vertexShader swapchainFormat depthFormat "shaders/grass-cel.frag.spv" 7u
-        if pbr = IntPtr.Zero || cel = IntPtr.Zero then failwith "gpu: failed to create grass pipelines"
-        { GrassPbr = pbr; GrassCel = cel }
+        if pbr = IntPtr.Zero then failwith "gpu: failed to create grass pipelines"
+        { GrassPbr = pbr }
     finally
         do SDL.ReleaseGPUShader(device, vertexShader)
 
@@ -1201,17 +1189,10 @@ let destroy (g: Gpu) : unit =
     releaseCull g.StaticPipelines.PbrOpaque
     releaseCull g.StaticPipelines.PbrBlend
     releaseCull g.StaticPipelines.PbrWindow
-    releaseCull g.StaticPipelines.CelOpaque
-    releaseCull g.StaticPipelines.CelBlend
-    releaseCull g.StaticPipelines.CelWindow
     releaseCull g.StaticPipelines.TexturePbrOpaque
-    releaseCull g.StaticPipelines.TextureCelOpaque
     releaseCull g.StaticPipelines.LayeredPbrOpaque
-    releaseCull g.StaticPipelines.LayeredCelOpaque
     if g.GrassPipelines.GrassPbr <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.GrassPipelines.GrassPbr)
-    if g.GrassPipelines.GrassCel <> IntPtr.Zero then
-        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.GrassPipelines.GrassCel)
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then

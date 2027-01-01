@@ -1,14 +1,13 @@
 module PaintTarget
 
-// Paint target identity, footprint, visibility/ray helpers, layered slot summaries and
-// placement paint ownership helpers (spec 127). Pure over live values; no Zone dependency
-// so it can compile beside SurfaceResolver and be driven by the editor and tests.
+// Paint target identity, footprint, visibility/ray helpers, per-map slot summaries and
+// placement paint ownership helpers (spec 127, maps spec 132). Pure over live values; no Zone
+// dependency so it can compile beside SurfaceResolver and be driven by the editor and tests.
 
 open System
 open System.Numerics
 open Entity
 open EnvironmentLayer
-open Surface
 open SplatMap
 
 type TargetScope =
@@ -22,14 +21,26 @@ type TargetChannel = PaintRoles.TargetChannel
 type SlotSummary =
     { SubmeshIndex : int
       Definition : string
+      Ground : Surface.Ground
+      Channels : Surface.ChannelDefinition array
       EnabledChannels : PaintChannel list
       ChannelTexture : Map<PaintChannel, string>
-      Channels : TargetChannel array
+      ExtraMaps : SplatMap.ExtraMap array
       Roles : ChannelRoles
       Labels : Map<PaintChannel, string>
-      Roughness : ScalarBinding option
-      Metallic : ScalarBinding option
+      Roughness : Surface.ScalarBinding option
+      Metallic : Surface.ScalarBinding option
       Grass : Grass.GrassEffect option }
+
+/// Per-map channel summary across the target's slots. Map selection is not part of the target;
+/// callers select a map ID and project through `rolesFor`/`roleVectorFor`/`channelsFor`/
+/// `channelSummariesFor` or consult `Maps` directly.
+type MapSummary =
+    { MapId : PaintMapId
+      Roles : ChannelRoles
+      RoleVector : ChannelRoles
+      Channels : PaintChannel list
+      ChannelSummaries : TargetChannel array }
 
 type PaintTarget =
     { Key : string
@@ -42,11 +53,8 @@ type PaintTarget =
       SubmeshIndex : int
       SubmeshCount : int
       Slots : SlotSummary array
-      Channels : PaintChannel list
-      ChannelSummaries : TargetChannel array
-      Roles : ChannelRoles
-      RoleVector : ChannelRoles
-      Paint : Paint option }
+      Maps : Map<PaintMapId, MapSummary>
+      Paint : SplatMap.PaintSet }
 
 let private channelOrder = PaintRoles.channelOrder
 
@@ -57,20 +65,77 @@ let targetKey (zoneInstance: uint64) (scope: TargetScope) : string =
     | PartScope (layerId, name, submeshIndex, submeshCount) ->
         sprintf "e|%d|%d|%d:%s|%d|%d" zoneInstance layerId name.Length name submeshIndex submeshCount
 
+// ── map projections ──
+
+let private defaultMapRoles (mapId: PaintMapId) : ChannelRoles =
+    match mapId with
+    | Primary -> allBlendRoles
+    | Extra _ -> PaintRoles.allIndependentRoles
+
+/// Target map identities in canonical array-layer order (Primary, then extras by canonical GUID).
+let mapIds (target: PaintTarget) : PaintMapId list =
+    target.Maps
+    |> Map.toList
+    |> List.map fst
+    |> List.sortWith compareMapIds
+
+let mapSummaries (target: PaintTarget) : MapSummary list =
+    mapIds target
+    |> List.choose (fun mapId -> Map.tryFind mapId target.Maps)
+
+let tryMapSummary (mapId: PaintMapId) (target: PaintTarget) : MapSummary option =
+    Map.tryFind mapId target.Maps
+
+let rolesFor (mapId: PaintMapId) (target: PaintTarget) : ChannelRoles =
+    match Map.tryFind mapId target.Maps with
+    | Some summary -> summary.Roles
+    | None -> defaultMapRoles mapId
+
+let roleVectorFor (mapId: PaintMapId) (target: PaintTarget) : ChannelRoles =
+    match Map.tryFind mapId target.Maps with
+    | Some summary -> summary.RoleVector
+    | None -> defaultMapRoles mapId
+
+let channelsFor (mapId: PaintMapId) (target: PaintTarget) : PaintChannel list =
+    match Map.tryFind mapId target.Maps with
+    | Some summary -> summary.Channels
+    | None -> []
+
+let channelSummariesFor (mapId: PaintMapId) (target: PaintTarget) : TargetChannel array =
+    match Map.tryFind mapId target.Maps with
+    | Some summary -> summary.ChannelSummaries
+    | None -> [||]
+
+let paintFor (mapId: PaintMapId) (target: PaintTarget) : Paint option =
+    Map.tryFind mapId target.Paint
+
 type private SlotData =
     { Summary : SlotSummary
-      Layered : LayeredSurface
-      Lighting : Surface.Lighting }
+      Ground : Surface.Ground }
 
-let private channelsOfDefinition (layered: LayeredSurface) : PaintChannel list * Map<PaintChannel, string> =
+let private channelsOfGround (ground: Surface.Ground) : PaintChannel list * Map<PaintChannel, string> =
     let enabled = ResizeArray<PaintChannel>()
     let textures = ResizeArray<PaintChannel * string>()
-    for channel, texture in Surface.layeredChannels layered do
-        enabled.Add channel
-        textures.Add (channel, texture.Resource.Trim())
+    for channel, definition in Surface.channelDefinitions ground.Channels do
+        match definition with
+        | Surface.Blend (_, Some texture) ->
+            enabled.Add channel
+            textures.Add (channel, texture.Resource.Trim())
+        | _ -> ()
     List.ofSeq enabled, Map.ofSeq textures
 
-let private slotData (library: ShaderLibrary.ShaderLibrary) (slice: ResolvedEntry array) (baseSubmesh: int) : Result<SlotData array, string> =
+let private definitionsOfGround (ground: Surface.Ground) : Surface.ChannelDefinition array =
+    channelOrder |> Array.map (fun channel -> Surface.channelDefinition ground.Channels channel)
+
+let private labelsOfGround (ground: Surface.Ground) : Map<PaintChannel, string> =
+    Surface.channelDefinitions ground.Channels
+    |> List.choose (fun (channel, definition) ->
+        match Surface.activeChannelName definition with
+        | Some name -> Some (channel, name)
+        | None -> None)
+    |> Map.ofList
+
+let private slotData (library: ShaderLibrary.ShaderLibrary) (slice: Surface.ResolvedEntry array) (baseSubmesh: int) : Result<SlotData array, string> =
     let collected = ResizeArray<SlotData>()
     let mutable failure = None
     let mutable i = 0
@@ -79,75 +144,44 @@ let private slotData (library: ShaderLibrary.ShaderLibrary) (slice: ResolvedEntr
             match ShaderLibrary.tryFind entry.LayeredKey library with
             | None -> failure <- Some (sprintf "shader definition '%s' is missing" entry.LayeredKey)
             | Some definition ->
-            match definition.Composition.Surface with
-            | Layered layered ->
-                match Surface.validateLayeredSurface layered with
-                | Error reason ->
-                    failure <- Some (sprintf "shader definition '%s': %s" definition.Name reason)
-                | Ok () ->
-                let submeshIndex = baseSubmesh + i
-                let enabled, textures = channelsOfDefinition layered
-                let labels = Surface.effectiveDeclarations layered |> Array.map (fun d -> d.Channel, d.Name) |> Map.ofArray
-                let channels =
-                    match PaintRoles.targetChannelsWith [ submeshIndex, layered, definition.Composition.Lighting ] with
-                    | Ok values -> values
-                    | Error _ -> [||]
-                let roles =
-                    match PaintRoles.targetRoles [ submeshIndex, layered ] with
-                    | Ok value -> value
-                    | Error _ -> allBlendRoles
-                collected.Add
-                    { Summary =
-                        { SubmeshIndex = submeshIndex
-                          Definition = definition.Name
-                          EnabledChannels = enabled
-                          ChannelTexture = textures
-                          Channels = channels
-                          Roles = roles
-                          Labels = labels
-                          Roughness = layered.Roughness
-                          Metallic = layered.Metallic
-                          Grass = layered.Grass }
-                      Layered = layered
-                      Lighting = definition.Composition.Lighting }
-            | _ -> ()
+            let groundProgram =
+                match definition.Program with
+                | Surface.Static (Surface.Standard ground) -> Some (ground, None)
+                | Surface.Static (Surface.Grass (ground, effect)) -> Some (ground, Some effect)
+                | Surface.Static (Surface.Window _) | Surface.Actor Surface.AnimeActor -> None
+            match groundProgram with
+            | None -> ()
+            | Some (ground, effect) ->
+            match Surface.validateProgram definition.Program with
+            | Error reason ->
+                failure <- Some (sprintf "shader definition '%s': %s" definition.Name reason)
+            | Ok () ->
+            let submeshIndex = baseSubmesh + i
+            let enabled, textures = channelsOfGround ground
+            let labels = labelsOfGround ground
+            let roles =
+                match PaintRoles.targetRoles [ submeshIndex, ground ] Primary with
+                | Ok value -> value
+                | Error _ -> allBlendRoles
+            collected.Add
+                { Summary =
+                    { SubmeshIndex = submeshIndex
+                      Definition = definition.Name
+                      Ground = ground
+                      Channels = definitionsOfGround ground
+                      EnabledChannels = enabled
+                      ChannelTexture = textures
+                      ExtraMaps = ground.ExtraMaps
+                      Roles = roles
+                      Labels = labels
+                      Roughness = ground.Roughness
+                      Metallic = ground.Metallic
+                      Grass = effect }
+                  Ground = ground }
         i <- i + 1
     match failure with
     | Some reason -> Error reason
     | None -> Ok (collected.ToArray())
-
-let private targetSummaries (data: SlotData array) : Result<TargetChannel array, string> =
-    let slots = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Layered, item.Lighting) |> Array.toList
-    match PaintRoles.targetChannelsWith slots with
-    | Ok channels -> Ok channels
-    | Error reason ->
-        let detailed =
-            PaintRoles.channelOrder
-            |> Array.tryPick (fun channel ->
-                let rows =
-                    data
-                    |> Array.choose (fun item ->
-                        match Surface.declarationFor item.Layered channel with
-                        | Some declaration -> Some (item.Summary.SubmeshIndex, item.Summary.Definition, declaration.Role)
-                        | None -> None)
-                if rows.Length = 0 then None else
-                    let (firstSlot, firstDefinition, firstRole) = rows.[0]
-                    match rows |> Array.tryFind (fun (_, _, role) -> role <> firstRole) with
-                    | None -> None
-                    | Some (slot, definition, role) ->
-                        Some (sprintf "channel %s has conflicting roles across slot %d ('%s': %s) and slot %d ('%s': %s)"
-                                (SplatMap.channelName channel) firstSlot firstDefinition (PaintRoles.roleName firstRole) slot definition (PaintRoles.roleName role)))
-        match detailed with
-        | Some message -> Error message
-        | None -> Error reason
-
-let unionChannels (slots: SlotSummary array) : PaintChannel list =
-    let present = System.Collections.Generic.HashSet<PaintChannel>()
-    for slot in slots do
-        for channel in slot.EnabledChannels do
-            present.Add channel |> ignore
-    [ for channel in channelOrder do
-          if present.Contains channel then yield channel ]
 
 let private buildTarget
     (library: ShaderLibrary.ShaderLibrary)
@@ -159,25 +193,48 @@ let private buildTarget
     (asset: EnvironmentAsset.EnvironmentAsset)
     (submeshIndex: int)
     (submeshCount: int)
-    (slice: ResolvedEntry array)
+    (slice: Surface.ResolvedEntry array)
     (baseSubmesh: int)
-    (paint: Paint option) : Result<PaintTarget, string> =
+    (paint: SplatMap.PaintSet) : Result<PaintTarget, string> =
     match slotData library slice baseSubmesh with
     | Error reason -> Error reason
     | Ok data ->
     let summaries = data |> Array.map (fun item -> item.Summary)
-    let targetSlots = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Layered) |> Array.toList
-    match targetSummaries data with
-    | Error reason -> Error (sprintf "target '%s': %s" name reason)
-    | Ok channelSummaries ->
-    match PaintRoles.targetRoleVector targetSlots (PaintRoles.tryRolesOfPaint paint) with
-    | Error reason -> Error (sprintf "target '%s': %s" name reason)
-    | Ok roles ->
-    let channels =
-        channelSummaries
-        |> Array.filter (fun summary -> summary.Used)
-        |> Array.map (fun summary -> summary.Channel)
-        |> Array.toList
+    let slotGrounds = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Ground) |> Array.toList
+    let channelSlots = data |> Array.map (fun item -> item.Summary.SubmeshIndex, item.Ground, item.Summary.Grass) |> Array.toList
+    let declaredExtras =
+        data
+        |> Array.collect (fun item -> item.Summary.ExtraMaps |> Array.map (fun map -> SplatMap.Extra map.Id))
+    let storedMaps = paint |> Map.toSeq |> Seq.map fst |> Seq.toArray
+    let mapIds =
+        Array.append [| SplatMap.Primary |] (Array.append declaredExtras storedMaps)
+        |> Array.distinct
+        |> Array.sortWith SplatMap.compareMapIds
+    let mutable failure = None
+    let maps = ResizeArray<MapSummary>()
+    for mapId in mapIds do
+        if failure.IsNone then
+            match PaintRoles.targetChannelsFor mapId channelSlots with
+            | Error reason -> failure <- Some reason
+            | Ok channelSummaries ->
+            let retained = PaintRoles.tryRolesOfPaint (Map.tryFind mapId paint)
+            match PaintRoles.targetRoleVector slotGrounds mapId retained with
+            | Error reason -> failure <- Some reason
+            | Ok roleVector ->
+            let channels =
+                channelSummaries
+                |> Array.filter (fun summary -> summary.Used)
+                |> Array.map (fun summary -> summary.Channel)
+                |> Array.toList
+            maps.Add
+                { MapId = mapId
+                  Roles = roleVector
+                  RoleVector = roleVector
+                  Channels = channels
+                  ChannelSummaries = channelSummaries }
+    match failure with
+    | Some reason -> Error (sprintf "target '%s': %s" name reason)
+    | None ->
     Ok
         { Key = targetKey zoneInstance scope
           ZoneInstance = zoneInstance
@@ -189,10 +246,7 @@ let private buildTarget
           SubmeshIndex = submeshIndex
           SubmeshCount = submeshCount
           Slots = summaries
-          Channels = channels
-          ChannelSummaries = channelSummaries
-          Roles = roles
-          RoleVector = roles
+          Maps = maps |> Seq.map (fun summary -> summary.MapId, summary) |> Map.ofSeq
           Paint = paint }
 
 let private transformScale (t: Transform) : Vector3 * Vector3 =
@@ -206,7 +260,7 @@ let propTarget (zoneInstance: uint64) (ref: EntityRef) (prop: Prop) : Result<Pai
     else
     let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
     let scope = PropScope ref
-    buildTarget ShaderLibrary.empty zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paint
+    buildTarget ShaderLibrary.empty zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paints
 
 let propTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64) (ref: EntityRef) (prop: Prop) : Result<PaintTarget, string> =
     if not prop.State.Base.Visible then Error "target is hidden"
@@ -214,7 +268,7 @@ let propTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64)
     else
     let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform prop)) prop.Renderer Matrix4x4.Identity
     let scope = PropScope ref
-    buildTarget library zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paint
+    buildTarget library zoneInstance scope prop.State.Base.Name prop.Renderer.Bounds transform prop.Renderer.Asset prop.Renderer.SubmeshIndex prop.Renderer.SubmeshCount prop.Renderer.Slice prop.Renderer.SubmeshIndex prop.State.Paints
 
 let partTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64) (layer: EnvironmentLayer) (part: Prop) : Result<PaintTarget, string> =
     let state = part.State
@@ -228,35 +282,47 @@ let partTargetWith (library: ShaderLibrary.ShaderLibrary) (zoneInstance: uint64)
     elif not (EnvironmentAsset.isResident part.Renderer.Asset) then Error "target geometry is not resident"
     else
     let scope = PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount)
-    let paint = findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount |> ValueOption.toOption |> Option.bind (fun entry -> entry.Paint)
+    let paints =
+        match findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
+        | ValueSome entry -> entry.Paints
+        | ValueNone -> state.Paints
     let transform = EnvironmentRender.worldMatrix (modelMatrix (effectiveTransform part)) part.Renderer (modelMatrix layer.Placement)
-    buildTarget library zoneInstance scope state.Base.Name part.Renderer.Bounds transform part.Renderer.Asset part.Renderer.SubmeshIndex part.Renderer.SubmeshCount part.Renderer.Slice part.Renderer.SubmeshIndex paint
+    buildTarget library zoneInstance scope state.Base.Name part.Renderer.Bounds transform part.Renderer.Asset part.Renderer.SubmeshIndex part.Renderer.SubmeshCount part.Renderer.Slice part.Renderer.SubmeshIndex paints
 
 // ── ownership helpers ──
 
-let paintOfProp (state: PropState) : Paint option = state.Paint
+let paintOfProp (state: PropState) : SplatMap.PaintSet = state.Paints
 
-let withPropPaint (paint: Paint option) (state: PropState) : PropState =
-    { state with Paint = paint }
+let withPropPaint (paints: SplatMap.PaintSet) (state: PropState) : PropState =
+    { state with Paints = paints }
 
-let paintOfPart (settings: LayerSettings) (name: string) (submeshIndex: int) (submeshCount: int) : Paint option =
+let paintOfPart (settings: LayerSettings) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.PaintSet =
     match findPartPaint settings.PartPaints name submeshIndex submeshCount with
-    | ValueSome entry -> entry.Paint
-    | ValueNone -> None
+    | ValueSome entry -> entry.Paints
+    | ValueNone -> Map.empty
 
-let withPartPaint (name: string) (submeshIndex: int) (submeshCount: int) (paint: Paint option) (settings: LayerSettings) : LayerSettings =
+let withPartPaint (name: string) (submeshIndex: int) (submeshCount: int) (paints: SplatMap.PaintSet) (settings: LayerSettings) : LayerSettings =
     let existing = findPartPaint settings.PartPaints name submeshIndex submeshCount
-    match existing, paint with
-    | ValueSome _, None -> { settings with PartPaints = removePartPaint settings.PartPaints name submeshIndex submeshCount }
-    | _, None -> settings
-    | _, Some paintValue ->
-        let entry =
-            match existing with
-            | ValueSome current -> { current with Paint = Some paintValue }
-            | ValueNone -> { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Paint = Some paintValue }
-        { settings with PartPaints = upsertPartPaint settings.PartPaints entry }
+    if Map.isEmpty paints then
+        match existing with
+        | ValueSome _ -> { settings with PartPaints = removePartPaint settings.PartPaints name submeshIndex submeshCount }
+        | ValueNone -> settings
+    else
+    let entry =
+        match existing with
+        | ValueSome current -> { current with Paints = paints }
+        | ValueNone -> { Name = name; SubmeshIndex = submeshIndex; SubmeshCount = submeshCount; Paints = paints }
+    { settings with PartPaints = upsertPartPaint settings.PartPaints entry }
 
-let paintOfTarget (target: PaintTarget) : Paint option = target.Paint
+let paintOfTarget (target: PaintTarget) : SplatMap.PaintSet = target.Paint
+
+let unionChannels (slots: SlotSummary array) : PaintChannel list =
+    let present = System.Collections.Generic.HashSet<PaintChannel>()
+    for slot in slots do
+        for channel in slot.EnabledChannels do
+            present.Add channel |> ignore
+    [ for channel in channelOrder do
+          if present.Contains channel then yield channel ]
 
 // ── ray intersection ──
 

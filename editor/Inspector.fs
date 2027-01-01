@@ -253,6 +253,16 @@ let private streamingForChoice (choice: StreamingChoice) : LayerStreaming =
 let openDefinition (editor: EditorState.EditorState) (name: string) : EditorState.EditorState =
     { editor with SelectedShader = Some name; PendingFocus = Some "Shaders" }
 
+let private staticReferenceName (reference: Surface.StaticShaderReference option) (fallback: string) : string =
+    match reference with
+    | Some (Surface.StaticShaderReference name) -> name
+    | None -> fallback
+
+let private actorReferenceName (reference: Surface.ActorShaderReference option) (fallback: string) : string =
+    match reference with
+    | Some (Surface.ActorShaderReference name) -> name
+    | None -> fallback
+
 /// Where a resolved scope's shader selection and inside direction came from, reported separately
 /// because shader selection and parameter inheritance are independent.
 [<Struct>]
@@ -262,7 +272,7 @@ type ScopeSource =
 
 /// Classify a nearest-first chain of labelled assignment scopes: the first scope naming a shader
 /// owns the selection, and the nearest override up to that scope owns the inside direction.
-let shaderOwnership (scopes: (string * Surface.ShaderAssignment option) list) : Result<ScopeSource, string> =
+let shaderOwnership (scopes: (string * Surface.StaticAssignment option) list) : Result<ScopeSource, string> =
     let mutable selectionIndex = None
     scopes |> List.iteri (fun i (_, assignment) ->
         if selectionIndex.IsNone then
@@ -326,10 +336,10 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
     do ImGui.separator()
     do ImGui.textUnformatted "Shader"
     let layerShader = layer.Settings.Shader
-    let layerShaderName = layerShader.Shader |> Option.defaultValue "(unselected)"
+    let layerShaderName = staticReferenceName layerShader.Shader "(unselected)"
     if ImGui.beginCombo("Layer shader", layerShaderName, 0) then
-        for definition in ShaderLibrary.definitions zone.Library do
-            let candidate = { layer.Settings with Shader = { layerShader with Shader = Some definition.Name } }
+        for definition in Selection.staticDefinitions zone.Library do
+            let candidate = { layer.Settings with Shader = { layerShader with Shader = Some (Surface.StaticShaderReference definition.Name) } }
             let warnings = if candidate.Shader = layer.Settings.Shader then [] else Selection.layerSwitchWarnings zone.Library candidate
             let label =
                 if warnings.IsEmpty then definition.Name
@@ -460,31 +470,31 @@ let private drawLayer (shared: SharedState.SharedState) (state: byref<GameplaySt
             match EnvironmentLayer.partResolutionIn layer.Parts entry.Name entry.SubmeshIndex entry.SubmeshCount with
             | EnvironmentLayer.Unique -> false
             | EnvironmentLayer.Missing | EnvironmentLayer.Ambiguous -> true)
-        |> Array.filter (fun entry -> entry.Paint.IsSome)
+        |> Array.filter (fun entry -> not (Map.isEmpty entry.Paints))
     if unresolvedPaints.Length > 0 then
         do ImGui.separator()
         do ImGui.textUnformatted "Stored paint (unresolved parts)"
         for entry in unresolvedPaints do
             let range = sprintf "%d..%d" entry.SubmeshIndex (entry.SubmeshIndex + entry.SubmeshCount - 1)
-            let status =
-                match entry.Paint with
-                | Some (SplatMap.Painted map) -> sprintf "%dx%d" map.Width map.Height
-                | Some (SplatMap.Damaged (_, reason)) -> sprintf "damaged - %s" reason
-                | None -> "unpainted"
-            do ImGui.textUnformatted (sprintf "  %s (submeshes %s): %s" entry.Name range status)
-            do ImGui.pushId (sprintf "stored_paint_%s_%d_%d" entry.Name entry.SubmeshIndex entry.SubmeshCount)
-            if ImGui.button("Reset Paint##stored", ImGui.ImVec2(0.0f, 0.0f)) then
-                match PaintTool.resetStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount with
-                | Ok () -> ()
-                | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
-            match entry.Paint with
-            | Some (SplatMap.Damaged _) ->
-                if ImGui.button("Retry Load##stored", ImGui.ImVec2(0.0f, 0.0f)) then
-                    match PaintTool.retryStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount with
+            for KeyValue (mapId, paint) in entry.Paints do
+                let status =
+                    match paint with
+                    | SplatMap.Painted map -> sprintf "%dx%d" map.Width map.Height
+                    | SplatMap.Damaged (_, reason) -> sprintf "damaged - %s" reason
+                do ImGui.textUnformatted (sprintf "  %s (submeshes %s) map %s: %s" entry.Name range (SplatMap.mapIdName mapId) status)
+                do ImGui.pushId (sprintf "stored_paint_%s_%d_%d_%s" entry.Name entry.SubmeshIndex entry.SubmeshCount (SplatMap.mapIdKey mapId))
+                if ImGui.button("Reset Paint##stored", ImGui.ImVec2(0.0f, 0.0f)) then
+                    match PaintTool.resetStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount mapId with
                     | Ok () -> ()
                     | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
-            | _ -> ()
-            do ImGui.popId()
+                match paint with
+                | SplatMap.Damaged _ ->
+                    if ImGui.button("Retry Load##stored", ImGui.ImVec2(0.0f, 0.0f)) then
+                        match PaintTool.retryStoredPartPaint shared &state layerId entry.Name entry.SubmeshIndex entry.SubmeshCount mapId with
+                        | Ok () -> ()
+                        | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
+                | SplatMap.Painted _ -> ()
+                do ImGui.popId()
 
     // ── Working copy (spec 118): bind the numeric controls to one retained layer value so an
     // active drag accumulates (or a text edit finishes) before the single commit on release. ──
@@ -916,7 +926,7 @@ type private SurfaceTarget =
       SubmeshIndex : int
       SubmeshCount : int
       IsPart : bool
-      Parent : Surface.ShaderAssignment option
+      Parent : Surface.StaticAssignment option
       Library : ShaderLibrary.ShaderLibrary }
 
 let private makeSurfaceTarget (shared: SharedState.SharedState) (zone: Zone.Zone) (ref: EntityRef) : SurfaceTarget option =
@@ -979,16 +989,16 @@ let private setTargetAssignments (shared: SharedState.SharedState) (state: byref
     else
         do Selection.setPropAssignments shared &state target.Ref assignments
 
-let private explicitAt (scope: int option) (assignments: Surface.Assignments) : Surface.ShaderAssignment option =
+let private explicitAt (scope: int option) (assignments: Surface.Assignments) : Surface.StaticAssignment option =
     match scope with
     | None -> assignments.Whole
     | Some index ->
-        let slot = Surface.findSlot assignments index
-        match slot with
-        | ValueSome slot -> Some slot.Assignment
-        | ValueNone -> None
+    let slot = Surface.findSlot assignments index
+    match slot with
+    | ValueSome slot -> Some slot.Assignment
+    | ValueNone -> None
 
-let private withScope (scope: int option) (assignment: Surface.ShaderAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
+let private withScope (scope: int option) (assignment: Surface.StaticAssignment) (assignments: Surface.Assignments) : Surface.Assignments =
     match scope with
     | None -> { assignments with Whole = Some assignment }
     | Some index -> Surface.setSlot index assignment assignments
@@ -998,17 +1008,17 @@ let private clearScope (scope: int option) (assignments: Surface.Assignments) : 
     | None -> Surface.clearWhole assignments
     | Some index -> Surface.clearSlot index assignments
 
-let private slotAssignmentAt (scope: int option) (assignments: Surface.Assignments) : Surface.ShaderAssignment option =
+let private slotAssignmentAt (scope: int option) (assignments: Surface.Assignments) : Surface.StaticAssignment option =
     match scope with
     | None -> None
     | Some index ->
-        let slot = Surface.findSlot assignments index
-        match slot with
-        | ValueSome slot -> Some slot.Assignment
-        | ValueNone -> None
+    let slot = Surface.findSlot assignments index
+    match slot with
+    | ValueSome slot -> Some slot.Assignment
+    | ValueNone -> None
 
 /// The labelled assignment chain resolved for a scope, nearest first.
-let private scopeChain (target: SurfaceTarget) (scope: int option) : (string * Surface.ShaderAssignment option) list =
+let private scopeChain (target: SurfaceTarget) (scope: int option) : (string * Surface.StaticAssignment option) list =
     let slot =
         match scope with
         | Some index -> [ (sprintf "slot %d" index, slotAssignmentAt (Some index) target.Assignments) ]
@@ -1095,7 +1105,7 @@ let private scopeValue (scope: int option) : int voption =
     | None -> ValueNone
     | Some material -> ValueSome material
 
-let private commitOverride (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (scope: int option) (assignment: Surface.ShaderAssignment) : unit =
+let private commitOverride (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (target: SurfaceTarget) (scope: int option) (assignment: Surface.StaticAssignment) : unit =
     let assignments = withScope scope assignment target.Assignments
     do setTargetAssignments shared &state target assignments
 
@@ -1136,23 +1146,27 @@ let private drawSurfaceScope
         if ImGui.smallButton("Open in Shaders") then
             state.Editor <- openDefinition state.Editor resolved.Definition.Name
         match Surface.windowInside resolved.Effective with
-        | ValueSome inside -> do ImGui.textUnformatted(sprintf "  Inside: %.3f, %.3f, %.3f" inside.X inside.Y inside.Z)
-        | ValueNone -> do ImGui.textUnformatted "  Inside: (none)"
-        match resolved.Effective.Surface with
-        | Surface.Texture (resource, tileMetres) ->
-            do ImGui.textUnformatted(sprintf "  Texture: %s (%.2f m)" resource tileMetres)
-            do ImGui.textUnformatted "  Shared resource; this placement selection is local."
-            if ImGui.smallButton("Open in Textures##inspector") then
-                state.Editor <- EditorState.openTexture resource state.Editor
-        | Surface.Imported | Surface.WindowFade _ | Surface.Layered _ -> ()
+        | ValueSome inside -> do ImGui.textUnformatted (sprintf "  Inside: %.3f, %.3f, %.3f" inside.X inside.Y inside.Z)
+        | ValueNone -> ()
+        match resolved.Effective with
+        | Surface.Static (Surface.Standard ground)
+        | Surface.Static (Surface.Grass (ground, _)) ->
+            match ground.Base with
+            | Surface.ImportedBase -> ()
+            | Surface.ProjectBase texture ->
+                do ImGui.textUnformatted (sprintf "  Base texture: %s (%.2f m)" texture.Resource texture.TileMetres)
+                do ImGui.textUnformatted "  Shared resource; this placement selection is local."
+                if ImGui.smallButton("Open in Textures##inspector") then
+                    state.Editor <- EditorState.openTexture texture.Resource state.Editor
+        | Surface.Static (Surface.Window _) | Surface.Actor Surface.AnimeActor -> ()
     let currentName =
         match explicit with
-        | Some assignment -> assignment.Shader |> Option.defaultValue "(inherit)"
+        | Some assignment -> staticReferenceName assignment.Shader "(inherit)"
         | None -> "(inherit)"
     if ImGui.beginCombo("Shader", currentName, 0) then
-        for definition in ShaderLibrary.definitions target.Library do
-            let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
-            let next = { baseAssignment with Shader = Some definition.Name }
+        for definition in Selection.staticDefinitions target.Library do
+            let baseAssignment = defaultArg explicit Surface.emptyStaticAssignment
+            let next = { baseAssignment with Shader = Some (Surface.StaticShaderReference definition.Name) }
             let warnings = Selection.switchWarnings target.Library target.Parent scope next target.Assignments
             let label =
                 if warnings.IsEmpty then definition.Name
@@ -1213,7 +1227,7 @@ let private drawSurfaceScope
             if ImGui.isItemDeactivatedAfterEdit() then released <- true
             let draft = Vector3(vx, vy, vz)
             let draftAssignment () =
-                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                let baseAssignment = defaultArg explicit Surface.emptyStaticAssignment
                 withScope scope { baseAssignment with Overrides = { Inside = Some draft } } target.Assignments
             if edited && not released then
                 state.Editor <- { state.Editor with SurfaceEdit = Some { key with Inside = draft } }
@@ -1228,28 +1242,28 @@ let private drawSurfaceScope
                 if not clearDraft && (draftOwned || edited) then
                     match Surface.validateInside draft with
                     | Ok () ->
-                        let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                        let baseAssignment = defaultArg explicit Surface.emptyStaticAssignment
                         do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some draft } }
                         state.Editor <- { state.Editor with SurfaceEdit = None }
                         do Selection.restoreSurfacePreview &state
                     | Error reason ->
-                        do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone target.Owner (Surface.assignmentIssueLabel (scopeValue scope) (defaultArg explicit Surface.emptyShaderAssignment) reason)
+                        do Diagnostics.reportf "zone '%s' %s: %s" state.ActiveZone target.Owner (Surface.staticAssignmentIssueLabel (scopeValue scope) (defaultArg explicit Surface.emptyStaticAssignment) reason)
                         state.Editor <- { state.Editor with SurfaceEdit = None }
                         do Selection.restoreSurfacePreview &state
                 else
                     state.Editor <- { state.Editor with SurfaceEdit = None }
                     do Selection.restoreSurfacePreview &state
             if ImGui.button("Use suggested direction", ImGui.ImVec2(0.0f, 0.0f)) then
-                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                let baseAssignment = defaultArg explicit Surface.emptyStaticAssignment
                 do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some (suggestedInside target) } }
             if ImGui.button("Flip inside", ImGui.ImVec2(0.0f, 0.0f)) then
-                let baseAssignment = defaultArg explicit Surface.emptyShaderAssignment
+                let baseAssignment = defaultArg explicit Surface.emptyStaticAssignment
                 do commitOverride shared &state target scope { baseAssignment with Overrides = { Inside = Some -inside } }
             if ImGui.button("Reset direction", ImGui.ImVec2(0.0f, 0.0f)) then
                 match explicit with
                 | Some assignment ->
                     let next = { assignment with Overrides = Surface.emptyOverrides }
-                    if not (Surface.hasAssignment next) then
+                    if not (Surface.hasStaticAssignment next) then
                         do setTargetAssignments shared &state target (clearScope scope target.Assignments)
                     else
                         do commitOverride shared &state target scope next
@@ -1281,6 +1295,61 @@ let private drawSurfaces (shared: SharedState.SharedState) (state: byref<Gamepla
 
 let private channelLabel (channel : SplatMap.PaintChannel) : string = SplatMap.channelName channel
 
+/// Display label for a paint map on a target; extras include a short stable id suffix so equal
+/// names on different maps cannot be confused while selection stays keyed by id.
+let private paintMapName (target: PaintTarget.PaintTarget) (mapId: SplatMap.PaintMapId) : string =
+    let nameOf (ground: Surface.Ground) =
+        match mapId with
+        | SplatMap.Primary -> Some ground.PrimaryName
+        | SplatMap.Extra id ->
+            ground.ExtraMaps
+            |> Array.tryFind (fun map -> map.Id = id)
+            |> Option.map (fun map -> map.Name)
+    let name =
+        target.Slots
+        |> Array.tryPick (fun slot -> nameOf slot.Ground)
+        |> Option.defaultValue (SplatMap.mapIdName mapId)
+    match mapId with
+    | SplatMap.Primary -> sprintf "%s (Primary)" name
+    | SplatMap.Extra id -> sprintf "%s (%s)" name (id.ToString("N").Substring(0, 8))
+
+/// Paint map selector shared by live target resolution and recovery: selecting a map cancels an
+/// active stroke and makes it the editor's paint map; returns the map selected this frame.
+let private paintMapCombo (state: byref<GameplayState.GameplayState>) (comboId: string) (mapIds: SplatMap.PaintMapId list) (label: SplatMap.PaintMapId -> string) (selectedMap: SplatMap.PaintMapId) : SplatMap.PaintMapId =
+    let mutable selected = selectedMap
+    if ImGui.beginCombo(comboId, label selected, 0) then
+        for candidate in mapIds do
+            let text = label candidate
+            do ImGui.pushId text
+            if ImGui.selectable(text) (candidate = selected) then
+                if candidate <> selected then
+                    if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
+                    state.Editor <- { state.Editor with PaintMap = candidate }
+                    selected <- candidate
+                do ImGui.closeCurrentPopup()
+            do ImGui.popId()
+        do ImGui.endCombo()
+    selected
+
+/// Authored channel definition of one slot's ground for a map/channel (an extra lane is
+/// Independent or Unused; the primary channel definition is authored directly).
+let private mapChannelDefinition (ground: Surface.Ground) (mapId: SplatMap.PaintMapId) (channel: SplatMap.PaintChannel) : Surface.ChannelDefinition =
+    match mapId with
+    | SplatMap.Primary -> Surface.channelDefinition ground.Channels channel
+    | SplatMap.Extra id ->
+        match ground.ExtraMaps |> Array.tryFind (fun map -> map.Id = id) with
+        | None -> Surface.Unused
+        | Some map ->
+            let lane =
+                match channel with
+                | SplatMap.Red -> map.Channels.Red
+                | SplatMap.Green -> map.Channels.Green
+                | SplatMap.Blue -> map.Channels.Blue
+                | SplatMap.Alpha -> map.Channels.Alpha
+            match lane with
+            | Some name -> Surface.Independent name
+            | None -> Surface.Unused
+
 let private paintEndpointText (endpoint: Surface.ScalarEndpoint) : string =
     match endpoint with
     | Surface.OriginalMaterial -> "OriginalMaterial"
@@ -1300,15 +1369,38 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
     | Error reason ->
         do ImGui.textUnformatted (sprintf "Target: %s" reason)
         // Recovery remains available for a selected target with stored paint even when it is hidden,
-        // non-resident or currently ineligible for painting.
+        // non-resident or currently ineligible for painting. The selector lists the stored maps so a
+        // damaged map stays reachable while another map is selected.
         match PaintTool.selectedPaint state with
-        | Ok (_, Some (SplatMap.Painted map)) ->
+        | Error _ -> ()
+        | Ok (scope, selected, _) ->
+        let stored = PaintTool.storedPaintMaps state
+        // A selected map with no stored paint has nothing to recover, so fall back to the first
+        // stored map (for example a lone damaged extra map while Primary is selected).
+        let selected =
+            if List.contains selected stored then selected else
+            match stored with
+            | [] -> selected
+            | first :: _ ->
+                if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
+                state.Editor <- { state.Editor with PaintMap = first }
+                first
+        let selectedMap =
+            if stored.Length > 1 then
+                paintMapCombo &state "Map##paint_map_recovery" stored SplatMap.mapIdName selected
+            else
+                selected
+        let paint = Map.tryFind selectedMap (Zone.getPaint (GameplayState.activeZone state) scope)
+        match paint with
+        | Some (SplatMap.Painted map) ->
+            do ImGui.textUnformatted (sprintf "Map: %s" (SplatMap.mapIdName selectedMap))
             do ImGui.textUnformatted (sprintf "Status: %dx%d" map.Width map.Height)
             if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
                 match PaintTool.resetPaint shared &state with
                 | Ok () -> ()
                 | Error reason -> state.Editor <- { state.Editor with PaintDiagnostic = Some reason }
-        | Ok (_, Some (SplatMap.Damaged (_, damageReason))) ->
+        | Some (SplatMap.Damaged (_, damageReason)) ->
+            do ImGui.textUnformatted (sprintf "Map: %s" (SplatMap.mapIdName selectedMap))
             do ImGui.textUnformatted (sprintf "Status: damaged - %s" damageReason)
             if ImGui.button("Retry Load", ImGui.ImVec2(0.0f, 0.0f)) then
                 match PaintTool.retryLoad shared &state with
@@ -1321,26 +1413,64 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         | _ -> ()
     | Ok target ->
         do ImGui.textUnformatted (sprintf "Target: %s" target.Name)
-        let summaries = target.ChannelSummaries
+        let mapIds = PaintTarget.mapIds target
+        let available =
+            if List.contains state.Editor.PaintMap mapIds then state.Editor.PaintMap
+            else
+                if state.Editor.PaintStroke.IsSome then PaintTool.cancelStroke &state
+                state.Editor <- { state.Editor with PaintMap = SplatMap.Primary }
+                SplatMap.Primary
+        let selectedMap = paintMapCombo &state "Map##paint_map" mapIds (paintMapName target) available
+        let summaries = PaintTarget.channelSummariesFor selectedMap target
         let summaryFor channel = summaries |> Array.tryFind (fun summary -> summary.Channel = channel)
+        let roles = PaintTarget.roleVectorFor selectedMap target
         // The role vector includes retained (possibly dormant) channels not present in the summaries.
         let roleText =
             PaintRoles.channelOrder
-            |> Array.map (fun channel -> sprintf "%s %s" (channelLabel channel) (PaintRoles.roleName (SplatMap.roleOf channel target.RoleVector)))
+            |> Array.map (fun channel -> sprintf "%s %s" (channelLabel channel) (PaintRoles.roleName (SplatMap.roleOf channel roles)))
             |> Array.toList
             |> String.concat ", "
         do ImGui.textUnformatted (sprintf "Target roles: %s" roleText)
-        if summaries.Length = 0 then
-            do ImGui.textUnformatted "Channels: (none)"
-        else
-            do ImGui.textUnformatted "Channels:"
-            for summary in summaries do
-                let names =
-                    match summary.Names with
-                    | [] -> channelLabel summary.Channel
-                    | values -> String.concat " / " values
-                let offered = if summary.Used then "" else " (declared, unused - not offered)"
-                do ImGui.textUnformatted (sprintf "  %s '%s' [%s]%s" (channelLabel summary.Channel) names (PaintRoles.roleName summary.Role) offered)
+        do ImGui.textUnformatted "Channels:"
+        for channel in PaintRoles.channelOrder do
+            let declarations =
+                target.Slots
+                |> Array.map (fun slot -> slot.SubmeshIndex, mapChannelDefinition slot.Ground selectedMap channel)
+            let labelled =
+                declarations
+                |> Array.choose (fun (slot, definition) ->
+                    match Surface.activeChannelName definition with
+                    | Some name -> Some (slot, name)
+                    | None -> None)
+            match summaryFor channel, labelled with
+            | None, [||] ->
+                do ImGui.textUnformatted (sprintf "  %s unbound" (channelLabel channel))
+            | summaryOpt, _ ->
+            let distinctNames = labelled |> Array.map snd |> Array.distinct
+            let nameText =
+                if distinctNames.Length = 0 then channelLabel channel
+                elif distinctNames.Length = 1 then distinctNames.[0]
+                else
+                    labelled
+                    |> Array.map (fun (slot, name) -> sprintf "'%s' (Slot %d)" name slot)
+                    |> Array.distinct
+                    |> String.concat " / "
+            let role = SplatMap.roleOf channel roles
+            let texture =
+                declarations
+                |> Array.tryPick (fun (_, definition) ->
+                    match definition with
+                    | Surface.Blend (_, Some value) -> Some value.Resource
+                    | _ -> None)
+            let textureText = match texture with Some resource -> sprintf " texture '%s'" resource | None -> ""
+            let offered =
+                match summaryOpt with
+                | Some summary when not summary.Used -> " (declared, unused - not offered)"
+                | _ -> ""
+            do ImGui.textUnformatted (sprintf "  %s '%s' [%s]%s%s" (channelLabel channel) nameText (PaintRoles.roleName role) textureText offered)
+            match summaryOpt with
+            | None -> ()
+            | Some summary ->
                 for consumer in summary.Consumers do
                     match consumer with
                     | PaintRoles.TextureLayer (slot, resource) ->
@@ -1352,7 +1482,7 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         let selectedChannel = state.Editor.PaintBrush.Channel
         for slot in target.Slots do
             let consumers =
-                target.ChannelSummaries
+                summaries
                 |> Array.tryFind (fun summary -> summary.Channel = selectedChannel)
                 |> Option.map (fun summary -> summary.Consumers |> List.filter (function | PaintRoles.TextureLayer (s, _) | PaintRoles.ScalarSetting (s, _, _, _) | PaintRoles.GrassSetting (s, _, _, _) -> s = slot.SubmeshIndex))
                 |> Option.defaultValue []
@@ -1367,13 +1497,14 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
                         | PaintRoles.GrassSetting (_, setting, zero, full) -> sprintf "grass %s %.3f..%.3f" setting zero full)
                     |> String.concat ", "
             do ImGui.textUnformatted (sprintf "  Slot %d [%s]: %s" slot.SubmeshIndex slot.Definition uses)
-        match target.Paint with
+        let mapPaint = PaintTarget.paintFor selectedMap target
+        match mapPaint with
         | None -> do ImGui.textUnformatted "Status: unpainted"
         | Some (SplatMap.Painted map) ->
             do ImGui.textUnformatted (sprintf "Status: %dx%d" map.Width map.Height)
         | Some (SplatMap.Damaged (_, reason)) ->
             do ImGui.textUnformatted (sprintf "Status: damaged - %s" reason)
-        match target.Paint with
+        match mapPaint with
         | Some (SplatMap.Painted _) ->
             if ImGui.button("Reset Paint", ImGui.ImVec2(0.0f, 0.0f)) then
                 match PaintTool.resetPaint shared &state with
@@ -1401,9 +1532,10 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         if ImGui.dragFloat("Hardness", &hardness, 0.01f, 0.0f, 1.0f, "%.2f", 0) then
             brush <- { brush with Hardness = hardness }; changed <- true
         let currentChannel = channelLabel brush.Channel
+        let mapChannels = PaintTarget.channelsFor selectedMap target
         if ImGui.beginCombo("Channel", currentChannel, 0) then
-            // Only channels with a consumer are offered as brush choices.
-            for channel in target.Channels do
+            // Only channels with a consumer on the selected map are offered as brush choices.
+            for channel in mapChannels do
                 if ImGui.selectable(channelLabel channel) (channel = brush.Channel) then
                     brush <- { brush with Channel = channel }; changed <- true
                     do ImGui.closeCurrentPopup()
@@ -1411,8 +1543,8 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
         let mutable erase = brush.Erase
         if ImGui.checkbox("Erase", &erase) then
             brush <- { brush with Erase = erase }; changed <- true
-        let selectedRole = SplatMap.roleOf brush.Channel target.RoleVector
-        if selectedRole = SplatMap.Independent && List.contains brush.Channel target.Channels then
+        let selectedRole = SplatMap.roleOf brush.Channel roles
+        if selectedRole = SplatMap.Independent && List.contains brush.Channel mapChannels then
             let mutable coverage = brush.TargetCoverage * 100.0f
             if ImGui.dragFloat("Target coverage", &coverage, 1.0f, 0.0f, 100.0f, "%.0f%%", 0) then
                 brush <- { brush with TargetCoverage = max 0.0f (min 1.0f (coverage / 100.0f)) }; changed <- true
@@ -1422,7 +1554,7 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
             // Name the other Blend weights (including dormant retained Blend channels) that can decrease.
             let decreased =
                 PaintRoles.channelOrder
-                |> Array.filter (fun channel -> channel <> brush.Channel && SplatMap.roleOf channel target.RoleVector = SplatMap.Blend)
+                |> Array.filter (fun channel -> channel <> brush.Channel && SplatMap.roleOf channel roles = SplatMap.Blend)
                 |> Array.map (fun channel ->
                     match summaryFor channel with
                     | Some summary when summary.Used ->
@@ -1435,18 +1567,27 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
             if decreased.Length > 0 then
                 do ImGui.textUnformatted (sprintf "Blend stroke can decrease other Blend weights: %s" (String.concat ", " (Array.toList decreased)))
         if changed then state.Editor <- { state.Editor with PaintBrush = brush }
-        match target.Paint with
+        match mapPaint with
         | Some (SplatMap.Painted map) ->
             let dx, dz = PaintTool.mapDensity target map
             let densityText = if abs (dx - dz) < 0.05f then sprintf "%.1f samples/m" dx else sprintf "%.1f x %.1f samples/m" dx dz
             do ImGui.textUnformatted (sprintf "Density: fixed at %s" densityText)
         | Some (SplatMap.Damaged _) -> ()
         | None ->
-            let mutable density = PaintTool.targetDensity state target
+            match PaintTool.targetLayout target with
+            | Some layout ->
+                // The first painted map fixes the target's layout; later maps inherit it so every
+                // map stays loadable and shares one sampling frame.
+                let dx, dz = PaintTool.layoutDensity target layout
+                let densityText = if abs (dx - dz) < 0.05f then sprintf "%.1f samples/m" dx else sprintf "%.1f x %.1f samples/m" dx dz
+                do ImGui.textUnformatted (sprintf "Layout: fixed at %dx%d (%s) by this target's existing paint" layout.Width layout.Height densityText)
+                do ImGui.textUnformatted "New maps inherit the target's established paint layout."
+            | None ->
+            let mutable density = PaintTool.targetDensity state target selectedMap
             let changedDensity = ImGui.dragFloat("Density (samples/m)", &density, 1.0f, 1.0f, 256.0f, "%.0f", 0)
             if changedDensity then
-                state.Editor <- { state.Editor with PaintDensities = Map.add target.Key (max 1.0f density) state.Editor.PaintDensities }
-            match PaintTool.plannedFootprint state target with
+                state.Editor <- { state.Editor with PaintDensities = Map.add (PaintStore.paintKeyOf target.Key selectedMap) (max 1.0f density) state.Editor.PaintDensities }
+            match PaintTool.plannedFootprint state target selectedMap with
             | Ok plan ->
                 do ImGui.textUnformatted (sprintf "Planned: %dx%d at %.1f samples/m" plan.Width plan.Height plan.Density)
                 if plan.Reduced then
@@ -1577,28 +1718,25 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
                 // ── Actor shader assignment and effective shared settings (spec 125) ──
                 do ImGui.separator()
                 do ImGui.textUnformatted "Actor shader (this actor)"
-                let shaderLabel = actor.Shader |> Option.defaultValue "(unassigned)"
+                let shaderLabel = actorReferenceName actor.Shader "(unassigned)"
                 match ShaderLibrary.resolveActor zone.Library actor.Shader with
                 | Error reason ->
                     do ImGui.textUnformatted (sprintf "  Selected: %s" shaderLabel)
                     do ImGui.textUnformatted (sprintf "  Missing: %s" reason)
                 | Ok definition ->
-                    let settings = ShaderLibrary.actorSettingsOf definition
                     do ImGui.textUnformatted (sprintf "  Selected: %s" definition.Name)
-                    do ImGui.textUnformatted (sprintf "  Face lighting: %s (shared definition)" (if settings.FaceLighting then "on" else "off"))
-                    do ImGui.textUnformatted (sprintf "  Outlines: %s (shared definition)" (if settings.Outlines then "on" else "off"))
                     if ImGui.smallButton("Open in Shaders##actor") then
                         state.Editor <- openDefinition state.Editor definition.Name
                 if ImGui.beginCombo("Assign actor shader##actor_shader", shaderLabel, 0) then
-                    for definition in ShaderLibrary.definitions zone.Library do
-                        if ShaderLibrary.isActorCompatible definition then
-                            do ImGui.pushId (sprintf "actor_shader_%s" definition.Name)
-                            if ImGui.selectable definition.Name (actor.Shader = Some definition.Name) then
-                                match Selection.setActorShader shared &state ref (Some definition.Name) with
-                                | Ok _ -> ()
-                                | Error reason -> do Diagnostics.reportf "actor shader: %s" reason
-                                do ImGui.closeCurrentPopup()
-                            do ImGui.popId()
+                    for definition in Selection.actorDefinitions zone.Library do
+                        do ImGui.pushId (sprintf "actor_shader_%s" definition.Name)
+                        let reference = Some (Surface.ActorShaderReference definition.Name)
+                        if ImGui.selectable definition.Name (actor.Shader = reference) then
+                            match Selection.setActorShader shared &state ref reference with
+                            | Ok _ -> ()
+                            | Error reason -> do Diagnostics.reportf "actor shader: %s" reason
+                            do ImGui.closeCurrentPopup()
+                        do ImGui.popId()
                     do ImGui.endCombo()
 
                 let mutable show = actor.ShowCollider

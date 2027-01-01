@@ -74,9 +74,9 @@ let private sourceFor (store: Store) (path: string) : Result<SourceImage, string
     match store.Images.TryGetValue path with
     | true, image -> Ok image
     | false, _ ->
-        match store.Unreadable.TryGetValue path with
-        | true, reason -> Error reason
-        | false, _ -> Error "image is missing from the project textures directory"
+    match store.Unreadable.TryGetValue path with
+    | true, reason -> Error reason
+    | false, _ -> Error "image is missing from the project textures directory"
 
 let private ensureHandle (assets: Assets.AssetManager) (store: Store) (path: string) (role: TextureRole) : Result<Texture.Texture, string> =
     match sourceFor store path with
@@ -87,18 +87,18 @@ let private ensureHandle (assets: Assets.AssetManager) (store: Store) (path: str
     match store.Handles.TryGetValue key with
     | true, handle -> Ok handle.Texture
     | false, _ ->
-        let key' : ResidentKey = { Path = path; Revision = source.Revision; Interpretation = interpretation }
-        let prepared =
-            try Ok (preparePixels key' source.Width source.Height source.Pixels)
-            with ex -> Error (sprintf "texture preparation failed: %s" ex.Message)
-        match prepared with
-        | Error reason -> Error reason
-        | Ok prepared ->
-        match Assets.acquireProjectRepresentation assets prepared (materialRoleOfRole role) with
-        | Error reason -> Error reason
-        | Ok (texture, residentKey) ->
-            store.Handles.[key] <- { Texture = texture; Key = residentKey; Role = materialRoleOfRole role }
-            Ok texture
+    let key' : ResidentKey = { Path = path; Revision = source.Revision; Interpretation = interpretation }
+    let prepared =
+        try Ok (preparePixels key' source.Width source.Height source.Pixels)
+        with ex -> Error (sprintf "texture preparation failed: %s" ex.Message)
+    match prepared with
+    | Error reason -> Error reason
+    | Ok prepared ->
+    match Assets.acquireProjectRepresentation assets prepared (materialRoleOfRole role) with
+    | Error reason -> Error reason
+    | Ok (texture, residentKey) ->
+    store.Handles.[key] <- { Texture = texture; Key = residentKey; Role = materialRoleOfRole role }
+    Ok texture
 
 let private bindResource (assets: Assets.AssetManager) (store: Store) (resource: TextureResource) : ResourceStatus =
     let white = assets.Loader.Value.White
@@ -108,9 +108,9 @@ let private bindResource (assets: Assets.AssetManager) (store: Store) (resource:
         match mapPath role resource with
         | None -> ()
         | Some path ->
-            match ensureHandle assets store path role with
-            | Ok texture -> resolved.[role] <- texture
-            | Error reason -> failures.Add((role, path, reason))
+        match ensureHandle assets store path role with
+        | Ok texture -> resolved.[role] <- texture
+        | Error reason -> failures.Add((role, path, reason))
     if failures.Count > 0 then
         Unavailable (List.ofSeq failures)
     else

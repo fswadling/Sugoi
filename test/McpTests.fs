@@ -125,7 +125,7 @@ let private scenarioContents () : ScenarioRegistry.ScenarioContents =
           AssetId = "akane"
           ShowCollider = false
           Physics = dynamicPhysics
-          Shader = Some "StandardCel" }
+          Shader = Some (Surface.ActorShaderReference "Anime") }
     let zone : ScenarioZone.ScenarioZone =
         { Staging =
             { Layers = [||]
@@ -158,7 +158,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] }; Paint = None }
+          Surfaces = { Whole = Some (TestSupport.testAssignment "Standard"); Slots = [||] }; Paints = Map.empty }
     let layer : ZoneTemplate.LayerTemplate =
         { Name = "room"
           AssetId = "room"
@@ -182,7 +182,7 @@ let private richScenarioContents () : ScenarioRegistry.ScenarioContents =
           AssetId = "akane"
           ShowCollider = true
           Physics = { Mobility = Dynamic; Mass = 25.0f; Friction = 0.25f; Restitution = 0.5f; GravityFactor = 1.5f }
-          Shader = Some "StandardCel" }
+          Shader = Some (Surface.ActorShaderReference "Anime") }
     let waypoints : ScenarioZone.ScenarioWaypoint array =
         [| { Base = entity "a"; Next = Some 1 }
            { Base = entity "b"; Next = None } |]
@@ -1719,7 +1719,7 @@ let ``clearing, deleting and registering scenarios follow the library rules`` ()
     Assert.True(ScenarioRegistry.exists "Intro" state.Scenarios)
 
     // Register captures all present zones and the screen cue under an existing name.
-    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"StandardCel"}""")
+    do ignore (callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"Anime"}""")
     let cueText = Project.encodeCue (Cue.Print "registered")
     do ignore (callOk shared &state "set_cue" (sprintf """{"cue":%s}""" (JsonSerializer.Serialize cueText)))
     do ignore (callOk shared &state "add_scenario" """{"name":"Scene"}""")
@@ -1759,7 +1759,7 @@ let ``set_scenario_contents rejects a scenario whose shader reference cannot be 
         do ignore (callOk shared &state "add_scenario" """{"name":"Broken"}""")
         let layer : ZoneTemplate.LayerTemplate =
             { Name = "a"; AssetId = "room"; Placement = transformIdentity
-              Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "UnknownShader" }
+              Settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "UnknownShader" }
               Link = Linked; Parts = [||]; PartMotions = Map.empty }
         let zone : ScenarioZone.ScenarioZone =
             { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
@@ -1788,8 +1788,7 @@ let ``set_scenario_contents validates texture geometry eligibility and availabil
         state.Textures <- textures
         let definition : ShaderLibrary.ShaderDefinition =
             { Name = "TexturedGround"
-              Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
-              ActorSettings = None }
+              Program = TestSupport.standardProgram (TestSupport.layeredSurface (Surface.ProjectBase { Resource = "Meadow"; TileMetres = 1.0f }) Map.empty [||] None None) }
         state.Shaders <-
             match ShaderLibrary.tryAddDefinition definition state.Shaders with
             | Ok value -> value
@@ -1801,7 +1800,7 @@ let ``set_scenario_contents validates texture geometry eligibility and availabil
         let contentsWith (assetId: string) : ScenarioRegistry.ScenarioContents =
             let layer : ZoneTemplate.LayerTemplate =
                 { Name = "a"; AssetId = assetId; Placement = transformIdentity
-                  Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "TexturedGround" }
+                  Settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "TexturedGround" }
                   Link = Linked; Parts = [||]; PartMotions = Map.empty }
             let zone : ScenarioZone.ScenarioZone =
                 { Staging = { ZoneTemplate.empty with Layers = [| layer |] }
@@ -1831,7 +1830,7 @@ let ``set_scenario_contents validates texture geometry eligibility and availabil
                   Surfaces =
                     { Whole = Some (TestSupport.testAssignment "Standard")
                       Slots = [| { Surface.MaterialIndex = 0; Assignment = TestSupport.testAssignment "TexturedGround" } |] }
-                  Paint = None }
+                  Paints = Map.empty }
             let zone : ScenarioZone.ScenarioZone =
                 { Staging = { ZoneTemplate.empty with Props = [| prop |] }
                   Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -1868,11 +1867,11 @@ let ``register_scenario refuses an unselected layer and leaves the manifest unch
         Assert.Equal(beforeFile, File.ReadAllText Project.projectPath)
         let zone = GameplayState.activeZone state
         let layer = (Zone.tryLayer zone layerId).Value
-        do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Shader = Surface.shaderOnly "Standard" }
+        do Zone.setLayerSettings zone state.Physics shared.Assets layerId { layer.Settings with Shader = Surface.staticShaderOnly "Standard" }
         let registered = callOk shared &state "register_scenario" """{"name":"Scene"}"""
         Assert.True(boolOf registered "changed")
         let decoded = Project.tryDecodeContents (str (callOk shared &state "get_scenario" """{"name":"Scene"}""") "contents") |> expectOk
-        Assert.Equal(Some "Standard", (Map.find "start" decoded.Zones).Staging.Layers.[0].Settings.Shader.Shader))
+        Assert.Equal(Some (Surface.StaticShaderReference "Standard"), (Map.find "start" decoded.Zones).Staging.Layers.[0].Settings.Shader.Shader))
 
 [<Fact>]
 let ``forking materialises a registered scenario and refuses when a zone is full`` () =
@@ -2399,7 +2398,7 @@ let ``painted scenario contents round-trip through get and set without becoming 
               SubmeshIndex = 0
               SubmeshCount = 1
               Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-              Paint = Some (SplatMap.Painted map) }
+              Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
         let contents =
             { baseContents with
                 Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| prop |] } } baseContents.Zones }
@@ -2410,7 +2409,7 @@ let ``painted scenario contents round-trip through get and set without becoming 
         let decoded = Project.tryDecodeContents readText |> expectOk
         Assert.False(Project.hasDamagedPaintInContents decoded)
         let decodedProp = (Map.find "start" decoded.Zones).Staging.Props.[0]
-        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) decodedProp.Paint)
+        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) (TestSupport.paintOf decodedProp.Paints))
         // A client making an unrelated change and writing the fragment back preserves the paint.
         let updated = { decoded with Cue = Cue.Wait 2.0 }
         let depth = undoDepth state
@@ -2420,12 +2419,12 @@ let ``painted scenario contents round-trip through get and set without becoming 
         let stored = (ScenarioRegistry.tryContents "Painted" state.Scenarios).Value
         Assert.False(Project.hasDamagedPaintInContents stored)
         let storedProp = (Map.find "start" stored.Zones).Staging.Props.[0]
-        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) storedProp.Paint)
+        Assert.True(SplatMap.samePaint (Some (SplatMap.Painted map)) (TestSupport.paintOf storedProp.Paints))
         // An unresolved reference is rejected with its target identity, leaving the library intact.
         let missing : SplatMap.Reference =
             { Hash = String.replicate 64 "f"
               OriginX = 0.0f; OriginZ = 0.0f; ExtentX = 1.0f; ExtentZ = 1.0f; Width = 1; Height = 1; Roles = SplatMap.allBlendRoles }
-        let damagedProp = { prop with Paint = Some (SplatMap.Damaged (missing, "payload is missing")) }
+        let damagedProp = { prop with Paints = TestSupport.paintSetOf (Some (SplatMap.Damaged (missing, "payload is missing"))) }
         let damagedContents =
             { baseContents with
                 Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| damagedProp |] } } baseContents.Zones }
@@ -2567,10 +2566,9 @@ let ``trigger automation schemas require the event selector and omit interactabl
 
 // ── MCP actor shader authoring and history outcomes (spec 125) ──
 
-let private withAltCel (state: byref<GameplayState.GameplayState>) : unit =
+let private withAltActor (state: byref<GameplayState.GameplayState>) : unit =
     let library =
-        ShaderLibrary.tryCreate "AltCel" Surface.actorDefault state.Shaders
-        |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "AltCel" { FaceLighting = true; Outlines = false } library)
+        ShaderLibrary.tryCreate "AltActor" Surface.defaultActor state.Shaders
         |> function Ok library -> library | Error reason -> failwith reason
     GameplayState.setShaderLibrary library &state
 
@@ -2584,13 +2582,13 @@ let private entityShader (shared: SharedState.SharedState) (state: byref<Gamepla
 let ``list_actor_shaders filters incompatible definitions and reports the default`` () =
     let shared, initial = fixture ()
     let mutable state = initial
-    withAltCel &state
+    withAltActor &state
     let listed = callOk shared &state "list_actor_shaders" "{}"
-    Assert.Equal<string list>([ "AltCel"; "StandardCel" ], arrStrings listed "shaders")
+    Assert.Equal<string list>([ "AltActor"; "Anime" ], arrStrings listed "shaders")
     Assert.Equal(JsonValueKind.Null, listed.GetProperty("default").ValueKind)
-    state.DefaultActorShader <- Some "AltCel"
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "AltActor")
     let withDefault = callOk shared &state "list_actor_shaders" "{}"
-    Assert.Equal("AltCel", str withDefault "default")
+    Assert.Equal("AltActor", str withDefault "default")
     let depth = undoDepth state
     let snapshot = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
     do ignore (callOk shared &state "list_actor_shaders" "{}")
@@ -2601,21 +2599,21 @@ let ``list_actor_shaders filters incompatible definitions and reports the defaul
 let ``spawn_actor follows the default accepts an explicit shader and rejects invalid choices`` () =
     let shared, initial = fixture ()
     let mutable state = initial
-    withAltCel &state
-    state.DefaultActorShader <- Some "StandardCel"
+    withAltActor &state
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "Anime")
     let first = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"First"}"""
     let firstRef = str first "ref"
     let firstShader = entityShader shared &state firstRef
     Assert.Equal(JsonValueKind.String, firstShader.ValueKind)
-    Assert.Equal("StandardCel", firstShader.GetString())
+    Assert.Equal("Anime", firstShader.GetString())
     Assert.Equal(1, undoDepth state)
-    let explicitSpawn = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Second","shader":"AltCel"}"""
+    let explicitSpawn = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Second","shader":"AltActor"}"""
     let secondRef = str explicitSpawn "ref"
-    Assert.Equal("AltCel", (entityShader shared &state secondRef).GetString())
-    Assert.Equal("StandardCel", (entityShader shared &state firstRef).GetString())
-    state.DefaultActorShader <- Some "AltCel"
+    Assert.Equal("AltActor", (entityShader shared &state secondRef).GetString())
+    Assert.Equal("Anime", (entityShader shared &state firstRef).GetString())
+    state.DefaultActorShader <- Some (Surface.ActorShaderReference "AltActor")
     let third = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki","name":"Third"}"""
-    Assert.Equal("AltCel", (entityShader shared &state (str third "ref")).GetString())
+    Assert.Equal("AltActor", (entityShader shared &state (str third "ref")).GetString())
     // No default leaves the actor unassigned, observable as JSON null.
     state.DefaultActorShader <- None
     let unassigned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"yuki","name":"Unassigned"}"""
@@ -2650,21 +2648,21 @@ let ``set_actor_shader validates before mutation is one undo step and stays loca
     withTempDir (fun _ ->
         let shared, initial = fixture ()
         let mutable state = initial
-        withAltCel &state
+        withAltActor &state
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
         let beforeFile = File.ReadAllText Project.projectPath
         let beforeTime = File.GetLastWriteTimeUtc Project.projectPath
-        let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"StandardCel"}"""
+        let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero","shader":"Anime"}"""
         let actorRef = str spawned "ref"
         let depth = undoDepth state
-        let changed = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":" AltCel "}""" actorRef)
+        let changed = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":" AltActor "}""" actorRef)
         Assert.True(boolOf changed "changed")
         Assert.False(boolOf changed "persisted")
-        Assert.Equal("AltCel", (changed.GetProperty("entity")).GetProperty("shader").GetString())
+        Assert.Equal("AltActor", (changed.GetProperty("entity")).GetProperty("shader").GetString())
         Assert.Equal(depth + 1, undoDepth state)
-        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString())
+        Assert.Equal("AltActor", (entityShader shared &state actorRef).GetString())
         // Same value is a no-op with no history step.
-        let same = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"AltCel"}""" actorRef)
+        let same = callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"AltActor"}""" actorRef)
         Assert.False(boolOf same "changed")
         Assert.Equal(depth + 1, undoDepth state)
         // Invalid and missing references are rejected side-effect free.
@@ -2674,11 +2672,12 @@ let ``set_actor_shader validates before mutation is one undo step and stays loca
             let args = sprintf """{"zone":"start","ref":"%s","shader":"%s"}""" actorRef bad
             let error = callErr shared &state "set_actor_shader" args
             Assert.NotEqual("", error)
-        Assert.Contains("requires an actor ref", callErr shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"waypoint:0:0:0","shader":"AltCel"}"""))
-        Assert.Contains("not present", callErr shared &state "set_actor_shader" (sprintf """{"zone":"Nope","ref":"%s","shader":"AltCel"}""" actorRef))
+            if not (String.IsNullOrWhiteSpace bad) then Assert.Contains(bad.Trim(), error)
+        Assert.Contains("requires an actor ref", callErr shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"waypoint:0:0:0","shader":"AltActor"}"""))
+        Assert.Contains("not present", callErr shared &state "set_actor_shader" (sprintf """{"zone":"Nope","ref":"%s","shader":"AltActor"}""" actorRef))
         Assert.Equal(depth + 1, undoDepth state)
         Assert.Equal(count, actorCount state)
-        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString())
+        Assert.Equal("AltActor", (entityShader shared &state actorRef).GetString())
         Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
         // Local assignment and spawn do not write the project manifest.
         do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
@@ -2686,9 +2685,9 @@ let ``set_actor_shader validates before mutation is one undo step and stays loca
         Assert.Equal(beforeTime, File.GetLastWriteTimeUtc Project.projectPath)
         // Undo and redo move only this actor's assignment.
         do ignore (callOk shared &state "undo" "{}")
-        Assert.Equal("StandardCel", (entityShader shared &state actorRef).GetString())
+        Assert.Equal("Anime", (entityShader shared &state actorRef).GetString())
         do ignore (callOk shared &state "redo" "{}")
-        Assert.Equal("AltCel", (entityShader shared &state actorRef).GetString()))
+        Assert.Equal("AltActor", (entityShader shared &state actorRef).GetString()))
 
 [<Fact>]
 let ``registration and scenario fragments refuse unassigned or invalid actor shaders`` () =
@@ -2705,7 +2704,7 @@ let ``registration and scenario fragments refuse unassigned or invalid actor sha
     // A scenario fragment with an unknown or incompatible actor reference is rejected.
     let contents = scenarioContents ()
     let start = Map.find "start" contents.Zones
-    let badActor = { start.Actors.[0] with Shader = Some "Standard" }
+    let badActor = { start.Actors.[0] with Shader = Some (Surface.ActorShaderReference "Standard") }
     let badContents = { contents with Zones = Map.ofList [ "start", { start with Actors = [| badActor |] } ] }
     Assert.Contains("invalid scenario contents", callErr shared &state "set_scenario_contents" (setContentsArgs "Scene" (Project.encodeContents badContents)))
     let unassignedActor = { start.Actors.[0] with Shader = None }
@@ -2715,13 +2714,13 @@ let ``registration and scenario fragments refuse unassigned or invalid actor sha
     Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
     // A valid assigned actor registers and round-trips its reference.
     let zone = GameplayState.activeZone state
-    match Selection.setActorShader shared &state actorRef (Some "StandardCel") with
+    match Selection.setActorShader shared &state actorRef (Some (Surface.ActorShaderReference "Anime")) with
     | Ok true -> ()
     | other -> Assert.Fail(sprintf "expected actor assignment, got %A" other)
     let registered = callOk shared &state "register_scenario" """{"name":"Scene"}"""
     Assert.True(boolOf registered "changed")
     let decoded = Project.tryDecodeContents (str (callOk shared &state "get_scenario" """{"name":"Scene"}""") "contents") |> expectOk
-    Assert.Equal(Some "StandardCel", (Map.find "start" decoded.Zones).Actors.[0].Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Map.find "start" decoded.Zones).Actors.[0].Shader)
     Assert.True(Zone.isAlive zone actorRef)
 
 [<Fact>]
@@ -2730,7 +2729,7 @@ let ``MCP undo and redo report refusals without changing scene or history`` () =
     let mutable state = initial
     Assert.False(boolOf (callOk shared &state "undo" "{}") "changed")
     Assert.False(boolOf (callOk shared &state "redo" "{}") "changed")
-    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.actorDefault)
+    Assert.True(Selection.createShaderDefinition shared &state "Extra" Surface.defaultActor)
     let zone = GameplayState.activeZone state
     let handle =
         zone.Actors.Add
@@ -2747,9 +2746,9 @@ let ``MCP undo and redo report refusals without changing scene or history`` () =
     Assert.Equal(0, redoDepth state)
     Assert.Equal(snapshot, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
     Assert.True(Zone.isAlive zone gameplayActor)
-    Assert.Equal(Some "Extra", (Zone.captureActor zone gameplayActor).Shader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Extra"), (Zone.captureActor zone gameplayActor).Shader)
     // Redo of a removal is refused the same way.
-    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.actorDefault)
+    Assert.True(Selection.createShaderDefinition shared &state "Gone" Surface.defaultActor)
     Assert.True(Selection.deleteShaderDefinition shared &state "Gone")
     do ignore (callOk shared &state "undo" "{}")
     let lateHandle =
@@ -2774,7 +2773,7 @@ let ``MCP undo and redo refuse a shader assignment whose actor no longer exists`
     let mutable state = initial
     let spawned = callOk shared &state "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}"""
     let actorRef = refOf (str spawned "ref")
-    do ignore (callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"StandardCel"}""" (str spawned "ref")))
+    do ignore (callOk shared &state "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"Anime"}""" (str spawned "ref")))
     let zone = GameplayState.activeZone state
     do Zone.removeActor zone state.Physics actorRef
     let applied = undoDepth state
@@ -2790,7 +2789,7 @@ let ``MCP undo and redo refuse a shader assignment whose actor no longer exists`
     let mutable second = initial2
     let spawned2 = callOk shared2 &second "spawn_actor" """{"zone":"start","assetId":"akane","name":"Hero"}"""
     let actorRef2 = refOf (str spawned2 "ref")
-    do ignore (callOk shared2 &second "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"StandardCel"}""" (str spawned2 "ref")))
+    do ignore (callOk shared2 &second "set_actor_shader" (sprintf """{"zone":"start","ref":"%s","shader":"Anime"}""" (str spawned2 "ref")))
     do ignore (callOk shared2 &second "undo" "{}")
     let zone2 = GameplayState.activeZone second
     do Zone.removeActor zone2 second.Physics actorRef2
@@ -2826,7 +2825,7 @@ let ``set_scenario_contents preserves paint reference roles and rejects invalid 
               SubmeshIndex = 0
               SubmeshCount = 1
               Surfaces = { Whole = Some (testAssignment "Standard"); Slots = [||] }
-              Paint = Some (SplatMap.Painted validMap) }
+              Paints = TestSupport.paintSetOf (Some (SplatMap.Painted validMap)) }
         let contents =
             { baseContents with
                 Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| prop |] } } baseContents.Zones }
@@ -2834,7 +2833,7 @@ let ``set_scenario_contents preserves paint reference roles and rejects invalid 
         let read = callOk shared &state "get_scenario" """{"name":"PaintedRoles"}"""
         let decoded = Project.tryDecodeContents (str read "contents") |> expectOk
         let decodedProp = (Map.find "start" decoded.Zones).Staging.Props.[0]
-        match decodedProp.Paint with
+        match TestSupport.paintOf decodedProp.Paints with
         | Some (SplatMap.Painted decodedMap) ->
             Assert.Equal(roles, decodedMap.Roles)
             Assert.Equal<byte array>(validMap.Weights, decodedMap.Weights)
@@ -2849,7 +2848,7 @@ let ``set_scenario_contents preserves paint reference roles and rejects invalid 
         let overHash = SplatMap.hashBytes overBytes
         do System.IO.Directory.CreateDirectory "paint" |> ignore
         do System.IO.File.WriteAllBytes(PaintStore.blobPath "." overHash, overBytes)
-        let overProp = { prop with Paint = Some (SplatMap.Painted overMap) }
+        let overProp = { prop with Paints = TestSupport.paintSetOf (Some (SplatMap.Painted overMap)) }
         let overContents =
             { baseContents with
                 Zones = Map.add "start" { zone with Staging = { zone.Staging with Props = [| overProp |] } } baseContents.Zones }

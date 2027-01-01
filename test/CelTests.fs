@@ -99,24 +99,22 @@ let ``a vertical sun retains the face front-light fallback`` () =
     Assert.Equal(1.0f, faceBand Vector3.UnitZ face Vector3.UnitY)
     Assert.Equal(0.0f, faceBand -Vector3.UnitZ face Vector3.UnitY)
 
-// ── static cel is invariant under actor settings (spec 125) ──
+// ── the actor program carries no settings (spec 132) ──
 
 [<Fact>]
-let ``static cel technique and static required programs ignore actor face and outline choices`` () =
-    let composition = Surface.actorDefault
-    Assert.Equal(Surface.StaticCel, Surface.technique Surface.Static composition)
-    Assert.Equal(Surface.ActorCel, Surface.technique Surface.Skinned composition)
-    Assert.Equal<Set<Surface.Technique>>(Set.ofList [ Surface.StaticCel ], ShaderLibrary.techniquesForComposition composition)
-    for faceLighting in [ true; false ] do
-        for outlines in [ true; false ] do
-            let settings : Surface.ActorSettings = { FaceLighting = faceLighting; Outlines = outlines }
-            let library =
-                ShaderLibrary.empty
-                |> ShaderLibrary.tryCreate "Cel" composition
-                |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "Cel" settings library)
-                |> function Ok library -> library | Error reason -> failwith reason
-            let programs = ShaderLibrary.requiredPrograms library
-            Assert.True(programs.Contains Surface.StaticCel)
-            Assert.True(programs.Contains Surface.ActorCel)
-            Assert.Equal(outlines, programs.Contains Surface.ActorOutline)
-            Assert.Equal(Surface.StaticCel, Surface.technique Surface.Static composition)
+let ``the anime actor program maps to actor cel with no static cel or settings`` () =
+    Assert.Equal(Surface.ActorCel, Surface.programTechnique Surface.defaultActor)
+    Assert.Equal(Surface.StaticPbr, Surface.programTechnique Surface.defaultStandard)
+    Assert.Equal(Surface.StaticWindowPbr, Surface.programTechnique Surface.defaultWindow)
+    Assert.Equal(Surface.StaticLayeredPbr, Surface.programTechnique Surface.defaultGrass)
+    Assert.Equal<Surface.LayeredTexture list>([], Surface.programTextures Surface.defaultActor)
+    Assert.Equal(Ok (), Surface.validateProgram Surface.defaultActor)
+    // The retained technique union has no static cel variant.
+    let techniques =
+        Microsoft.FSharp.Reflection.FSharpType.GetUnionCases(typeof<Surface.Technique>)
+        |> Array.map (fun case -> case.Name)
+        |> Array.sort
+    Assert.Equal<string array>([| "ActorCel"; "ActorOutline"; "StaticDiagnostic"; "StaticLayeredPbr"; "StaticPbr"; "StaticTexturePbr"; "StaticWindowPbr" |], techniques)
+    // A definition carries only its name and one program: no actor settings or toggles exist.
+    let fields = Microsoft.FSharp.Reflection.FSharpType.GetRecordFields(typeof<ShaderLibrary.ShaderDefinition>)
+    Assert.Equal<string list>([ "Name"; "Program" ], fields |> Array.map (fun field -> field.Name) |> Array.toList)

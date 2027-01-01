@@ -803,7 +803,8 @@ let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayS
     | true, asset ->
     match explicitShader with
     | Some raw ->
-        match ShaderLibrary.resolveActor state.Shaders (Some raw) with
+        let reference = Some (Surface.ActorShaderReference (raw.Trim()))
+        match ShaderLibrary.resolveActor state.Shaders reference with
         | Error reason -> fail (sprintf "invalid actor shader '%s': %s" raw reason)
         | Ok _ ->
         if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
@@ -812,7 +813,7 @@ let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayS
         | Ok transform ->
         let entityName = defaultArg name asset.Name
         let entity = { Spawning.baseEntity entityName with Transform = transform }
-        do Spawning.spawnActorWith shared &state entity assetId (Some (raw.Trim()))
+        do Spawning.spawnActorWith shared &state entity assetId reference
         spawnOutcome zoneName state
     | None ->
     if zone.Actors.Count >= zone.Actors.Capacity then fail (sprintf "zone '%s' is at actor capacity" zoneName) else
@@ -826,10 +827,13 @@ let private spawnActor (shared: SharedState.SharedState) (state: byref<GameplayS
 
 let private listActorShaders (state: GameplayState.GameplayState) (_: JsonElement) : Outcome =
     let names =
-        ShaderLibrary.definitions state.Shaders
-        |> List.filter ShaderLibrary.isActorCompatible
+        Selection.actorDefinitions state.Shaders
         |> List.map (fun definition -> definition.Name)
-    okOutcome [ "shaders", jarr (names |> List.map jstr); "default", (match state.DefaultActorShader with Some name -> jstr name | None -> jnull) ]
+    let defaultName =
+        match state.DefaultActorShader with
+        | Some (Surface.ActorShaderReference name) -> jstr name
+        | None -> jnull
+    okOutcome [ "shaders", jarr (names |> List.map jstr); "default", defaultName ]
 
 let private setActorShader (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (args: JsonElement) : Outcome =
     match getString args "zone", getString args "ref", getString args "shader" with
@@ -845,7 +849,7 @@ let private setActorShader (shared: SharedState.SharedState) (state: byref<Gamep
     match tryLiveRef zone ref with
     | Error message -> fail message
     | Ok ref ->
-    match Selection.setActorShader shared &state ref (Some (shaderName.Trim())) with
+    match Selection.setActorShader shared &state ref (Some (Surface.ActorShaderReference (shaderName.Trim()))) with
     | Error reason -> fail reason
     | Ok changed ->
     match entityJson zone ref with

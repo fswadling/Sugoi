@@ -327,7 +327,7 @@ let diagnosticLocation (context: DiagnosticContext) : string =
 let unresolvedLayerShader (library: ShaderLibrary.ShaderLibrary) (layer: EnvironmentLayer) : string option =
     match ShaderLibrary.resolveLayer library layer.Settings.Shader with
     | Ok _ -> None
-    | Error reason -> Some (Surface.assignmentIssueLabel ValueNone layer.Settings.Shader reason)
+    | Error reason -> Some (Surface.staticAssignmentIssueLabel ValueNone layer.Settings.Shader reason)
 
 /// Whether a linked layer's source layout has not yet materialised, so its authored assignments
 /// cannot be validated against live parts yet.

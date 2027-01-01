@@ -44,7 +44,7 @@ A single editor workspace with a menu bar and dockable panels (ImGui docking):
 | **Asset Browser** | bottom | actors/props spawn at the chosen anchor; clicking an environment adds an environment layer to the active zone |
 | **Dialogue** | bottom | the dialogue state put on screen by hand — shown, kind, speaker, expression, text (spec 038) |
 | **Songs** | bottom | the global music bed — add music assets, a row each with transport, a scrub, a weight and a loop toggle over one master (spec 087) |
-| **Shaders** | right | the project shader library — list/create/edit/duplicate/rename/delete definitions, actor face-lighting/outline settings, default actor shader selector, shared default parameters and live/saved/project usage display (specs 124/125); a tab beside the Inspector, with its usage list in a bounded scroll region |
+| **Shaders** | right | the project shader library — list/create/edit/duplicate/rename/delete definitions, the per-program editors (Standard ground and channel rows, Window inside, Grass effect rows, read-only AnimeActor), Add/Remove grass conversion, map controls, default actor shader selector and live/saved/project usage display (specs 124/125/132); a tab beside the Inspector, with its usage list in a bounded scroll region |
 
 The sub-editors are dockable windows/tabs opened from a **Window** menu, not
 separate screens. Scenario and Zone Registry dock as tabs in
@@ -354,8 +354,9 @@ the active zone's own stack, so a designation is one Ctrl+Z, and undoing a re-de
 nothing, so the control can be pressed twice without leaving an empty step behind.
 
 The Inspector's **layer subject** (`SelectedLayer`, spec 114) shows a layer's name, source, state/link/part counts,
-the required explicit **Shader** selection inherited by its parts (with its inside direction, flip and reset, an
-**Open in Shaders** control and separate **Selection**/**Parameters** source lines), the
+the required explicit **Shader** selection inherited by its parts (inside direction, flip and reset shown
+only when the resolved definition is a `Window`, an **Open in Shaders** control and separate
+**Selection**/**Parameters** source lines), the
 resolved/unresolved status (child shader-ownership changes revalidate the parent layer selection), placement
 (translated/Euler-rotated/uniform-scaled, validated), independent
 Visible/Collision settings, a Streaming mode combo (`Manual` with its Loaded checkbox, or `Proximity` with
@@ -487,7 +488,7 @@ and the default selection keeps all usable manual controls. Trial imports use se
 output directories and manifest paths; playback and preview show the combined automatic
 and manual weights through the same renderer path.
 
-## Composable surfaces and the shader library (specs 123/124/125)
+## Surface programs and the shader library (specs 123/124/125/132)
 
 The Inspector edits one surface target at a time: a standalone prop (`PropState.Surfaces`)
 or an environment layer part (`LayerSettings.PartSurfaces`, keyed by exact part name and
@@ -501,27 +502,47 @@ so an explicit selection with shared defaults is distinguishable from one carryi
 There is no implicit PBR default: an
 unselected layer or standalone prop, or an unknown definition reference, renders the
 engine-owned diagnostic `StaticDiagnostic` presentation; the Inspector reports it as
-missing and offers direct definition access. **Override** copies the effective composition
-into the scope, **Clear override** returns it to inheritance, and stored values equal to
+missing and offers direct definition access. **Override** copies the effective selection and
+overrides into the scope, **Clear override** returns it to inheritance, and stored values equal to
 the parent are preserved rather than collapsed.
 
-The **Shaders** panel manages the project library: create/edit/duplicate/rename/delete
-`ShaderDefinition` values, edit shared default inside directions, and see every live and
-registered use. Each definition row gets its own ImGui ID scope (`pushId`/`popId`) so authored names
+The **Shaders** panel manages the project library: list, create, edit, duplicate, rename and delete
+`ShaderDefinition` values and see every live and registered use. A definition carries exactly one
+program (spec 132), so the create row offers a program picker — **Standard**, **Window**, **Grass**,
+**AnimeActor** — beside the name field and Create, and the created definition opens immediately. The
+editing area renders only the selected definition's program through `editor/SurfaceEditor.fs`:
+**Standard** shows the ground editor (base Imported or project texture with tile metres; the four
+primary channel rows, each a role `Unused` / `Blend` / `Independent` with an active name, a texture
+picker where `Blend` and tile metres where a texture is set; roughness and metallic mapping rows as a
+constant value or a painted map/channel source with endpoints and `OriginalMaterial`; plus the map
+controls) and an **Add grass** button; **Window** shows the inside-direction X/Y/Z rows with a flip
+and reset control; **Grass** shows the same ground editor plus the grass rows (enabled checkbox, one
+Constant/Painted row for each of the 21 scalar settings — density, height, width, curvature,
+variation, wind response, maximum slope, the four colour-contrast bindings and the ten shading
+bindings — each with an active map/channel picker and zero/full endpoints, colour mode with
+tint/custom pickers, the backlight warmth picker and Reset contrast to defaults) and a **Remove
+grass** button; **AnimeActor** shows a read-only note with no face-lighting, outline or other control.
+There is no lighting-model selector, no expression or modifier stack and no cel band rows.
+**Add grass** and **Remove grass** are the only conversions: they route through `editor/Selection.fs`
+to the library's in-place `Standard ↔ Grass` conversion as one undo step, keeping the definition's
+name, ground, channel definitions, bindings and paint (removing grass discards only the grass
+effect; disabling the effect is not a conversion). Map controls rename the primary map (it cannot be
+removed) and add, rename, reorder and remove extra maps, each extra showing four
+`Unused`/independent lane rows; removal is disabled while any consumer blocks it and lists those
+consumers. Switching a Painted scalar back to Constant proposes the zero endpoint and refuses a
+switch that would break a range or ordering rule atomically, naming the conflicting bindings.
+Each definition row gets its own ImGui ID scope (`pushId`/`popId`) so authored names
 cannot collide with other widget labels such as the creation field. Usage discovery and its final display strings (header and indented lines) are cached on
 `EditorState.ShaderUsageCache` until the selected definition or a relevant authored input (library,
 default actor shader, scenarios, undo stack, zone count) changes, and shared previews re-resolve only placements whose
 effective definition changed. Actor and project-default uses are discovered alongside scenery uses with
 live/saved origin, scenario, zone and actor placement identity, so repeated actor names stay distinct.
-The Shaders panel offers a compatible project-default selector (including none) and independent Face
-lighting / Outlines controls only on compatible imported-cel definitions; the Actor Inspector shows the
-selected definition or unassigned diagnostic state, the effective shared settings, compatible
-alternatives and an Open in Shaders action that distinguishes local placement assignment from shared
-editing. New actors receive an explicit reference to the current default when set (never retroactively),
-duplicating a placement copies its reference, and cue-created actors follow the same default rule.
-Converting an eligible cel definition to PBR or window fade warns inline before removing actor settings;
-referenced definitions are refused whole with a short summary plus one separate cached usage line per
-affected actor/default context, so narrow panels can still read the warning and its uses. Shader library commands return an explicit success result, so a failed
+The Shaders panel offers a project-default selector listing `AnimeActor` definitions only (including
+none); the Actor Inspector shows the selected definition or unassigned diagnostic state and an Open
+in Shaders action that distinguishes local placement assignment from shared editing, and its actor
+assignment picker likewise lists `AnimeActor` definitions only. New actors receive an explicit
+reference to the current default when set (never retroactively),
+duplicating a placement copies its reference, and cue-created actors follow the same default rule. Shader library commands return an explicit success result, so a failed
 create/rename/duplicate never changes the panel's selected definition or clears its input. Definition
 names are validated by round-tripping through the manifest S-syntax codec before committing, so a name
 that would make the saved project unreadable (such as `#1` or `;Glass`) is refused, and `##` is refused
@@ -542,12 +563,15 @@ Destructive zone steps (`ZoneAdd`, `ZonePresent`, `ZoneDelete`, `ZonesClear`) re
 actor set they are entitled to remove; undo/redo refuses if gameplay replaced the zone or spawned actors the
 step did not create.
 
-The expression editor is a recursive, expandable tree (extracted to `editor/SurfaceEditor.fs`
-for both the Inspector and Shaders panel): a composition is `Pbr` or `Cel` lighting plus an
-expression, starting at an `Imported` leaf or an expandable `WindowFade (input, inside)` node;
-**Wrap in window fade** wraps the current node, **Remove modifier** promotes its input,
-**Flip inside** negates the direction, and **Use suggested direction** applies the geometry-derived pane
-proposal as a local inside override without changing the shader selection. A drag previews valid intermediate values live through
+The program editors live in `editor/SurfaceEditor.fs` (shared by the Shaders panel and the
+Inspector's definition views): a `Ground` is one base, four channel definitions, map controls and
+optional roughness/metallic bindings, and a `Grass` definition adds the effect rows to that same
+ground editor. A `Window` inside direction offers **Flip inside**, which negates the direction, and
+**Use suggested direction**, which applies the geometry-derived pane proposal as a local inside
+override without changing the shader selection; the per-assignment inside-override row appears only
+when the resolution of that assignment lands on a `Window` definition. Static assignment pickers
+(layer, prop, part and material slot) offer `Standard`, `Window` and `Grass` definitions only; actor
+pickers offer `AnimeActor` definitions only. A drag previews valid intermediate values live through
 `Zone.previewLayerSettings`/`previewPartAssignments`/`previewPropAssignments` or
 `GameplayState.previewShaderLibrary` without touching authored state, history or persistence,
 keeping its draft on `EditorState.SurfaceEdit`/`ShaderEdit`/`LayerShaderEdit` keyed by
@@ -570,10 +594,11 @@ selection remains independent of its parent until cleared.
 
 Window fade is eligible only on `Gltf.Blend` submeshes. Layer-scope eligibility evaluates the
 effective inheriting scope (mixed layer eligible if at least one inheriting submesh supports the
-fade; opaque/masked submeshes retain lighting; independently selected children excluded; entirely
-opaque known scope rejected). Invalid or no-op edits are reported to `Diagnostics` and produce no
-history entry. Existing unresolved slots never block removing another slot or editing unrelated
-lighting; only a newly introduced ineligible fade is refused. A scope shows the resolved
+fade; opaque/masked submeshes render as ordinary static geometry; independently selected children
+excluded; entirely opaque known scope rejected). Invalid or no-op edits are reported to
+`Diagnostics` and produce no
+history entry. Existing unresolved slots never block removing another slot or editing an unrelated
+slot; only a newly introduced ineligible fade is refused. A scope shows the resolved
 **Effective** definition/parameters and, when it differs, the **Authored** line too. Ambiguous part
 keys (same name and submesh range) refuse surface edits with a diagnostic and inherit the layer
 selection rather than binding to either part.
@@ -581,20 +606,36 @@ selection rather than binding to either part.
 Every committed edit is one undo step: `LayerSettingsSet` for a layer or layer part (copied
 `PartSurfaces` array, including linked layers), `PropSurfacesSet` for a standalone prop,
 `ActorShaderSet` for one actor's local reference, `SetDefaultActorShader` for the project default,
-`SetShaderLibrary` for settings/composition edits and `ShaderRename` for rename (which also carries the
+`SetShaderLibrary` for program/settings edits and conversions and `ShaderRename` for rename (which also carries the
 previous/next default alongside the rewritten library/scenarios). Undo/redo restores the whole assignments
 value, and duplicate copies the assignment under the new part key. Explicit part deletion removes
 its owned entry and captures it with `PartDelete`, so undo restores both; a source asset that
 temporarily loses a part keeps the entry unresolved. Unresolved entries — missing or ambiguous — stay
 authored, are exposed in the Inspector for removal and are reported by activation/source refresh,
-including missing material slots carrying ordinary lighting overrides. A linked layer whose source
+including missing material slots carrying parameter-only overrides. A linked layer whose source
 layout has not materialised yet (`SourceRevision = 0`) shows a pending-validation message instead of
 offering removal. Renaming, duplicating or deleting one of two ambiguous twins keeps the authored key
 until the remaining target resolves uniquely; a duplicate copies only the source's effective
 assignments. An accepted external reload clears undo history and active edit drafts; a rejected one
 leaves the running project, persistence tracking and external file untouched.
 
-An inline format-8 example (layer selection, whole part assignment and slot override; actor settings/default/actor references are described in `docs/ARCHITECTURE.md`):
+The Inspector's **Paint** section selects a paint map above the four channel rows and preserves the
+selection by stable map ID (an extra map's label includes a short ID suffix so equal names on
+different maps cannot be confused). It shows the target's union of slot declarations with slot labels
+for ambiguous names, each channel's resolved definition (role and name, Blend texture where
+present), its consumers (texture layer, scalar mapping or grass setting with endpoints) and its
+declared/offered status; an `Unused` channel is shown as unbound and offers no consumer, and declares
+**no** paint role, so the map's retained (possibly dormant) role is untouched and a shared map with
+`Blend` on one slot and `Unused` on another stays valid and unchanged. Each gesture locks the
+target, map and channel, cancels an unfinished stroke when the selection or map changes, and commits
+one history entry covering all changed lanes of that map; erase, reset and damaged-map Retry Load
+are scoped to the selected map ID, and another map's dormant or damaged entry is left alone and
+remains recoverable. Brush size/strength, painting, erasing, target boundaries, undo/redo, reset,
+recovery, streaming and registration keep their behaviour per map, and no shared-definition edit or
+conversion rewrites paint samples.
+
+An inline format-14 example (layer selection, whole part assignment and slot override; the
+definition programs and the sparse map-keyed paint sets are described in `docs/ARCHITECTURE.md`):
 
 ```text
 [LayerSettings
@@ -614,7 +655,7 @@ An inline format-8 example (layer selection, whole part assignment and slot over
 ```
 
 Slot overrides are stored by the asset's numeric glTF material index
-(`Slots = [[[MaterialIndex 3] [Value [[Lighting Cel] [Surface Imported]]]]]`).
+(`Slots = [[[MaterialIndex 3] [Assignment [[Shader [Some Standard]] [Overrides [[Inside None]]]]]]]`).
 Re-exporting an asset can renumber material indices, so after a re-export review every
 slot row in the Inspector (a slot no longer present is labelled `slot not present in
 this target`) and remove or re-author stale slot assignments.

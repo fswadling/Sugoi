@@ -21,25 +21,20 @@ open ZoneTemplate
 open TextureCompression
 open TestSupport
 
-// ── spec 124 shader library fixtures ──
-
-let private importedPbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.Imported }
-let private importedCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.Imported }
-let private fadePbr : Surface.Composition = { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3(0.0f, 0.0f, -1.0f)) }
-let private fadeCel : Surface.Composition = { Lighting = Surface.Cel; Surface = Surface.WindowFade (Surface.Imported, Vector3(0.0f, 0.0f, -1.0f)) }
+// ── spec 132 shader program fixtures ──
 
 let private testLibrary : ShaderLibrary.ShaderLibrary =
-    ([ { ShaderLibrary.Name = "Standard"; Composition = importedPbr; ActorSettings = None }
-       { Name = "StandardCel"; Composition = importedCel; ActorSettings = Some Surface.defaultActorSettings }
-       { Name = "SchoolGlass"; Composition = fadePbr; ActorSettings = None }
-       { Name = "SchoolGlassCel"; Composition = fadeCel; ActorSettings = None } ] : ShaderLibrary.ShaderDefinition list)
+    ([ { ShaderLibrary.Name = "Standard"; Program = Surface.defaultStandard }
+       { Name = "Anime"; Program = Surface.defaultActor }
+       { Name = "SchoolGlass"; Program = TestSupport.windowProgram Surface.canonicalInside }
+       { Name = "SchoolGlassCel"; Program = TestSupport.windowProgram Surface.canonicalInside } ] : ShaderLibrary.ShaderDefinition list)
     |> ShaderLibrary.ofList
     |> function Ok library -> library | Error reason -> failwith reason
 
 let private enc (registry: Registry) : string = Project.encode testLibrary None registry
 let private dec (text: string) : Registry = (Project.decode text).Scenarios
 let private loadFrom (path: string) : Registry = (Project.loadFrom path).Scenarios
-let private standardSettings : LayerSettings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "Standard" }
+let private standardSettings : LayerSettings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "Standard" }
 
 // ── fixtures ──
 
@@ -51,8 +46,8 @@ let private authoredZone () : ScenarioZone =
           Wind = Grass.defaultWind
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
-      Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some "StandardCel" } |]
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.staticShaderOnly "Standard"); Slots = [||] }; Paints = Map.empty } |] }
+      Actors = [| { Base = entity "aiko"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some (Surface.ActorShaderReference "Anime") } |]
       Waypoints = [| { Base = entity "a"; Next = Some 1 }; { Base = entity "b"; Next = None } |]
       Triggers = [| { Base = entity "area"
                       Radius = 1.5f
@@ -110,7 +105,7 @@ let ``the bundled Midori School manifest converts to format 7 preserving every f
     for layer in zone.Staging.Layers do
         for surface in layer.Settings.PartSurfaces do
             match surface.Assignments.Whole with
-            | Some assignment when assignment.Shader = Some "SchoolGlass" ->
+            | Some assignment when assignment.Shader = Some (Surface.StaticShaderReference "SchoolGlass") ->
                 match assignment.Overrides.Inside with
                 | Some inside ->
                     let direction =
@@ -154,7 +149,7 @@ let ``a library round-trips through encode and decode, equal scenario for scenar
 [<Fact>]
 let ``the physics setting round-trips through the project file`` () =
     let physics = { dynamicPhysics with Mass = 123.0f; Friction = 1.5f; Restitution = 0.8f; GravityFactor = 2.0f }
-    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = physics; Shader = Some "StandardCel" } |] }
+    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = physics; Shader = Some (Surface.ActorShaderReference "Anime") } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
     let text = enc registry
@@ -185,9 +180,9 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 12
+        { Version = 14
           Textures = None
-          Shaders = [| { Name = "Cel"; Composition = { Lighting = Project.Cel; Surface = Project.Imported }; ActorSettings = Some { FaceLighting = None; Outlines = None } } |]
+          Shaders = [| { Name = "Cel"; Program = Project.AnimeActor } |]
           DefaultActorShader = None
           Scenarios = [| { Name = "Legacy"; Contents = Some { Zones = Map.ofList [ "start", zone ]; Cue = Fin } } |] }
 
@@ -199,7 +194,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
 
 [<Fact>]
 let ``an out-of-range physics value is rejected on decode`` () =
-    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = { dynamicPhysics with Mass = 1000.0f }; Shader = Some "StandardCel" } |] }
+    let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = { dynamicPhysics with Mass = 1000.0f }; Shader = Some (Surface.ActorShaderReference "Anime") } |] }
     let contents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())
     Assert.Throws<ArgumentException>(fun () -> dec (enc registry) |> ignore) |> ignore
@@ -249,7 +244,7 @@ let ``a captured scene round-trips`` () =
     let main = TestSupport.newZone ()
     do ignore (Zone.spawnWaypoint main (entity "start"))
     let pupil = actor "pupil"
-    do ignore (main.Actors.Add({ pupil with State = { pupil.State with Shader = Some "StandardCel" } }))
+    do ignore (main.Actors.Add({ pupil with State = { pupil.State with Shader = Some (Surface.ActorShaderReference "Anime") } }))
     zones.[GameplayState.startZone] <- main
 
     let registry = setContents "Intro" (Some (ScenarioRegistry.capture zones Fin)) (create ())
@@ -261,7 +256,7 @@ let ``shader names with spaces brackets semicolons and backslashes round-trip th
     let names = [ "A B"; "A[B]"; "A;B"; "A\\B" ]
     let library =
         names
-        |> List.mapi (fun i name -> { ShaderLibrary.Name = name; Composition = (if i % 2 = 0 then importedPbr else fadeCel); ActorSettings = None } : ShaderLibrary.ShaderDefinition)
+        |> List.mapi (fun i name -> { ShaderLibrary.Name = name; Program = (if i % 2 = 0 then Surface.defaultStandard else TestSupport.windowProgram Vector3.UnitZ) } : ShaderLibrary.ShaderDefinition)
         |> ShaderLibrary.ofList
         |> function
             | Ok library -> library
@@ -275,14 +270,14 @@ let ``shader name acceptance agrees with the actual manifest round trip`` () =
         [ "Standard"; "A B"; "A[B]"; "A;B"; "A\\B"; "#Glass"; "Glass;Edge"; "Glass #1"; "Glass'1"; "Glass(1)"; "1.5"
           "#1"; ";Glass"; "#ff"; "Cloud \"Bright\""; "Glass##Day"; "Two\nLines"; "  padded"; "" ]
     for name in candidates do
-        let definition : ShaderLibrary.ShaderDefinition = { ShaderLibrary.Name = name; Composition = importedPbr; ActorSettings = None }
+        let definition : ShaderLibrary.ShaderDefinition = { ShaderLibrary.Name = name; Program = Surface.defaultStandard }
         match ShaderLibrary.ofList [ definition ] with
         | Error _ -> ()
         | Ok library ->
             let reloaded = Project.decode (Project.encode library None (create ()))
             Assert.True((Map.containsKey name reloaded.Shaders), sprintf "accepted %A but the manifest did not round-trip" name)
     for bad in [ "#1"; ";Glass"; "#ff"; "Cloud \"Bright\""; "Glass##Day"; "Red###Glass"; "  padded"; "" ] do
-        let rejected = ShaderLibrary.ofList [ { ShaderLibrary.Name = bad; Composition = importedPbr; ActorSettings = None } ]
+        let rejected = ShaderLibrary.ofList [ { ShaderLibrary.Name = bad; Program = Surface.defaultStandard } ]
         Assert.True(Result.isError rejected, sprintf "expected %A to be rejected" bad)
 
 [<Fact>]
@@ -290,7 +285,7 @@ let ``registered assignments using special-character shader names round-trip`` (
     let names = [ "A B"; "Glass;Edge"; "#Glass"; "A[B]" ]
     let library =
         names
-        |> List.map (fun name -> { ShaderLibrary.Name = name; Composition = importedPbr; ActorSettings = None } : ShaderLibrary.ShaderDefinition)
+        |> List.map (fun name -> { ShaderLibrary.Name = name; Program = Surface.defaultStandard } : ShaderLibrary.ShaderDefinition)
         |> ShaderLibrary.ofList
         |> function
             | Ok library -> library
@@ -299,7 +294,7 @@ let ``registered assignments using special-character shader names round-trip`` (
         { Name = sprintf "layer%d" index
           AssetId = "room"
           Placement = transformIdentity
-          Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly name }
+          Settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly name }
           Link = Linked
           Parts = [||]
           PartMotions = Map.empty }
@@ -308,8 +303,8 @@ let ``registered assignments using special-character shader names round-trip`` (
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (Surface.shaderOnly name); Slots = [||] }
-          Paint = None }
+          Surfaces = { Whole = Some (Surface.staticShaderOnly name); Slots = [||] }
+          Paints = Map.empty }
     let zone =
         { authoredZone () with
             Actors = [||]
@@ -323,8 +318,8 @@ let ``registered assignments using special-character shader names round-trip`` (
     Assert.Equal<Set<string>>(Set.ofList names, snapshot.Shaders |> Map.keys |> Set.ofSeq)
     let reloaded = Map.find "start" (Option.get (tryContents "Intro" snapshot.Scenarios)).Zones
     for i, name in List.indexed names do
-        Assert.Equal(Some name, reloaded.Staging.Layers.[i].Settings.Shader.Shader)
-        Assert.Equal(Some name, reloaded.Staging.Props.[i].Surfaces.Whole.Value.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference name), reloaded.Staging.Layers.[i].Settings.Shader.Shader)
+        Assert.Equal(Some (Surface.StaticShaderReference name), reloaded.Staging.Props.[i].Surfaces.Whole.Value.Shader)
 
 [<Fact>]
 let ``an empty library and exact real numbers round-trip`` () =
@@ -586,7 +581,7 @@ let ``a bare scenario contents fragment round-trips and rejects malformed or out
         { authoredZone () with
             Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false
                           Physics = { dynamicPhysics with Mass = 1000.0f }
-                          Shader = Some "StandardCel" } |] }
+                          Shader = Some (Surface.ActorShaderReference "Anime") } |] }
     let bad = Project.encodeContents { Zones = Map.ofList [ "start", badZone ]; Cue = Fin }
     Assert.True((Project.tryDecodeContents bad).IsError)
 
@@ -620,7 +615,7 @@ let private layeredZone () : ScenarioZone =
         { Base = { entity "edited wall" with Transform = { transformIdentity with Position = Vector3(5.0f, 0.0f, 0.0f) } }
           AssetId = None
           SubmeshIndex = 0
-          SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None }
+          SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
     let editable : LayerTemplate =
         { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |]; PartMotions = Map.empty }
     { Staging =
@@ -628,7 +623,7 @@ let private layeredZone () : ScenarioZone =
           Wind = Grass.defaultWind
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
-          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
+          Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.staticShaderOnly "Standard"); Slots = [||] }; Paints = Map.empty } |] }
       Actors = [||]
       Waypoints = [||]
       Triggers = [||] }
@@ -683,7 +678,7 @@ let private partSurface (name: string) (submeshIndex: int) (submeshCount: int) (
       SubmeshIndex = submeshIndex
       SubmeshCount = submeshCount
       Assignments =
-        { Whole = Some { Shader = Some "SchoolGlass"; Overrides = { Inside = Some inside } }
+        { Whole = Some { Shader = Some (Surface.StaticShaderReference "SchoolGlass"); Overrides = { Inside = Some inside } }
           Slots = [||] } }
 
 let private withLayerSurfaces (surfaces: Surface.PartSurface array) (contents: ScenarioContents) : ScenarioContents =
@@ -721,7 +716,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 13]", upgraded)
+    Assert.Contains("[Version 14]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -771,7 +766,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 13]", upgraded)
+    Assert.Contains("[Version 14]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -805,7 +800,7 @@ let private mixedStreamingZone () : ScenarioZone =
               Placement = { transformIdentity with Position = Vector3(float32 i, 0.0f, 0.0f) }
               Settings = { settings with Visible = i % 3 <> 0; Collision = i % 5 <> 0 }
               Link = if i % 3 = 0 then Editable else Linked
-              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None } |] else [||]
+              Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paints = Map.empty } |] else [||]
               PartMotions = Map.empty } ]
         |> Array.ofList
     { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||]; Wind = Grass.defaultWind }
@@ -1023,20 +1018,20 @@ let ``the shipped Midori manifest carries all 34 definitions and 20 triggers wit
 let ``reference assignments survive two round trips with slot precedence and explicit defaults`` () =
     let slot : Surface.SlotAssignment =
         { MaterialIndex = 3
-          Assignment = { Shader = Some "SchoolGlass"; Overrides = { Inside = Some (Vector3.UnitZ) } } }
+          Assignment = { Shader = Some (Surface.StaticShaderReference "SchoolGlass"); Overrides = { Inside = Some (Vector3.UnitZ) } } }
     let surface : Surface.PartSurface =
         { Name = "door"
           SubmeshIndex = 0
           SubmeshCount = 2
           Assignments =
-            { Whole = Some (Surface.shaderOnly "StandardCel")
+            { Whole = Some (Surface.staticShaderOnly "Standard")
               Slots = [| slot |] } }
     let explicitDefault : Surface.PartSurface =
         { Name = "frame"
           SubmeshIndex = 2
           SubmeshCount = 1
           Assignments =
-            { Whole = Some (Surface.shaderOnly "Standard")
+            { Whole = Some (Surface.staticShaderOnly "Standard")
               Slots = [||] } }
     let contents = withLayerSurfaces [| surface; explicitDefault |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
     let text1 = Project.encodeContents contents
@@ -1053,26 +1048,25 @@ let ``reference assignments survive two round trips with slot precedence and exp
     Assert.Equal(text1, text2)
     let layers = (Map.find "start" reloaded2.Zones).Staging.Layers
     let door = (Surface.findPart layers.[0].Settings.PartSurfaces "door" 0 2).Value
-    Assert.Equal(Some "StandardCel", door.Assignments.Whole.Value.Shader)
+    Assert.Equal(Some (Surface.StaticShaderReference "Standard"), door.Assignments.Whole.Value.Shader)
     Assert.Equal(1, door.Assignments.Slots.Length)
-    Assert.Equal(Some "SchoolGlass", (Surface.findSlot door.Assignments 3).Value.Assignment.Shader)
+    Assert.Equal(Some (Surface.StaticShaderReference "SchoolGlass"), (Surface.findSlot door.Assignments 3).Value.Assignment.Shader)
     let frame = (Surface.findPart layers.[0].Settings.PartSurfaces "frame" 2 1).Value
-    Assert.Equal(Some "Standard", frame.Assignments.Whole.Value.Shader)
+    Assert.Equal(Some (Surface.StaticShaderReference "Standard"), frame.Assignments.Whole.Value.Shader)
 
 [<Fact>]
-let ``an unknown surface modifier in a definition fails project decode with its definition name`` () =
+let ``an unknown program base in a definition fails project decode with its definition name`` () =
     let registry = setContents "Intro" (Some { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }) (create ())
-    let projectText = (enc registry).Replace("[Surface Imported]", "[Surface [Fancy Imported]]")
+    let projectText = (enc registry).Replace("[Base ImportedBase]", "[Base [Fancy ImportedBase]]")
     let failure =
         try
             dec projectText |> ignore
             None
         with ex -> Some ex.Message
     match failure with
-    | None -> Assert.Fail "expected an unknown modifier in a project to fail decode"
+    | None -> Assert.Fail "expected an unknown base in a project to fail decode"
     | Some message ->
         Assert.Contains("Fancy", message)
-        Assert.Contains("Surface", message)
         Assert.Contains("Standard", message)
 
 [<Fact>]
@@ -1081,7 +1075,7 @@ let ``a rejected external reload keeps the file and tracker untouched while an a
         let assets = managerWith [] [] [ "room", roomAsset () ]
         let mutable state = headlessState ()
         let zone = GameplayState.activeZone state
-        let settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "SchoolGlass" }
+        let settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "SchoolGlass" }
         let layer = { Zone.createLayer zone "room" "room" with Settings = settings }
         do Zone.installLayer zone state.Physics assets layer
         let store = Project.createStore ()
@@ -1125,9 +1119,11 @@ let ``external reload validates fade eligibility for resident live and registere
     let layer = { Zone.createLayer zone "room" "room" with Settings = standardSettings }
     do Zone.installLayer zone liveState.Physics assets layer
     let incoming =
-        match ShaderLibrary.tryEdit "Standard" { Lighting = Surface.Pbr; Surface = Surface.WindowFade (Surface.Imported, Vector3.UnitZ) } liveState.Shaders with
-        | Ok library -> library
-        | Error reason -> failwith reason
+        liveState.Shaders
+        |> ShaderLibrary.definitions
+        |> List.map (fun definition -> if definition.Name = "Standard" then { definition with Program = TestSupport.windowProgram Vector3.UnitZ } else definition)
+        |> ShaderLibrary.ofList
+        |> function Ok library -> library | Error reason -> failwith reason
     match GameplayState.validateExternalReload incoming None (create ()) assets liveState with
     | Error reason -> Assert.Contains("blended glass", reason)
     | Ok () -> Assert.Fail "expected an external fade on an opaque live layer to be rejected"
@@ -1147,7 +1143,7 @@ let ``external reload validates fade eligibility for resident live and registere
     | Ok () -> Assert.Fail "expected an external fade on a resident registered opaque layer to be rejected"
 
     // A scenario assignment change to a fading definition is validated even when the library is unchanged.
-    let fadeTemplate = { template with Settings = { standardSettings with Shader = Surface.shaderOnly "SchoolGlass" } }
+    let fadeTemplate = { template with Settings = { standardSettings with Shader = Surface.staticShaderOnly "SchoolGlass" } }
     let fadeZone = { registeredZone with Staging = { registeredZone.Staging with Layers = [| fadeTemplate |] } }
     let fadeContents : ScenarioContents = { Zones = Map.ofList [ "start", fadeZone ]; Cue = Fin }
     let fadeRegistry = setContents "Saved" (Some fadeContents) (create ())
@@ -1161,7 +1157,7 @@ let ``a pending write retry does not overwrite a rejected external edit`` () =
         let assets = managerWith [] [] [ "room", roomAsset () ]
         let state = headlessState ()
         let zone = GameplayState.activeZone state
-        let layer = { Zone.createLayer zone "room" "room" with Settings = { TestSupport.testLayerSettings with Shader = Surface.shaderOnly "SchoolGlass" } }
+        let layer = { Zone.createLayer zone "room" "room" with Settings = { TestSupport.testLayerSettings with Shader = Surface.staticShaderOnly "SchoolGlass" } }
         do Zone.installLayer zone state.Physics assets layer
         let store = Project.createStore ()
         let baseline = library ()
@@ -1199,7 +1195,7 @@ let ``an assignment for a missing part remains authored and round-trips`` () =
           SubmeshIndex = 12
           SubmeshCount = 2
           Assignments =
-            { Whole = Some (Surface.shaderOnly "StandardCel")
+            { Whole = Some (Surface.staticShaderOnly "Standard")
               Slots = [||] } }
     let contents = withLayerSurfaces [| missing |] { Zones = Map.ofList [ "start", layeredZone () ]; Cue = Fin }
     let decoded = Project.tryDecodeContents (Project.encodeContents contents)
@@ -1209,13 +1205,7 @@ let ``an assignment for a missing part remains authored and round-trips`` () =
         let layers = (Map.find "start" reloaded.Zones).Staging.Layers
         Assert.Equal<Surface.PartSurface array>([| missing |], layers.[0].Settings.PartSurfaces)
 
-// ── format 8 actor settings, default and references (spec 125) ──
-
-let private celLibraryWith (settings: Surface.ActorSettings) : ShaderLibrary.ShaderLibrary =
-    ShaderLibrary.empty
-    |> ShaderLibrary.tryCreate "Cel" importedCel
-    |> Result.bind (fun library -> ShaderLibrary.trySetActorSettings "Cel" settings library)
-    |> function Ok library -> library | Error reason -> failwith reason
+// ── format 14 default actor shader and references (spec 125/132) ──
 
 let private decodeFailure (text: string) : string =
     let mutable message = None
@@ -1225,59 +1215,15 @@ let private decodeFailure (text: string) : string =
     | None -> failwith "expected project decode to fail"
 
 [<Fact>]
-let ``compatible actor settings round-trip and explicit off values survive`` () =
-    let settings : Surface.ActorSettings = { FaceLighting = false; Outlines = false }
-    let library = celLibraryWith settings
-    let text = Project.encode library (Some "Cel") (create ())
+let ``default actor shader round-trips through encode and decode`` () =
+    let text = Project.encode testLibrary (Some (Surface.ActorShaderReference "Anime")) (create ())
     let reloaded = Project.decode text
-    let definition = (ShaderLibrary.tryFind "Cel" reloaded.Shaders).Value
-    Assert.Equal(Some settings, definition.ActorSettings)
-    Assert.Equal(Some "Cel", reloaded.DefaultActorShader)
-    let partial : Surface.ActorSettings = { FaceLighting = true; Outlines = false }
-    let partialText = Project.encode (celLibraryWith partial) None (create ())
-    let partialReloaded = Project.decode partialText
-    Assert.Equal(Some partial, (ShaderLibrary.tryFind "Cel" partialReloaded.Shaders).Value.ActorSettings)
-    Assert.Equal(None, partialReloaded.DefaultActorShader)
+    Assert.Equal(Some (Surface.ActorShaderReference "Anime"), reloaded.DefaultActorShader)
+    let unset = Project.encode testLibrary None (create ())
+    Assert.Equal(None, (Project.decode unset).DefaultActorShader)
 
 [<Fact>]
-let ``omitted compatible actor settings decode enabled and incompatible definitions omit the group`` () =
-    let definitionDto (name: string) (composition: Project.CompositionDto) (settings: Project.ActorSettingsDto option) : Project.ShaderDefinitionDto =
-        { Name = name; Composition = composition; ActorSettings = settings }
-    let imported : Project.CompositionDto = { Lighting = Project.Cel; Surface = Project.Imported }
-    let omitted : Project.Project =
-        { Version = 12
-          Textures = None
-          Shaders = [| definitionDto "Cel" imported None |]
-          DefaultActorShader = None
-          Scenarios = [||] }
-    let omittedText = PrettyPrinter.prettyPrintValue omitted PrettyPrinter.defaultPrinter
-    let omittedReloaded = Project.decode omittedText
-    Assert.Equal(Some Surface.defaultActorSettings, (ShaderLibrary.tryFind "Cel" omittedReloaded.Shaders).Value.ActorSettings)
-    let partialSettings : Project.ActorSettingsDto = { FaceLighting = None; Outlines = Some false }
-    let partial : Project.Project =
-        { Version = 12
-          Textures = None
-          Shaders = [| definitionDto "Cel" imported (Some partialSettings) |]
-          DefaultActorShader = None
-          Scenarios = [||] }
-    let partialText = PrettyPrinter.prettyPrintValue partial PrettyPrinter.defaultPrinter
-    let partialReloaded = Project.decode partialText
-    let expectedPartial : Surface.ActorSettings = { FaceLighting = true; Outlines = false }
-    Assert.Equal(Some expectedPartial, (ShaderLibrary.tryFind "Cel" partialReloaded.Shaders).Value.ActorSettings)
-    let pbrText = Project.encode testLibrary None (create ())
-    Assert.DoesNotContain("ActorSettings None", pbrText)
-    let enabled : Project.ActorSettingsDto = { FaceLighting = Some true; Outlines = Some true }
-    let pbrDto = definitionDto "Pbr" { Lighting = Project.Pbr; Surface = Project.Imported } (Some enabled)
-    let badPbr : Project.Project = { Version = 12; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
-    let pbrFailure = decodeFailure (PrettyPrinter.prettyPrintValue badPbr PrettyPrinter.defaultPrinter)
-    Assert.Contains("actor settings", pbrFailure)
-    let fadeDto = definitionDto "Fade" { Lighting = Project.Cel; Surface = Project.WindowFade (Project.Imported, { X = 0.0f; Y = 0.0f; Z = -1.0f }) } (Some enabled)
-    let badFade : Project.Project = { Version = 12; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
-    let fadeFailure = decodeFailure (PrettyPrinter.prettyPrintValue badFade PrettyPrinter.defaultPrinter)
-    Assert.Contains("actor settings", fadeFailure)
-
-[<Fact>]
-let ``format 7 and invalid defaults or saved actor references are rejected whole`` () =
+let ``unsupported versions and invalid default or saved actor references are rejected whole`` () =
     let old : Project.Project =
         { Version = 7
           Textures = None
@@ -1286,10 +1232,10 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 13", oldFailure)
-    let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
+    Assert.Contains("expected 14", oldFailure)
+    let missingDefault = decodeFailure (Project.encode testLibrary (Some (Surface.ActorShaderReference "Missing")) (create ()))
     Assert.Contains("default actor shader", missingDefault)
-    let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))
+    let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some (Surface.ActorShaderReference "Standard")) (create ()))
     Assert.Contains("default actor shader", incompatibleDefault)
     let badActor shader =
         let zone = { authoredZone () with Actors = [| { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = shader } |] }
@@ -1297,13 +1243,13 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
         let registry = setContents "Intro" (Some contents) (create ())
         decodeFailure (Project.encode testLibrary None registry)
     Assert.Contains("no shader definition selected", badActor None)
-    Assert.Contains("unknown shader definition", badActor (Some "Missing"))
-    Assert.Contains("not compatible with actors", badActor (Some "Standard"))
-    Assert.Contains("not compatible with actors", badActor (Some "SchoolGlassCel"))
+    Assert.Contains("unknown shader definition", badActor (Some (Surface.ActorShaderReference "Missing")))
+    Assert.Contains("not compatible with actors", badActor (Some (Surface.ActorShaderReference "Standard")))
+    Assert.Contains("not compatible with actors", badActor (Some (Surface.ActorShaderReference "SchoolGlassCel")))
 
 [<Fact>]
 let ``scenario fragments preserve actor shader references structurally`` () =
-    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some "StandardCel" }
+    let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = dynamicPhysics; Shader = Some (Surface.ActorShaderReference "Anime") }
     let zone = { authoredZone () with Actors = [| actorState |] }
     let contents : ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
     let text = Project.encodeContents contents
@@ -1311,7 +1257,7 @@ let ``scenario fragments preserve actor shader references structurally`` () =
     match Project.tryDecodeContents text with
     | Error message -> Assert.Fail message
     | Ok reloaded ->
-        Assert.Equal(Some "StandardCel", (Map.find "start" reloaded.Zones).Actors.[0].Shader)
+        Assert.Equal(Some (Surface.ActorShaderReference "Anime"), (Map.find "start" reloaded.Zones).Actors.[0].Shader)
     let unassignedZone = { authoredZone () with Actors = [| { actorState with Shader = None } |] }
     let unassignedText = Project.encodeContents { Zones = Map.ofList [ "start", unassignedZone ]; Cue = Fin }
     match Project.tryDecodeContents unassignedText with
@@ -1322,32 +1268,33 @@ let ``scenario fragments preserve actor shader references structurally`` () =
 let ``store snapshot includes the default and startup transfer survives idle frames`` () =
     withTempDir (fun _ ->
         let registry = library ()
+        let defaultActor = Some (Surface.ActorShaderReference "Anime")
         let store = Project.createStore ()
-        do Project.persist store testLibrary (Some "StandardCel") registry
+        do Project.persist store testLibrary defaultActor registry
         let written = File.GetLastWriteTimeUtc "project.manifest"
-        do Project.persist store testLibrary (Some "StandardCel") registry
+        do Project.persist store testLibrary defaultActor registry
         Assert.Equal(written, File.GetLastWriteTimeUtc "project.manifest")
-        Assert.Equal(Some "StandardCel", (Project.load store).DefaultActorShader)
+        Assert.Equal(defaultActor, (Project.load store).DefaultActorShader)
         let changed = Project.createStore ()
         do Project.persist changed testLibrary None registry
         Assert.DoesNotContain("DefaultActorShader", File.ReadAllText "project.manifest")
-        do Project.persist changed testLibrary (Some "StandardCel") registry
-        Assert.Contains("StandardCel", File.ReadAllText "project.manifest")
-        Assert.Equal(Some "StandardCel", (Project.load changed).DefaultActorShader)
+        do Project.persist changed testLibrary defaultActor registry
+        Assert.Contains("Anime", File.ReadAllText "project.manifest")
+        Assert.Equal(defaultActor, (Project.load changed).DefaultActorShader)
 
         // Startup: the loaded snapshot is transferred through ScreenManager's helper, and four idle
         // persistence frames must not drop the saved default from state or from the file.
-        do Project.saveTo "startup.manifest" testLibrary (Some "StandardCel") registry
+        do Project.saveTo "startup.manifest" testLibrary defaultActor registry
         let loaded = Project.loadFrom "startup.manifest"
         let mutable state = headlessState ()
         ScreenManager.applyLoadedProject loaded &state
-        Assert.Equal(Some "StandardCel", state.DefaultActorShader)
+        Assert.Equal(defaultActor, state.DefaultActorShader)
         Assert.True(obj.ReferenceEquals(loaded.Shaders, state.Shaders))
         let before = File.ReadAllText "startup.manifest"
         let idleStore = Project.createStore ()
         for _ in 1 .. 4 do
             do Project.persistFrame idleStore 0.0 state.Shaders state.DefaultActorShader state.Scenarios
-        Assert.Equal(Some "StandardCel", state.DefaultActorShader)
+        Assert.Equal(defaultActor, state.DefaultActorShader)
         Assert.Equal(before, File.ReadAllText "startup.manifest"))
 
 [<Fact>]
@@ -1378,11 +1325,15 @@ let private textureLibraryOf (resources: (string * string) list) : TextureLibrar
         | Error reason -> failwith reason) TextureLibrary.empty
 
 let private texturedShaders () : ShaderLibrary.ShaderLibrary =
-    let definition : ShaderLibrary.ShaderDefinition =
-        { Name = "Textured"
-          Composition = { Lighting = Surface.Pbr; Surface = Surface.Texture ("Meadow", 1.0f) }
-          ActorSettings = None }
-    match ShaderLibrary.tryAddDefinition definition testLibrary with
+    let ground : Surface.Ground =
+        TestSupport.layeredSurface
+            (Surface.ProjectBase { Resource = "Meadow"; TileMetres = 1.0f })
+            Map.empty
+            [||]
+            None
+            None
+    let program = TestSupport.standardProgram ground
+    match ShaderLibrary.tryCreate "Textured" program testLibrary with
     | Ok value -> value
     | Error reason -> failwith reason
 
@@ -1418,7 +1369,7 @@ let private pollTextureReload
     (state: GameplayState.GameplayState)
     (textures: TextureLibrary.TextureLibrary)
     (library: ShaderLibrary.ShaderLibrary)
-    (defaultActorShader: string option)
+    (defaultActorShader: Surface.ActorShaderReference option)
     (registry: Registry)
     : Result<unit, string> =
     GameplayState.validateExternalReloadWith textures library defaultActorShader registry assets state
@@ -1520,9 +1471,9 @@ let private spec128Fixture
             (Map.ofList [ SplatMap.Red, grass ])
             [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend;
                TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
-            (Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
-            (Some (Surface.Constant 0.5f))
-    let library = TestSupport.addLayeredDefinition "Layered" (TestSupport.layeredComposition Surface.Pbr surface) testLibrary
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)))
+            (Some (SplatMap.ConstantValue 0.5f))
+    let library = TestSupport.addLayeredDefinition "Layered" (TestSupport.standardProgram surface) testLibrary
     let textures =
         match TextureLibrary.tryCreate "grass" "textures/grass.png" None None None None TextureLibrary.empty with
         | Ok value -> value
@@ -1533,8 +1484,8 @@ let private spec128Fixture
           AssetId = Some "crate"
           SubmeshIndex = 0
           SubmeshCount = 1
-          Surfaces = { Whole = Some (Surface.shaderOnly "Layered"); Slots = [||] }
-          Paint = Some (SplatMap.Painted map) }
+          Surfaces = { Whole = Some (Surface.staticShaderOnly "Layered"); Slots = [||] }
+          Paints = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     let zone : ScenarioZone =
         { Staging = { ZoneTemplate.empty with Props = [| propState |] }
           Actors = [||]; Waypoints = [||]; Triggers = [||] }
@@ -1543,11 +1494,11 @@ let private spec128Fixture
     textures, library, map, surface, Project.encodeWith textures library None registry
 
 [<Fact>]
-let ``format 11 round-trips layered declarations bindings and paint reference roles`` () =
+let ``format 14 round-trips layered declarations bindings and paint reference roles`` () =
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Independent
     let weights = [| 10uy; 20uy; 30uy; 40uy |]
     let textures, _, map, surface, text = spec128Fixture roles weights
-    Assert.Contains("[Version 13]", text)
+    Assert.Contains("[Version 14]", text)
     Assert.Contains("Channels", text)
     Assert.Contains("Roughness", text)
     Assert.Contains("Metallic", text)
@@ -1558,16 +1509,16 @@ let ``format 11 round-trips layered declarations bindings and paint reference ro
     match ShaderLibrary.tryFind "Layered" snapshot.Shaders with
     | None -> Assert.Fail "layered definition missing after decode"
     | Some definition ->
-        match definition.Composition.Surface with
-        | Surface.Layered decoded ->
-            Assert.Equal<Surface.LayeredSurface>(surface, decoded)
-            Assert.Equal(2, decoded.Channels.Length)
-            Assert.Equal(Some (Surface.Painted (SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), decoded.Roughness)
-            Assert.Equal(Some (Surface.Constant 0.5f), decoded.Metallic)
-        | _ -> Assert.Fail "expected a layered surface"
+        match definition.Program with
+        | Surface.Static (Surface.Standard decoded) ->
+            Assert.Equal<Surface.Ground>(surface, decoded)
+            Assert.Equal(2, [| decoded.Channels.Red; decoded.Channels.Green; decoded.Channels.Blue; decoded.Channels.Alpha |] |> Array.filter (fun channel -> channel <> Surface.Unused) |> Array.length)
+            Assert.Equal(Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Blue, Surface.OriginalMaterial, 0.2f)), decoded.Roughness)
+            Assert.Equal(Some (SplatMap.ConstantValue 0.5f), decoded.Metallic)
+        | _ -> Assert.Fail "expected a Standard program"
     let contents = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
     let prop = (Map.find "start" contents.Zones).Staging.Props.[0]
-    match prop.Paint with
+    match TestSupport.paintOf prop.Paints with
     | Some (SplatMap.Painted decoded) ->
         Assert.Equal(roles, decoded.Roles)
         Assert.Equal<byte array>(weights, decoded.Weights)
@@ -1575,32 +1526,28 @@ let ``format 11 round-trips layered declarations bindings and paint reference ro
     Assert.Equal(Ok (), ShaderLibrary.validateTextureReferences textures snapshot.Shaders)
 
 [<Fact>]
-let ``raw layered validation rejects duplicate unknown fifth and malformed declaration fields`` () =
+let ``raw program validation rejects unknown duplicate and malformed channel fields`` () =
     let roles = SplatMap.allBlendRoles
     let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
-    let declarationBlue = "[[Channel Blue] [Name Polish] [Role Independent]]"
+    let declarationBlue = "[Blue [Independent Polish]]"
     let cases =
-        [ "duplicate layered field",
+        [ "duplicate ground field",
           text.Replace("[Channels", "[Metallic [Some [Constant 0.5]]] [Channels");
-          "unknown layered field",
+          "unknown ground field",
           text.Replace("[Channels", "[Gloss [Some 0.5]] [Channels");
           "fifth channel field",
-          text.Replace("[Alpha None]", "[Alpha None] [Purple None]");
-          "duplicate channel declaration",
-          text.Replace(declarationBlue, declarationBlue + " " + declarationBlue);
+          text.Replace("[Alpha Unused]", "[Alpha Unused] [Purple Unused]");
+          "duplicate channel field",
+          text.Replace("[Green Unused]", "[Green Unused] [Green Unused]");
           "unknown channel identity",
-          text.Replace("[Channel Blue]", "[Channel Purple]");
-          "duplicate declaration field",
-          text.Replace("[Name Polish]", "[Name Polish] [Name Other]");
-          "unknown declaration field",
-          text.Replace("[Role Independent]", "[Role Independent] [Extra 1]");
-          "unknown channel role",
-          text.Replace("[Role Independent]", "[Role Weird]");
-          "missing declaration role",
-          text.Replace(declarationBlue, "[[Channel Blue] [Name Polish]]") ]
+          text.Replace("[Green Unused]", "[Purple Unused]");
+          "unknown channel definition",
+          text.Replace(declarationBlue, "[Blue [Weird Polish]]");
+          "malformed channel declaration",
+          text.Replace(declarationBlue, "[Blue [Independent Polish Extra]]") ]
     for (label, candidate) in cases do
         let message = decodeFailure candidate
-        Assert.True(message.IndexOf("layered surface", StringComparison.OrdinalIgnoreCase) >= 0, sprintf "%s: expected layered surface error, got %s" label message)
+        Assert.True(message.IndexOf("Standard", StringComparison.OrdinalIgnoreCase) >= 0, sprintf "%s: expected a Standard ground error, got %s" label message)
     // The baseline text itself decodes (with the injected loader) to prove only the edits fail.
     let _, _, map, _, baseline = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
     ignore (Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok map.Weights) baseline)
@@ -1637,7 +1584,7 @@ let ``paint reference roles are required and invalid role budgets load as retain
     let snapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok overMap.Weights) overText
     let contents = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
     let prop = (Map.find "start" contents.Zones).Staging.Props.[0]
-    match prop.Paint with
+    match TestSupport.paintOf prop.Paints with
     | Some (SplatMap.Damaged (reference, reason)) ->
         Assert.Contains("Blend", reason)
         Assert.Equal(roles, reference.Roles)
@@ -1653,11 +1600,186 @@ let ``paint reference roles are required and invalid role budgets load as retain
     Assert.False(Project.hasDamagedPaint validSnapshot.Scenarios)
 
 [<Fact>]
-let ``format 11 projects are rejected and format 13 is written`` () =
+let ``format 13 projects are rejected and format 14 is written`` () =
     let roles = SplatMap.allBlendRoles
     let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
-    let old = text.Replace("[Version 13]", "[Version 11]")
+    let old = text.Replace("[Version 14]", "[Version 13]")
     Assert.NotEqual(text, old)
     let message = decodeFailure old
-    Assert.Contains("unsupported version 11", message)
-    Assert.Contains("expected 13", message)
+    Assert.Contains("unsupported version 13", message)
+    Assert.Contains("expected 14", message)
+
+[<Fact>]
+let ``format 14 round-trips all four shader programs with their settings`` () =
+    let firstId = Guid.Parse "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+    let secondId = Guid.Parse "B7F3A0C1-2D4E-4F60-8A91-C2D3E4F50617"
+    let extra (id: Guid) (name: string) : SplatMap.ExtraMap =
+        { Id = id; Name = name; Channels = { Red = Some "Density"; Green = None; Blue = None; Alpha = Some "Edge" } }
+    let ground : Surface.Ground =
+        { Base = Surface.ProjectBase { Resource = "meadow"; TileMetres = 2.0f }
+          PrimaryName = "Lawn"
+          ExtraMaps = [| extra firstId "Height"; extra secondId "Wear" |]
+          Channels = TestSupport.channelsOf
+                        [| TestSupport.declaration SplatMap.Red "Dirt" SplatMap.Blend
+                           TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+                        (Map.ofList [ SplatMap.Red, { Resource = "grass"; TileMetres = 1.0f } ])
+          Roughness = Some (SplatMap.PaintedValue ({ Map = SplatMap.Extra firstId; Channel = SplatMap.Red }, Surface.OriginalMaterial, 0.2f))
+          Metallic = Some (SplatMap.ConstantValue 0.5f) }
+    let grassEffect =
+        { Grass.defaultEffect with
+            Enabled = true
+            Density = SplatMap.PaintedValue ({ Map = SplatMap.Primary; Channel = SplatMap.Red }, 0.0f, 400.0f)
+            MaxSlopeDegrees = SplatMap.ConstantValue 55.0f
+            ColourMode = Grass.Tinted
+            Tint = Vector3(0.9f, 0.8f, 0.7f)
+            Contrast =
+                { Grass.defaultContrast with
+                    ClumpContrast = SplatMap.ConstantValue 0.6f
+                    Shading = { Grass.defaultShading with SlopeBias = SplatMap.ConstantValue 5.0f; TipLighten = SplatMap.ConstantValue 1.6f } } }
+    let library =
+        ShaderLibrary.empty
+        |> TestSupport.addLayeredDefinition "LawnStandard" (TestSupport.standardProgram ground)
+        |> TestSupport.addLayeredDefinition "LawnGrass" (TestSupport.grassProgram ground grassEffect)
+        |> TestSupport.addLayeredDefinition "Window" (TestSupport.windowProgram Vector3.UnitX)
+        |> TestSupport.addLayeredDefinition "Actor" Surface.defaultActor
+    let textures =
+        match TextureLibrary.tryCreate "grass" "textures/grass.png" None None None None TextureLibrary.empty with
+        | Ok value ->
+            match TextureLibrary.tryCreate "meadow" "textures/meadow.png" None None None None value with
+            | Ok both -> both
+            | Error reason -> failwith reason
+        | Error reason -> failwith reason
+    let text = Project.encodeWith textures library (Some (Surface.ActorShaderReference "Actor")) (create ())
+    Assert.Contains("[Version 14]", text)
+    let snapshot = Project.decode text
+    let programOf name = (ShaderLibrary.tryFind name snapshot.Shaders).Value.Program
+    Assert.Equal(TestSupport.standardProgram ground, programOf "LawnStandard")
+    match programOf "LawnGrass" with
+    | Surface.Static (Surface.Grass (decodedGround, decodedEffect)) ->
+        Assert.Equal<Surface.Ground>(ground, decodedGround)
+        Assert.Equal<SplatMap.ExtraMap array>(ground.ExtraMaps, decodedGround.ExtraMaps)
+        Assert.Equal(grassEffect, decodedEffect)
+    | _ -> Assert.Fail "expected a Grass program"
+    Assert.Equal(TestSupport.windowProgram Vector3.UnitX, programOf "Window")
+    Assert.Equal(Surface.defaultActor, programOf "Actor")
+    Assert.Equal(Some (Surface.ActorShaderReference "Actor"), snapshot.DefaultActorShader)
+
+[<Fact>]
+let ``format 14 refuses malformed programs references overrides and bindings naming the owner`` () =
+    let encoded = Project.encode testLibrary None (create ())
+    // Unknown program tag and an unexpected field in a program record.
+    let unknownTag = System.Text.RegularExpressions.Regex.Replace(encoded, @"\[Program\s+\[Standard", "[Program [Fancy Standard")
+    let tagMessage = decodeFailure unknownTag
+    Assert.Contains("Standard", tagMessage)
+    Assert.Contains("Fancy", tagMessage)
+    let badField = encoded.Replace("[X 0]", "[X 0] [Inside 1]")
+    Assert.NotEqual(encoded, badField)
+    let fieldMessage = decodeFailure badField
+    Assert.Contains("SchoolGlass", fieldMessage)
+    Assert.Contains("Inside", fieldMessage)
+    let baseZone = authoredZone ()
+    // Wrong-family static and actor references.
+    let staticBad =
+        { baseZone with
+            Staging = { baseZone.Staging with Props = [| { baseZone.Staging.Props.[0] with Surfaces = { Whole = Some (testAssignment "Anime"); Slots = [||] } } |] } }
+    let staticRegistry = setContents "Intro" (Some { Zones = Map.ofList [ "start", staticBad ]; Cue = Fin }) (create ())
+    let staticMessage = decodeFailure (Project.encode testLibrary None staticRegistry)
+    Assert.Contains("Anime", staticMessage)
+    Assert.Contains("cannot be assigned to static targets", staticMessage)
+    let actorBad = { baseZone with Actors = [| { baseZone.Actors.[0] with Shader = Some (Surface.ActorShaderReference "Standard") } |] }
+    let actorRegistry = setContents "Intro" (Some { Zones = Map.ofList [ "start", actorBad ]; Cue = Fin }) (create ())
+    let actorMessage = decodeFailure (Project.encode testLibrary None actorRegistry)
+    Assert.Contains("Standard", actorMessage)
+    Assert.Contains("not compatible with actors", actorMessage)
+    // An inside override on a non-Window assignment is refused naming the definition.
+    let overrideAssignment : Surface.StaticAssignment =
+        { Shader = Some (Surface.StaticShaderReference "Standard"); Overrides = { Inside = Some Vector3.UnitZ } }
+    let overrideBad =
+        { baseZone with
+            Staging = { baseZone.Staging with Props = [| { baseZone.Staging.Props.[0] with Surfaces = { Whole = Some overrideAssignment; Slots = [||] } } |] } }
+    let overrideRegistry = setContents "Intro" (Some { Zones = Map.ofList [ "start", overrideBad ]; Cue = Fin }) (create ())
+    let overrideMessage = decodeFailure (Project.encode testLibrary None overrideRegistry)
+    Assert.Contains("Standard", overrideMessage)
+    Assert.Contains("inside override requires a Window definition", overrideMessage)
+    // A painted binding on an Unused channel and out-of-range numbers are refused naming the definition.
+    let unusedGround =
+        TestSupport.noTextureLayered
+            [| TestSupport.declaration SplatMap.Blue "Polish" SplatMap.Independent |]
+            (Some (SplatMap.PaintedValue (TestSupport.primarySource SplatMap.Red, Surface.OriginalMaterial, 0.5f)))
+            None
+    let unusedLibrary : ShaderLibrary.ShaderLibrary =
+        Map.ofList [ "BadUnused", { ShaderLibrary.Name = "BadUnused"; Program = TestSupport.standardProgram unusedGround } ]
+    let unusedMessage = decodeFailure (Project.encode unusedLibrary None (create ()))
+    Assert.Contains("BadUnused", unusedMessage)
+    Assert.Contains("undeclared", unusedMessage)
+    Assert.Contains("Red", unusedMessage)
+    let rangeLibrary : ShaderLibrary.ShaderLibrary =
+        Map.ofList [ "BadRange", { ShaderLibrary.Name = "BadRange"; Program = TestSupport.standardProgram { Surface.defaultGround with Roughness = Some (SplatMap.ConstantValue 0.02f) } } ]
+    let rangeMessage = decodeFailure (Project.encode rangeLibrary None (create ()))
+    Assert.Contains("BadRange", rangeMessage)
+    Assert.Contains("roughness", rangeMessage)
+
+[<Fact>]
+let ``format 14 round-trips sparse paint including a dormant removed map entry`` () =
+    let removedId = Guid.NewGuid()
+    let primaryMap = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] SplatMap.allBlendRoles
+    let extraMap = TestSupport.mapWith 1 1 [| 0uy; 0uy; 60uy; 0uy |] (TestSupport.rolesOf SplatMap.Independent SplatMap.Independent SplatMap.Independent SplatMap.Independent)
+    let propState : PropState =
+        { Base = entity "painted"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (Surface.staticShaderOnly "Standard"); Slots = [||] }
+          Paints = Map.ofList [ SplatMap.Primary, SplatMap.Painted primaryMap; SplatMap.Extra removedId, SplatMap.Painted extraMap ] }
+    let zone : ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| propState |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
+    let registry = setContents "Intro" (Some contents) (create ())
+    let text = Project.encode testLibrary None registry
+    let loader (reference: SplatMap.Reference) =
+        if reference.Hash = SplatMap.hashMap primaryMap then Ok primaryMap.Weights else Ok extraMap.Weights
+    let snapshot = Project.decodeWithLoader loader text
+    let decoded = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value
+    let paints = (Map.find "start" decoded.Zones).Staging.Props.[0].Paints
+    match Map.tryFind SplatMap.Primary paints, Map.tryFind (SplatMap.Extra removedId) paints with
+    | Some (SplatMap.Painted primary), Some (SplatMap.Painted extra) ->
+        Assert.Equal(SplatMap.allBlendRoles, primary.Roles)
+        Assert.Equal<byte array>(primaryMap.Weights, primary.Weights)
+        Assert.Equal<byte array>(extraMap.Weights, extra.Weights)
+    | _ -> Assert.Fail "expected primary and dormant extra paint entries to round-trip"
+
+
+[<Fact>]
+let ``a damaged reference with a mismatched layout is refused on decode`` () =
+    let map = TestSupport.mapWith 1 1 [| 10uy; 20uy; 30uy; 40uy |] SplatMap.allBlendRoles
+    let independentRoles = TestSupport.rolesOf SplatMap.Independent SplatMap.Independent SplatMap.Independent SplatMap.Independent
+    let reference : SplatMap.Reference =
+        { Hash = String.replicate 64 "c"
+          OriginX = 0.0f
+          OriginZ = 0.0f
+          ExtentX = 2.0f
+          ExtentZ = 2.0f
+          Width = 2
+          Height = 2
+          Roles = independentRoles }
+    let textures, library, _, _, _ = spec128Fixture SplatMap.allBlendRoles [| 10uy; 20uy; 30uy; 40uy |]
+    let extraId = Guid.NewGuid()
+    let propState : PropState =
+        { Base = entity "painted"
+          AssetId = Some "crate"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = { Whole = Some (Surface.staticShaderOnly "Layered"); Slots = [||] }
+          Paints =
+            Map.ofList
+                [ SplatMap.Primary, SplatMap.Painted map
+                  SplatMap.Extra extraId, SplatMap.Damaged (reference, "payload is missing") ] }
+    let zone : ScenarioZone =
+        { Staging = { ZoneTemplate.empty with Props = [| propState |] }
+          Actors = [||]; Waypoints = [||]; Triggers = [||] }
+    let contents : ScenarioContents = { Zones = Map.ofList [ "start", zone ]; Cue = Fin }
+    let registry = setContents "Intro" (Some contents) (create ())
+    let text = Project.encodeWith textures library None registry
+    let message = decodeFailure text
+    Assert.Contains("layout does not match", message)

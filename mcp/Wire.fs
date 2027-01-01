@@ -275,7 +275,7 @@ let actorJson (ref: EntityRef) (a: ActorState) : JsonNode =
           @ [ "assetId", jstr a.AssetId
               "showCollider", jbool a.ShowCollider
               "physics", actorPhysicsJson a.Physics
-              "shader", (match a.Shader with Some name -> jstr name | None -> jnull) ])
+              "shader", (match a.Shader with Some (Surface.ActorShaderReference name) -> jstr name | None -> jnull) ])
 
 let propJson (ref: EntityRef) (kind: string) (p: PropState) : JsonNode =
     jobj ([ "ref", jstr (refString ref); "kind", jstr kind ]

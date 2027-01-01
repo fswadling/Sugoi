@@ -58,17 +58,9 @@ let fork (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
 /// second notion of "in progress".
 let canFile (cue: Cue) : bool = not (CueTree.executing cue)
 
-let rec private resourcesOf (expression: Surface.Expression) : string list =
-    match expression with
-    | Surface.Texture (resource, _) -> [ resource ]
-    | Surface.WindowFade (inner, _) -> resourcesOf inner
-    | Surface.Imported -> []
-    | Surface.Layered layered ->
-        let baseResources =
-            match layered.Base with
-            | Surface.ImportedBase -> []
-            | Surface.ProjectBase texture -> [ texture.Resource ]
-        baseResources @ (Surface.layeredChannels layered |> List.map (fun (_, texture) -> texture.Resource))
+/// Project textures referenced by a program: the ground base and primary Blend channel textures.
+let private resourcesOf (program: Surface.Program) : string list =
+    Surface.programTextures program |> List.map (fun texture -> texture.Resource)
 
 let private useContext (item: ShaderUses.ShaderUse) : string =
     let parts = ResizeArray<string>()
@@ -92,7 +84,7 @@ let private textureUseFailure (shaders: ShaderLibrary.ShaderLibrary) (textures: 
         | None -> None
         | Some definition ->
         let context = useContext item
-        resourcesOf definition.Composition.Surface
+        resourcesOf definition.Program
         |> List.tryPick (fun resource ->
             match TextureLibrary.tryFind resource textures with
             | None -> Some (sprintf "texture use %s: unknown texture resource '%s'" context resource)

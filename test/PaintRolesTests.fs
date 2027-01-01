@@ -7,31 +7,35 @@ open Surface
 open PaintRoles
 open TestSupport
 
-let private layered (textures: (PaintChannel * string) list) (declarations: ChannelDeclaration array) (roughness: ScalarBinding option) (metallic: ScalarBinding option) : LayeredSurface =
+// Channel roles are more common in this suite than the Surface channel-definition cases.
+let private Blend = ChannelRole.Blend
+let private Independent = ChannelRole.Independent
+
+let private layered (textures: (PaintChannel * string) list) (declarations: TestSupport.Declaration array) (roughness: ScalarBinding option) (metallic: ScalarBinding option) : Ground =
     let map =
         textures
         |> List.map (fun (channel, resource) -> channel, ({ Resource = resource; TileMetres = 1.0f } : LayeredTexture))
         |> Map.ofList
     TestSupport.layeredSurface ImportedBase map declarations roughness metallic
 
-let private libraryOf (definitions: (string * LayeredSurface) list) : ShaderLibrary.ShaderLibrary =
+let private libraryOf (definitions: (string * Ground) list) : ShaderLibrary.ShaderLibrary =
     definitions
-    |> List.fold (fun library (name, surface) -> addLayeredDefinition name (layeredComposition Pbr surface) library) ShaderLibrary.empty
+    |> List.fold (fun library (name, surface) -> addLayeredDefinition name (TestSupport.standardProgram surface) library) ShaderLibrary.empty
 
-let private resident (subs: EnvironmentAsset.LoadedSubmesh array) (paint: Paint option) (shaderName: string) : RoleTarget =
+let private resident (subs: EnvironmentAsset.LoadedSubmesh array) (paint: SplatMap.Paint option) (shaderName: string) : RoleTarget =
     { Context = "zone 'start' prop 'prop'"
       Parent = None
       Assignments = { Whole = Some (TestSupport.testAssignment shaderName); Slots = [||] }
-      Paint = paint
+      Paint = TestSupport.paintSetOf paint
       Membership = Resident(subs, 0, subs.Length) }
 
-let private unavailable (paint: Paint option) (whole: string) (slots: (int * string) array) : RoleTarget =
+let private unavailable (paint: SplatMap.Paint option) (whole: string) (slots: (int * string) array) : RoleTarget =
     { Context = "zone 'start' layer 'L' part 'wall'"
       Parent = None
       Assignments =
         { Whole = Some (TestSupport.testAssignment whole)
           Slots = slots |> Array.map (fun (index, name) -> { MaterialIndex = index; Assignment = TestSupport.testAssignment name }) }
-      Paint = paint
+      Paint = TestSupport.paintSetOf paint
       Membership = Unavailable "layer 'L' is not loaded" }
 
 // ── target channel resolution ──
@@ -43,14 +47,14 @@ let ``target roles agree across slots or report conflicting slots`` () =
     let blueConflict = TestSupport.declaration Blue "Moss" Blend
     let a = TestSupport.noTextureLayered [| red; blue |] None None
     let b = TestSupport.noTextureLayered [| red; blue |] None None
-    match PaintRoles.targetRoles [ 0, a; 1, b ] with
+    match PaintRoles.targetRoles [ 0, a; 1, b ] Primary with
     | Error reason -> Assert.Fail reason
     | Ok roles ->
         Assert.Equal(Independent, roleOf Blue roles)
         Assert.Equal(Blend, roleOf Red roles)
         Assert.Equal(allBlendRoles, withRole Blue Blend roles)
     let conflicting = TestSupport.noTextureLayered [| red; blueConflict |] None None
-    match PaintRoles.targetRoles [ 0, a; 1, conflicting ] with
+    match PaintRoles.targetRoles [ 0, a; 1, conflicting ] Primary with
     | Ok _ -> Assert.Fail "conflicting slot roles must be rejected"
     | Error reason ->
         Assert.Contains("Blue", reason)
@@ -58,7 +62,7 @@ let ``target roles agree across slots or report conflicting slots`` () =
         Assert.Contains("slot 1", reason)
         Assert.Contains("Independent", reason)
         Assert.Contains("Blend", reason)
-    Assert.True(PaintRoles.declaredRoles [ 0, a; 1, conflicting ] |> Result.isError)
+    Assert.True(PaintRoles.declaredRoles [ 0, a; 1, conflicting ] Primary |> Result.isError)
 
 [<Fact>]
 let ``target channels report consumers labels settings and exclude declared-but-unused`` () =
@@ -68,9 +72,9 @@ let ``target channels report consumers labels settings and exclude declared-but-
             [| TestSupport.declaration Blue "Polish" Independent
                TestSupport.declaration Alpha "Metal" Independent
                TestSupport.declaration Green "Unused" Blend |]
-            (Some (Painted (Blue, OriginalMaterial, 0.2f)))
-            (Some (Painted (Alpha, Explicit 0.0f, 1.0f)))
-    match PaintRoles.targetChannels [ 0, surface ] with
+            (Some (PaintedValue (TestSupport.primarySource Blue, OriginalMaterial, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource Alpha, Explicit 0.0f, 1.0f)))
+    match PaintRoles.targetChannelsFor Primary [ 0, surface, None ] with
     | Error reason -> Assert.Fail reason
     | Ok channels ->
         Assert.Equal(4, channels.Length)
@@ -90,12 +94,12 @@ let ``target channels report consumers labels settings and exclude declared-but-
         Assert.Equal<string list>([ "Unused" ], green.Names)
         Assert.False(green.Used)
         Assert.Empty(green.Consumers)
-        Assert.True(PaintRoles.consumersOf 0 surface |> List.exists (fun (channel, _) -> channel = Red))
+        Assert.True(PaintRoles.consumersOf 0 surface None |> List.exists (fun (source, _) -> source = TestSupport.primarySource Red))
         Assert.True(PaintRoles.hasTextureOn surface Red)
         Assert.False(PaintRoles.hasTextureOn surface Blue)
     // Channels neither declared nor consumed are not reported at all.
     let onlyTexture = layered [ Red, "dirt" ] [||] None None
-    match PaintRoles.targetChannels [ 0, onlyTexture ] with
+    match PaintRoles.targetChannelsFor Primary [ 0, onlyTexture, None ] with
     | Error reason -> Assert.Fail reason
     | Ok channels -> Assert.Equal<PaintChannel array>([| Red |], channels |> Array.map (fun c -> c.Channel))
 
@@ -103,7 +107,7 @@ let ``target channels report consumers labels settings and exclude declared-but-
 let ``target role vector retains dormant roles while active declarations override`` () =
     let surface = TestSupport.noTextureLayered [| TestSupport.declaration Blue "Polish" Independent |] None None
     let retained = rolesOf Independent Blend Independent Blend
-    match PaintRoles.targetRoleVector [ 0, surface ] (Some retained) with
+    match PaintRoles.targetRoleVector [ 0, surface ] Primary (Some retained) with
     | Error reason -> Assert.Fail reason
     | Ok roles ->
         // Dormant Red keeps its retained Independent role; Blue's declaration overrides retained.
@@ -111,10 +115,10 @@ let ``target role vector retains dormant roles while active declarations overrid
         Assert.Equal(Independent, roleOf Blue roles)
         Assert.Equal(Blend, roleOf Green roles)
         Assert.Equal(Blend, roleOf Alpha roles)
-    match PaintRoles.targetRoleVector [ 0, surface ] None with
+    match PaintRoles.targetRoleVector [ 0, surface ] Primary None with
     | Error reason -> Assert.Fail reason
     | Ok roles -> Assert.Equal(Independent, roleOf Blue roles)
-    Assert.Equal<PaintChannel list>([ Red; Green; Alpha ], PaintRoles.dormantChannels [ 0, surface ])
+    Assert.Equal<PaintChannel list>([ Red; Green; Alpha ], PaintRoles.dormantChannels [ 0, surface ] Primary)
     Assert.Equal<PaintChannel list>([ Blue ], PaintRoles.changedRoleChannels allBlendRoles (rolesOf Blend Blend Independent Blend))
     Assert.True(PaintRoles.roleChanges allBlendRoles (rolesOf Blend Blend Independent Blend))
     Assert.False(PaintRoles.roleChanges allBlendRoles allBlendRoles)
@@ -179,7 +183,7 @@ let ``library role change preserves bytes when within budget and rejects over bu
         Assert.True(result.Changed)
         Assert.Equal<PaintChannel list>([ Blue ], result.ChangedChannels)
         Assert.Equal(Blend, roleOf Blue result.Roles)
-        match result.UpdatedPaint with
+        match TestSupport.paintOf result.UpdatedPaint with
         | Some (SplatMap.Painted updated) ->
             Assert.Equal<byte array>(map.Weights, updated.Weights)
             Assert.Equal(Blend, updated.Roles.Blue)
@@ -227,7 +231,7 @@ let ``material membership resident excludes inert whole assignment while unloade
         { Context = "zone 'start' prop 'prop'"
           Parent = None
           Assignments = unloaded.Assignments
-          Paint = Some (SplatMap.Painted map)
+          Paint = TestSupport.paintSetOf (Some (SplatMap.Painted map))
           Membership = Resident(subs, 0, 1) }
     match PaintRoles.validateLibraryRoleChange previous next residentTarget with
     | Error reason -> Assert.Fail reason
@@ -260,7 +264,7 @@ let ``validateTarget checks slot agreement stored budget and damaged reference m
           Assignments =
             { Whole = Some (TestSupport.testAssignment "Ind")
               Slots = [| { MaterialIndex = 1; Assignment = TestSupport.testAssignment "Blend" } |] }
-          Paint = None
+          Paint = Map.empty
           Membership = Resident(subs, 0, 2) }
     match PaintRoles.validateTarget library conflicting with
     | Ok () -> Assert.Fail "conflicting slot roles must be rejected"
@@ -295,7 +299,7 @@ let ``unloaded candidate role validation compares assignment identities not role
               Slots =
                 [| { MaterialIndex = 0; Assignment = TestSupport.testAssignment "SlotA" }
                    { MaterialIndex = 1; Assignment = TestSupport.testAssignment "SlotB" } |] }
-          Paint = None
+          Paint = Map.empty
           Membership = Unavailable "layer 'L' is not loaded" }
     match PaintRoles.validateLibraryRoleChange previous next target with
     | Ok _ -> Assert.Fail "a slot role change must not be hidden by an unchanged set of candidate roles"
@@ -309,25 +313,25 @@ let ``unloaded candidate role validation compares assignment identities not role
     | Error reason -> Assert.Fail reason
 
 [<Fact>]
-let ``cel consumer summaries exclude inactive PBR bindings while preserving declarations`` () =
+let ``pbr consumer summaries include active bindings and preserve declarations`` () =
     let surface =
         TestSupport.noTextureLayered
             [| TestSupport.declaration Blue "Polish" Independent |]
-            (Some (Painted (Blue, Explicit 0.0f, 0.2f)))
+            (Some (PaintedValue (TestSupport.primarySource Blue, Explicit 0.0f, 0.2f)))
             None
-    match PaintRoles.targetChannelsWith [ 0, surface, Surface.Cel ] with
-    | Error reason -> Assert.Fail reason
-    | Ok channels ->
-        let blue = channels |> Array.find (fun channel -> channel.Channel = Blue)
-        Assert.False(blue.Used)
-        Assert.Empty(blue.Consumers)
-        Assert.Equal<string list>([ "Polish" ], blue.Names)
-    match PaintRoles.targetChannelsWith [ 0, surface, Surface.Pbr ] with
+    match PaintRoles.targetChannelsFor Primary [ 0, surface, None ] with
     | Error reason -> Assert.Fail reason
     | Ok channels ->
         let blue = channels |> Array.find (fun channel -> channel.Channel = Blue)
         Assert.True(blue.Used)
         Assert.Single(blue.Consumers) |> ignore
+        Assert.Equal<string list>([ "Polish" ], blue.Names)
+    // An Unused channel declares nothing: no role, no name and no consumer on an untouched map.
+    let unusedSurface =
+        TestSupport.noTextureLayered [||] None None
+    match PaintRoles.targetChannelsFor Primary [ 0, unusedSurface, None ] with
+    | Error reason -> Assert.Fail reason
+    | Ok channels -> Assert.Empty channels
 
 [<Fact>]
 let ``incoming replacement paint keeps its dormant channel roles`` () =
@@ -340,15 +344,15 @@ let ``incoming replacement paint keeps its dormant channel roles`` () =
         { Context = "scenario 'Intro' zone 'start' prop 'p'"
           Parent = None
           Assignments = { Whole = Some (TestSupport.testAssignment "L"); Slots = [||] }
-          Paint = None
+          Paint = Map.empty
           Membership = Unavailable "target geometry is not resident" }
-    let after = { before with Paint = Some (SplatMap.Painted map) }
+    let after = { before with Paint = TestSupport.paintSetOf (Some (SplatMap.Painted map)) }
     match PaintRoles.validateTargetTransition library library true before after with
     | Error reason -> Assert.Fail reason
     | Ok result ->
         Assert.Equal(Independent, result.Roles.Red)
         Assert.Equal(Independent, result.Roles.Blue)
-        match result.UpdatedPaint with
+        match TestSupport.paintOf result.UpdatedPaint with
         | Some (SplatMap.Painted updated) ->
             Assert.Equal(Independent, updated.Roles.Red)
             Assert.Equal(Independent, updated.Roles.Blue)
@@ -368,7 +372,7 @@ let ``an existing conflicting assignment can be repaired by the proposed assignm
           Assignments =
             { Whole = Some (TestSupport.testAssignment "Blend")
               Slots = [| { MaterialIndex = 1; Assignment = TestSupport.testAssignment "Ind" } |] }
-          Paint = Some (SplatMap.Painted map)
+          Paint = TestSupport.paintSetOf (Some (SplatMap.Painted map))
           Membership = Resident(subs, 0, subs.Length) }
     let repaired =
         { conflicting with
@@ -379,25 +383,24 @@ let ``an existing conflicting assignment can be repaired by the proposed assignm
     | Error reason -> Assert.Fail reason
     | Ok result ->
         Assert.Equal(Blend, result.Roles.Red)
-        match result.UpdatedPaint with
+        match TestSupport.paintOf result.UpdatedPaint with
         | Some (SplatMap.Painted updated) -> Assert.Equal<byte array>(map.Weights, updated.Weights)
         | _ -> Assert.Fail "repair must preserve the stored paint"
 
 [<Fact>]
-let ``grass painted settings are listed as consumers for disabled PBR and cel layers`` () =
+let ``grass painted settings are listed as consumers for a disabled effect`` () =
     let effect =
         { Grass.defaultEffect with
             Enabled = false
-            Density = Grass.Painted (Red, 0.0f, 400.0f)
-            Height = Grass.Painted (Red, 0.1f, 0.7f) }
-    let layered = TestSupport.grassSurface ImportedBase [| TestSupport.declaration Red "Density" Independent |] effect
-    for lighting in [ Pbr; Cel ] do
-        let consumers = PaintRoles.consumersOfWithLighting lighting 0 layered
-        Assert.Contains((Red, PaintRoles.GrassSetting (0, "Density", 0.0f, 400.0f)), consumers)
-        Assert.Contains((Red, PaintRoles.GrassSetting (0, "Height", 0.1f, 0.7f)), consumers)
-    match PaintRoles.targetChannelsWith [ 0, layered, Cel ] with
+            Density = PaintedValue (TestSupport.primarySource Red, 0.0f, 400.0f)
+            Height = PaintedValue (TestSupport.primarySource Red, 0.1f, 0.7f) }
+    let ground = TestSupport.grassGround ImportedBase [| TestSupport.declaration Red "Density" Independent |]
+    let consumers = PaintRoles.consumersOf 0 ground (Some effect)
+    Assert.Contains((TestSupport.primarySource Red, PaintRoles.GrassSetting (0, "density", 0.0f, 400.0f)), consumers)
+    Assert.Contains((TestSupport.primarySource Red, PaintRoles.GrassSetting (0, "height", 0.1f, 0.7f)), consumers)
+    match PaintRoles.targetChannelsFor Primary [ 0, ground, Some effect ] with
     | Ok channels ->
         let red = channels |> Array.find (fun channel -> channel.Channel = Red)
         Assert.True(red.Used)
-        Assert.Contains(PaintRoles.GrassSetting (0, "Density", 0.0f, 400.0f), red.Consumers)
+        Assert.Contains(PaintRoles.GrassSetting (0, "density", 0.0f, 400.0f), red.Consumers)
     | Error reason -> Assert.Fail reason

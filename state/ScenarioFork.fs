@@ -24,15 +24,18 @@ open ZoneTemplate
 let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents) : bool =
     let room (map: SlotMap<'T>) (need: int) : bool = int map.Capacity - int map.Count >= need
     let roomFixed (capacity: uint32) (need: int) : bool = int capacity >= need
-    let paintFits (context: string) (paint: SplatMap.Paint option) : bool =
-        match paint with
-        | Some (SplatMap.Painted map) ->
+    let paintFits (context: string) (paints: SplatMap.PaintSet) : bool =
+        let mutable ok = true
+        for KeyValue (mapId, paint) in paints do
+            match paint with
+            | SplatMap.Damaged _ -> ()
+            | SplatMap.Painted map ->
             match SplatMap.validateMap map with
-            | Ok () -> true
+            | Ok () -> ()
             | Error reason ->
-                do Diagnostics.reportf "%s: %s" context reason
-                false
-        | Some (SplatMap.Damaged _) | None -> true
+                do Diagnostics.reportf "%s map '%s': %s" context (SplatMap.mapIdName mapId) reason
+                ok <- false
+        ok
     let stagingFits (staging: ZoneStaging) : bool =
         let mutable ok = true
         for layer in staging.Layers do
@@ -42,9 +45,9 @@ let fitsScene (zones: Dictionary<string, Zone.Zone>) (contents: ScenarioContents
                 do Diagnostics.reportf "scenario staging layer '%s': %s" layer.Name reason
                 ok <- false
             for entry in layer.Settings.PartPaints do
-                if not (paintFits (sprintf "scenario staging layer '%s' part '%s'" layer.Name entry.Name) entry.Paint) then ok <- false
+                if not (paintFits (sprintf "scenario staging layer '%s' part '%s'" layer.Name entry.Name) entry.Paints) then ok <- false
         for prop in staging.Props do
-            if not (paintFits (sprintf "scenario staging prop '%s'" prop.Base.Name) prop.Paint) then ok <- false
+            if not (paintFits (sprintf "scenario staging prop '%s'" prop.Base.Name) prop.Paints) then ok <- false
         ok
     let mutable fits = true
     for KeyValue (name, scenarioZone) in contents.Zones do

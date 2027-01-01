@@ -14,6 +14,7 @@ open System
 open System.Collections.Generic
 open System.Numerics
 open Entity
+open SplatMap
 open SlotMap
 open ZoneTemplate
 
@@ -226,12 +227,20 @@ let private markGrassActivations
         if not wasEnabled && nowEnabled then zone.GrassActivations.Add(sourceKeyFor zone baseKey si)
         si <- si + 1
 
+let private grassPaintMap (paints: SplatMap.PaintSet) (effect: Grass.GrassEffect) : SplatMap.Map option =
+    match effect.Density with
+    | ConstantValue _ -> None
+    | PaintedValue (source, _, _) ->
+        match Map.tryFind source.Map paints with
+        | Some (SplatMap.Painted map) -> Some map
+        | _ -> None
+
 let private addGrassPlacement
     (zone: Zone)
     (collected: ResizeArray<GrassBatch.GrassSource>)
     (baseKey: string)
     (transform: Matrix4x4)
-    (paintMap: SplatMap.Map option)
+    (paints: SplatMap.PaintSet)
     (renderer: EnvironmentRender.EnvironmentRender) : unit =
     if EnvironmentAsset.isResident renderer.Asset then
         let subs = EnvironmentAsset.submeshes renderer.Asset
@@ -252,7 +261,7 @@ let private addGrassPlacement
                       PaintKey = entry.PaintKey
                       Effect = effect
                       Footprint = entry.InstanceData.Data0
-                      PaintMap = paintMap }
+                      PaintMap = grassPaintMap paints effect }
 
 let collectGrassSources (zone: Zone) (collected: ResizeArray<GrassBatch.GrassSource>) : unit =
     collected.Clear()
@@ -268,11 +277,7 @@ let collectGrassSources (zone: Zone) (collected: ResizeArray<GrassBatch.GrassSou
                 zone.GrassBaseKeys.[identity] <- created
                 baseKey <- created
             let transform = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) r Matrix4x4.Identity
-            let paint =
-                match slot.Value.State.Paint with
-                | Some (SplatMap.Painted map) -> Some map
-                | _ -> None
-            addGrassPlacement zone collected baseKey transform paint r
+            addGrassPlacement zone collected baseKey transform slot.Value.State.Paints r
     for li in 0 .. zone.LayerCount - 1 do
         let layer = zone.Layers.[li]
         if layer.State = Active && layer.Settings.Visible then
@@ -291,12 +296,12 @@ let collectGrassSources (zone: Zone) (collected: ResizeArray<GrassBatch.GrassSou
                             let created = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
                             zone.GrassBaseKeys.[identity] <- created
                             baseKey <- created
-                        let paint =
+                        let paints =
                             match EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
-                            | ValueSome entry -> (match entry.Paint with Some (SplatMap.Painted map) -> Some map | _ -> None)
-                            | ValueNone -> (match state.Paint with Some (SplatMap.Painted map) -> Some map | _ -> None)
+                            | ValueSome entry -> entry.Paints
+                            | ValueNone -> state.Paints
                         let transform = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform part)) r placement
-                        addGrassPlacement zone collected baseKey transform paint r
+                        addGrassPlacement zone collected baseKey transform paints r
 
 /// Record an in-place paint edit (local XZ region and affected-channel mask) so cached grass paint
 /// coverage for the affected region is refreshed.
@@ -342,8 +347,8 @@ let drawGrass
     (windTime: float32) : unit =
     GrassBatch.draw zone.Grass renderPass cmd pipelines template layered viewProjection light cameraPos parameters usePrefix wind windTime
 
-let gatherStatic (device: Gpu.Device) (zone: Zone) (frustum: Camera.Frustum voption) (cameraPos: Vector3) : bool =
-    EnvironmentBatch.gather device zone.Batch zone.Props zone.Layers zone.LayerCount frustum cameraPos
+let gatherStatic (device: Gpu.Device) (zone: Zone) (frustum: Camera.Frustum voption) (cameraPos: Vector3) (layered: PaintStore.LayeredBindingView) : bool =
+    EnvironmentBatch.gather device zone.Batch zone.Props zone.Layers zone.LayerCount frustum cameraPos layered
 
 // ── Ref resolution ──
 
@@ -1193,7 +1198,7 @@ let occupyTrigger (zone: Zone) (ref: EntityRef) (state: TriggerState) : unit =
 // it. `ensureSlotFree` therefore turns a slot stolen by an untracked add into a loud
 // failure, and does so before any GPU or physics resource is built.
 
-let private actorRendererWithShader (library: ShaderLibrary.ShaderLibrary) (shader: string option) (renderer: ActorRender.ActorRender) : ActorRender.ActorRender =
+let private actorRendererWithShader (library: ShaderLibrary.ShaderLibrary) (shader: Surface.ActorShaderReference option) (renderer: ActorRender.ActorRender) : ActorRender.ActorRender =
     let mutable value = renderer
     do ActorRender.applyShader library shader &value
     value
@@ -1351,7 +1356,7 @@ let spawnActor (zone: Zone) (world: Physics.World) (assets: Assets.AssetManager)
     ref
 
 /// Change an actor's authored shader reference and refresh its derived appearance in place.
-let setActorShader (zone: Zone) (ref: EntityRef) (shader: string option) : unit =
+let setActorShader (zone: Zone) (ref: EntityRef) (shader: Surface.ActorShaderReference option) : unit =
     if zone.Actors.IsAlive(handleOf ref) then
         let actor = &zone.Actors.Get(handleOf ref)
         if actor.State.Shader <> shader then
@@ -1419,7 +1424,7 @@ let tryActorByName (zone: Zone) (name: string) : EntityRef option =
 // Build a mesh-backed prop value from an entity + binding, with no resources yet
 // (used while building an environment's parts map; activation attaches them).
 let private meshProp (entity: Entity) (binding: AssetBinding) : Prop =
-    let state = { Base = entity; AssetId = binding.AssetId; SubmeshIndex = binding.SubmeshIndex; SubmeshCount = binding.SubmeshCount; Surfaces = Surface.emptyAssignments; Paint = None }
+    let state = { Base = entity; AssetId = binding.AssetId; SubmeshIndex = binding.SubmeshIndex; SubmeshCount = binding.SubmeshCount; Surfaces = Surface.emptyAssignments; Paints = Map.empty }
     { State = state
       Physics = None
       Renderer = Unchecked.defaultof<EnvironmentRender.EnvironmentRender>
@@ -1452,7 +1457,7 @@ let spawnPropBinding (zone: Zone) (world: Physics.World) (assets: Assets.AssetMa
           SubmeshIndex = binding.SubmeshIndex
           SubmeshCount = binding.SubmeshCount
           Surfaces = Surface.emptyAssignments
-          Paint = None }
+          Paints = Map.empty }
     spawnPropState zone world assets state
 
 // Spawn a placed prop asset (whole model).
@@ -1583,7 +1588,7 @@ let private assetPartStates (asset: EnvironmentAsset.EnvironmentAsset) : PropSta
           SubmeshIndex = part.SubmeshIndex
           SubmeshCount = part.SubmeshCount
           Surfaces = Surface.emptyAssignments
-          Paint = None })
+          Paints = Map.empty })
 
 let private clearPartAttachments (parts: SlotMap<Prop>) : unit =
     let slots = parts.Slots
@@ -1920,7 +1925,7 @@ let setLayerSettingsWith (context: EnvironmentLayer.DiagnosticContext) (zone: Zo
     let old = zone.Layers.[index]
     let shaderChanged = old.Settings.Shader <> settings.Shader
     if shaderChanged && (settings.Shader.Shader.IsSome || settings.Shader.Overrides.Inside.IsSome) then
-        match Surface.validateAssignment settings.Shader with
+        match Surface.validateStaticAssignment settings.Shader with
         | Error reason -> invalidOp (sprintf "layer shader: %s" reason)
         | Ok () ->
         // Selection validates new edits before committing. Undo may restore an assignment accepted
@@ -2084,7 +2089,7 @@ let refreshSurfaces (zone: Zone) : unit =
 let refreshSurfacesChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) (next: ShaderLibrary.ShaderLibrary) : unit =
     let changed = ShaderLibrary.changedDefinitions previous next
     if changed.IsEmpty then () else
-    let referenced (chain: Surface.ShaderAssignment option list) =
+    let referenced (chain: Surface.StaticAssignment option list) =
         let oldName = ShaderLibrary.effectiveDefinitionName previous chain
         let newName = ShaderLibrary.effectiveDefinitionName next chain
         (oldName |> Option.exists changed.Contains) || (newName |> Option.exists changed.Contains)
@@ -2153,7 +2158,7 @@ let refreshActorsChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) (n
         if slot.Alive then
             let actor = &zone.Actors.Get { Index = uint32 i; Generation = slot.Generation }
             match actor.State.Shader with
-            | Some name when changed.Contains (ShaderLibrary.trimName name) ->
+            | Some (Surface.ActorShaderReference name) when changed.Contains (ShaderLibrary.trimName name) ->
                 let renderer = actorRendererWithShader zone.Library actor.State.Shader actor.Renderer
                 actor <- { actor with Renderer = renderer }
             | _ -> ()
@@ -2449,48 +2454,55 @@ type PaintTargetScope =
     | PropPaintTarget of EntityRef
     | PartPaintTarget of LayerId : uint32 * Name : string * SubmeshIndex : int * SubmeshCount : int
 
-let getPropPaint (zone: Zone) (ref: EntityRef) : SplatMap.Paint option =
+let getPropPaint (zone: Zone) (ref: EntityRef) : SplatMap.PaintSet =
     if ref.Kind = EntityKind.Prop && zone.Props.IsAlive(handleOf ref) then
         let prop = &zone.Props.Get(handleOf ref)
-        prop.State.Paint
-    else None
+        prop.State.Paints
+    else Map.empty
 
-let private validateStoredPaint (paint: SplatMap.Paint option) : Result<unit, string> =
-    match paint with
-    | Some (SplatMap.Painted map) ->
-        match SplatMap.validateMap map with
-        | Ok () -> Ok ()
-        | Error reason -> Error (sprintf "paint map is invalid: %s" reason)
-    | Some (SplatMap.Damaged _) | None -> Ok ()
+let private validateStoredPaints (paints: SplatMap.PaintSet) : Result<unit, string> =
+    let failure =
+        paints
+        |> Map.toList
+        |> List.tryPick (fun (_, paint) ->
+            match paint with
+            | SplatMap.Painted map ->
+                match SplatMap.validateMap map with
+                | Ok () -> None
+                | Error reason -> Some (sprintf "paint map is invalid: %s" reason)
+            | SplatMap.Damaged _ -> None)
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
 
-let private setPropPaintCore (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : Result<unit, string> =
+let private setPropPaintCore (zone: Zone) (ref: EntityRef) (paints: SplatMap.PaintSet) : Result<unit, string> =
     if ref.Kind <> EntityKind.Prop || not (zone.Props.IsAlive(handleOf ref)) then
         Error "prop paint target is missing"
     else
     let prop = &zone.Props.Get(handleOf ref)
-    let state = { prop.State with Paint = paint }
+    let state = { prop.State with Paints = paints }
     prop <- { prop with State = state }
     if EnvironmentAsset.isResident prop.Renderer.Asset then
         prop.Renderer <- { prop.Renderer with Slice = SurfaceResolver.propSliceWithKey zone.Library state prop.Renderer (propPaintKey zone ref) }
     do EnvironmentBatch.markDirty zone.Batch
     Ok ()
 
-let setPropPaint (zone: Zone) (ref: EntityRef) (paint: SplatMap.Paint option) : Result<unit, string> =
-    match validateStoredPaint paint with
+let setPropPaint (zone: Zone) (ref: EntityRef) (paints: SplatMap.PaintSet) : Result<unit, string> =
+    match validateStoredPaints paints with
     | Error reason -> Error reason
-    | Ok () -> setPropPaintCore zone ref paint
+    | Ok () -> setPropPaintCore zone ref paints
 
-let getPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.Paint option =
+let getPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) : SplatMap.PaintSet =
     match tryLayerIndex zone layerId with
-    | None -> None
+    | None -> Map.empty
     | Some i -> PaintTarget.paintOfPart zone.Layers.[i].Settings name submeshIndex submeshCount
 
-let private setPartPaintCore (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : Result<unit, string> =
+let private setPartPaintCore (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paints: SplatMap.PaintSet) : Result<unit, string> =
     match tryLayerIndex zone layerId with
     | None -> Error "paint target layer is missing"
     | Some index ->
     let layer = zone.Layers.[index]
-    let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paint layer.Settings
+    let settings = PaintTarget.withPartPaint name submeshIndex submeshCount paints layer.Settings
     let updated = { layer with Settings = settings }
     zone.Layers.[index] <- updated
     let lookup = EnvironmentLayer.buildPartLookup updated
@@ -2508,24 +2520,24 @@ let private setPartPaintCore (zone: Zone) (layerId: uint32) (name: string) (subm
     do EnvironmentBatch.markDirty zone.Batch
     Ok ()
 
-let setPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paint: SplatMap.Paint option) : Result<unit, string> =
-    match validateStoredPaint paint with
+let setPartPaint (zone: Zone) (layerId: uint32) (name: string) (submeshIndex: int) (submeshCount: int) (paints: SplatMap.PaintSet) : Result<unit, string> =
+    match validateStoredPaints paints with
     | Error reason -> Error reason
-    | Ok () -> setPartPaintCore zone layerId name submeshIndex submeshCount paint
+    | Ok () -> setPartPaintCore zone layerId name submeshIndex submeshCount paints
 
-let getPaint (zone: Zone) (scope: PaintTargetScope) : SplatMap.Paint option =
+let getPaint (zone: Zone) (scope: PaintTargetScope) : SplatMap.PaintSet =
     match scope with
     | PropPaintTarget ref -> getPropPaint zone ref
     | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> getPartPaint zone layerId name submeshIndex submeshCount
 
-let setPaint (zone: Zone) (scope: PaintTargetScope) (paint: SplatMap.Paint option) : Result<unit, string> =
+let setPaint (zone: Zone) (scope: PaintTargetScope) (paints: SplatMap.PaintSet) : Result<unit, string> =
     match scope with
-    | PropPaintTarget ref -> setPropPaint zone ref paint
-    | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaint zone layerId name submeshIndex submeshCount paint
+    | PropPaintTarget ref -> setPropPaint zone ref paints
+    | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaint zone layerId name submeshIndex submeshCount paints
 
 /// Set paint already guaranteed valid by its producer (live brush drafts, or restoring a previously
 /// accepted value). Avoids the full-map budget scan on the interactive stroke hot path.
-let setPaintUnchecked (zone: Zone) (scope: PaintTargetScope) (paint: SplatMap.Paint option) : Result<unit, string> =
+let setPaintUnchecked (zone: Zone) (scope: PaintTargetScope) (paints: SplatMap.PaintSet) : Result<unit, string> =
     match scope with
-    | PropPaintTarget ref -> setPropPaintCore zone ref paint
-    | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaintCore zone layerId name submeshIndex submeshCount paint
+    | PropPaintTarget ref -> setPropPaintCore zone ref paints
+    | PartPaintTarget (layerId, name, submeshIndex, submeshCount) -> setPartPaintCore zone layerId name submeshIndex submeshCount paints

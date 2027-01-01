@@ -204,19 +204,33 @@ let prepareLayerArray (role: TextureRole) (images: ArrayImage option array) : Pr
       Bytes = perSliceBytes * 4L }
 
 // ── GPU paint store ──
+// ── GPU paint store ──
 
-type PaintTexture =
+/// State of one uploaded per-target paint map. Paint arrays own the GPU residency; this keeps the
+/// last uploaded map so repeated frames skip work and staleness checks can compare bytes.
+type PaintState =
+    { Width : int
+      Height : int
+      Uploaded : SplatMap.Map }
+
+/// One resident paint array texture: layer zero is always Primary, consumed extras follow in
+/// canonical map-ID order.
+type PaintArrayTexture =
     { Device : Gpu.Device
       Handle : Gpu.Texture
       Sampler : Gpu.Sampler
       Width : int
       Height : int
-      mutable Uploaded : Map }
+      Layers : int
+      CacheKey : string
+      // Set when live painting changes the texture in place, so a content-keyed array is never
+      // reused for its stale key.
+      mutable ContentInvalid : bool }
 
 /// Per-draw layered material data (base factors, layer modes/tiles, channel roles and PBR scalar
-/// parameter bindings) plus its 11/7 sampler bindings. Keyed by (layered definition name, paint
+/// parameter bindings) plus its 11 sampler bindings. Keyed by (layered definition name, paint
 /// key). `Samplers` is complete for a project base. For an imported base it holds the layer-array
-/// and splat tail; the renderer prepends the submesh material's base bindings.
+/// and paint-array tail; the renderer prepends the submesh material's base bindings.
 type LayeredBinding =
     { ImportedBase : bool
       Samplers : SDL.GPUTextureSamplerBinding array
@@ -229,10 +243,19 @@ type LayeredBinding =
       LayerTile : Vector4 array
       ChannelRole : Vector4
       RoughBinding : Vector4
-      MetalBinding : Vector4 }
+      MetalBinding : Vector4
+      Slices : Map<SplatMap.PaintMapId, int>
+      PaintArrayKey : string }
     member this.ChannelRoles = this.ChannelRole
     member this.RoughnessBinding = this.RoughBinding
     member this.MetallicBinding = this.MetalBinding
+
+/// Slice a painted source resolves to on this binding: layer of its map in the paint array, or -1
+/// when the map has no paint asset (the shader then evaluates the zero endpoint).
+let sliceOf (binding: LayeredBinding) (source: SplatMap.PaintSource) : int =
+    match Map.tryFind source.Map binding.Slices with
+    | Some slice -> slice
+    | None -> -1
 
 type LayeredBindingView = Map<string * string, LayeredBinding>
 
@@ -250,11 +273,14 @@ type LayerArrayTexture =
 
 type PaintStore =
     { Device : Gpu.Device
-      Paints : Dictionary<string, PaintTexture>
-      // Last uploaded bytes per resident paint key, used by preflight to detect stale/cancelled
+      /// Last uploaded per-target paint maps keyed by composite target/map key.
+      Paints : Dictionary<string, PaintState>
+      // Last uploaded bytes per composite paint key, used by preflight to detect stale/cancelled
       // drafts and in-place mutations that keep the same map reference.
       Snapshots : Dictionary<string, byte[]>
-      mutable ZeroSplat : PaintTexture option
+      /// Resident paint array textures keyed by their layout cache key.
+      PaintArrays : Dictionary<string, PaintArrayTexture>
+      mutable ZeroSplat : PaintArrayTexture option
       mutable LastError : string option
       Layers : Dictionary<string, LayerArrayTexture>
       mutable Layered : LayeredBindingView
@@ -263,9 +289,32 @@ type PaintStore =
       mutable LastTextures : TextureLibrary
       mutable LastProjectTextures : ProjectTextures.Store
       mutable LastPairs : struct (string * string) array
-      mutable LayeredDirty : bool }
+      mutable LayeredDirty : bool
+      // Revision suffix for replacement arrays that collide with a retained (invalidated) key.
+      mutable ArrayRevision : int }
+
+/// Composite key for one target's map: the target paint key plus the map identity.
+let paintKeyOf (targetKey: string) (map: SplatMap.PaintMapId) : string =
+    targetKey + "|m|" + SplatMap.mapIdKey map
+
+/// Resident paint array texture bytes (RGBA8); layers are width * height * 4.
+let paintArrayBytes (texture: PaintArrayTexture) (slice: int) : int64 =
+    int64 texture.Width * int64 texture.Height * 4L * int64 (max 1 slice)
+
+/// Resident paint array layers and texture bytes across every live layered binding.
+let residency (store: PaintStore) : struct (int * int64) =
+    let mutable layers = 0
+    let mutable bytes = 0L
+    for KeyValue (_, texture) in store.PaintArrays do
+        layers <- layers + texture.Layers
+        bytes <- bytes + int64 texture.Width * int64 texture.Height * 4L * int64 texture.Layers
+    struct (layers, bytes)
 
 let private releaseArray (texture: LayerArrayTexture) : unit =
+    if texture.Sampler <> IntPtr.Zero then SDL.ReleaseGPUSampler(texture.Device, texture.Sampler)
+    if texture.Handle <> IntPtr.Zero then SDL.ReleaseGPUTexture(texture.Device, texture.Handle)
+
+let private releasePaintArray (texture: PaintArrayTexture) : unit =
     if texture.Sampler <> IntPtr.Zero then SDL.ReleaseGPUSampler(texture.Device, texture.Sampler)
     if texture.Handle <> IntPtr.Zero then SDL.ReleaseGPUTexture(texture.Device, texture.Handle)
 
@@ -273,6 +322,7 @@ let create (device: Gpu.Device) : PaintStore =
     { Device = device
       Paints = Dictionary()
       Snapshots = Dictionary()
+      PaintArrays = Dictionary()
       ZeroSplat = None
       LastError = None
       Layers = Dictionary()
@@ -282,187 +332,252 @@ let create (device: Gpu.Device) : PaintStore =
       LastTextures = TextureLibrary.empty
       LastProjectTextures = ProjectTextures.emptyStore ()
       LastPairs = Array.empty
-      LayeredDirty = true }
+      LayeredDirty = true
+      ArrayRevision = 0 }
 
-let private createTexture (device: Gpu.Device) (map: Map) : PaintTexture =
-    let mutable info = SDL.GPUTextureCreateInfo()
-    info.Type <- SDL.GPUTextureType.TextureType2D
-    info.Format <- SDL.GPUTextureFormat.R8G8B8A8Unorm
-    info.Usage <- SDL.GPUTextureUsageFlags.Sampler
-    info.Width <- uint32 map.Width
-    info.Height <- uint32 map.Height
-    info.LayerCountOrDepth <- 1u
-    info.NumLevels <- 1u
-    info.SampleCount <- SDL.GPUSampleCount.SampleCount1
-    let handle = SDL.CreateGPUTexture(device, &info)
-    if handle = IntPtr.Zero then failwith "paint store: failed to create paint texture"
-    let sampler = Texture.createSampler device SDL.GPUSamplerAddressMode.ClampToEdge
-    if sampler = IntPtr.Zero then
-        do SDL.ReleaseGPUTexture(device, handle)
-        failwith "paint store: failed to create paint sampler"
-    try
-        let batch = Gpu.beginUpload device None
+// ── paint arrays ──
+
+type PaintArraySpec =
+    { Width : int
+      Height : int
+      Layers : int
+      /// One entry per layer; None is a zero-filled layer do not care (zero coverage).
+      Slices : byte[] option array
+      CacheKey : string }
+
+let private createPaintArray (device: Gpu.Device) (spec: PaintArraySpec) : PaintArrayTexture =
+    let layerCount = max 1 spec.Layers
+    if device = IntPtr.Zero then
+        { Device = device
+          Handle = IntPtr.Zero
+          Sampler = IntPtr.Zero
+          Width = spec.Width
+          Height = spec.Height
+          Layers = layerCount
+          CacheKey = spec.CacheKey
+          ContentInvalid = false }
+    else
+        let mutable info = SDL.GPUTextureCreateInfo()
+        info.Type <- SDL.GPUTextureType.TextureType2DArray
+        info.Format <- SDL.GPUTextureFormat.R8G8B8A8Unorm
+        info.Usage <- SDL.GPUTextureUsageFlags.Sampler
+        info.Width <- uint32 spec.Width
+        info.Height <- uint32 spec.Height
+        info.LayerCountOrDepth <- uint32 layerCount
+        info.NumLevels <- 1u
+        info.SampleCount <- SDL.GPUSampleCount.SampleCount1
+        let handle = SDL.CreateGPUTexture(device, &info)
+        if handle = IntPtr.Zero then failwithf "paint store: failed to create paint array texture (%dx%d x %d)" spec.Width spec.Height layerCount
+        let sampler = Texture.createSampler device SDL.GPUSamplerAddressMode.ClampToEdge
+        if sampler = IntPtr.Zero then
+            do SDL.ReleaseGPUTexture(device, handle)
+            failwithf "paint store: failed to create paint array sampler (%dx%d x %d)" spec.Width spec.Height layerCount
+        let zeroBytes = Array.zeroCreate<byte> (spec.Width * spec.Height * 4)
         try
-            Gpu.recordTexture batch handle map.Weights (uint32 map.Width) (uint32 map.Height) 1u
-            Gpu.finishUpload batch
+            let batch = Gpu.beginUpload device None
+            try
+                for layer in 0 .. layerCount - 1 do
+                    let bytes =
+                        if layer < spec.Slices.Length then
+                            match spec.Slices.[layer] with
+                            | Some slice when slice.Length = zeroBytes.Length -> slice
+                            | _ -> zeroBytes
+                        else zeroBytes
+                    Gpu.recordTextureSlice batch handle (uint32 layer) bytes (uint32 spec.Width) (uint32 spec.Height) 1u
+                Gpu.finishUpload batch
+            with _ ->
+                Gpu.abortUpload batch
+                reraise ()
         with _ ->
-            Gpu.abortUpload batch
+            do SDL.ReleaseGPUSampler(device, sampler)
+            do SDL.ReleaseGPUTexture(device, handle)
             reraise ()
-    with _ ->
-        do SDL.ReleaseGPUSampler(device, sampler)
-        do SDL.ReleaseGPUTexture(device, handle)
-        reraise ()
-    { Device = device; Handle = handle; Sampler = sampler; Width = map.Width; Height = map.Height; Uploaded = map }
+        { Device = device
+          Handle = handle
+          Sampler = sampler
+          Width = spec.Width
+          Height = spec.Height
+          Layers = layerCount
+          CacheKey = spec.CacheKey
+          ContentInvalid = false }
 
-let private uploadInto (texture: PaintTexture) (map: Map) : Result<unit, string> =
+let private uploadPaintSlice (texture: PaintArrayTexture) (layer: int) (map: SplatMap.Map) : Result<unit, string> =
+    if texture.Handle = IntPtr.Zero then Ok () else
     if map.Width <> texture.Width || map.Height <> texture.Height then
-        Error "paint map dimensions do not match the created GPU texture"
+        Error "paint map dimensions do not match the created paint array texture"
     else
     try
         let batch = Gpu.beginUpload texture.Device None
         try
-            Gpu.recordTexture batch texture.Handle map.Weights (uint32 map.Width) (uint32 map.Height) 1u
+            Gpu.recordTextureSlice batch texture.Handle (uint32 layer) map.Weights (uint32 map.Width) (uint32 map.Height) 1u
             Gpu.finishUpload batch
-            texture.Uploaded <- map
             Ok ()
         with ex ->
             Gpu.abortUpload batch
             Error (sprintf "paint upload failed: %s" ex.Message)
     with ex -> Error (sprintf "paint upload failed: %s" ex.Message)
 
-let private releasePaintTexture (device: Gpu.Device) (texture: PaintTexture) : unit =
-    if texture.Sampler <> IntPtr.Zero then SDL.ReleaseGPUSampler(device, texture.Sampler)
-    if texture.Handle <> IntPtr.Zero then SDL.ReleaseGPUTexture(device, texture.Handle)
-
-let private syncPaintCore (force: bool) (store: PaintStore) (key: string) (map: Map) : Result<unit, string> =
-    match store.Paints.TryGetValue key with
-    | true, texture ->
-        if not force && obj.ReferenceEquals(texture.Uploaded, map) then Ok ()
-        else
-            match uploadInto texture map with
-            | Ok () ->
-                store.Snapshots.[key] <- Array.copy map.Weights
-                Ok ()
-            | Error reason -> Error reason
-    | false, _ ->
+let private uploadPaintSliceRegion (texture: PaintArrayTexture) (layer: int) (map: SplatMap.Map) (x0: int) (z0: int) (x1: int) (z1: int) : Result<unit, string> =
+    if texture.Handle = IntPtr.Zero then Ok () else
+    if map.Width <> texture.Width || map.Height <> texture.Height then
+        Error "paint map dimensions do not match the created paint array texture"
+    else
+    try
+        let width = uint32 (x1 - x0 + 1)
+        let height = uint32 (z1 - z0 + 1)
+        let batch = Gpu.beginUpload texture.Device None
         try
-            let texture = createTexture store.Device map
-            store.Paints.[key] <- texture
-            store.Snapshots.[key] <- Array.copy map.Weights
-            store.LastError <- None
-            store.LayeredDirty <- true
+            Gpu.recordTextureUpdateSlice batch texture.Handle (uint32 layer) map.Weights (uint32 map.Width) (uint32 x0) (uint32 z0) width height
+            Gpu.finishUpload batch
             Ok ()
         with ex ->
-            store.LastError <- Some ex.Message
-            Error (sprintf "paint texture could not be created: %s" ex.Message)
+            Gpu.abortUpload batch
+            Error (sprintf "paint region upload failed: %s" ex.Message)
+    with ex -> Error (sprintf "paint region upload failed: %s" ex.Message)
 
-/// Sync a live paint map to its GPU texture. A map whose reference differs from the last
-/// uploaded map (including restoring the stroke-start map after cancellation) uploads fully.
-let syncPaint (store: PaintStore) (key: string) (map: Map) : Result<unit, string> =
-    syncPaintCore false store key map
+let private arrayBindingOf (handle: Gpu.Texture) (sampler: Gpu.Sampler) : SDL.GPUTextureSamplerBinding =
+    let mutable binding = SDL.GPUTextureSamplerBinding()
+    binding.Texture <- handle
+    binding.Sampler <- sampler
+    binding
 
-/// Force a full upload even when the map reference is unchanged (an in-place draft mutation).
-let syncPaintForced (store: PaintStore) (key: string) (map: Map) : Result<unit, string> =
-    syncPaintCore true store key map
+let private paintArrayBinding (texture: PaintArrayTexture) : SDL.GPUTextureSamplerBinding =
+    arrayBindingOf texture.Handle texture.Sampler
 
-/// Upload a dirty sample rectangle of an existing paint map (creating the texture on first use).
-let syncPaintRegion (store: PaintStore) (key: string) (map: Map) (minX: int) (minZ: int) (maxX: int) (maxZ: int) : Result<unit, string> =
+/// Shared zero-coverage paint array (a single zero layer) used when nothing is painted.
+let zeroSplatTexture (store: PaintStore) : Result<PaintArrayTexture, string> =
+    match store.ZeroSplat with
+    | Some texture -> Ok texture
+    | None ->
+        try
+            let spec =
+                { Width = 1
+                  Height = 1
+                  Layers = 1
+                  Slices = [| None |]
+                  CacheKey = "paint|zero" }
+            let texture = createPaintArray store.Device spec
+            store.ZeroSplat <- Some texture
+            Ok texture
+        with ex -> Error (sprintf "zero-coverage paint array could not be created: %s" ex.Message)
+
+let zeroSplatBinding (store: PaintStore) : Result<SDL.GPUTextureSamplerBinding, string> =
+    match zeroSplatTexture store with
+    | Error reason -> Error reason
+    | Ok texture -> Ok (paintArrayBinding texture)
+
+let zeroCoverageBinding (store: PaintStore) : Result<SDL.GPUTextureSamplerBinding, string> =
+    zeroSplatBinding store
+
+/// Upload or update the paint maps of one target into the resident arrays that expose them. Only
+/// composite keys and slices are touched; membership changes mark the layered view dirty.
+let private pushToArrays (store: PaintStore) (targetKey: string) (mapId: SplatMap.PaintMapId) (map: SplatMap.Map) : Result<unit, string> =
+    let mutable failure : string option = None
+    for KeyValue ((_, bindingKey), binding) in store.Layered do
+        if failure.IsNone && bindingKey = targetKey && binding.PaintArrayKey <> "" then
+            match Map.tryFind mapId binding.Slices with
+            | Some slice when slice >= 0 ->
+                match store.PaintArrays.TryGetValue binding.PaintArrayKey with
+                | true, texture ->
+                    match uploadPaintSlice texture slice map with
+                    | Ok () -> texture.ContentInvalid <- true
+                    | Error reason -> failure <- Some reason
+                | false, _ -> ()
+            | _ -> ()
+    match failure with
+    | Some reason -> Error reason
+    | None -> Ok ()
+
+/// Sync a live target map: record its state and upload any resident array slice that consumes it.
+/// A map arriving for the first time changes binding membership, so the layered view rebuilds.
+let private syncMapCore (force: bool) (store: PaintStore) (targetKey: string) (mapId: SplatMap.PaintMapId) (map: SplatMap.Map) : Result<unit, string> =
+    let key = paintKeyOf targetKey mapId
+    let known = store.Paints.ContainsKey key
+    match store.Paints.TryGetValue key with
+    | true, state when not force && obj.ReferenceEquals(state.Uploaded, map) -> Ok ()
+    | _, _ ->
+        store.Paints.[key] <- { Width = map.Width; Height = map.Height; Uploaded = map }
+        store.Snapshots.[key] <- Array.copy map.Weights
+        store.LastError <- None
+        if not known then store.LayeredDirty <- true
+        pushToArrays store targetKey mapId map
+
+let syncPaint (store: PaintStore) (targetKey: string) (mapId: SplatMap.PaintMapId) (map: SplatMap.Map) : Result<unit, string> =
+    syncMapCore false store targetKey mapId map
+
+let syncPaintForced (store: PaintStore) (targetKey: string) (mapId: SplatMap.PaintMapId) (map: SplatMap.Map) : Result<unit, string> =
+    syncMapCore true store targetKey mapId map
+
+/// Upload a dirty sample rectangle of one target map into its resident array slice(s).
+let syncPaintRegion (store: PaintStore) (targetKey: string) (mapId: SplatMap.PaintMapId) (map: SplatMap.Map) (minX: int) (minZ: int) (maxX: int) (maxZ: int) : Result<unit, string> =
     let x0 = max 0 minX
     let z0 = max 0 minZ
     let x1 = min (map.Width - 1) maxX
     let z1 = min (map.Height - 1) maxZ
     if x1 < x0 || z1 < z0 then Ok () else
+    let key = paintKeyOf targetKey mapId
     match store.Paints.TryGetValue key with
-    | false, _ -> syncPaintCore false store key map
-    | true, texture when texture.Width <> map.Width || texture.Height <> map.Height ->
+    | false, _ -> syncMapCore false store targetKey mapId map
+    | true, state when state.Width <> map.Width || state.Height <> map.Height ->
         store.Paints.Remove key |> ignore
         store.Snapshots.Remove key |> ignore
         store.LayeredDirty <- true
-        releasePaintTexture store.Device texture
-        syncPaintCore false store key map
-    | true, texture ->
-        try
-            let width = uint32 (x1 - x0 + 1)
-            let height = uint32 (z1 - z0 + 1)
-            let batch = Gpu.beginUpload texture.Device None
-            try
-                Gpu.recordTextureUpdate batch texture.Handle map.Weights (uint32 map.Width) (uint32 x0) (uint32 z0) width height
-                Gpu.finishUpload batch
-                texture.Uploaded <- map
-                let snapshot =
-                    match store.Snapshots.TryGetValue key with
-                    | true, existing when existing.Length = map.Weights.Length -> existing
-                    | _ ->
-                        let created = Array.copy map.Weights
-                        store.Snapshots.[key] <- created
-                        created
-                let rowBytes = (x1 - x0 + 1) * 4
-                for z in z0 .. z1 do
-                    let offset = (z * map.Width + x0) * 4
-                    Buffer.BlockCopy(map.Weights, offset, snapshot, offset, rowBytes)
-                Ok ()
-            with ex ->
-                Gpu.abortUpload batch
-                Error (sprintf "paint region upload failed: %s" ex.Message)
-        with ex -> Error (sprintf "paint region upload failed: %s" ex.Message)
+        syncMapCore false store targetKey mapId map
+    | true, state ->
+        store.Paints.[key] <- { state with Uploaded = map }
+        let snapshot =
+            match store.Snapshots.TryGetValue key with
+            | true, existing when existing.Length = map.Weights.Length -> existing
+            | _ ->
+                let created = Array.copy map.Weights
+                store.Snapshots.[key] <- created
+                created
+        let rowBytes = (x1 - x0 + 1) * 4
+        for z in z0 .. z1 do
+            let offset = (z * map.Width + x0) * 4
+            Buffer.BlockCopy(map.Weights, offset, snapshot, offset, rowBytes)
+        let mutable failure : string option = None
+        for KeyValue ((_, bindingKey), binding) in store.Layered do
+            if failure.IsNone && bindingKey = targetKey && binding.PaintArrayKey <> "" then
+                match Map.tryFind mapId binding.Slices with
+                | Some slice when slice >= 0 ->
+                    match store.PaintArrays.TryGetValue binding.PaintArrayKey with
+                    | true, texture ->
+                        match uploadPaintSliceRegion texture slice map x0 z0 x1 z1 with
+                        | Ok () -> texture.ContentInvalid <- true
+                        | Error reason -> failure <- Some reason
+                    | false, _ -> ()
+                | _ -> ()
+        match failure with
+        | Some reason -> Error reason
+        | None -> Ok ()
 
-let private bindingOfTexture (texture: PaintTexture) : SDL.GPUTextureSamplerBinding =
-    let mutable binding = SDL.GPUTextureSamplerBinding()
-    binding.Texture <- texture.Handle
-    binding.Sampler <- texture.Sampler
-    binding
+/// Remove every uploaded map of one target (used when a target no longer paints or fails upload).
+let removeTargetPaints (store: PaintStore) (targetKey: string) : unit =
+    let prefix = targetKey + "|m|"
+    let stale = ResizeArray<string>()
+    for KeyValue (key, _) in store.Paints do
+        if key.StartsWith(prefix, StringComparison.Ordinal) then stale.Add key
+    if stale.Count > 0 then
+        for key in stale do
+            store.Paints.Remove key |> ignore
+            store.Snapshots.Remove key |> ignore
+        store.LayeredDirty <- true
 
-let paintBinding (store: PaintStore) (key: string) : SDL.GPUTextureSamplerBinding option =
-    match store.Paints.TryGetValue key with
-    | false, _ -> None
-    | true, texture -> Some (bindingOfTexture texture)
-
-/// Shared zero-coverage splat texture used by map-less parameterized layered bindings. Headless
-/// stores (zero device) keep a sentinel texture with the same shape so pure tests can inspect the
-/// binding without device allocation.
-let zeroSplatTexture (store: PaintStore) : Result<PaintTexture, string> =
-    match store.ZeroSplat with
-    | Some texture -> Ok texture
-    | None ->
-        try
-            let map = emptyMap 1 1
-            let texture =
-                if store.Device = IntPtr.Zero then
-                    { Device = store.Device
-                      Handle = IntPtr.Zero
-                      Sampler = IntPtr.Zero
-                      Width = 1
-                      Height = 1
-                      Uploaded = map }
-                else createTexture store.Device map
-            store.ZeroSplat <- Some texture
-            Ok texture
-        with ex -> Error (sprintf "zero-coverage splat texture could not be created: %s" ex.Message)
-
-let zeroSplatBinding (store: PaintStore) : Result<SDL.GPUTextureSamplerBinding, string> =
-    match zeroSplatTexture store with
-    | Error reason -> Error reason
-    | Ok texture -> Ok (bindingOfTexture texture)
-
-let zeroCoverageBinding (store: PaintStore) : Result<SDL.GPUTextureSamplerBinding, string> =
-    zeroSplatBinding store
-
+/// Remove one uploaded map by its composite key.
 let removePaint (store: PaintStore) (key: string) : unit =
-    match store.Paints.TryGetValue key with
-    | false, _ -> ()
-    | true, texture ->
-    store.Paints.Remove key |> ignore
-    store.Snapshots.Remove key |> ignore
-    store.LayeredDirty <- true
-    releasePaintTexture store.Device texture
+    if store.Paints.Remove key then
+        store.Snapshots.Remove key |> ignore
+        store.LayeredDirty <- true
 
 let release (store: PaintStore) : unit =
-    for KeyValue (_, texture) in store.Paints do releasePaintTexture store.Device texture
     store.Paints.Clear()
     store.Snapshots.Clear()
+    for KeyValue (_, array) in store.PaintArrays do releasePaintArray array
+    store.PaintArrays.Clear()
     match store.ZeroSplat with
     | Some texture ->
-        releasePaintTexture store.Device texture
+        releasePaintArray texture
         store.ZeroSplat <- None
     | None -> ()
     for KeyValue (_, array) in store.Layers do releaseArray array
@@ -475,6 +590,17 @@ let release (store: PaintStore) : unit =
 // ── layered binding view and four-slice layer arrays ──
 
 let private createLayerArray (device: Gpu.Device) (prepared: PreparedArray) : LayerArrayTexture =
+    if device = IntPtr.Zero then
+        // Headless stores only track the binding shape; no GPU resource is created.
+        { Device = device
+          Handle = IntPtr.Zero
+          Sampler = IntPtr.Zero
+          Width = prepared.Width
+          Height = prepared.Height
+          Format = prepared.Format
+          CacheKey = prepared.CacheKey
+          Bytes = prepared.Bytes }
+    else
     let compressed =
         match prepared.Format with
         | Bc7Srgb | Bc7Linear | Bc5Linear -> true
@@ -525,88 +651,89 @@ let private createLayerArray (device: Gpu.Device) (prepared: PreparedArray) : La
       Bytes = prepared.Bytes }
 
 let private arrayBinding (texture: LayerArrayTexture) : SDL.GPUTextureSamplerBinding =
-    let mutable binding = SDL.GPUTextureSamplerBinding()
-    binding.Texture <- texture.Handle
-    binding.Sampler <- texture.Sampler
-    binding
+    arrayBindingOf texture.Handle texture.Sampler
 
-let private channelTexture (layered: Surface.LayeredSurface) (channel: int) : Surface.LayeredTexture option =
-    match channel with
-    | 0 -> layered.Red
-    | 1 -> layered.Green
-    | 2 -> layered.Blue
-    | _ -> layered.Alpha
-
-let private roleOrder (lighting: Surface.Lighting) : TextureRole list =
-    match lighting with
-    | Surface.Pbr -> [ Albedo; Normal; Emissive; Roughness; Metallic ]
-    | Surface.Cel -> [ Albedo; Normal; Emissive ]
+let private blendTexture (ground: Surface.Ground) (channel: int) : Surface.LayeredTexture option =
+    let paintChannel =
+        match channel with
+        | 0 -> SplatMap.Red
+        | 1 -> SplatMap.Green
+        | 2 -> SplatMap.Blue
+        | _ -> SplatMap.Alpha
+    Surface.channelDefinition ground.Channels paintChannel |> Surface.blendTexture
 
 /// Per-channel layer sampling flags: x normal mode, y hasEmissive, z hasRoughness, w hasMetallic.
-/// Emissive is supported by both lighting models; cel ignores roughness/metallic.
-let layerModeFlags (lighting: Surface.Lighting) (enabled: bool) (normalMode: float32) (normalPresent: bool) (emissivePresent: bool) (roughnessPresent: bool) (metallicPresent: bool) : Vector4 =
+let layerModeFlags (enabled: bool) (normalMode: float32) (normalPresent : bool) (emissivePresent : bool) (roughnessPresent : bool) (metallicPresent : bool) : Vector4 =
     let normalFlag = if enabled && normalPresent then normalMode else 0.0f
     let emissiveFlag = if emissivePresent then 1.0f else 0.0f
-    let roughnessFlag = if lighting = Surface.Pbr && roughnessPresent then 1.0f else 0.0f
-    let metallicFlag = if lighting = Surface.Pbr && metallicPresent then 1.0f else 0.0f
+    let roughnessFlag = if roughnessPresent then 1.0f else 0.0f
+    let metallicFlag = if metallicPresent then 1.0f else 0.0f
     Vector4(normalFlag, emissiveFlag, roughnessFlag, metallicFlag)
 
-let private roleFlag (role: ChannelRole) : float32 =
-    match role with
-    | Blend -> 0.0f
-    | Independent -> 1.0f
-
-let private roleVectorOf (layered: Surface.LayeredSurface) : Vector4 =
+/// Primary channel role vector: 0 for `Blend`, 1 for `Independent` and `Unused` (the renderer
+/// excludes `Unused` from sampling and blending; the paint system treats it as no declaration).
+let channelRoleVector (ground: Surface.Ground) : Vector4 =
     let flag channel =
-        match Surface.roleFor layered channel with
-        | Some role -> roleFlag role
-        | None -> 0.0f
-    Vector4(flag Red, flag Green, flag Blue, flag Alpha)
+        match Surface.channelDefinition ground.Channels channel with
+        | Surface.Blend _ -> 0.0f
+        | Surface.Independent _ | Surface.Unused -> 1.0f
+    Vector4(flag SplatMap.Red, flag SplatMap.Green, flag SplatMap.Blue, flag SplatMap.Alpha)
 
-/// Encode one PBR scalar binding for the layered uniform block: x mode, y channel index,
-/// z explicit zero, w constant/full endpoint. Mode 0 = no override.
-let scalarBindingVector (binding: Surface.ScalarBinding option) : Vector4 =
+/// Encode one PBR scalar binding for the layered uniform block: x mode, y packed `4 * slice +
+/// channel` (or -1 for missing coverage), z explicit zero, w constant/full endpoint. Mode 0 = no
+/// override, 1 constant, 2 explicit zero, 3 original material.
+let scalarBindingVectorWith (slices: Map<SplatMap.PaintMapId, int>) (binding: Surface.ScalarBinding option) : Vector4 =
     match binding with
     | None -> Vector4.Zero
-    | Some (Surface.Constant value) -> Vector4(1.0f, 0.0f, 0.0f, value)
-    | Some (Surface.Painted (channel, zero, full)) ->
-        let channelIndex = float32 (SplatMap.channelIndex channel)
+    | Some (ConstantValue value) -> Vector4(1.0f, 0.0f, 0.0f, value)
+    | Some (PaintedValue (source, zero, full)) ->
+        let packed =
+            match Map.tryFind source.Map slices with
+            | Some slice when slice >= 0 -> float32 (4 * slice + SplatMap.channelIndex source.Channel)
+            | _ -> -1.0f
         match zero with
-        | Surface.Explicit value -> Vector4(2.0f, channelIndex, value, full)
-        | Surface.OriginalMaterial -> Vector4(3.0f, channelIndex, 0.0f, full)
+        | Surface.Explicit value -> Vector4(2.0f, packed, value, full)
+        | Surface.OriginalMaterial -> Vector4(3.0f, packed, 0.0f, full)
 
-let channelRoleVector (layered: Surface.LayeredSurface) : Vector4 = roleVectorOf layered
-
-let roughnessBindingVector (layered: Surface.LayeredSurface) : Vector4 = scalarBindingVector layered.Roughness
-
-let metallicBindingVector (layered: Surface.LayeredSurface) : Vector4 = scalarBindingVector layered.Metallic
+let scalarBindingVector (slices: Map<SplatMap.PaintMapId, int>) (binding: Surface.ScalarBinding option) : Vector4 =
+    scalarBindingVectorWith slices binding
 
 type private PreparedLayered =
     { View : LayeredBindingView
       Errors : Map<string * string, string>
-      CreatedArrays : ResizeArray<string> }
+      CreatedArrays : ResizeArray<string>
+      CreatedPaintArrays : ResizeArray<string> }
 
-let private discardCreatedArrays (store: PaintStore) (created: ResizeArray<string>) : unit =
+let private discardCreatedArrays (store: PaintStore) (created: ResizeArray<string>) (createdPaint: ResizeArray<string>) : unit =
     for key in created do
         match store.Layers.TryGetValue key with
         | true, texture ->
             store.Layers.Remove key |> ignore
             releaseArray texture
         | false, _ -> ()
+    for key in createdPaint do
+        match store.PaintArrays.TryGetValue key with
+        | true, texture ->
+            store.PaintArrays.Remove key |> ignore
+            releasePaintArray texture
+        | false, _ -> ()
 
-/// Build a candidate layered binding view transactionally. New arrays are created in the cache but
-/// left in place for the caller to commit or discard; a prepare failure releases them itself and
-/// keeps the previous view live.
+/// Build a candidate layered binding view transactionally. New layer arrays and paint arrays are
+/// created in the cache but left in place for the caller to commit or discard; a prepare failure
+/// releases them itself and keeps the previous view live.
 let private prepareLayeredUsing
     (createArray: PreparedArray -> LayerArrayTexture)
-    (paintLookup: string -> PaintTexture option)
+    (createPaintArray: PaintArraySpec -> PaintArrayTexture)
+    (paintLookup: string -> SplatMap.Map option)
     (missingPaintIsError: bool)
+    (contentKeyed: bool)
     (store: PaintStore)
     (shaders: ShaderLibrary.ShaderLibrary)
     (textures: TextureLibrary)
     (projectTextures: ProjectTextures.Store)
     (requiredPairs: struct (string * string) array) : Result<PreparedLayered, string list> =
     let created = ResizeArray<string>()
+    let createdPaint = ResizeArray<string>()
     let errors = ResizeArray<string>()
     let bindings = ResizeArray<string * string * LayeredBinding>()
     let errorsMap = ResizeArray<string * string * string>()
@@ -630,13 +757,35 @@ let private prepareLayeredUsing
                 Ok texture
             with ex -> Error (sprintf "layer array %s: %s" prepared.CacheKey ex.Message)
 
+    let ensurePaintArray (contentKeyed: bool) (spec: PaintArraySpec) : Result<PaintArrayTexture * string, string> =
+        match store.PaintArrays.TryGetValue spec.CacheKey with
+        | true, existing when not contentKeyed || not existing.ContentInvalid -> Ok (existing, spec.CacheKey)
+        | _ ->
+        // A content-keyed array invalidated by live painting is never reused; a replacement takes
+        // a fresh cache key so the retained array stays live until the new view commits.
+        let key =
+            if store.PaintArrays.ContainsKey spec.CacheKey then
+                store.ArrayRevision <- store.ArrayRevision + 1
+                sprintf "%s|r%d" spec.CacheKey store.ArrayRevision
+            else spec.CacheKey
+        try
+            let texture = createPaintArray { spec with CacheKey = key }
+            store.PaintArrays.[key] <- texture
+            createdPaint.Add key
+            Ok (texture, key)
+        with ex -> Error (sprintf "paint array %s: %s" spec.CacheKey ex.Message)
+
     let projectBindings = ProjectTextures.bindingView projectTextures
+    let roles : TextureRole list = [ Albedo; Normal; Emissive; Roughness; Metallic ]
 
     for definition in ShaderLibrary.definitions shaders do
-        match definition.Composition.Surface, requiredByDefinition.TryGetValue definition.Name with
-        | Surface.Layered layered, (true, paintKeys) ->
-            let lighting = definition.Composition.Lighting
-            let roles = roleOrder lighting
+        let layeredGround =
+            match definition.Program with
+            | Surface.Static (Surface.Standard ground) when Surface.groundIsLayered ground -> Some ground
+            | Surface.Static (Surface.Grass (ground, _)) -> Some ground
+            | _ -> None
+        match layeredGround, requiredByDefinition.TryGetValue definition.Name with
+        | Some ground, (true, paintKeys) ->
             let mutable availability : string option = None
             let mutable fatal : string option = None
             let preparedByRole = Dictionary<TextureRole, PreparedArray>()
@@ -647,7 +796,7 @@ let private prepareLayeredUsing
                     let mutable channelFailure : string option = None
                     for channel in 0 .. 3 do
                         if channelFailure.IsNone then
-                            match channelTexture layered channel with
+                            match blendTexture ground channel with
                             | None -> ()
                             | Some layerTexture ->
                             match TextureLibrary.tryFind layerTexture.Resource textures with
@@ -695,14 +844,14 @@ let private prepareLayeredUsing
             let layerTile = Array.create 4 (Vector4.Zero)
             for channel in 0 .. 3 do
                 let enabled, tile =
-                    match channelTexture layered channel with
+                    match blendTexture ground channel with
                     | Some layerTexture -> true, layerTexture.TileMetres
                     | None -> false, 1.0f
                 let present role =
                     match preparedByRole.TryGetValue role with
                     | true, prepared when channel < prepared.Present.Length && prepared.Present.[channel] -> true
                     | _ -> false
-                layerMode.[channel] <- layerModeFlags lighting enabled normalMode (present Normal) (present Emissive) (present Roughness) (present Metallic)
+                layerMode.[channel] <- layerModeFlags enabled normalMode (present Normal) (present Emissive) (present Roughness) (present Metallic)
                 let enabledFlag = if enabled then 1.0f else 0.0f
                 layerTile.[channel] <- Vector4(tile, enabledFlag, 0.0f, 0.0f)
 
@@ -717,7 +866,7 @@ let private prepareLayeredUsing
                 match availability with
                 | Some reason -> Error reason
                 | None ->
-                match layered.Base with
+                match ground.Base with
                 | Surface.ImportedBase ->
                     Ok (true, layerBindings.ToArray(), Vector4.Zero, Vector4.Zero, Vector4.Zero, Vector4.Zero, Vector4.Zero)
                 | Surface.ProjectBase baseTexture ->
@@ -727,11 +876,7 @@ let private prepareLayeredUsing
                     match Map.tryFind resource.Name projectBindings with
                     | None -> Error (sprintf "base texture '%s' is unavailable" resource.Name)
                     | Some binding ->
-                    let baseTake =
-                        match lighting with
-                        | Surface.Pbr -> binding.Bindings
-                        | Surface.Cel -> binding.Bindings.[0..2]
-                    let combined = Array.append baseTake (layerBindings.ToArray())
+                    let combined = Array.append binding.Bindings (layerBindings.ToArray())
                     let hasEmissive = if binding.HasEmissive then 1.0f else 0.0f
                     let hasRoughness = if binding.HasRoughness then 1.0f else 0.0f
                     let hasMetallic = if binding.HasMetallic then 1.0f else 0.0f
@@ -739,10 +884,7 @@ let private prepareLayeredUsing
                     let baseInfo = Vector4(1.0f, baseTexture.TileMetres, 0.0f, 0.0f)
                     Ok (false, combined, Vector4.One, Vector4.Zero, Vector4.Zero, baseMode, baseInfo)
 
-            let channelRole = roleVectorOf layered
-            let pbr = lighting = Surface.Pbr
-            let roughBinding = if pbr then scalarBindingVector layered.Roughness else Vector4.Zero
-            let metalBinding = if pbr then scalarBindingVector layered.Metallic else Vector4.Zero
+            let channelRole = channelRoleVector ground
 
             match fatal with
             | Some reason -> errors.Add (sprintf "shader '%s': %s" definition.Name reason)
@@ -752,21 +894,83 @@ let private prepareLayeredUsing
                 for paintKey in paintKeys do
                     errorsMap.Add((definition.Name, paintKey, reason))
             | Ok (importedBase, samplers, baseColor, factors, emissive, baseMode, baseInfo) ->
+            let consumed = Surface.consumedMaps definition.Program
             for paintKey in paintKeys do
-                let splatResult : Result<SDL.GPUTextureSamplerBinding option, string> =
+                let paintResult : Result<(SDL.GPUTextureSamplerBinding * Map<SplatMap.PaintMapId, int> * string), string> =
                     if paintKey = "" then
-                        match zeroSplatTexture store with
+                        match zeroSplatBinding store with
                         | Error reason -> Error reason
-                        | Ok texture -> Ok (Some (bindingOfTexture texture))
+                        | Ok binding ->
+                            let slices =
+                                consumed
+                                |> List.mapi (fun index id -> id, (if index = 0 && id = SplatMap.Primary then 0 else -1))
+                                // Only Primary binds the shared zero layer; extras read zero endpoints.
+                                |> List.filter (fun (_, slice) -> slice >= 0)
+                                |> Map.ofList
+                            Ok (binding, slices, "")
                     else
-                        match paintLookup paintKey with
-                        | None when missingPaintIsError -> Error (sprintf "paint texture for key '%s' is missing" paintKey)
-                        | None -> Ok None
-                        | Some texture -> Ok (Some (bindingOfTexture texture))
-                match splatResult with
+                        let presentMaps =
+                            consumed
+                            |> List.choose (fun id ->
+                                match paintLookup (paintKeyOf paintKey id) with
+                                | Some map -> Some (id, map)
+                                | None -> None)
+                        match presentMaps with
+                        | [] when missingPaintIsError -> Error (sprintf "paint texture for key '%s' is missing" paintKey)
+                        | [] ->
+                            match zeroSplatBinding store with
+                            | Error reason -> Error reason
+                            | Ok binding -> Ok (binding, Map.empty, "")
+                        | first :: _ ->
+                            let primaryMap = presentMaps |> List.tryFind (fun (id, _) -> id = SplatMap.Primary)
+                            let extras = presentMaps |> List.filter (fun (id, _) -> id <> SplatMap.Primary)
+                            let width, height =
+                                match primaryMap with
+                                | Some (_, map) -> map.Width, map.Height
+                                | None -> (snd first).Width, (snd first).Height
+                            let layers = 1 + extras.Length
+                            let sliceBytes (map: SplatMap.Map) =
+                                if map.Width = width && map.Height = height then map.Weights
+                                else resample map.Width map.Height map.Weights width height
+                            let slices = Array.zeroCreate<byte[] option> layers
+                            match primaryMap with
+                            | Some (_, map) -> slices.[0] <- Some (sliceBytes map)
+                            | None -> ()
+                            for i in 0 .. extras.Length - 1 do
+                                slices.[i + 1] <- Some (sliceBytes (snd extras.[i]))
+                            // Layer zero is always reserved for Primary, but whether Primary carries
+                            // paint is part of the array identity: removing Primary must not reuse its
+                            // old slice, and an unpainted Primary keeps its zero placeholder.
+                            let layout =
+                                (if primaryMap.IsSome then "p" else "-")
+                                :: (extras |> List.map (fun (id, _) -> SplatMap.mapIdKey id))
+                                |> String.concat ","
+                            // Transactional preflight keys by content as well, so changed paint
+                            // creates a replacement texture instead of mutating a retained one; the
+                            // live refresh path syncs slices in place under the layout-only key.
+                            let contentKey =
+                                if contentKeyed then
+                                    presentMaps
+                                    |> List.map (fun (id, map) -> SplatMap.mapIdKey id + ":" + SplatMap.hashMap map)
+                                    |> String.concat ","
+                                    |> fun digest -> "|" + digest
+                                else ""
+                            let cacheKey = sprintf "paint|%s|%s|%dx%d|%s%s" definition.Name paintKey width height layout contentKey
+                            let spec = { Width = width; Height = height; Layers = layers; Slices = slices; CacheKey = cacheKey }
+                            match ensurePaintArray contentKeyed spec with
+                            | Error reason -> Error reason
+                            | Ok (texture, arrayKey) ->
+                                // Only painted maps own a slice: an absent Primary leaves the reserved
+                                // zero layer unaddressable so no upload can write into it.
+                                let sliceMap =
+                                    [ if primaryMap.IsSome then SplatMap.Primary, 0
+                                      for i in 0 .. extras.Length - 1 do
+                                          fst extras.[i], i + 1 ]
+                                    |> Map.ofList
+                                Ok (paintArrayBinding texture, sliceMap, arrayKey)
+                match paintResult with
                 | Error reason -> errors.Add (sprintf "shader '%s' paint key '%s': %s" definition.Name paintKey reason)
-                | Ok None -> ()
-                | Ok (Some splatBinding) ->
+                | Ok (splatBinding, slices, paintArrayKey) ->
                     let complete = Array.append samplers [| splatBinding |]
                     let binding =
                         { ImportedBase = importedBase
@@ -779,20 +983,22 @@ let private prepareLayeredUsing
                           LayerMode = Array.copy layerMode
                           LayerTile = Array.copy layerTile
                           ChannelRole = channelRole
-                          RoughBinding = roughBinding
-                          MetalBinding = metalBinding }
+                          RoughBinding = scalarBindingVectorWith slices ground.Roughness
+                          MetalBinding = scalarBindingVectorWith slices ground.Metallic
+                          Slices = slices
+                          PaintArrayKey = paintArrayKey }
                     bindings.Add((definition.Name, paintKey, binding))
         | _ -> ()
 
     if errors.Count > 0 then
-        discardCreatedArrays store created
+        discardCreatedArrays store created createdPaint
         Error (List.ofSeq errors)
     else
         let view = bindings |> Seq.map (fun (name, paintKey, binding) -> (name, paintKey), binding) |> Map.ofSeq
         let mutable errorView = Map.empty
         for (name, paintKey, reason) in errorsMap do
             errorView <- Map.add (name, paintKey) reason errorView
-        Ok { View = view; Errors = errorView; CreatedArrays = created }
+        Ok { View = view; Errors = errorView; CreatedArrays = created; CreatedPaintArrays = createdPaint }
 
 let private commitLayered
     (store: PaintStore)
@@ -802,9 +1008,11 @@ let private commitLayered
     (projectTextures: ProjectTextures.Store)
     (requiredPairs: struct (string * string) array) : unit =
     let referencedHandles = HashSet<nativeint>()
+    let referencedPaintArrays = HashSet<string>()
     for KeyValue (_, binding) in prepared.View do
         for item in binding.Samplers do
             referencedHandles.Add item.Texture |> ignore
+        if binding.PaintArrayKey <> "" then referencedPaintArrays.Add binding.PaintArrayKey |> ignore
     let stale = ResizeArray<string>()
     for KeyValue (key, texture) in store.Layers do
         if not (referencedHandles.Contains texture.Handle) then stale.Add key
@@ -814,6 +1022,15 @@ let private commitLayered
             store.Layers.Remove key |> ignore
             releaseArray texture
         | false, _ -> ()
+    let stalePaint = ResizeArray<string>()
+    for KeyValue (key, _) in store.PaintArrays do
+        if not (referencedPaintArrays.Contains key) then stalePaint.Add key
+    for key in stalePaint do
+        match store.PaintArrays.TryGetValue key with
+        | true, texture ->
+            store.PaintArrays.Remove key |> ignore
+            releasePaintArray texture
+        | false, _ -> ()
     store.Layered <- prepared.View
     store.LayeredErrors <- prepared.Errors
     store.LastShaders <- shaders
@@ -821,6 +1038,11 @@ let private commitLayered
     store.LastProjectTextures <- projectTextures
     store.LastPairs <- Array.copy requiredPairs
     store.LayeredDirty <- false
+
+let private uploadedMap (store: PaintStore) (key: string) : SplatMap.Map option =
+    match store.Paints.TryGetValue key with
+    | true, state -> Some state.Uploaded
+    | false, _ -> None
 
 /// Build the complete layered binding view transactionally: replacement arrays are prepared
 /// and created before the view is swapped; a failure releases the new arrays and keeps the
@@ -842,11 +1064,7 @@ let refreshLayeredUsing
         && obj.ReferenceEquals(store.LastTextures, textures)
         && obj.ReferenceEquals(store.LastProjectTextures, projectTextures)
     if unchanged then Ok () else
-    let paintLookup (key: string) : PaintTexture option =
-        match store.Paints.TryGetValue key with
-        | true, texture -> Some texture
-        | false, _ -> None
-    match prepareLayeredUsing createArray paintLookup false store shaders textures projectTextures requiredPairs with
+    match prepareLayeredUsing createArray (createPaintArray store.Device) (uploadedMap store) false false store shaders textures projectTextures requiredPairs with
     | Error reasons -> Error reasons
     | Ok prepared ->
         commitLayered store prepared shaders textures projectTextures requiredPairs
@@ -862,85 +1080,38 @@ let refreshLayered
 
 // ── transactional preflight for candidate bindings and retained paint maps ──
 
-let private defaultCreatePaint (store: PaintStore) (map: Map) : PaintTexture =
-    if store.Device = IntPtr.Zero then
-        { Device = store.Device
-          Handle = IntPtr.Zero
-          Sampler = IntPtr.Zero
-          Width = map.Width
-          Height = map.Height
-          Uploaded = map }
-    else createTexture store.Device map
-
-let private paintTextureMatches (store: PaintStore) (key: string) (texture: PaintTexture) (map: Map) : bool =
-    if texture.Width <> map.Width || texture.Height <> map.Height || isNull map.Weights then false
+let private snapshotMatches (store: PaintStore) (key: string) (map: SplatMap.Map) : bool =
+    if isNull map.Weights then false
     else
     match store.Snapshots.TryGetValue key with
-    | true, snapshot ->
-        snapshot.Length = map.Weights.Length
-        && snapshot.AsSpan().SequenceEqual(map.Weights.AsSpan())
-    | false, _ ->
-        // A manually-seeded headless texture has no recorded snapshot yet; capture the current
-        // matching bytes so a later in-place revision is detected as stale.
-        let matches = sameMap texture.Uploaded map
-        if matches then store.Snapshots.[key] <- Array.copy map.Weights
-        matches
+    | true, snapshot -> snapshot.Length = map.Weights.Length && snapshot.AsSpan().SequenceEqual(map.Weights.AsSpan())
+    | false, _ -> false
 
-/// Transactionally prepare required non-empty retained paint textures (staging missing, stale or
-/// outdated resident replacements), build/verify the candidate layered view and promote both on
-/// success. On any failure staged textures and newly created arrays are released and the previous
-/// view/resources remain live. `requiredPaints` are the proposed non-empty paint-key maps;
-/// `requiredPairs` are the proposed (definition, paint key) bindings.
+/// Transactionally verify candidate layered bindings and retained paint maps, creating any
+/// replacement paint arrays before the view is swapped. On failure newly created arrays are
+/// released and the previous view, maps and history remain live. `requiredPaints` are the proposed
+/// non-empty target maps keyed by their composite target/map key; `requiredPairs` are the proposed
+/// (definition, target paint key) bindings.
 let preflightLayeredUsing
     (createArray: PreparedArray -> LayerArrayTexture)
-    (createPaint: Map -> PaintTexture)
+    (createPaintArray: PaintArraySpec -> PaintArrayTexture)
     (store: PaintStore)
     (shaders: ShaderLibrary.ShaderLibrary)
     (textures: TextureLibrary)
     (projectTextures: ProjectTextures.Store)
     (requiredPairs: struct (string * string) array)
-    (requiredPaints: struct (string * Map) array) : Result<unit, string list> =
-    let staged = ResizeArray<string * Map * PaintTexture>()
-    let stagedByKey = Dictionary<string, PaintTexture>()
-    let releaseStaged () =
-        for (_, _, texture) in staged do releasePaintTexture store.Device texture
-    let mutable failure : string option = None
-    let mutable i = 0
-    while failure.IsNone && i < requiredPaints.Length do
-        let struct (key, map) = requiredPaints.[i]
-        if key <> "" && not (stagedByKey.ContainsKey key) then
-            let needsStage =
-                match store.Paints.TryGetValue key with
-                | false, _ -> true
-                | true, texture -> not (paintTextureMatches store key texture map)
-            if needsStage then
-                try
-                    let texture = createPaint map
-                    if texture.Width <> map.Width || texture.Height <> map.Height then
-                        releasePaintTexture store.Device texture
-                        failure <- Some (sprintf "paint texture for key '%s' does not match the proposed map dimensions" key)
-                    else
-                        staged.Add(key, map, texture)
-                        stagedByKey.[key] <- texture
-                with ex ->
-                    failure <- Some (sprintf "paint texture for key '%s' could not be prepared: %s" key ex.Message)
-        i <- i + 1
-    match failure with
-    | Some reason ->
-        releaseStaged ()
-        Error [ reason ]
-    | None ->
-    let paintLookup (key: string) : PaintTexture option =
-        match stagedByKey.TryGetValue key with
-        | true, texture -> Some texture
-        | false, _ ->
-            match store.Paints.TryGetValue key with
-            | true, texture -> Some texture
-            | false, _ -> None
-    match prepareLayeredUsing createArray paintLookup true store shaders textures projectTextures requiredPairs with
-    | Error reasons ->
-        releaseStaged ()
-        Error reasons
+    (requiredPaints: struct (string * SplatMap.Map) array) : Result<unit, string list> =
+    let proposed = Dictionary<string, SplatMap.Map>()
+    for struct (key, map) in requiredPaints do
+        if key <> "" then proposed.[key] <- map
+    // Only the proposed maps count: a map absent from the candidate state is absent from the
+    // candidate bindings, so a removed map's stale slice can never be carried over.
+    let lookup (key: string) : SplatMap.Map option =
+        match proposed.TryGetValue key with
+        | true, map -> Some map
+        | false, _ -> None
+    match prepareLayeredUsing createArray createPaintArray lookup true true store shaders textures projectTextures requiredPairs with
+    | Error reasons -> Error reasons
     | Ok prepared ->
     let missingPair =
         let mutable missing : string option = None
@@ -953,30 +1124,26 @@ let preflightLayeredUsing
         missing
     match missingPair with
     | Some reason ->
-        discardCreatedArrays store prepared.CreatedArrays
-        releaseStaged ()
+        discardCreatedArrays store prepared.CreatedArrays prepared.CreatedPaintArrays
         Error [ reason ]
     | None ->
-    // Promote staged textures, then evict only keys the candidate state no longer requires.
-    let requiredKeys = HashSet<string>()
-    for struct (key, _) in requiredPaints do
-        if key <> "" then requiredKeys.Add key |> ignore
-    for struct (_, key) in requiredPairs do
-        if key <> "" then requiredKeys.Add key |> ignore
-    let replaced = ResizeArray<PaintTexture>()
-    for (key, map, texture) in staged do
-        match store.Paints.TryGetValue key with
-        | true, existing -> replaced.Add existing
-        | false, _ -> ()
-        store.Paints.[key] <- texture
-        store.Snapshots.[key] <- Array.copy map.Weights
+    // Promote proposed maps, then evict composite keys the candidate state no longer requires.
+    for KeyValue (key, map) in proposed do
+        if not (snapshotMatches store key map) then
+            store.Snapshots.[key] <- Array.copy map.Weights
+        store.Paints.[key] <- { Width = map.Width; Height = map.Height; Uploaded = map }
         store.LastError <- None
+    // Only the proposed painted maps are required: retained keys must match the candidate state,
+    // so a map the candidate no longer paints is never carried over.
+    let requiredKeys = HashSet<string>()
+    for KeyValue (key, _) in proposed do requiredKeys.Add key |> ignore
     let stalePaints = ResizeArray<string>()
     for KeyValue (key, _) in store.Paints do
         if not (requiredKeys.Contains key) then stalePaints.Add key
-    for key in stalePaints do removePaint store key
+    for key in stalePaints do
+        store.Paints.Remove key |> ignore
+        store.Snapshots.Remove key |> ignore
     commitLayered store prepared shaders textures projectTextures requiredPairs
-    for texture in replaced do releasePaintTexture store.Device texture
     Ok ()
 
 let preflightLayered
@@ -985,8 +1152,8 @@ let preflightLayered
     (textures: TextureLibrary)
     (projectTextures: ProjectTextures.Store)
     (requiredPairs: struct (string * string) array)
-    (requiredPaints: struct (string * Map) array) : Result<unit, string list> =
-    preflightLayeredUsing (createLayerArray store.Device) (defaultCreatePaint store) store shaders textures projectTextures requiredPairs requiredPaints
+    (requiredPaints: struct (string * SplatMap.Map) array) : Result<unit, string list> =
+    preflightLayeredUsing (createLayerArray store.Device) (createPaintArray store.Device) store shaders textures projectTextures requiredPairs requiredPaints
 
 /// Alternate name for callers that prefer an explicit "with paints" spelling.
 let preflightLayeredWithPaints
@@ -995,5 +1162,5 @@ let preflightLayeredWithPaints
     (textures: TextureLibrary)
     (projectTextures: ProjectTextures.Store)
     (requiredPairs: struct (string * string) array)
-    (requiredPaints: struct (string * Map) array) : Result<unit, string list> =
+    (requiredPaints: struct (string * SplatMap.Map) array) : Result<unit, string list> =
     preflightLayered store shaders textures projectTextures requiredPairs requiredPaints

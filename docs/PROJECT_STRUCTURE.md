@@ -127,18 +127,18 @@ Sugoi/
 │   ├── Lru.fs                  #   a bounded least-recently-used cache
 │   ├── Iqm.fs                  #   IQM binary parser (actors)
 │   ├── Gltf.fs                 #   scoped glTF parser (environments/props)
-│   ├── SplatMap.fs             #   paint channels, RGBA8 splat maps, footprint planning, brush math and payload codecs (spec 127)
+│   ├── SplatMap.fs             #   paint channels, paint map identities (`Primary | Extra of Guid`) and sources, sparse map-keyed paint sets, scalar bindings, RGBA8 splat maps, footprints, brush math and payload codecs (specs 127/132)
 │   ├── Input.fs                #   keyboard/mouse snapshot
 │   ├── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
-│   ├── Grass.fs                #   grass effect/wind/quality/contrast model, validation, binding evaluation and deterministic bounded patch planner (specs 129/131)
-│   ├── Surface.fs              #   composable surfaces: expression validation, reference-based assignments and technique tags (specs 123/124)
-│   └── ShaderLibrary.fs        #   the project shader library: definitions, resolution chain, pruning, rewriting and required programs (spec 124)
+│   ├── Grass.fs                #   grass effect/wind/quality/contrast model over 21 map-qualified scalar bindings (numeric endpoints only), validation, CPU binding evaluation and deterministic bounded patch planner (specs 129/131/132)
+│   ├── Surface.fs              #   the four surface programs (`Standard`/`Window`/`Grass`/`AnimeActor`), the fixed `GroundChannels` record and `ChannelDefinition`, ground/map/binding validation, typed static/actor references and assignments, substitution overrides and the retained technique tags (specs 123/124/132)
+│   └── ShaderLibrary.fs        #   the project shader library: definitions carrying one program, family-typed resolution chain, Standard ↔ Grass conversion, pruning, reference rewriting and map-aware consumer guards (specs 124/132)
 ├── physics/                    # Jolt Physics (NuGet `JoltPhysicsSharp`)
 │   └── Physics.fs              #   Jolt-backed world + a thin F# adapter
 ├── render/                     # generic GPU / visual modules
 │   ├── Gpu.fs                  #   SDL_gpu device/swapchain/pass wrapper + per-load upload timing (spec 105)
 │   ├── Texture.fs              #   texture / material loading + explicit native preload (spec 105)
-│   ├── SurfaceBinding.fs       #   fragment uniforms, sampler binding and technique pipeline selection (spec 123)
+│   ├── SurfaceBinding.fs       #   fragment uniforms, sampler binding and technique pipeline selection; `StaticDiagnostic` renders on `PbrOpaque` with 4 samplers (specs 123/132)
 │   ├── Mesh.fs                 #   GPU buffers + draw
 │   ├── StaticMesh.fs           #   unskinned geometry buffers + instanced draw only (spec 123)
 │   ├── InstanceBuffer.fs       #   instance-data buffer for batched draws
@@ -167,18 +167,18 @@ Sugoi/
 ├── world/                      # the game domain: entities, zones, assets, and their renderers
 │   ├── Entity.fs               #   entity kinds, EntityRef, transform, base, layer types (`EnvironmentLayer`), part-motion definitions and runtime pose (specs 114/122)
 │   ├── PartMotion.fs           #   pure part-motion validation, defaults, pose math, interpolation and unresolved-name helpers (spec 122)
-│   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123)
+│   ├── EnvironmentLayer.fs     #   pure layer helpers: placement validation/composition, part lookup validation, surface eligibility/resolution, unresolved motions, zone status (specs 114/122/123/132)
 │   ├── ProjectTextures.fs      #   project texture source snapshot, role representations and transactional bindings (spec 126)
-│   ├── PaintStore.fs           #   paint payload blobs, GPU paint textures, four-slice layer arrays and transactional layered bindings (spec 127/128)
-│   ├── PaintRoles.fs           #   channel declarations/roles/consumers, material-membership and stored-metadata role validation (spec 128)
-│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection and edit/layer eligibility (specs 123/124/127/128)
-│   ├── PaintTarget.fs          #   paint target identity, footprint/visibility helpers, slot summaries and ownership helpers (spec 127)
-│   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, actor/default validation, atomic reference rewriting and library-change policy (specs 124/125)
+│   ├── PaintStore.fs           #   paint payload blobs, per-target map composites (`paintKeyOf`), 2D-array paint textures (layer 0 = Primary, extras in canonical ID order), layered bindings with per-map slice maps and packed `4*slice+channel` sources, four-slice layer arrays and transactional refresh (specs 127/128/132)
+│   ├── PaintRoles.fs           #   channel declarations/roles/consumers from `Ground` definitions (`Unused` declares no role; extras are always independent), material-membership and stored-metadata role validation (specs 128/132)
+│   ├── SurfaceResolver.fs      #   library-aware placement-owned surface slices, layer/part/slot inheritance, technique selection by program/ground kind/consumed-map damage, edit/layer eligibility and grass enablement (specs 123/124/127/128/132)
+│   ├── PaintTarget.fs          #   paint target identity, footprint/visibility helpers, per-map channel summaries, stable map-ID lists and ownership helpers (specs 127/132)
+│   ├── ShaderUses.fs           #   shader use discovery across live/registered scenes, family-typed reference and default validation, atomic reference rewriting and library-change policy (specs 124/125/132)
 │   ├── ZoneTemplate.fs         #   a zone's authored staging: ordered `LayerTemplate` array, light, sky, props (spec 114)
 │   ├── Zone.fs                 #   zone + ordered environment layers (each owning its parts map and motion definitions); compact
 │   │                           #     active-motion array, effective-pose body sync, owns its batch; zone incarnation id;
 │   │                           #     the authored contents a delete carries, `ZoneContents` (specs 048/114/122/125)
-│   ├── PaintRequirements.fs    #   one O(n) traversal of resolved slices collecting live GPU paint targets and (LayeredKey, PaintKey) binding pairs, including no-map parameterized bindings (spec 127/128)
+│   ├── PaintRequirements.fs    #   one O(n) traversal of resolved slices collecting live GPU paint targets and (LayeredKey, PaintKey) binding pairs, including no-map parameterized bindings (spec 127/128/132)
 │   ├── ScenarioZone.fs         #   a zone as a scenario holds it: staging + narrative entities, ref-free, chains by index (specs 070, 079)
 │   ├── ScenarioRegistry.fs     #   the scenario library: an ordered map keyed by name (spec 070/083)
 │   ├── Dialogue.fs             #   the dialogue state: Kind (speaker string) and Emotion, runtime screen state
@@ -190,15 +190,15 @@ Sugoi/
 │   ├── EnvironmentAsset.fs     #   static-model asset record
 │   ├── AssetLoad.fs            #   the decoded payload, the bounded recency queue, the worker pool (spec 053)
 │   ├── Assets.fs               #   asset manager + manifests
-│   ├── ActorRender.fs          #   skinned actor rendering + resolved actor appearance (face lighting, outlines, diagnostic presentation/lighting) (specs 040/041/125)
+│   ├── ActorRender.fs          #   skinned actor rendering + resolved `AnimeActor` appearance (face lighting and outline pass always; diagnostic presentation/lighting) (specs 040/041/125/132)
 │   ├── EnvironmentRender.fs    #   static environment + prop rendering
-│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, technique-keyed runs, multi-layer placement/culling with per-layer snapshots (specs 113/114/123)
+│   ├── EnvironmentBatch.fs     #   per-zone static-scene instancing batch, technique-keyed runs, multi-layer placement/culling with per-layer snapshots, retained PBR pipelines and packed paint-array indices (specs 113/114/123/132)
 │   ├── DialogueRender.fs       #   the dialogue view: speaker name -> actor asset -> portrait, + the panel layout
 │   ├── PromptRender.fs         #   the interact prompt view + its layout (pure)
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
-│   ├── GrassBatch.fs           #   per-zone bounded grass patch directory/residency, budgets, deterministic eviction and draw (spec 129)
-│   ├── Project.fs              #   the project file: the texture/shader libraries, default actor shader and scenario library as s-syntax (`project.manifest`, format 13 with texture resources, layered surfaces (including optional grass with its authored colour contrast), paint references, part paints and zone wind; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125/126/127/131); its reference `Store` owns the watch state (spec 105)
+│   ├── GrassBatch.fs           #   per-zone bounded grass patch directory/residency, budgets, deterministic eviction, 624/64-byte uniform pushes with packed paint indices and draw (specs 129/132)
+│   ├── Project.fs              #   the project file: the texture/shader libraries, default actor shader and scenario library as s-syntax (`project.manifest`, format 14 with texture resources, the four program DTOs, the fixed `GroundChannels` record, primary/extra map IDs, qualified bindings, sparse per-map paints and zone wind; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125/126/127/131/132); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents
@@ -211,22 +211,22 @@ Sugoi/
 │   ├── ScenarioFork.fs         #   the scenario materialiser both entry points call (spec 078)
 │   └── CueEngine.fs            #   the cue engine: advance / tick (spec 046)
 ├── screen/                     # screens (composed last; consume editor)
-│   ├── ScreenManager.fs
+│   ├── ScreenManager.fs        #   owns `SharedState` + one stateful struct per screen; carries the typed `ActorShaderReference option` default-actor value between screens (spec 132)
 │   ├── MainMenuScreen.fs
-│   ├── GameplayScreen.fs
+│   ├── GameplayScreen.fs       #   gameplay world + view; persists/reloads the format 14 project and holds the typed default-actor reference (specs 095/132)
 │   └── SettingsScreen.fs       #   (planned)
 ├── editor/                     # editor (consumes everything below)
 │   ├── Editor.fs               #   orchestration: docking, shortcuts
 │   ├── Spawning.fs             #   single entity-creation surface (undo-paired)
-│   ├── ShaderUsage.fs          #   cached shader usage discovery, formatted usage lines and cached conversion warning lines (specs 124/125)
-│   ├── Selection.fs            #   selection edits (delete / duplicate), surface/shader and actor/default assignment commits, conversion warnings, switch pruning and library definition CRUD (specs 123/124/125)
+│   ├── ShaderUsage.fs          #   cached shader usage discovery and formatted usage lines (specs 124/125/132)
+│   ├── Selection.fs            #   selection edits (delete / duplicate), surface/shader and actor/default assignment commits over typed references, family-filtered definition lists, in-place Standard ↔ Grass conversion and library definition CRUD (specs 123/124/125/132)
 │   ├── Raycast.fs              #   screen-ray picking math
 │   ├── Viewport.fs             #   3D viewport + gizmos
 │   ├── Outliner.fs
-│   ├── SurfaceEditor.fs        #   recursive composition editor (including layered base/channel authoring) shared by Inspector and Shaders panel (specs 123/124/127)
-│   ├── PaintTool.fs            #   viewport paint strokes, brush footprint, commit/cancel, Reset Paint/Retry Load and active-stroke guards (spec 127)
-│   ├── Inspector.fs            #   single editing surface for the selection, including layer/part/prop/slot shader selection, actor shader assignment/effective shared settings, inheritance and overrides (specs 123/124/125)
-│   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, actor settings + default actor shader selector, live/saved/project usage display and shared previews (specs 124/125)
+│   ├── SurfaceEditor.fs        #   per-program editors: Standard/Grass ground (base, four primary channel rows, map controls, roughness/metallic bindings), Window inside, Grass effect rows with 21 Constant/Painted scalars and Add/Remove grass (specs 123/124/127/131/132)
+│   ├── PaintTool.fs            #   viewport paint strokes, brush footprint, commit/cancel, per-map Reset Paint/Retry Load and active-stroke guards (spec 127/132)
+│   ├── Inspector.fs            #   single editing surface for the selection, including family-filtered layer/part/prop/slot shader pickers, Window-only inside override, actor shader assignment, and the map-selected paint panel driven by channel definitions and declared `Unused` channels (specs 123/124/125/132)
+│   ├── ShaderPanel.fs          #   the project Shaders panel: definition list/CRUD, four-program create picker, per-program editor host, default `AnimeActor` selector, usage display and shared previews (specs 124/125/132)
 │   ├── AssetBrowser.fs
 │   ├── ScenarioPanel.fs        #   the scenarios: a name field + Add, and register/clear/fork/delete per row (spec 070/083)
 │   ├── DialoguePanel.fs        #   the dialogue authoring surface (direct write)
@@ -239,7 +239,7 @@ Sugoi/
 ├── native/                     # native libs (ImGui + cimgui + backends)
 ├── test/                       # one <Module>Tests.fs per module (flat), e.g. ShaderLibraryTests.fs and ShaderPanelTests.fs (spec 124)
 ├── assets/                     # data: glTF, IQM, textures, manifests
-├── shaders/                    # data: SPIR-V / GLSL entry points; common/ holds shared GLSL includes (spec 123)
+├── shaders/                    # data: SPIR-V / GLSL entry points; common/ holds shared GLSL includes (`layered-material.glsl` with the `sampler2DArray` paint sampler and packed `4*slice+channel` bindings, `grass.glsl`, `cel.glsl` for actors only, `static-material.glsl`, `pbr.glsl`, `window.glsl`); the static cel shaders (`static-cel`, `texture-cel`, `layered-cel`, `window-cel`) and `grass-cel` are deleted (specs 123/132)
 ├── docs/
 └── specs/
 ```

@@ -63,8 +63,7 @@ let ``actorSubmission counts two passes with outlines and one without`` () =
     Assert.Equal(4, t4)
     // A diagnostic actor never draws outlines and submits one pass even if an appearance flag were set.
     let diagnostic : ActorRender.ActorAppearance =
-        { Composition = Surface.actorDefault
-          FaceLighting = true
+        { FaceLighting = true
           Outlines = true
           Diagnostic = true }
     Assert.False(ActorRender.outlineEnabled diagnostic)

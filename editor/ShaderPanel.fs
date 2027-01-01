@@ -1,8 +1,8 @@
 module ShaderPanel
 
-// The project Shaders panel (spec 124): list, create, inspect, edit, duplicate, rename and delete
-// definitions, edit shared defaults through SurfaceEditor, and show uses across live and saved scenes.
-// The live scene is the sole preview; no program list is shown.
+// The project Shaders panel (spec 124, programs spec 132): list, create, inspect, edit, duplicate,
+// rename and delete definitions, edit the selected definition's program through SurfaceEditor, and
+// show uses across live and saved scenes. The live scene is the sole preview.
 
 let allUsesCached (state: byref<GameplayState.GameplayState>) : ShaderUses.ShaderUse list =
     ShaderUsage.allUsesCached &state
@@ -13,7 +13,20 @@ let usageDisplayCached (state: byref<GameplayState.GameplayState>) (name: string
 let usageLinesCached (state: byref<GameplayState.GameplayState>) (name: string) : string list =
     ShaderUsage.usageLinesCached &state name
 
-let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (onActorSetting: string -> unit) : unit =
+let private createPrograms : (string * Surface.Program) list =
+    [ "Standard", Surface.defaultStandard
+      "Window", Surface.defaultWindow
+      "Grass", Surface.defaultGrass
+      "AnimeActor", Surface.defaultActor ]
+
+let mutable private createProgramChoice = 0
+
+let private actorReferenceName (reference: Surface.ActorShaderReference option) : string =
+    match reference with
+    | Some (Surface.ActorShaderReference name) -> name
+    | None -> "(none)"
+
+let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
     let visible = ImGui.beginWindow("Shaders", System.IntPtr.Zero, 0)
     if visible then
         let names = ShaderLibrary.names state.Shaders
@@ -38,24 +51,32 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
                     state.Editor <- { state.Editor with SelectedShader = Some name }
                 do ImGui.popId()
         do ImGui.separator()
-        let defaultLabel = state.DefaultActorShader |> Option.defaultValue "(none)"
+        let defaultLabel = actorReferenceName state.DefaultActorShader
         if ImGui.beginCombo("Default actor shader##shader_default", defaultLabel, 0) then
             if ImGui.selectable "(none)" state.DefaultActorShader.IsNone then
                 do ignore (Selection.setDefaultActorShader shared &state None)
                 do ImGui.closeCurrentPopup()
-            for definition in ShaderLibrary.definitions state.Shaders do
-                if ShaderLibrary.isActorCompatible definition then
-                    do ImGui.pushId (sprintf "default_%s" definition.Name)
-                    if ImGui.selectable definition.Name (state.DefaultActorShader = Some definition.Name) then
-                        do ignore (Selection.setDefaultActorShader shared &state (Some definition.Name))
-                        do ImGui.closeCurrentPopup()
-                    do ImGui.popId()
+            for definition in Selection.actorDefinitions state.Shaders do
+                do ImGui.pushId (sprintf "default_%s" definition.Name)
+                let reference = Some (Surface.ActorShaderReference definition.Name)
+                if ImGui.selectable definition.Name (state.DefaultActorShader = reference) then
+                    do ignore (Selection.setDefaultActorShader shared &state reference)
+                    do ImGui.closeCurrentPopup()
+                do ImGui.popId()
             do ImGui.endCombo()
         let buffer = state.Editor.ShaderNameBuffer
         do ImGui.inputText("New shader name", buffer, unativeint buffer.Length, 0, System.IntPtr.Zero, System.IntPtr.Zero) |> ignore
         let createName = (ImGui.bufferText buffer).Trim()
+        let createProgram = createPrograms.[createProgramChoice]
+        if ImGui.beginCombo("Program##shader_program", fst createProgram, 0) then
+            for index in 0 .. createPrograms.Length - 1 do
+                let label = fst createPrograms.[index]
+                if ImGui.selectable label (index = createProgramChoice) then
+                    createProgramChoice <- index
+                    do ImGui.closeCurrentPopup()
+            do ImGui.endCombo()
         if ImGui.button("Create##shader", ImGui.ImVec2(0.0f, 0.0f)) && createName <> "" then
-            if Selection.createShaderDefinition shared &state createName Surface.importedPbr then
+            if Selection.createShaderDefinition shared &state createName (snd createPrograms.[createProgramChoice]) then
                 state.Editor <- { state.Editor with SelectedShader = Some createName; ShaderNameBuffer = Array.zeroCreate EditorState.entityNameBufferSize }
         match selected with
         | None -> do ImGui.textUnformatted "(select a definition)"
@@ -64,19 +85,7 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
         | None -> do ImGui.textUnformatted "(definition missing)"
         | Some definition ->
             do ImGui.textUnformatted (sprintf "Editing: %s" definition.Name)
-            do SurfaceEditor.drawComposition shared &state definition.Name definition.Composition
-            if ShaderLibrary.isActorCompatible definition then
-                let settings = ShaderLibrary.actorSettingsOf definition
-                let mutable faceLighting = settings.FaceLighting
-                if ImGui.checkbox("Face lighting##shader_actor", &faceLighting) && faceLighting <> settings.FaceLighting then
-                    do ignore (Selection.setActorSettings shared &state definition.Name { settings with FaceLighting = faceLighting })
-                do onActorSetting "FaceLighting"
-                let mutable outlines = settings.Outlines
-                if ImGui.checkbox("Outlines##shader_actor", &outlines) && outlines <> settings.Outlines then
-                    do ignore (Selection.setActorSettings shared &state definition.Name { settings with Outlines = outlines })
-                do onActorSetting "Outlines"
-            else
-                do ImGui.textUnformatted "Actor settings require an imported cel definition."
+            do SurfaceEditor.drawProgram shared &state definition.Name definition.Program
             let renameBuffer = state.Editor.ShaderRenameBuffer
             do ImGui.inputText("Name##shader", renameBuffer, unativeint renameBuffer.Length, 0, System.IntPtr.Zero, System.IntPtr.Zero) |> ignore
             let targetName = (ImGui.bufferText renameBuffer).Trim()
@@ -104,18 +113,4 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
     do ImGui.endWindow()
 
 let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
-    drawWindow shared &state ignore
-
-/// Draw the Shaders panel and capture the face/outline checkbox rectangles; native interaction
-/// tests use them to click the controls.
-let drawCapturingActorSettings (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : ((ImGui.ImVec2 * ImGui.ImVec2) * (ImGui.ImVec2 * ImGui.ImVec2)) option =
-    let mutable face = None
-    let mutable outlines = None
-    do drawWindow shared &state (fun name ->
-        let rect = ImGui.getItemRectMin(), ImGui.getItemRectMax()
-        match name with
-        | "FaceLighting" -> face <- Some rect
-        | _ -> outlines <- Some rect)
-    match face, outlines with
-    | Some faceRect, Some outlineRect -> Some (faceRect, outlineRect)
-    | _ -> None
+    drawWindow shared &state
