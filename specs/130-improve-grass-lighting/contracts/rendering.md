@@ -51,7 +51,7 @@ All other lanes (`model`, `normalMatrix`, `viewProj`, `cameraPosTime`, bindings,
 | 5 | `vBladeT` | root 0 → tip 1; unchanged |
 | 6 | `vDistanceFactor` | LOD/far fade only; unchanged |
 | 7 | `vCoverage` | unchanged |
-| 8 | `vClump` | per-blade/clump colour variation; unchanged |
+| 8 | `vClump` | per-blade/clump colour variation; uses the partially decoupled `grassColourClump` fBm field blended with `grassClump` |
 | 9 | **`vDensity`** (new) | `clamp(density / MaxSupportedDensity, 0, 1)` from the evaluated density binding |
 
 Unselected/ineligible vertices keep the existing off-screen path and write `vShadeNormal = (0,1,0)`
@@ -62,11 +62,13 @@ and `vDensity = 0`.
 1. Compute the existing geometry first (root/world position, coverage, evaluated bindings, slope
    eligibility, selection, identity/clump values, height/width/curvature/variation/LOD, wind bend).
    **Blade geometry, root placement, selection, wind displacement and LOD must remain
-   bit-for-bit equivalent to Spec 129** (FR-001).
+   bit-for-bit equivalent to Spec 129** (FR-001). `grassClump` is the deterministic
+   placement-relative value-noise fBm field; colour variation uses the separate
+   `grassColourClump` field, while lighting uses `grassClump`.
 2. Derive the **coherent clump orientation** from the same data the geometry uses, using the mean
    identity `0.5` in the existing yaw/tilt formulas (so shapes and lighting agree):
    ```text
-   clump            = grassClump(localPos.xz)                // existing placement-relative field
+   clump            = grassClump(localPos.xz)                // placement-relative fBm field (noise-based)
    clumpYaw         = variation * (0.25 + 0.5 * clump) * 6.2831853
    clumpWidth       = 0.5 + 0.65 * (clump - 0.5)
    clumpTilt        = variation * (clumpWidth - 0.5) * 0.7
@@ -102,7 +104,8 @@ Required properties:
   same cel band); lean cannot push an eligible blade normal below the horizon. On level ground
   the bias is exactly 1, preserving the flat-lawn yaw response.
 - **Wind-following and continuous gust movement**: `windBendRatio` changes the normal as the gust
-  bends blades; zero zone wind strength or zero per-root wind response yields zero wind lean and
+  bends blades (coherent broad travelling gust plus irregular noise-based local movement); zero
+  zone wind strength or zero per-root wind response yields zero wind lean and
   no moving highlight (FR-005/SC-004). The wind component is world-space, so the gust's timing,
   phase and movement are continuous across adjoining equally exposed patches/surfaces. This does
   **not** guarantee identical lighting across independently positioned placements: their

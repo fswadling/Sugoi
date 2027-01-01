@@ -123,8 +123,11 @@ the fragment stage as varyings:
 
 The lighting normal follows the blade's **actual coherent orientation** rather than an independent
 directional field. `restDir` and `clump` are the same values the geometry already computes
-(`grassRestDirection(worldNormal)` and placement-relative `grassClump(localPos.xz)`); using the
-mean identity `0.5` in the existing yaw/tilt formulas gives the clump-level orientation:
+(`grassRestDirection(worldNormal)` and the placement-relative deterministic value-noise fBm field
+`grassClump(localPos.xz)`); using the mean identity `0.5` in the existing yaw/tilt formulas gives
+the clump-level orientation. Colour variation is intentionally separate: `vClump` uses
+`mix(clump, grassColourClump(localPos.xz), 0.6)` so colour is only partially correlated with
+orientation/lighting:
 
 ```text
 clumpYaw      = variation * (0.25 + 0.5 * clump) * 6.2831853
@@ -164,7 +167,7 @@ vShadeNormal  = normalize(worldNormal * supportBias + lean)
 | `vShadeNormal` (location 1, replaces the flat root normal) | formula above | View-independent; derived from the shared clump/rest/curvature orientation and world-space wind bend. |
 | `vDensity` (new, location 9) | `clamp(evalGrassBinding(densityBinding, coverage) * (1 / MaxSupportedDensity), 0, 1)` | Evaluated authored/painted density before distance thinning, LOD height scaling or quality scaling. |
 | `vBladeT` (existing, location 5) | `t` 0 at root, 1 at tip | Unchanged. |
-| `vClump` (existing, location 8) | Per-blade/clump colour variation | Unchanged; keeps blades distinguishable in shade and transmission. |
+| `vClump` (existing, location 8) | `mix(1.0, 0.88 + 0.24 * colourClump, variation)` where `colourClump = mix(clump, grassColourClump(localPos.xz), 0.6)` | Partially decoupled from orientation/lighting; keeps blades distinguishable in shade and transmission. |
 | `vDistanceFactor` (existing, location 6) | LOD factor | Unchanged; drives blade thinning and far fade only (never root shading). |
 
 The static clump orientation is placement-relative, matching the existing geometry's shape

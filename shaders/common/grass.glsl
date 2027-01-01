@@ -26,6 +26,29 @@ float grassHash(vec3 p) {
     return fract((q.x + q.y) * q.z);
 }
 
+// Smooth deterministic value noise; each octave uses a different seed and a rotated lattice so no
+// regular directional wave pattern is visible.
+float grassValueNoise(vec2 p, float seed) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = grassHash(vec3(i, seed));
+    float b = grassHash(vec3(i + vec2(1.0, 0.0), seed));
+    float c = grassHash(vec3(i + vec2(0.0, 1.0), seed));
+    float d = grassHash(vec3(i + vec2(1.0, 1.0), seed));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float grassFbm(vec2 p, float seed) {
+    const mat2 rotation = mat2(0.8, -0.6, 0.6, 0.8);
+    float n = 0.58 * grassValueNoise(p, seed);
+    p = rotation * p * 2.03 + vec2(17.1, 5.3);
+    n += 0.28 * grassValueNoise(p, seed + 3.0);
+    p = rotation * p * 2.07 + vec2(-4.7, 11.9);
+    n += 0.14 * grassValueNoise(p, seed + 7.0);
+    return clamp(0.5 + (n - 0.5) * 1.25, 0.0, 1.0);
+}
+
 vec3 grassRestDirection(vec3 worldNormal) {
     vec3 up = vec3(0.0, 1.0, 0.0);
     vec3 direction = up + 0.35 * (worldNormal - up);
@@ -33,21 +56,25 @@ vec3 grassRestDirection(vec3 worldNormal) {
     return lengthSquared <= 1e-12 ? up : direction * inversesqrt(lengthSquared);
 }
 
-// Deterministic world-space gust field: broad travelling waves plus smaller local movement.
+// Deterministic world-space gust field: coherent travelling gusts plus irregular local movement.
 float grassGust(vec2 worldXZ, vec2 direction, float speed, float time, float offset) {
-    // The spatial frequency scales both terms so the wave travels at `speed` metres per second.
+    // The spatial frequency scales the broad gust so it travels at `speed` metres per second.
     float phase = (dot(worldXZ, direction) - speed * time) * 0.16 + offset;
     float broad = 0.55 + 0.45 * sin(phase);
-    float local = 0.55 + 0.45 * sin(worldXZ.x * 1.7 + worldXZ.y * 1.3 + time * (1.4 + speed * 0.25) + offset * 2.0);
-    return broad * 0.72 + local * 0.28;
+    vec2 localPos = worldXZ * 0.34 - direction * (time * (1.1 + speed * 0.25)) + vec2(offset * 7.3 + 3.1, offset * 4.7 - 1.9);
+    float local = grassFbm(localPos, 23.0);
+    return broad * 0.75 + local * 0.25;
 }
 
-// Low-frequency world-space clump field (0..1): neighbouring roots share the same value, so
-// variation groups into coherent clumps instead of uncorrelated per-blade noise (FR-005).
+// Low-frequency placement-relative clump fields (0..1): neighbouring roots share the same value,
+// so variation groups into coherent clumps while fBm avoids regular sine-wave banding. Colour uses
+// a separate field/frequency so it is only partially correlated with blade orientation (spec 130).
 float grassClump(vec2 worldXZ) {
-    float a = sin(worldXZ.x * 2.1 + 1.7 * sin(worldXZ.y * 1.9));
-    float b = sin(worldXZ.y * 2.7 + 1.9 * sin(worldXZ.x * 1.3 + 0.7));
-    return 0.5 + 0.5 * (0.6 * a + 0.4 * b);
+    return grassFbm(worldXZ * 0.21, 1.0);
+}
+
+float grassColourClump(vec2 worldXZ) {
+    return grassFbm(worldXZ * 0.18 + vec2(23.7, 11.3), 19.0);
 }
 
 // Warm transmission seen through the blades when the view ray points toward the sun; independent

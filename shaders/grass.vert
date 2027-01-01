@@ -150,6 +150,7 @@ void main() {
     float identity2 = grassHash(localPos * 53.3 + vec3(priority * 11.0, float(descriptorIndex) * 7.0, 3.0));
     // Placement-relative clump coordinates so the pattern travels with the surface; wind stays world-space.
     float clump = grassClump(localPos.xz);
+    float colourClump = mix(clump, grassColourClump(localPos.xz), 0.6);
     float clumpHeight = mix(identity, clump, 0.65);
     float clumpWidth = mix(identity2, clump, 0.65);
     float heightScale = mix(1.0, 0.6 + clumpHeight * 0.8, variation);
@@ -181,7 +182,9 @@ void main() {
     float gust = grassGust(world.xz, windDirection, draw.wind.z, windTime, 0.0);
     float localFlutter = sin(windTime * 7.0 + identity * 6.2831853);
     vec3 windVec = vec3(windDirection.x, 0.0, windDirection.y);
-    float bend = (0.22 * gust + 0.06 * sin(windTime * 5.3 + world.x * 0.7 + world.z * 0.9)) * bladeHeight * strength * windResponse;
+    vec2 secondaryPos = world.xz * 0.42 - windDirection * (windTime * (0.8 + draw.wind.z * 0.2)) + vec2(11.3, 7.7);
+    float secondary = grassValueNoise(secondaryPos, 41.0) * 2.0 - 1.0;
+    float bend = (0.22 * gust + 0.06 * secondary) * bladeHeight * strength * windResponse;
     vec3 windOffset = windVec * (bend * t * t);
     vec3 flutter = windVec * (0.02 * bladeHeight * localFlutter * strength * windResponse * t * t * t);
 
@@ -207,7 +210,7 @@ void main() {
     vBladeT = t;
     vDistanceFactor = distanceFactor;
     vCoverage = coverage;
-    vClump = mix(1.0, 0.88 + 0.24 * clump, variation);
+    vClump = mix(1.0, 0.88 + 0.24 * colourClump, variation);
     vDensity = clamp(density * draw.densityScale.y, 0.0, 1.0);
     gl_Position = draw.viewProj * vec4(bladePos, 1.0);
 }

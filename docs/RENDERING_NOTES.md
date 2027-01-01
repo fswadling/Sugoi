@@ -701,7 +701,10 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   existing layered material binding/samplers. `shaders/grass.vert`, `grass-pbr.frag`, `grass-cel.frag`
   and `common/grass.glsl` evaluate bindings, slope/distance selection, tapered curved blades, zone
   wind gusts, LOD width compensation/far fade and root/tip stylised shading; `layered-material.glsl`
-  gains `layeredGroundAlbedo` without changing ground output. Fragment uniform blocks are declared
+  gains `layeredGroundAlbedo` without changing ground output. Placement-relative clump variation
+  and the smaller wind movement use deterministic value-noise fBm (rotated lattice octaves) rather
+  than regular sine fields; colour variation uses a separate noise field/frequency so it is only
+  partially correlated with blade orientation, while the broad travelling gust remains coherent. Fragment uniform blocks are declared
   in binding order (`LayeredMaterialUniform` binding 0 before `GrassFragment` binding 1) to match
   SDL_gpu's uniform slot numbering; imported-base grass takes its base colour/factors from the
   submesh material exactly like the ground batch so the sampled ground albedo is non-zero.

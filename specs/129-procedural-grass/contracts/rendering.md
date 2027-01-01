@@ -210,7 +210,11 @@ CPU-precomputed cosine of `MaxSlopeDegrees + 0.01°` so no per-vertex `acos` is 
    tip; height is the evaluated height; curvature bends the spine progressively toward the tip
    (zero curvature leaves a straight blade); variation scales per-blade and grouped shape,
    yaw/orientation and local group height/width/colour using deterministic hashes; variation = 0
-   leaves nominal dimensions/orientation unchanged. Root anchored at the surface triangle.
+   leaves nominal dimensions/orientation unchanged. Grouped shape/yaw follows the deterministic
+   placement-relative value-noise fBm clump field `grassClump(localPos.xz)`; colour uses a
+   separate `grassColourClump` fBm field/frequency blended with `clump` so colour groups are only
+   partially correlated with orientation (no regular sine-wave banding). Root anchored at the
+   surface triangle.
 7. LOD: width compensation while thinning is `clamp(1 / sqrt(distanceFactor), 1, 3)`; near the
    far end height shrinks and colour blends toward the supporting ground so distant grass merges
    into the ground without a sharp edge. All distance effects are continuous per root.
@@ -224,8 +228,9 @@ The gust field is a deterministic world-space function of root world XZ, time an
 - broad gust waves travel along the wind direction: phase uses
   `dot(worldXZ, direction) - speed * time` so reversing direction reverses propagation and
   increasing speed makes gusts cross faster;
-- a smaller local movement term and subtle tip flutter add variation; flutter scales with the
-  tip weight and wind response;
+- a smaller local movement term (deterministic advected value-noise fBm, avoiding regular
+  diagonal sine waves) and subtle tip flutter add variation; flutter scales with the tip weight
+  and wind response;
 - bend displacement along the wind direction is rooted (`t²` or equivalent, zero at root) and
   scaled by `zoneStrength * evaluatedWindResponse`; roots never move;
 - the gust component is world-position based, so equally exposed adjacent surfaces in the same
