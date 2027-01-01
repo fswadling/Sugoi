@@ -348,3 +348,300 @@ let ``directory budget rejects a dense surface whose retained metadata exceeds t
     match dir.Failure with
     | Some (LimitExceeded _) -> ()
     | _ -> Assert.Fail "expected LimitExceeded"
+
+// ── spec 130 lighting shading tests ──
+
+let private ambientGreen = 0.15f
+
+let private sunDirection (elevationDegrees: float32) (yawDegrees: float32) : Vector3 =
+    let elevation = elevationDegrees * MathF.PI / 180.0f
+    let yaw = yawDegrees * MathF.PI / 180.0f
+    Vector3(MathF.Cos elevation * MathF.Sin yaw, MathF.Sin elevation, MathF.Cos elevation * MathF.Cos yaw)
+
+let private clumpSamples = [| for i in 0 .. 200 -> float32 i / 200.0f |]
+
+let private shadeNormal (shading: GrassShading) (variation: float32) (curvature: float32) (clump: float32) (worldNormal: Vector3) : Vector3 =
+    lightingNormal shading worldNormal variation curvature 0.5f 0.5f clump Vector2.Zero 0.0f
+
+let private greenPbrLight (shading: GrassShading) (normal: Vector3) (lightDirection: Vector3) : float32 =
+    let ndl = max 0.0f (min 1.0f (Vector3.Dot(normal, lightDirection)))
+    ambientGreen + pbrDiffuse shading ndl
+
+let private greenCelLight (shading: GrassShading) (normal: Vector3) (lightDirection: Vector3) : float32 =
+    let ndl = max 0.0f (min 1.0f (Vector3.Dot(normal, lightDirection)))
+    ambientGreen + celBand shading ndl
+
+[<Fact>]
+let ``default shading validates and invalid shading values are rejected`` () =
+    Assert.True(Result.isOk (validateShading defaultShading))
+    let invalid =
+        [ { defaultShading with RootShadeSparse = Single.NaN }
+          { defaultShading with RootShadeDense = Single.PositiveInfinity }
+          { defaultShading with RootShadeSparse = 0.0f }
+          { defaultShading with RootShadeDense = 0.0f }
+          { defaultShading with RootShadeSparse = defaultShading.RootShadeDense }
+          { defaultShading with TipLighten = 1.05f; RootShadeSparse = 1.1f }
+          { defaultShading with TipLighten = 0.9f }
+          { defaultShading with Transmission = -0.1f }
+          { defaultShading with LeafGain = 0.0f }
+          { defaultShading with PerBladeLean = -0.1f }
+          { defaultShading with PerBladeLean = 0.6f }
+          { defaultShading with CurvatureLean = -0.1f }
+          { defaultShading with ClumpLean = -0.1f }
+          { defaultShading with BandLow = 0.0f }
+          { defaultShading with BandLow = 0.9f }
+          { defaultShading with BandHigh = 1.0f }
+          { defaultShading with BandSoftness = 0.0f }
+          { defaultShading with BandSoftness = 0.2f }
+          { defaultShading with DiffuseFloor = -0.1f }
+          { defaultShading with DiffuseFloor = 1.0f }
+          { defaultShading with SlopeBias = -0.1f } ]
+    for shading in invalid do
+        Assert.True(Result.isError (validateShading shading))
+
+[<Fact>]
+let ``lighting normal is unit upward geometry linked and responds to variation curvature and clump`` () =
+    let shading = defaultShading
+    for clump in clumpSamples do
+        let normal = shadeNormal shading 0.5f 0.25f clump Vector3.UnitY
+        Assert.InRange(Vector3.Distance(normal, Vector3.Normalize normal), 0.0f, 1e-4f)
+        Assert.True(normal.Y > 0.5f)
+    for slopeDegrees in [ 20.0f; 40.0f; 60.0f ] do
+        let r = slopeDegrees * MathF.PI / 180.0f
+        let worldNormal = Vector3(MathF.Sin r, MathF.Cos r, 0.0f)
+        let normal = lightingNormal shading worldNormal 0.0f 1.0f 0.5f 0.5f 0.5f Vector2.Zero 0.0f
+        Assert.True(normal.Y > 0.0f)
+        Assert.Equal(1.0f, normal.Length(), 4)
+    let horizontalLean (variation: float32) (curvature: float32) (clump: float32) =
+        let vector = lightingVector shading Vector3.UnitY variation curvature 0.5f 0.5f clump Vector2.Zero 0.0f
+        let delta = vector - Vector3.UnitY
+        Vector2(delta.X, delta.Z)
+    let zeroVariationLean = horizontalLean 0.0f 0.5f 0.5f
+    Assert.True(zeroVariationLean.Length() > 0.05f)
+    Assert.True((horizontalLean 0.8f 0.25f 0.5f).Length() > (horizontalLean 0.2f 0.25f 0.5f).Length())
+    Assert.True((horizontalLean 0.5f 0.8f 0.5f).Length() > (horizontalLean 0.5f 0.2f 0.5f).Length())
+    let leanDirection (clump: float32) = Vector2.Normalize (horizontalLean 0.5f 0.25f clump)
+    Assert.True(Vector2.Dot(leanDirection 0.2f, leanDirection 0.8f) < 0.9f)
+    let clumpA = shadeNormal shading 0.5f 0.25f 0.2f Vector3.UnitY
+    let clumpB = shadeNormal shading 0.5f 0.25f 0.8f Vector3.UnitY
+    let bladeA = lightingNormal shading Vector3.UnitY 0.5f 0.25f 0.2f 0.8f 0.5f Vector2.Zero 0.0f
+    let bladeB = lightingNormal shading Vector3.UnitY 0.5f 0.25f 0.8f 0.2f 0.5f Vector2.Zero 0.0f
+    Assert.True(Vector3.Distance(clumpA, clumpB) > 2.0f * Vector3.Distance(bladeA, bladeB))
+    Assert.Equal(clumpA, shadeNormal shading 0.5f 0.25f 0.2f Vector3.UnitY)
+
+[<Fact>]
+let ``combined lighting response shows directional contrast in all four fixtures`` () =
+    let shading = defaultShading
+    let yaws = [ 0.0f; 90.0f; 180.0f; 270.0f ]
+    for variation, curvature in [ (0.50f, 0.25f); (0.62f, 0.32f) ] do
+        for elevation in [ 45.0f; 54.7356f ] do
+            let views =
+                yaws |> List.map (fun yaw ->
+                    let lightDirection = sunDirection elevation yaw
+                    let values =
+                        clumpSamples
+                        |> Array.map (fun clump -> greenPbrLight shading (shadeNormal shading variation curvature clump Vector3.UnitY) lightDirection)
+                    Array.max values / Array.min values)
+            let allValues =
+                [ for yaw in yaws do
+                    let lightDirection = sunDirection elevation yaw
+                    for clump in clumpSamples do
+                        greenPbrLight shading (shadeNormal shading variation curvature clump Vector3.UnitY) lightDirection ]
+            let sweepContrast = List.max allValues / List.min allValues
+            Assert.True(sweepContrast >= 1.5f, sprintf "sweep contrast %.3f for %.2f/%.2f at %.2f" sweepContrast variation curvature elevation)
+            Assert.True(List.max views >= 1.3f, sprintf "best view contrast %.3f for %.2f/%.2f at %.2f" (List.max views) variation curvature elevation)
+            Assert.True(List.forall (fun value -> value > 1.0f) views)
+
+[<Fact>]
+let ``cel band population responds to yaw in default and existing lawn fixtures`` () =
+    let shading = defaultShading
+    let yaws = [ 0.0f; 90.0f; 180.0f; 270.0f ]
+    for variation, curvature in [ (0.50f, 0.25f); (0.62f, 0.32f) ] do
+        for elevation in [ 45.0f; 54.7356f ] do
+            let changed =
+                clumpSamples
+                |> Array.filter (fun clump ->
+                    let bands =
+                        yaws |> List.map (fun yaw ->
+                            let ndl = max 0.0f (min 1.0f (Vector3.Dot(shadeNormal shading variation curvature clump Vector3.UnitY, sunDirection elevation yaw)))
+                            celBand shading ndl)
+                    List.max bands - List.min bands > 0.05f)
+                |> Array.length
+            let fraction = float32 changed / float32 clumpSamples.Length
+            Assert.True(fraction > 0.2f, sprintf "cel yaw band change fraction %.3f for %.2f/%.2f at %.2f" fraction variation curvature elevation)
+
+[<Fact>]
+let ``opposing clump lean reverses brightness ordering with reversed sun`` () =
+    let shading = defaultShading
+    let variation = 0.5f
+    let curvature = 0.25f
+    let horizontalLean (clump: float32) =
+        let vector = lightingVector shading Vector3.UnitY variation curvature 0.5f 0.5f clump Vector2.Zero 0.0f
+        let delta = vector - Vector3.UnitY
+        Vector2(delta.X, delta.Z)
+    let pair =
+        [ for a in clumpSamples do
+            for b in clumpSamples do
+                let la = Vector2.Normalize(horizontalLean a)
+                let lb = Vector2.Normalize(horizontalLean b)
+                yield Vector2.Dot(la, lb), a, b ]
+        |> List.minBy (fun (dot, _, _) -> dot)
+    let _, clumpA, clumpB = pair
+    let leanA = Vector2.Normalize(horizontalLean clumpA)
+    let yaw = MathF.Atan2(leanA.X, leanA.Y) * 180.0f / MathF.PI
+    let normalA = shadeNormal shading variation curvature clumpA Vector3.UnitY
+    let normalB = shadeNormal shading variation curvature clumpB Vector3.UnitY
+    let lightA = sunDirection 45.0f yaw
+    let lightB = sunDirection 45.0f (yaw + 180.0f)
+    let brightnessAFirst = greenPbrLight shading normalA lightA - greenPbrLight shading normalB lightA
+    let brightnessAReverse = greenPbrLight shading normalA lightB - greenPbrLight shading normalB lightB
+    Assert.True(brightnessAFirst * brightnessAReverse < 0.0f)
+
+[<Fact>]
+let ``overhead yaw and zero wind fixed light keep grass illumination stable`` () =
+    let shading = defaultShading
+    let lightDirections = [ 0.0f; 90.0f; 180.0f; 270.0f ] |> List.map (sunDirection 90.0f)
+    for clump in clumpSamples do
+        let normal = shadeNormal shading 0.5f 0.25f clump Vector3.UnitY
+        let values = lightDirections |> List.map (fun lightDirection -> greenPbrLight shading normal lightDirection)
+        Assert.True(List.max values - List.min values < 1e-4f)
+    let normal = shadeNormal shading 0.5f 0.25f 0.5f Vector3.UnitY
+    let lightDirection = sunDirection 45.0f 30.0f
+    let first = greenPbrLight shading normal lightDirection
+    let second = greenPbrLight shading normal lightDirection
+    Assert.Equal(first, second)
+    Assert.Equal(normal, shadeNormal shading 0.5f 0.25f 0.5f Vector3.UnitY)
+
+[<Fact>]
+let ``pbr diffuse floor and neutral contrast meet the headless threshold`` () =
+    let shading = defaultShading
+    Assert.Equal(shading.DiffuseFloor, pbrDiffuse shading 0.0f, 5)
+    Assert.Equal(1.0f, pbrDiffuse shading 1.0f, 5)
+    for ndl in [ 0.1f; 0.4f; 0.8f ] do
+        Assert.True(pbrDiffuse shading ndl > pbrDiffuse shading (ndl - 0.05f))
+    let shaded = ambientGreen + pbrDiffuse shading 0.0f
+    let sunlit = ambientGreen + pbrDiffuse shading 1.0f
+    Assert.True(sunlit / shaded >= 3.0f, sprintf "headless contrast %.3f" (sunlit / shaded))
+
+[<Fact>]
+let ``root and tip shading are monotone by density and bases stay darker than tips`` () =
+    let shading = defaultShading
+    Assert.Equal(shading.RootShadeSparse, rootShading shading 0.0f, 4)
+    Assert.Equal(shading.RootShadeDense, rootShading shading MaxSupportedDensity, 4)
+    Assert.True(rootShading shading 0.0f > rootShading shading 100.0f)
+    Assert.True(rootShading shading 100.0f > rootShading shading 400.0f)
+    Assert.Equal(rootShading shading 0.0f, rootShading shading -10.0f, 4)
+    Assert.Equal(rootShading shading 400.0f, rootShading shading 1000.0f, 4)
+    for density in [ 0.0f; 25.0f; 100.0f; 200.0f; 400.0f ] do
+        let root = bladeShading shading density 0.0f
+        let tip = bladeShading shading density 1.0f
+        Assert.True(root < tip)
+    Assert.True(bladeShading shading 0.0f 0.0f > bladeShading shading 400.0f 0.0f)
+
+[<Fact>]
+let ``transmission is tip and view weighted and stronger on backlit blades`` () =
+    let shading = defaultShading
+    Assert.Equal(0.0f, transmission shading 0.0f 1.0f 0.0f, 5)
+    Assert.Equal(0.0f, transmission shading 1.0f 0.0f 0.0f, 5)
+    Assert.Equal(2.0f * shading.Transmission, transmission shading 1.0f 1.0f 0.0f, 4)
+    Assert.Equal(shading.Transmission, transmission shading 1.0f 1.0f 1.0f, 4)
+    Assert.True(transmission shading 1.0f 0.8f 0.2f > transmission shading 1.0f 0.2f 0.2f)
+    Assert.True(transmission shading 1.0f 1.0f 0.1f > transmission shading 1.0f 1.0f 0.9f)
+    Assert.True(transmission shading 1.0f 1.0f 0.2f > transmission shading 0.5f 1.0f 0.2f)
+
+[<Fact>]
+let ``backlit tips are warmer and brighter than sun behind at low sun`` () =
+    let shading = defaultShading
+    let tipChannel (pbr: bool) (ndl: float32) (toward: float32) (warmChannel: float32) : float32 =
+        let diffuse = if pbr then pbrDiffuse shading ndl else celBand shading ndl
+        let transmissionValue = transmission shading 1.0f toward ndl
+        shading.TipLighten * (ambientGreen + diffuse + warmChannel * transmissionValue)
+    let cases = [ (0.50f, 0.25f); (0.62f, 0.32f) ]
+    for variation, curvature in cases do
+        for clump in clumpSamples do
+            let lean =
+                let vector = lightingVector shading Vector3.UnitY variation curvature 0.5f 0.5f clump Vector2.Zero 0.0f
+                let delta = vector - Vector3.UnitY
+                Vector2(delta.X, delta.Z)
+            let leanDir = Vector2.Normalize lean
+            let yaw = MathF.Atan2(leanDir.X, leanDir.Y) * 180.0f / MathF.PI
+            let normal = shadeNormal shading variation curvature clump Vector3.UnitY
+            let facing = sunDirection 10.0f (yaw + 180.0f)
+            let behind = sunDirection 10.0f yaw
+            let ndlFacing = max 0.0f (min 1.0f (Vector3.Dot(normal, facing)))
+            let ndlBehind = max 0.0f (min 1.0f (Vector3.Dot(normal, behind)))
+            for pbr in [ true; false ] do
+                let facingGreen = tipChannel pbr ndlFacing 1.0f 0.85f
+                let behindGreen = tipChannel pbr ndlBehind 0.0f 0.85f
+                let facingWarm = tipChannel pbr ndlFacing 1.0f 1.0f - facingGreen
+                let behindWarm = tipChannel pbr ndlBehind 0.0f 1.0f - behindGreen
+                Assert.True(facingGreen > behindGreen, sprintf "backlit green %.4f vs %.4f for %.2f/%.2f clump %.2f" facingGreen behindGreen variation curvature clump)
+                Assert.True(facingWarm > behindWarm, sprintf "backlit warmth %.4f vs %.4f" facingWarm behindWarm)
+
+[<Fact>]
+let ``cel band has three distinct bands with continuous soft transitions`` () =
+    let shading = defaultShading
+    Assert.Equal(0.45f, celBand shading 0.0f, 4)
+    Assert.Equal(1.0f, celBand shading 1.0f, 4)
+    Assert.Equal(0.70f, celBand shading ((shading.BandLow + shading.BandHigh) * 0.5f), 3)
+    let midpoint = celBand shading shading.BandLow
+    Assert.True(midpoint > 0.45f && midpoint < 0.70f)
+    let previous = ref (celBand shading 0.0f)
+    for i in 1 .. 200 do
+        let value = celBand shading (float32 i / 200.0f)
+        Assert.True(value >= previous.Value)
+        Assert.True(value - previous.Value < 0.02f)
+        previous.Value <- value
+
+[<Fact>]
+let ``wind changes responsive normals and pbr illumination and moves a cel population across bands`` () =
+    let shading = defaultShading
+    let variation = 0.5f
+    let curvature = 0.25f
+    let windDirection = Vector2(1.0f, 0.0f)
+    let windNormal (clump: float32) (ratio: float32) =
+        lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f clump windDirection ratio
+    let normalStill = windNormal 0.5f 0.0f
+    let normalBent = windNormal 0.5f 0.2f
+    Assert.True(Vector3.Distance(normalStill, normalBent) > 1e-3f)
+    let lightDirection = sunDirection 45.0f 0.0f
+    let pbrStill = greenPbrLight shading normalStill lightDirection
+    let pbrBent = greenPbrLight shading normalBent lightDirection
+    Assert.True(abs (pbrBent - pbrStill) > 1e-4f)
+    let ratios = [ 0.0f; 0.1f; 0.2f; 0.3f ]
+    let moved =
+        clumpSamples
+        |> Array.filter (fun clump ->
+            let bands =
+                ratios |> List.map (fun ratio ->
+                    let ndl = max 0.0f (min 1.0f (Vector3.Dot(windNormal clump ratio, lightDirection)))
+                    celBand shading ndl)
+            List.max bands - List.min bands > 0.05f)
+        |> Array.length
+    Assert.True(moved > 0)
+    Assert.Equal(normalStill, windNormal 0.5f 0.0f)
+    let zeroWind = lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f 0.5f Vector2.Zero 0.0f
+    Assert.Equal(normalStill, zeroWind)
+
+[<Fact>]
+let ``wind contribution translates identically before normalisation across static orientations`` () =
+    let shading = defaultShading
+    let variation = 0.5f
+    let curvature = 0.25f
+    let windDirection = Vector2(0.6f, 0.8f)
+    let ratio = 0.2f
+    let vector (clump: float32) (windRatio: float32) =
+        lightingVector shading Vector3.UnitY variation curvature 0.5f 0.5f clump windDirection windRatio
+    let aStill = vector 0.2f 0.0f
+    let aWind = vector 0.2f ratio
+    let bStill = vector 0.8f 0.0f
+    let bWind = vector 0.8f ratio
+    let deltaA = aWind - aStill
+    let deltaB = bWind - bStill
+    Assert.True(Vector3.Distance(deltaA, deltaB) < 1e-5f)
+    Assert.True(Vector3.Distance(aWind - bWind, aStill - bStill) < 1e-5f)
+    let normalLow = lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f 0.5f windDirection ratio
+    let normalHigh = lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f 0.5f windDirection (ratio + 0.001f)
+    Assert.True(Vector3.Distance(normalLow, normalHigh) < 0.01f)
+    Assert.Equal(1.0f, normalLow.Length(), 4)
+    Assert.Equal(normalLow, lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f 0.5f windDirection ratio)

@@ -211,6 +211,76 @@ let validateEffect
     | Error reason -> Error reason
     | Ok () -> validateColour "grass custom" effect.Custom
 
+// ── lighting shading parameters (spec 130, runtime-only) ──
+
+[<Struct>]
+type GrassShading =
+    { RootShadeSparse : float32
+      RootShadeDense : float32
+      TipLighten : float32
+      Transmission : float32
+      LeafGain : float32
+      PerBladeLean : float32
+      CurvatureLean : float32
+      ClumpLean : float32
+      BandLow : float32
+      BandHigh : float32
+      BandSoftness : float32
+      DiffuseFloor : float32
+      SlopeBias : float32 }
+
+let defaultShading : GrassShading =
+    { RootShadeSparse = 0.78f
+      RootShadeDense = 0.40f
+      TipLighten = 1.18f
+      Transmission = 0.55f
+      LeafGain = 1.60f
+      PerBladeLean = 0.10f
+      CurvatureLean = 0.45f
+      ClumpLean = 0.45f
+      BandLow = 0.58f
+      BandHigh = 0.78f
+      BandSoftness = 0.06f
+      DiffuseFloor = 0.15f
+      SlopeBias = 3.00f }
+
+let validateShading (shading: GrassShading) : Result<unit, string> =
+    let failures =
+        [ not (finite shading.RootShadeSparse), "grass shading RootShadeSparse must be finite"
+          not (finite shading.RootShadeDense), "grass shading RootShadeDense must be finite"
+          not (finite shading.TipLighten), "grass shading TipLighten must be finite"
+          not (finite shading.Transmission), "grass shading Transmission must be finite"
+          not (finite shading.LeafGain), "grass shading LeafGain must be finite"
+          not (finite shading.PerBladeLean), "grass shading PerBladeLean must be finite"
+          not (finite shading.CurvatureLean), "grass shading CurvatureLean must be finite"
+          not (finite shading.ClumpLean), "grass shading ClumpLean must be finite"
+          not (finite shading.BandLow), "grass shading BandLow must be finite"
+          not (finite shading.BandHigh), "grass shading BandHigh must be finite"
+          not (finite shading.BandSoftness), "grass shading BandSoftness must be finite"
+          not (finite shading.DiffuseFloor), "grass shading DiffuseFloor must be finite"
+          not (finite shading.SlopeBias), "grass shading SlopeBias must be finite"
+          shading.RootShadeSparse <= 0.0f, "grass shading RootShadeSparse must be greater than 0"
+          shading.RootShadeDense <= 0.0f, "grass shading RootShadeDense must be greater than 0"
+          shading.RootShadeSparse <= shading.RootShadeDense, "grass shading RootShadeSparse must be greater than RootShadeDense"
+          shading.TipLighten <= 1.0f, "grass shading TipLighten must be greater than 1"
+          shading.TipLighten <= shading.RootShadeSparse, "grass shading TipLighten must be greater than RootShadeSparse"
+          shading.Transmission < 0.0f, "grass shading Transmission must be non-negative"
+          shading.LeafGain <= 0.0f, "grass shading LeafGain must be greater than 0"
+          shading.PerBladeLean < 0.0f || shading.PerBladeLean > 0.5f, "grass shading PerBladeLean must be within 0..0.5"
+          shading.CurvatureLean < 0.0f, "grass shading CurvatureLean must be non-negative"
+          shading.ClumpLean < 0.0f, "grass shading ClumpLean must be non-negative"
+          shading.BandLow <= 0.0f || shading.BandLow >= shading.BandHigh || shading.BandHigh >= 1.0f, "grass shading BandLow must be greater than 0 and less than BandHigh, and BandHigh less than 1"
+          shading.BandSoftness <= 0.0f || shading.BandSoftness >= (shading.BandHigh - shading.BandLow) * 0.5f, "grass shading BandSoftness must be positive and less than half the band spacing"
+          shading.DiffuseFloor < 0.0f || shading.DiffuseFloor >= 1.0f, "grass shading DiffuseFloor must be within 0..1"
+          shading.SlopeBias < 0.0f, "grass shading SlopeBias must be non-negative" ]
+    match failures |> List.tryFind fst with
+    | Some (_, message) -> Error message
+    | None -> Ok ()
+
+do match validateShading defaultShading with
+    | Ok () -> ()
+    | Error message -> failwith message
+
 // ── evaluation / math ──
 
 let coverageOf (coverage: Vector4) (channel: PaintChannel) : float32 =
@@ -270,6 +340,79 @@ let windVector (wind: WindSettings) : Vector3 =
 let slopeDegrees (worldNormal: Vector3) : float32 =
     let y = max -1.0f (min 1.0f worldNormal.Y)
     MathF.Acos(y) * 180.0f / MathF.PI
+
+let rootShading (shading: GrassShading) (density: float32) : float32 =
+    let d = max 0.0f (min 1.0f (density / MaxSupportedDensity))
+    shading.RootShadeSparse + (shading.RootShadeDense - shading.RootShadeSparse) * d
+
+let bladeShading (shading: GrassShading) (density: float32) (bladeT: float32) : float32 =
+    let root = rootShading shading density
+    let t = max 0.0f (min 1.0f bladeT)
+    root + (shading.TipLighten - root) * t
+
+let transmission (shading: GrassShading) (bladeT: float32) (toward: float32) (ndl: float32) : float32 =
+    let t = max 0.0f (min 1.0f bladeT)
+    let view = max 0.0f (min 1.0f toward)
+    let n = max 0.0f (min 1.0f ndl)
+    shading.Transmission * view * view * t * t * (2.0f - n)
+
+let private smoothstep (edge0: float32) (edge1: float32) (x: float32) : float32 =
+    if edge1 <= edge0 then
+        if x < edge0 then 0.0f else 1.0f
+    else
+    let t = max 0.0f (min 1.0f ((x - edge0) / (edge1 - edge0)))
+    t * t * (3.0f - 2.0f * t)
+
+let celBand (shading: GrassShading) (ndl: float32) : float32 =
+    let n = max 0.0f (min 1.0f ndl)
+    let w = shading.BandSoftness
+    0.45f
+    + 0.25f * smoothstep (shading.BandLow - w) (shading.BandLow + w) n
+    + 0.30f * smoothstep (shading.BandHigh - w) (shading.BandHigh + w) n
+
+let pbrDiffuse (shading: GrassShading) (ndl: float32) : float32 =
+    let n = max 0.0f (min 1.0f ndl)
+    shading.DiffuseFloor + (1.0f - shading.DiffuseFloor) * n
+
+let lightingVector
+    (shading: GrassShading)
+    (worldNormal: Vector3)
+    (variation: float32)
+    (curvature: float32)
+    (identity: float32)
+    (identity2: float32)
+    (clump: float32)
+    (windDirection: Vector2)
+    (windBendRatio: float32) : Vector3 =
+    let restDir = restDirection worldNormal
+    let clumpYaw = variation * (0.25f + 0.5f * clump) * 6.2831853f
+    let clumpWidth = 0.5f + 0.65f * (clump - 0.5f)
+    let clumpTilt = variation * (clumpWidth - 0.5f) * 0.7f
+    let yawDir = Vector3(MathF.Cos clumpYaw, 1e-4f, MathF.Sin clumpYaw)
+    let side = Vector3.Normalize(Vector3.Cross(restDir, yawDir))
+    let forward = Vector3.Normalize(Vector3.Cross(side, restDir) + restDir * clumpTilt)
+    let horizontal = Vector3(forward.X, 0.0f, forward.Z)
+    let horizontalScale = horizontal.Length()
+    let leanDir = if horizontalScale > 1e-4f then horizontal / horizontalScale else Vector3(0.0f, 0.0f, 1.0f)
+    let leanMagnitude = curvature * shading.CurvatureLean + variation * (0.55f + 0.35f * clump) * shading.ClumpLean
+    let horizontalLean = leanDir * (leanMagnitude * horizontalScale * shading.LeafGain)
+    let perturbation = Vector3(identity2 - 0.5f, 0.0f, identity - 0.5f) * (shading.PerBladeLean * variation)
+    let windLean = Vector3(windDirection.X, 0.0f, windDirection.Y) * windBendRatio
+    let slope = MathF.Sqrt(worldNormal.X * worldNormal.X + worldNormal.Z * worldNormal.Z)
+    let supportBias = 1.0f + shading.SlopeBias * slope
+    worldNormal * supportBias + horizontalLean + perturbation + windLean
+
+let lightingNormal
+    (shading: GrassShading)
+    (worldNormal: Vector3)
+    (variation: float32)
+    (curvature: float32)
+    (identity: float32)
+    (identity2: float32)
+    (clump: float32)
+    (windDirection: Vector2)
+    (windBendRatio: float32) : Vector3 =
+    Vector3.Normalize(lightingVector shading worldNormal variation curvature identity identity2 clump windDirection windBendRatio)
 
 // ── bounded deterministic patch planner ──
 

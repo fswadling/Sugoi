@@ -705,6 +705,27 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   in binding order (`LayeredMaterialUniform` binding 0 before `GrassFragment` binding 1) to match
   SDL_gpu's uniform slot numbering; imported-base grass takes its base colour/factors from the
   submesh material exactly like the ground batch so the sampled ground albedo is non-zero.
+- **Directional lighting (spec 130)**: `shaders/common/grass.glsl`, `grass.vert`, `grass-pbr.frag`
+  and `grass-cel.frag` derive a geometry-coherent per-blade lighting normal (`vShadeNormal`,
+  location 1) from the same placement-relative clump/rest/curvature orientation the geometry uses
+  (mean identity `clumpYaw = variation * (0.25 + 0.5 * clump) * 2π`, clump tilt/forward, curvature
+  and clump lean) plus a world-space wind-bend term (`bend / bladeHeight`) and a subtle per-blade
+  perturbation. `SlopeBias = 3.0` scales the supporting normal by
+  `1 + SlopeBias * |worldNormal.xz|` (1 on level ground) so opposing slopes stay readable at
+  maximum curvature. `GrassShading` defaults in `core/Grass.fs` are RootShadeSparse 0.78,
+  RootShadeDense 0.40, TipLighten 1.18, Transmission 0.55, LeafGain 1.60, PerBladeLean 0.10,
+  CurvatureLean 0.45, ClumpLean 0.45, BandLow 0.58, BandHigh 0.78, BandSoftness 0.06,
+  DiffuseFloor 0.15 and SlopeBias 3.00, validated with a module-init fail-fast guard. Root shading
+  uses `vDensity` (location 9, evaluated authored/painted density / 400) so density, not height or
+  distance, drives darker roots; PBR uses `DiffuseFloor + (1 - DiffuseFloor) * ndl` and cel uses
+  three softened bands at 0.58/0.78; tip-weighted warm transmission
+  `Transmission * toward² * t² * (2 - ndl)` is the only view-dependent term (stronger backlit at
+  low sun). `render/Grass.fs` pushes a 400-byte vertex uniform (`densityScale = (1/candidate,
+  1/400, SlopeBias, 0)`, new `lean = (CurvatureLean, ClumpLean, LeafGain, PerBladeLean)`) and an
+  80-byte fragment uniform (`shading`, `banding`). Reference math (`lightingVector`,
+  `lightingNormal`, `pbrDiffuse`, `celBand`, `transmission`, `rootShading`, `bladeShading`) is
+  mirrored in `core/Grass.fs`; SC-006 performance acceptance is PBR-scoped using the existing
+  `Benchmark.fs` PBR fixture.
 - **Editing/state**: Enable/Disable/Remove grass are distinct undoable operations (Enable on a plain
   imported/project surface creates a layered base with default grass and no added declarations;
   Remove converts grass-only layered surfaces back to imported/texture while preserving paint);

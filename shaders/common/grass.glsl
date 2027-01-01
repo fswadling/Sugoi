@@ -57,4 +57,60 @@ float grassBacklight(vec3 viewToCamera, vec3 lightDirection) {
     return toward * toward;
 }
 
+// Geometry-coherent blade lighting vector (spec 130): the static lean follows the same
+// placement-relative clump yaw/tilt and curvature orientation the geometry uses (mean identity),
+// and the wind term carries the world-space gust bend. SlopeBias strengthens the supporting
+// normal on slopes; level ground has zero horizontal supporting component so its bias is 1.
+vec3 grassLightingVector(
+    vec3 worldNormal,
+    vec3 restDir,
+    float clump,
+    float identity,
+    float identity2,
+    float variation,
+    float curvature,
+    vec4 leanParams, // x CurvatureLean, y ClumpLean, z LeafGain, w PerBladeLean
+    float slopeBias,
+    vec3 windLean) {
+    float clumpYaw = variation * (0.25 + 0.5 * clump) * 6.2831853;
+    float clumpWidth = 0.5 + 0.65 * (clump - 0.5);
+    float clumpTilt = variation * (clumpWidth - 0.5) * 0.7;
+    vec3 yawDir = vec3(cos(clumpYaw), 1e-4, sin(clumpYaw));
+    vec3 side = normalize(cross(restDir, yawDir));
+    vec3 forward = normalize(cross(side, restDir) + restDir * clumpTilt);
+    vec3 horizontal = vec3(forward.x, 0.0, forward.z);
+    float horizontalScale = length(horizontal);
+    vec3 leanDir = horizontalScale > 1e-4 ? horizontal / horizontalScale : vec3(0.0, 0.0, 1.0);
+    float leanMagnitude = curvature * leanParams.x + variation * (0.55 + 0.35 * clump) * leanParams.y;
+    vec3 lean = leanDir * (leanMagnitude * horizontalScale * leanParams.z);
+    lean += vec3(identity2 - 0.5, 0.0, identity - 0.5) * (leanParams.w * variation);
+    lean += windLean;
+    float supportBias = 1.0 + slopeBias * length(worldNormal.xz);
+    return worldNormal * supportBias + lean;
+}
+
+vec3 grassLightingNormal(
+    vec3 worldNormal,
+    vec3 restDir,
+    float clump,
+    float identity,
+    float identity2,
+    float variation,
+    float curvature,
+    vec4 leanParams,
+    float slopeBias,
+    vec3 windLean) {
+    return normalize(grassLightingVector(worldNormal, restDir, clump, identity, identity2,
+        variation, curvature, leanParams, slopeBias, windLean));
+}
+
+// Softened cel grass bands (spec 130): distinct 0.45 / 0.70 / 1.00 levels with smoothstep edges.
+float grassCelBand(float ndl, vec4 banding) {
+    float n = clamp(ndl, 0.0, 1.0);
+    float w = banding.z;
+    return 0.45
+        + 0.25 * smoothstep(banding.x - w, banding.x + w, n)
+        + 0.30 * smoothstep(banding.y - w, banding.y + w, n);
+}
+
 #endif

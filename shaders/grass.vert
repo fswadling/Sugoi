@@ -10,7 +10,7 @@ layout(location = 0) in vec2 aBlade;
 layout(location = 1) in vec4 aRoot;
 
 layout(location = 0) out vec3 vWorldPos;
-layout(location = 1) out vec3 vWorldNormal;
+layout(location = 1) out vec3 vShadeNormal;
 layout(location = 2) out vec2 vImportedUV;
 layout(location = 3) out vec2 vSplatUV;
 layout(location = 4) out vec2 vMetric;
@@ -18,6 +18,7 @@ layout(location = 5) out float vBladeT;
 layout(location = 6) out float vDistanceFactor;
 layout(location = 7) out vec4 vCoverage;
 layout(location = 8) out float vClump;
+layout(location = 9) out float vDensity;
 
 struct TriangleDescriptor {
     vec4 p0;
@@ -52,7 +53,8 @@ layout(set = 1, binding = 0) uniform GrassDraw {
     vec4 quality;
     vec4 mapFootprint;
     vec4 maxExtents;
-    vec4 densityScale; // x = 1 / directory candidate density
+    vec4 densityScale; // x = 1 / candidate density, y = 1 / MaxSupportedDensity, z = SlopeBias
+    vec4 lean;          // x CurvatureLean, y ClumpLean, z LeafGain, w PerBladeLean
 } draw;
 
 #include "common/grass.glsl"
@@ -129,7 +131,7 @@ void main() {
 
     if (!eligible || !selected) {
         vWorldPos = vec3(0.0);
-        vWorldNormal = vec3(0.0, 1.0, 0.0);
+        vShadeNormal = vec3(0.0, 1.0, 0.0);
         vImportedUV = vec2(0.0);
         vSplatUV = splatUV;
         vMetric = metric;
@@ -137,6 +139,7 @@ void main() {
         vDistanceFactor = 0.0;
         vCoverage = coverage;
         vClump = 1.0;
+        vDensity = 0.0;
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
@@ -190,8 +193,14 @@ void main() {
         + windOffset
         + flutter;
 
+    // Geometry-coherent lighting normal (spec 130): static lean follows the clump/rest/curvature
+    // orientation of the blade geometry; the wind term is the world-space gust bend.
+    vec3 windLean = vec3(windDirection.x, 0.0, windDirection.y) * (bend / max(bladeHeight, 1e-4));
+    vec3 shadeNormal = grassLightingNormal(worldNormal, restDir, clump, identity, identity2,
+        variation, curvature, draw.lean, draw.densityScale.z, windLean);
+
     vWorldPos = bladePos;
-    vWorldNormal = worldNormal;
+    vShadeNormal = shadeNormal;
     vImportedUV = localUV;
     vSplatUV = splatUV;
     vMetric = metric;
@@ -199,6 +208,7 @@ void main() {
     vDistanceFactor = distanceFactor;
     vCoverage = coverage;
     vClump = mix(1.0, 0.88 + 0.24 * clump, variation);
+    vDensity = clamp(density * draw.densityScale.y, 0.0, 1.0);
     gl_Position = draw.viewProj * vec4(bladePos, 1.0);
 }
 
