@@ -291,6 +291,9 @@ type EditorState =
       // The active live sky gesture (spec 112): the edited zone and its sky before the drag, so one
       // released drag is one `SetSkydome` step. Not persisted, not itself undoable.
       SkyGesture : (string * Skydome.Settings) option
+      // The active live grass wind gesture (spec 129): the edited zone and its wind before the drag,
+      // so one released drag is one `SetWind` step. Not persisted, not itself undoable.
+      WindGesture : (string * Grass.WindSettings) option
       // The Cue panel (spec 047): which node is selected, and the reused buffer for the selected node's text.
       // The selection is the panel's and is never written into a cue; the text buffer belongs to the node
       // `CueTextPath` names — not always the selected one — and is re-seeded only while the field is not live,
@@ -426,6 +429,7 @@ let create () : EditorState =
       SkyPickError = None
       SkyPendingPanoramic = false
       SkyGesture = None
+      WindGesture = None
       CueSelection = None
       CueTextBuffer = Array.zeroCreate cueTextBufferSize
       CueTextPath = None

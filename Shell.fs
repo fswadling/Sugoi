@@ -11,9 +11,70 @@ module Shell
 #nowarn "51"  // FS0051: native pointer use
 
 open System
+open System.Numerics
 open Microsoft.FSharp.NativeInterop
 open SDL3
 open Screen
+
+/// Build the deterministic benchmark fixture: a fresh benchmark zone holding a synthetic 100 × 100 m
+/// meadow prop assigned the 400 blades/m² fixture shader. Returns the updated gameplay state and the
+/// fixture placement's grass source key (for verifying the expected workload at completion).
+let private installBenchmarkFixture (shared: SharedState.SharedState) (gameplay: GameplayState.GameplayState) (preset: Benchmark.Preset) : GameplayState.GameplayState * string =
+    let mutable state = gameplay
+    let library =
+        match Benchmark.fixtureLibrary state.Shaders with
+        | Ok library -> library
+        | Error reason -> failwithf "benchmark: fixture shader failed: %s" reason
+    do GameplayState.previewShaderLibrary library &state
+    let device = shared.Gpu.Device
+    let assets = shared.Assets
+    let positions, normals, uvs, indices = Benchmark.fixturePlane ()
+    let upload = Gpu.beginUpload device Option.None
+    let mesh = StaticMesh.create upload device positions normals uvs indices
+    Gpu.finishUpload upload
+    let bounds = Gltf.boundsOfPositions positions
+    let material = { assets.Loader.Value.DefaultMaterial with DoubleSided = true; BaseColor = Vector4(0.35f, 0.55f, 0.25f, 1.0f) }
+    let submesh : EnvironmentAsset.LoadedSubmesh =
+        { Positions = positions
+          Normals = normals
+          Uvs = uvs
+          Indices = indices
+          MaterialIndex = 0
+          Mesh = mesh
+          Material = material
+          Bounds = bounds }
+    let loaded : EnvironmentAsset.EnvironmentLoaded =
+        { Submeshes = [| submesh |]
+          Parts = [||]
+          Bounds = bounds
+          Materials = [||]
+          SubmeshBytes = 0L
+          TextureKeys = [||]
+          Revision = EnvironmentAsset.newRevision () }
+    let asset : EnvironmentAsset.EnvironmentAsset =
+        { Id = "benchmark-meadow"
+          Name = "Benchmark Meadow"
+          ModelPath = ""
+          Orientation = Quaternion.Identity
+          LocalBounds = Some bounds
+          Residency = EnvironmentAsset.Resident loaded }
+    assets.Props.["benchmark-meadow"] <- asset
+    let zoneName = "benchmark"
+    let zone = Zone.create ()
+    zone.Library <- library
+    zone.Wind <- Benchmark.fixtureWindFor preset
+    state.Zones.[zoneName] <- zone
+    state.ActiveZone <- zoneName
+    let propState : Entity.PropState =
+        { Base = Entity.baseEntity "BenchmarkMeadow" Entity.transformIdentity
+          AssetId = Some "benchmark-meadow"
+          SubmeshIndex = 0
+          SubmeshCount = 1
+          Surfaces = Surface.withWhole (Some (Surface.shaderOnly Benchmark.fixtureShaderName)) Surface.emptyAssignments
+          Paint = Option.None }
+    let ref = Zone.spawnPropState zone state.Physics assets propState
+    let sourceKey = sprintf "%s|0" (PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref))
+    state, sourceKey
 
 let run (args: string array) : int =
     // ── Initialise SDL and create the window ──
@@ -22,7 +83,15 @@ let run (args: string array) : int =
         1
     else
 
-    let window = SDL.CreateWindow("Sugoi", 1280, 720, SDL.WindowFlags.Resizable)
+    let benchmark : Benchmark.Preset option = Benchmark.parseArgs args
+    let qualitySelection = Benchmark.parseQuality args
+    match qualitySelection with
+    | Error message ->
+        do Diagnostics.reportf "benchmark: %s" message
+        1
+    | Ok qualityOverride ->
+    let windowW, windowH = match benchmark with | Some _ -> int Benchmark.ReferenceWidth, int Benchmark.ReferenceHeight | _ -> 1280, 720
+    let window = SDL.CreateWindow("Sugoi", windowW, windowH, SDL.WindowFlags.Resizable)
 
     if window = IntPtr.Zero then
         do Diagnostics.reportf "SDL_CreateWindow failed: %s" (SDL.GetError())
@@ -134,6 +203,36 @@ let run (args: string array) : int =
     let mutable frameCpuNs = 0.0
     let mutable lastFrameCpuMs = 0.0
     let mutable lastRenderedGameplay = false
+    // Benchmark state (spec 129): per-frame traversal samples and cold-start first-enable
+    // latency to the first populated visible patch set. The benchmark clock starts after the
+    // fixture is installed so hardware queries, mesh creation and GPU upload are not counted as
+    // cold grass generation or consumed from the warm-up window.
+    let benchmarkFrames = ResizeArray<float32>()
+    let mutable benchmarkColdMs = 0.0f
+    let mutable benchmarkColdRecorded = false
+    let mutable benchmarkFinished = false
+    let mutable benchmarkFixtureKey : string option = Option.None
+    let mutable benchmarkQuality = Grass.High
+    let mutable benchmarkPeakResidentPatches = 0
+    let mutable benchmarkPeakGrassDraws = 0
+    let mutable benchmarkPeakResidentBytes = 0L
+    let mutable benchmarkTraversalError = ""
+    // Default to failure so an interrupted or reporting-failed benchmark cannot exit successfully.
+    let mutable benchmarkExitCode = if benchmark.IsSome then 1 else 0
+    let benchmarkHardware = Gpu.deviceDescription device
+    match benchmark with
+    | Some preset ->
+        let config = Benchmark.configOf preset (Option.defaultValue Grass.High qualityOverride)
+        benchmarkQuality <- config.GrassQuality
+        manager.Gameplay.GrassQuality <- config.GrassQuality
+        manager.Gameplay.GrassBenchmark <- Some preset
+        manager.Gameplay.Editing <- false
+        manager.Active <- ScreenKind.Gameplay
+        let installed, sourceKey = installBenchmarkFixture manager.Shared manager.Gameplay preset
+        manager.Gameplay <- installed
+        benchmarkFixtureKey <- Some sourceKey
+    | _ -> ()
+    let benchmarkStartNs = nowNs ()
 
     // Reused color-target arrays for the scene + ImGui render passes (no
     // per-frame allocation). Invariant fields are set once here; only the
@@ -177,6 +276,9 @@ let run (args: string array) : int =
             let dtMs = (now - prevTicks) / 1e6
             prevTicks <- now
             let tStart = now
+            // Same frame-start timestamp drives camera positioning, traversal eligibility and
+            // validation so a stalled frame cannot escape the measured window.
+            let benchmarkElapsed = float32 ((now - benchmarkStartNs) / 1e9)
 
             // Complete the previous completed gameplay frame's statistics before this iteration's
             // update/draw (so the Miscellaneous panel displays one consistent frame). The wall interval
@@ -221,6 +323,14 @@ let run (args: string array) : int =
                 let service, _ = mcp.Value
                 let canServe = manager.Active = ScreenKind.Gameplay && manager.Gameplay.Editing
                 do Mcp.Service.pump canServe service manager.Shared &manager.Gameplay
+
+            // ── Benchmark camera traversal (spec 129) ──
+            match benchmark with
+            | Some _ ->
+                let mutable camera = manager.Gameplay.Camera
+                Benchmark.applyCamera benchmarkElapsed &camera
+                manager.Gameplay.Camera <- camera
+            | _ -> ()
 
             // ── Advance and draw the active screen ──
             do ScreenManager.update frame &manager
@@ -271,13 +381,15 @@ let run (args: string array) : int =
             // is measured separately from CPU command recording.
             do lap 5
     
-            do SDL.SubmitGPUCommandBuffer(cmd) |> ignore
+            let submitted = SDL.SubmitGPUCommandBuffer(cmd)
+            let frameCompletedNs = nowNs ()
+            if not submitted then do Diagnostics.reportf "gpu: frame command buffer submission failed"
     
             // ── Apply the frame's navigation request ──
             do ScreenManager.applyTransition &manager
             do lap 6
             lastFrameCpuMs <- frameCpuNs / 1e6
-            lastRenderedGameplay <- (activeAtStart = ScreenKind.Gameplay && swapchainTexture <> IntPtr.Zero)
+            lastRenderedGameplay <- (activeAtStart = ScreenKind.Gameplay && swapchainTexture <> IntPtr.Zero && submitted)
             phaseFrames <- phaseFrames + 1.0
             phaseFrameMs <- phaseFrameMs + dtMs
     
@@ -306,12 +418,76 @@ let run (args: string array) : int =
                 phaseFrameMs <- 0.0
                 lastTimingLog <- now
     
-            // ── Cap to 60 fps (vsync does not pace on this driver) ──
-            let sleepNs = targetFrameNs - (nowNs () - tStart)
-            if sleepNs > 0.0 then
-                do SDL.DelayNS(uint64 sleepNs) |> ignore
+            // ── Benchmark sampling / report ──
+            match benchmark with
+            | Some preset ->
+                let elapsed = benchmarkElapsed
+                let completedElapsed = float32 ((frameCompletedNs - benchmarkStartNs) / 1e9)
+                let frameMs = float32 ((frameCompletedNs - now) / 1e6)
+                let zone = GameplayState.activeZone manager.Gameplay
+                benchmarkPeakResidentPatches <- max benchmarkPeakResidentPatches zone.Grass.ResidentPatches
+                benchmarkPeakGrassDraws <- max benchmarkPeakGrassDraws zone.Grass.DrawCalls
+                benchmarkPeakResidentBytes <- max benchmarkPeakResidentBytes zone.Grass.ZoneBytes
+                if not benchmarkFinished then
+                    if not benchmarkColdRecorded && Benchmark.coldInWarmUp completedElapsed zone.Grass.DesiredCount zone.Grass.ResidentDesiredCount then
+                        benchmarkColdMs <- completedElapsed * 1000.0f
+                        benchmarkColdRecorded <- true
+                    if Benchmark.inTraversal elapsed then
+                        if not benchmarkColdRecorded && benchmarkTraversalError = "" then
+                            benchmarkTraversalError <- Benchmark.ColdIncompleteError
+                        let issue = Benchmark.traversalIssue lastRenderedGameplay w h
+                        if issue <> "" then
+                            if benchmarkTraversalError = "" then benchmarkTraversalError <- issue
+                        else
+                            benchmarkFrames.Add frameMs
+                    if Benchmark.traversalFinished preset completedElapsed then
+                        let frames = benchmarkFrames.ToArray()
+                        let fixtureValid =
+                            match benchmarkFixtureKey with
+                            | Some key ->
+                                match zone.Grass.Directories.TryGetValue key with
+                                | true, entry when entry.Failure.IsNone ->
+                                    entry.Directory.MaxDensity = Benchmark.ReferenceDensity
+                                    && entry.Directory.Patches.Length = Benchmark.referencePatchCount
+                                | _ -> false
+                            | Option.None -> false
+                        let sample : Benchmark.Sample =
+                            { Benchmark.FrameMs = frames
+                              Benchmark.ColdFirstEnableMs = benchmarkColdMs
+                              Benchmark.DirectoryBuildMs = zone.Grass.DirectoryBuildMs
+                              Benchmark.PatchBuildMs = zone.Grass.PatchBuildMs
+                              Benchmark.Quality = benchmarkQuality
+                              Benchmark.ResidentBytes = benchmarkPeakResidentBytes
+                              Benchmark.Evictions = zone.Grass.Evictions
+                              Benchmark.DrawCalls = benchmarkPeakGrassDraws
+                              Benchmark.PeakResidentPatches = benchmarkPeakResidentPatches
+                              Benchmark.FixtureValid = fixtureValid
+                              Benchmark.TraversalError = benchmarkTraversalError
+                              Benchmark.Hardware = benchmarkHardware }
+                        let path =
+                            if benchmarkQuality = Grass.High then sprintf "benchmark-%s.txt" (Benchmark.presetName preset)
+                            else sprintf "benchmark-%s-%s.txt" (Benchmark.presetName preset) ((Benchmark.qualityLabel benchmarkQuality).ToLowerInvariant())
+                        Benchmark.writeReport path preset sample
+                        do printfn "%s" (Benchmark.report preset sample)
+                        benchmarkExitCode <- Benchmark.exitCode preset sample
+                        benchmarkFinished <- true
+                        running <- false
+            | _ -> ()
+
+            // ── Cap to 60 fps (vsync does not pace on this driver); benchmark mode is uncapped ──
+            if benchmark.IsNone then
+                let sleepNs = targetFrameNs - (nowNs () - tStart)
+                if sleepNs > 0.0 then
+                    do SDL.DelayNS(uint64 sleepNs) |> ignore
     with ex ->
         do Diagnostics.reportf "frame failed in phase '%s': %s" phaseNames.[currentPhase] ex.Message
+
+    // An interrupted or incomplete benchmark run is invalid regardless of collected samples.
+    match benchmark with
+    | Some _ when not benchmarkFinished ->
+        do Diagnostics.reportf "benchmark interrupted before the reference traversal completed"
+        benchmarkExitCode <- 1
+    | _ -> ()
 
     // ── Shut down ──
     if mcp.IsSome then
@@ -343,4 +519,4 @@ let run (args: string array) : int =
     do SDL.DestroyWindow(window)
     do SDL.Quit()
     do printfn "SDL3 + ImGui (SDL_gpu): clean shutdown"
-    0
+    benchmarkExitCode

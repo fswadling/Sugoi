@@ -80,6 +80,8 @@ type Command =
     // Zone-level rather than an entity: the authored sky (spec 092), the pendant of `SetLight`. Pushed by
     // the Inspector's committed edits, so tuning the sky is reversible like the light.
     | SetSkydome of ZoneId : string * Previous : Skydome.Settings * Next : Skydome.Settings
+    // Zone-level grass wind (spec 129), the pendant of `SetSkydome`.
+    | SetWind of ZoneId : string * Previous : Grass.WindSettings * Next : Grass.WindSettings
     // Zone-level rather than an entity: the player designation (spec 045) — which of the zone's actors is
     // the avatar. The payload is the value `Player` already holds, so no fourth spelling of it is
     // introduced, and `Previous` is what makes undoing a re-designation restore the *previous actor*
@@ -184,6 +186,7 @@ let placeOf (cmd: Command) : string option =
     | PartMotionSet (place, _, _, _, _)
     | SetLight (place, _, _)
     | SetSkydome (place, _, _)
+    | SetWind (place, _, _)
     | SetPlayer (place, _, _) ->
         Some place
     | LayerAdd _
@@ -339,6 +342,8 @@ let rec apply (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager
         zone.Light <- next
     | SetSkydome (_, _, next) ->
         zone.Skydome <- next
+    | SetWind (_, _, next) ->
+        zone.Wind <- next
     | SetPlayer (_, _, next) ->
         zone.Player <- next
         ensurePlayerDynamic zone physics assets
@@ -457,6 +462,8 @@ let rec undo (zone: Zone) (physics: Physics.World) (assets: Assets.AssetManager)
         zone.Light <- previous
     | SetSkydome (_, previous, _) ->
         zone.Skydome <- previous
+    | SetWind (_, previous, _) ->
+        zone.Wind <- previous
     | SetPlayer (_, previous, _) ->
         zone.Player <- previous
         ensurePlayerDynamic zone physics assets

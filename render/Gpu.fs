@@ -115,6 +115,26 @@ let private gpuDeviceName (device: Device) : string =
     let name = SDL.GetStringProperty(SDL.GetGPUDeviceProperties device, "SDL.gpu.device.name", "unknown device")
     if String.IsNullOrWhiteSpace name then "unknown device" else name
 
+/// Actual selected GPU device and driver description for benchmark reports.
+let deviceDescription (device: Device) : string =
+    let properties = SDL.GetGPUDeviceProperties device
+    let read key fallback =
+        let value = SDL.GetStringProperty(properties, key, fallback)
+        if String.IsNullOrWhiteSpace value then fallback.Trim() else value.Trim()
+    let name = read "SDL.gpu.device.name" "unknown device"
+    let driver = read "SDL.gpu.device.driver_name" ""
+    let version = read "SDL.gpu.device.driver_version" ""
+    let driverInfo = read "SDL.gpu.device.driver_info" ""
+    let joined =
+        match driver, version with
+        | "", "" -> driverInfo
+        | d, "" -> d
+        | "", v -> v
+        | d, v -> sprintf "%s %s" d v
+    let os = System.Runtime.InteropServices.RuntimeInformation.OSDescription.Trim()
+    if joined = "" then sprintf "%s / %s" os name
+    else sprintf "%s / %s driver %s" os name joined
+
 /// Query the selected device for BC7 (linear + sRGB) and BC5 2D sampler support. The validation-only
 /// `FFS_SIMULATE_GPU_CAPS` override replaces only the two support booleans; it never enables a
 /// fallback or compatibility mode.
@@ -175,14 +195,17 @@ let createBuffer (device: Device) (usage: SDL.GPUBufferUsageFlags) (byteSize: ui
     info.Usage <- usage
     info.Size <- byteSize
     info.Props <- 0u
-    match stats with
-    | Some stats ->
-        let t0 = tstamp ()
-        let buffer = SDL.CreateGPUBuffer(device, &info)
-        stats.CreateNs <- stats.CreateNs + (tstamp () - t0)
-        stats.Creates <- stats.Creates + 1
-        buffer
-    | None -> SDL.CreateGPUBuffer(device, &info)
+    let buffer =
+        match stats with
+        | Some stats ->
+            let t0 = tstamp ()
+            let created = SDL.CreateGPUBuffer(device, &info)
+            stats.CreateNs <- stats.CreateNs + (tstamp () - t0)
+            stats.Creates <- stats.Creates + 1
+            created
+        | None -> SDL.CreateGPUBuffer(device, &info)
+    if device <> IntPtr.Zero && buffer = IntPtr.Zero then failwithf "gpu: failed to create buffer (%A, %d bytes)" usage byteSize
+    buffer
 
 // Release a GPU buffer, if one was created.
 let releaseBuffer (device: Device) (buffer: Buffer) : unit =
@@ -501,50 +524,62 @@ let abortUpload (batch: UploadBatch) : unit =
 // attributed to the caller-supplied stats (`None` outside a measured load; this path is not part of
 // the measured per-asset cursor line).
 let private uploadBufferOnceCore (device: Device) (dst: Buffer) (data: byte array) (dataOffset: int) (length: int) (stats: UploadStats option) : unit =
+    if length <= 0 then () else
+    if dst = IntPtr.Zero then failwith "gpu: cannot upload into an empty buffer" else
     let measure () = match stats with Some _ -> tstamp () | None -> 0L
     let t0 = measure ()
     let transfer = createTransferBuffer device (uint32 length)
-    let mapped = SDL.MapGPUTransferBuffer(device, transfer, false)
-    match stats with
-    | Some stats ->
-        stats.StageNs <- stats.StageNs + (tstamp () - t0)
-        stats.StageBuffers <- stats.StageBuffers + 1
-    | None -> ()
-    let t1 = measure ()
-    Marshal.Copy(data, dataOffset, mapped, length)
-    match stats with
-    | Some stats ->
-        stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t1)
-        stats.Copies <- stats.Copies + 1
-    | None -> ()
-    SDL.UnmapGPUTransferBuffer(device, transfer)
-    let cmd = SDL.AcquireGPUCommandBuffer(device)
-    let t2 = measure ()
+    if transfer = IntPtr.Zero then failwithf "gpu: failed to create upload transfer buffer (%d bytes)" length
     try
-        let copyPass = SDL.BeginGPUCopyPass(cmd)
-        let mutable loc = SDL.GPUTransferBufferLocation()
-        loc.TransferBuffer <- transfer
-        loc.Offset <- 0u
-        let mutable region = SDL.GPUBufferRegion()
-        region.Buffer <- dst
-        region.Offset <- 0u
-        region.Size <- uint32 length
-        SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
-        SDL.EndGPUCopyPass(copyPass)
-        SDL.SubmitGPUCommandBuffer(cmd) |> ignore
+        let mapped = SDL.MapGPUTransferBuffer(device, transfer, false)
+        if mapped = IntPtr.Zero then failwithf "gpu: failed to map upload transfer buffer (%d bytes)" length
         match stats with
         | Some stats ->
-            stats.SubmitNs <- stats.SubmitNs + (tstamp () - t2)
-            stats.Submissions <- stats.Submissions + 1
+            stats.StageNs <- stats.StageNs + (tstamp () - t0)
+            stats.StageBuffers <- stats.StageBuffers + 1
         | None -> ()
-    with _ ->
-        SDL.CancelGPUCommandBuffer(cmd) |> ignore
-        reraise ()
-    let t3 = measure ()
-    SDL.ReleaseGPUTransferBuffer(device, transfer)
-    match stats with
-    | Some stats -> stats.StageNs <- stats.StageNs + (tstamp () - t3)
-    | None -> ()
+        try
+            let t1 = measure ()
+            Marshal.Copy(data, dataOffset, mapped, length)
+            match stats with
+            | Some stats ->
+                stats.MemcpyNs <- stats.MemcpyNs + (tstamp () - t1)
+                stats.Copies <- stats.Copies + 1
+            | None -> ()
+        finally
+            SDL.UnmapGPUTransferBuffer(device, transfer)
+        let cmd = SDL.AcquireGPUCommandBuffer(device)
+        if cmd = IntPtr.Zero then failwith "gpu: failed to acquire upload command buffer"
+        let t2 = measure ()
+        let mutable submitted = false
+        try
+            let copyPass = SDL.BeginGPUCopyPass(cmd)
+            if copyPass = IntPtr.Zero then failwith "gpu: failed to begin upload copy pass"
+            let mutable loc = SDL.GPUTransferBufferLocation()
+            loc.TransferBuffer <- transfer
+            loc.Offset <- 0u
+            let mutable region = SDL.GPUBufferRegion()
+            region.Buffer <- dst
+            region.Offset <- 0u
+            region.Size <- uint32 length
+            SDL.UploadToGPUBuffer(copyPass, &loc, &region, false)
+            SDL.EndGPUCopyPass(copyPass)
+            submitted <- true
+            if not (SDL.SubmitGPUCommandBuffer cmd) then failwith "gpu: failed to submit upload command buffer"
+            match stats with
+            | Some stats ->
+                stats.SubmitNs <- stats.SubmitNs + (tstamp () - t2)
+                stats.Submissions <- stats.Submissions + 1
+            | None -> ()
+        with _ ->
+            if not submitted then SDL.CancelGPUCommandBuffer(cmd) |> ignore
+            reraise ()
+    finally
+        let t3 = measure ()
+        SDL.ReleaseGPUTransferBuffer(device, transfer)
+        match stats with
+        | Some stats -> stats.StageNs <- stats.StageNs + (tstamp () - t3)
+        | None -> ()
 
 let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: UploadStats option) : unit =
     do uploadBufferOnceCore device dst data 0 data.Length stats
@@ -553,14 +588,22 @@ let uploadBufferOnce (device: Device) (dst: Buffer) (data: byte array) (stats: U
 // shader reads from a storage buffer (the bone palette, the morph offsets).
 let createStorageBuffer (device: Device) (data: byte array) (stats: UploadStats option) : Buffer =
     let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 data.Length) stats
-    do uploadBufferOnce device buffer data stats
-    buffer
+    try
+        do uploadBufferOnce device buffer data stats
+        buffer
+    with _ ->
+        releaseBuffer device buffer
+        reraise ()
 
 // Upload a byte range of `data` directly (used for the embedded morph geometry slice).
 let createStorageBufferSlice (device: Device) (data: byte array) (offset: int) (length: int) (stats: UploadStats option) : Buffer =
     let buffer = createBuffer device SDL.GPUBufferUsageFlags.GraphicsStorageRead (uint32 length) stats
-    do uploadBufferOnceCore device buffer data offset length stats
-    buffer
+    try
+        do uploadBufferOnceCore device buffer data offset length stats
+        buffer
+    with _ ->
+        releaseBuffer device buffer
+        reraise ()
 
 // ── uniform helpers (shared by Mesh + ActorRender) ──
 
@@ -971,6 +1014,84 @@ let createSkydomePipeline (device: Device) (swapchainFormat: SDL.GPUTextureForma
 let createSkydomePanoramicPipeline (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : Pipeline =
     createSkyPipeline device swapchainFormat depthFormat "shaders/skydome_pano.frag.spv" 1u
 
+// ── grass pipelines (spec 129) ──
+
+[<Struct>]
+type GrassPipelineSet =
+    { GrassPbr : Pipeline
+      GrassCel : Pipeline }
+
+// Opaque double-sided depth-tested/written blade pipeline: slot 0 is the shared blade template
+// (two shorts per vertex: side -1/1, t 0/1), slot 1 the 16-byte root instance record. The vertex
+// stage declares one uniform block, one descriptor storage buffer and one paint sampler; the
+// fragment stage declares the layered material uniform plus the grass fragment uniform and the
+// exact layered sampler counts (11 PBR / 7 cel).
+let private createGrassPipeline
+    (device: Device)
+    (vertexShader: Shader)
+    (swapchainFormat: SDL.GPUTextureFormat)
+    (depthFormat: SDL.GPUTextureFormat)
+    (fragmentPath: string)
+    (fragmentSamplers: uint32) : Pipeline =
+    let fragmentShader = loadShader device SDL.GPUShaderStage.Fragment fragmentPath 2u 0u fragmentSamplers
+
+    let mutable templateDesc = SDL.GPUVertexBufferDescription()
+    templateDesc.Slot <- 0u
+    templateDesc.Pitch <- 8u
+    templateDesc.InputRate <- SDL.GPUVertexInputRate.Vertex
+    templateDesc.InstanceStepRate <- 0u
+
+    let mutable rootDesc = SDL.GPUVertexBufferDescription()
+    rootDesc.Slot <- 1u
+    rootDesc.Pitch <- 16u
+    rootDesc.InputRate <- SDL.GPUVertexInputRate.Instance
+    rootDesc.InstanceStepRate <- 0u
+
+    let mutable bladeAttr = SDL.GPUVertexAttribute()
+    bladeAttr.Location <- 0u
+    bladeAttr.BufferSlot <- 0u
+    bladeAttr.Format <- SDL.GPUVertexElementFormat.Float2
+    bladeAttr.Offset <- 0u
+
+    let mutable rootAttr = SDL.GPUVertexAttribute()
+    rootAttr.Location <- 1u
+    rootAttr.BufferSlot <- 1u
+    rootAttr.Format <- SDL.GPUVertexElementFormat.Float4
+    rootAttr.Offset <- 0u
+
+    let mutable raster = SDL.GPURasterizerState()
+    raster.FillMode <- SDL.GPUFillMode.Fill
+    raster.CullMode <- SDL.GPUCullMode.None
+    raster.FrontFace <- SDL.GPUFrontFace.CounterClockwise
+
+    let mutable ms = SDL.GPUMultisampleState()
+    ms.SampleCount <- SampleCount
+    ms.SampleMask <- 0u
+
+    let mutable depth = SDL.GPUDepthStencilState()
+    depth.EnableDepthTest <- true
+    depth.EnableDepthWrite <- true
+    depth.CompareOp <- SDL.GPUCompareOp.LessOrEqual
+
+    let mutable colorTarget = SDL.GPUColorTargetDescription()
+    colorTarget.Format <- swapchainFormat
+
+    let pipeline =
+        createGraphicsPipeline device vertexShader fragmentShader SDL.GPUPrimitiveType.TriangleList [| templateDesc; rootDesc |] [| bladeAttr; rootAttr |] [| colorTarget |] raster ms (ValueSome depth) depthFormat
+    do SDL.ReleaseGPUShader(device, fragmentShader)
+    pipeline
+
+let private createGrassPipelines (device: Device) (swapchainFormat: SDL.GPUTextureFormat) (depthFormat: SDL.GPUTextureFormat) : GrassPipelineSet =
+    let vertexShader = loadShader device SDL.GPUShaderStage.Vertex "shaders/grass.vert.spv" 1u 1u 1u
+    if vertexShader = IntPtr.Zero then failwith "gpu: failed to load grass vertex shader"
+    try
+        let pbr = createGrassPipeline device vertexShader swapchainFormat depthFormat "shaders/grass-pbr.frag.spv" 11u
+        let cel = createGrassPipeline device vertexShader swapchainFormat depthFormat "shaders/grass-cel.frag.spv" 7u
+        if pbr = IntPtr.Zero || cel = IntPtr.Zero then failwith "gpu: failed to create grass pipelines"
+        { GrassPbr = pbr; GrassCel = cel }
+    finally
+        do SDL.ReleaseGPUShader(device, vertexShader)
+
 // ── GPU context (pipeline + depth texture) ──
 
 [<Struct>]
@@ -980,6 +1101,7 @@ type Gpu =
       DepthFormat : SDL.GPUTextureFormat
       ActorPipelines : ActorPipelineSet
       StaticPipelines : StaticPipelineSet
+      GrassPipelines : GrassPipelineSet
       SkydomePipeline : Pipeline
       SkydomePanoramicPipeline : Pipeline
       mutable MsaaTexture : Texture
@@ -1001,6 +1123,7 @@ let create (device: Device) (swapchainFormat: SDL.GPUTextureFormat) : Gpu =
       DepthFormat = depthFormat
       ActorPipelines = actorPipelines
       StaticPipelines = createStaticPipelines device swapchainFormat depthFormat
+      GrassPipelines = createGrassPipelines device swapchainFormat depthFormat
       SkydomePipeline = createSkydomePipeline device swapchainFormat depthFormat
       SkydomePanoramicPipeline = createSkydomePanoramicPipeline device swapchainFormat depthFormat
       MsaaTexture = IntPtr.Zero
@@ -1085,6 +1208,10 @@ let destroy (g: Gpu) : unit =
     releaseCull g.StaticPipelines.TextureCelOpaque
     releaseCull g.StaticPipelines.LayeredPbrOpaque
     releaseCull g.StaticPipelines.LayeredCelOpaque
+    if g.GrassPipelines.GrassPbr <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.GrassPipelines.GrassPbr)
+    if g.GrassPipelines.GrassCel <> IntPtr.Zero then
+        do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.GrassPipelines.GrassCel)
     if g.SkydomePipeline <> IntPtr.Zero then
         do SDL.ReleaseGPUGraphicsPipeline(g.Device, g.SkydomePipeline)
     if g.SkydomePanoramicPipeline <> IntPtr.Zero then

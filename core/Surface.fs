@@ -45,7 +45,8 @@ type LayeredSurface =
       Alpha : LayeredTexture option
       Channels : ChannelDeclaration array
       Roughness : ScalarBinding option
-      Metallic : ScalarBinding option }
+      Metallic : ScalarBinding option
+      Grass : Grass.GrassEffect option }
 
 type Expression =
     | Imported
@@ -349,7 +350,8 @@ let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
     match duplicateFailure with
     | Some reason -> Error reason
     | None ->
-    if channels.IsEmpty && explicit.Length = 0 then Error "a layered surface requires at least one texture layer or declaration" else
+    let hasContent = not channels.IsEmpty || explicit.Length > 0 || layered.Roughness.IsSome || layered.Metallic.IsSome || layered.Grass.IsSome
+    if not hasContent then Error "a layered surface requires at least one texture layer, declaration, scalar binding or grass effect" else
     let mutable textureFailure = None
     let mutable k = 0
     while textureFailure.IsNone && k < channels.Length do
@@ -377,7 +379,34 @@ let validateLayeredSurface (layered: LayeredSurface) : Result<unit, string> =
         | Some binding -> validateScalarBinding (0.0f, 1.0f) declarations binding
     match metallicResult with
     | Error reason -> Error (sprintf "metallic: %s" reason)
-    | Ok () -> Ok ()
+    | Ok () ->
+    match layered.Grass with
+    | None -> Ok ()
+    | Some grass ->
+        let declared = declarations |> Array.map (fun declaration -> declaration.Channel) |> Array.toList
+        match Grass.validateEffect declared grass with
+        | Error reason -> Error (sprintf "grass: %s" reason)
+        | Ok () -> Ok ()
+
+/// Whether a layered surface has any content beyond an optional grass effect.
+let layeredHasContentBeyondGrass (layered: LayeredSurface) : bool =
+    not (layeredChannels layered).IsEmpty
+    || layered.Channels.Length > 0
+    || layered.Roughness.IsSome
+    || layered.Metallic.IsSome
+
+/// Remove the grass effect (spec 129): clear it and, when grass was the only layered content,
+/// convert back to the equivalent imported or texture expression while keeping all other content.
+let removeGrass (expression: Expression) : Expression =
+    match expression with
+    | Layered layered ->
+        let remaining = { layered with Grass = None }
+        if layeredHasContentBeyondGrass layered then Layered remaining
+        else
+            match layered.Base with
+            | ImportedBase -> Imported
+            | ProjectBase texture -> Texture (texture.Resource, texture.TileMetres)
+    | other -> other
 
 let validateExpression (expression: Expression) : Result<unit, string> =
     match expression with

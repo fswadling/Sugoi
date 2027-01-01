@@ -382,3 +382,22 @@ let ``an existing conflicting assignment can be repaired by the proposed assignm
         match result.UpdatedPaint with
         | Some (SplatMap.Painted updated) -> Assert.Equal<byte array>(map.Weights, updated.Weights)
         | _ -> Assert.Fail "repair must preserve the stored paint"
+
+[<Fact>]
+let ``grass painted settings are listed as consumers for disabled PBR and cel layers`` () =
+    let effect =
+        { Grass.defaultEffect with
+            Enabled = false
+            Density = Grass.Painted (Red, 0.0f, 400.0f)
+            Height = Grass.Painted (Red, 0.1f, 0.7f) }
+    let layered = TestSupport.grassSurface ImportedBase [| TestSupport.declaration Red "Density" Independent |] effect
+    for lighting in [ Pbr; Cel ] do
+        let consumers = PaintRoles.consumersOfWithLighting lighting 0 layered
+        Assert.Contains((Red, PaintRoles.GrassSetting (0, "Density", 0.0f, 400.0f)), consumers)
+        Assert.Contains((Red, PaintRoles.GrassSetting (0, "Height", 0.1f, 0.7f)), consumers)
+    match PaintRoles.targetChannelsWith [ 0, layered, Cel ] with
+    | Ok channels ->
+        let red = channels |> Array.find (fun channel -> channel.Channel = Red)
+        Assert.True(red.Used)
+        Assert.Contains(PaintRoles.GrassSetting (0, "Density", 0.0f, 400.0f), red.Consumers)
+    | Error reason -> Assert.Fail reason

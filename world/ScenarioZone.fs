@@ -70,6 +70,7 @@ let captureStaging (zone: Zone) : ZoneStaging =
     { Layers = Zone.captureLayers zone |> Array.map ZoneTemplate.layerTemplateOf
       Light = zone.Light
       Skydome = zone.Skydome
+      Wind = zone.Wind
       Props = Zone.captureProps zone |> Array.map snd }
 
 // ── Semantic staging equality (spec 127): a restored paint map may be a new instance with
@@ -112,6 +113,7 @@ let private sameLayerTemplate (a: LayerTemplate) (b: LayerTemplate) : bool =
 let sameStaging (a: ZoneStaging) (b: ZoneStaging) : bool =
     a.Light = b.Light
     && a.Skydome = b.Skydome
+    && a.Wind = b.Wind
     && a.Layers.Length = b.Layers.Length
     && Array.forall2 sameLayerTemplate a.Layers b.Layers
     && a.Props.Length = b.Props.Length

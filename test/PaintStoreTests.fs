@@ -145,7 +145,7 @@ let ``failed layered array rebuild keeps the previous bindings live`` () =
         let texture : Surface.LayeredTexture = { Resource = resource; TileMetres = 1.0f }
         let composition : Surface.Composition =
             { Lighting = Surface.Pbr
-              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
+              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
         match ShaderLibrary.tryCreate "L" composition ShaderLibrary.empty with
         | Ok library -> library
         | Error reason -> failwith reason
@@ -188,7 +188,7 @@ let ``only required layered definition and paint pairs build bindings`` () =
     let composition () : Surface.Composition =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = 1.0f }
         { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
+          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
     let definition (name: string) =
         match ShaderLibrary.tryCreate name (composition ()) ShaderLibrary.empty with
         | Ok library -> library
@@ -232,7 +232,7 @@ let ``rename preflight reuses cached arrays through projected required pairs`` (
     let composition : Surface.Composition =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = 1.0f }
         { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
+          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
     let original =
         match ShaderLibrary.tryCreate "Old" composition ShaderLibrary.empty with
         | Ok value -> value
@@ -280,7 +280,7 @@ let ``cached layer arrays are reused without touching source pixels`` () =
         let texture : Surface.LayeredTexture = { Resource = "a"; TileMetres = tile }
         let composition : Surface.Composition =
             { Lighting = Surface.Pbr
-              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
+              Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = None; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
         match ShaderLibrary.tryCreate "L" composition ShaderLibrary.empty with
         | Ok library -> library
         | Error reason -> failwith reason

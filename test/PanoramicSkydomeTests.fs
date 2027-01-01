@@ -262,11 +262,12 @@ let private scenarioZoneWith (staging: ZoneTemplate.ZoneStaging) : ScenarioZone 
       Triggers = [||] }
 
 let private envLessStaging (sky: Skydome.Settings) : ZoneTemplate.ZoneStaging =
-    { Layers = [||]; Light = Texture.defaultLight; Skydome = sky; Props = [||] }
+    { Layers = [||]; Light = Texture.defaultLight; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
 
 let private modeLessZone (enabled: bool) : Project.ZoneDto =
     { Staging =
         { Layers = Some [||]
+          Wind = None
           Environment = None
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = { X = 1.0f; Y = 0.5f; Z = 0.25f }; Ambient = 0.2f }
           Skydome =
@@ -290,7 +291,7 @@ let private withCleanDiagnostics (run: unit -> unit) : unit =
 [<Fact>]
 let ``project skies without a mode map enabled to procedural and disabled to disabled`` () =
     let legacy : Project.Project =
-        { Version = 11
+        { Version = 12
           Textures = None
           Shaders = [||]
           DefaultActorShader = None
@@ -325,7 +326,7 @@ let ``all sky fields round-trip through project save and scenario staging`` () =
           Parts = [||]
           PartMotions = Map.empty }
     let islandStaging : ZoneTemplate.ZoneStaging =
-        { Layers = [| layer |]; Light = Texture.defaultLight; Skydome = otherSky; Props = [||] }
+        { Layers = [| layer |]; Light = Texture.defaultLight; Skydome = otherSky; Props = [||]; Wind = Grass.defaultWind }
     let contents : ScenarioContents =
         { Zones = Map.ofList [ "start", start; "island", scenarioZoneWith islandStaging ]; Cue = Fin }
     let registry = setContents "Intro" (Some contents) (create ())

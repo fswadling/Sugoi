@@ -246,6 +246,7 @@ let ``a restored zone promotes a kinematic designated player`` () =
     let actorState = { Base = entity "npc"; AssetId = "aiko"; ShowCollider = false; Physics = kinematicPhysics; Shader = None }
     let contents : Zone.ZoneContents =
         { Instance = Zone.newInstance ()
+          Wind = Grass.defaultWind
           Actors = [ ref, actorState ]
           Props = []
           Waypoints = []

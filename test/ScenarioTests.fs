@@ -484,3 +484,10 @@ let ``registration captures dormant paint roles and staging equality compares th
     match reProp.Paint with
     | Some (SplatMap.Painted updated) -> Assert.Equal(SplatMap.allBlendRoles, updated.Roles)
     | _ -> Assert.Fail "re-registration must capture updated roles"
+
+[<Fact>]
+let ``staging equality distinguishes zone wind`` () =
+    let calm = { ZoneTemplate.empty with Wind = Grass.defaultWind }
+    let windy = { ZoneTemplate.empty with Wind = { Grass.defaultWind with DirectionDegrees = 90.0f; SpeedMetresPerSecond = 4.0f; Strength = 0.6f } }
+    Assert.True(ScenarioZone.sameStaging calm { ZoneTemplate.empty with Wind = Grass.defaultWind })
+    Assert.False(ScenarioZone.sameStaging calm windy)

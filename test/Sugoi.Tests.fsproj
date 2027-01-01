@@ -65,11 +65,15 @@
     <Compile Include="PlayerTests.fs" />
     <Compile Include="SystemsTests.fs" />
     <Compile Include="GameplayStateTests.fs" />
+    <Compile Include="BenchmarkTests.fs" />
     <!-- Actors addressed by name (spec 072): the resolver scans the present places, a name is a label, and the
          real spawn path runs headlessly against a fabricated actor asset. -->
     <Compile Include="ActorNameTests.fs" />
     <Compile Include="EnvironmentBatchTests.fs" />
+    <Compile Include="GrassBatchTests.fs" />
+    <Compile Include="GrassIntegrationTests.fs" />
     <Compile Include="SplatMapTests.fs" />
+    <Compile Include="GrassTests.fs" />
     <Compile Include="PaintStoreTests.fs" />
     <Compile Include="PaintTargetTests.fs" />
     <Compile Include="PaintRolesTests.fs" />

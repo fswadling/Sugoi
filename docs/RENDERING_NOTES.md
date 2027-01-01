@@ -648,3 +648,215 @@ bindings and per-paint-reference retained roles; format 10 is rejected.
   diagnostics. Full investigation,
   measurements, external evidence and the implementation plan live in
   `docs/RENDER_PERFORMANCE.md`.
+
+
+## Procedural grass (spec 129)
+
+A shared layered PBR/cel surface carries an optional grass effect (`Grass Some`, format 12); zone
+wind lives in staging (`Wind`). Grass is a separate opaque double-sided depth-tested/depth-written
+pass drawn after opaque environment/props and actors, before transparent geometry.
+
+- **Patch lattice**: `core/Grass.fs` clips each submesh's local triangles to an 8 m placement-relative
+  local XYZ grid (cell extents `8 / scaleAxis`, half-open `[min, max)` ownership so boundary-coplanar
+  pieces belong to one cell) before allocating the fixed `worldArea * 400` candidate lattice with
+  deterministic fractional carry, so candidate identity/priorities are density-independent and
+  increasing density always keeps existing roots (FR-005). A per-source capacity rung selects the
+  monotonic root subset (`priority <= capacity / 400`) while selection thresholds remain
+  `density / 400` in the CPU prefix and vertex shader; density edits never rebuild the directory
+  and crossing a rung extends patches progressively without evicting the old ones first. A
+  descriptor split across patches merges its bounds into every receiving patch. CPU root records
+  are discarded after upload; only the count and compact priority lookup remain resident. Phase priority is `frac((j + U_triangle)/n)` from a stable triangle hash cached per clipped triangle with a
+  separate spatial sample; roots sorted ascending retain a compact floor-rounded `uint16`
+  `PriorityLookup` with an inclusive threshold bucket (`prefixCountForThreshold`) and exact
+  vertex-shader rejection.
+- **Residency/budgets**: `world/GrassBatch.fs` keeps per-placement/submesh directories bounded by
+  16 MiB (permanent `LimitExceeded`/`AllocationFailed` vs temporary `BudgetBlocked` auto-retry),
+  retains `ClippedTriangles` for lazy generation and post-eviction regeneration, and admits a
+  ranked desired resident set within 128 MiB zone / 256 MiB global budgets with deterministic
+  eviction, stationary zero-churn, background caps (2 patches / 32,768 roots) and interactive caps
+  (32 / 1,048,576) for brush regions and shared-edit activation; interactive activation stays
+  pending until its affected patches are generated or no longer desired, and includes density
+  binding changes such as switching painted channels. Configured disabled grass sources remain
+  tracked as inactive and newly added/enabled grass recorded during shader-library surface refresh
+  is activated explicitly, so editor enablement enters the interactive tier. Density edits within a
+  lattice rung reuse the directory/roots; crossing a rung grows it and progressively replaces
+  resident patches while old ones remain visible. CPU root records are discarded after upload,
+  retaining only the root count and compact priority lookup. Translation/rigid rotation reuse
+  local directories/roots with tolerance-compared scale (rotation rounding does not trigger
+  rebuilds); scale/geometry changes regenerate deterministically; PBR/cel switches are in the
+  source hash and update the resident technique/pipeline selection. Sources disappearing (grass
+  disabled/hidden/unloaded) are marked inactive so re-enabling them regains interactive priority.
+  Directory construction accounts all retained metadata separately for CPU and GPU storage
+  (112 B GPU + 72 B CPU clipped descriptor + 8 B hash, patch descriptors and segments) and
+  aborts with `LimitExceeded` as soon as the 16 MiB cap is crossed or the final retained size
+  exceeds it; nothing partial is retained, and budget-blocked/failed directories drop their
+  CPU geometry and keep only the failure reason and required byte count. Cached triangle hashes
+  and per-capacity patch root counts keep camera-motion residency planning allocation-free.
+  Admission reserves existing resident buffer bytes until shrinking replacements are installed,
+  prioritises memory-releasing replacements first, and reports directory/allocation failures
+  once through the process diagnostics tally.
+- **GPU/pipelines**: `render/Grass.fs` plus `Gpu.GrassPipelineSet` (`GrassPbr` 11 samplers, `GrassCel`
+  7) bind a shared 3-segment blade template (slot 0), 16-byte root records (slot 1, instance rate),
+  a descriptor storage buffer (vertex storage slot 0), the paint splat (vertex sampler 0) and the
+  existing layered material binding/samplers. `shaders/grass.vert`, `grass-pbr.frag`, `grass-cel.frag`
+  and `common/grass.glsl` evaluate bindings, slope/distance selection, tapered curved blades, zone
+  wind gusts, LOD width compensation/far fade and root/tip stylised shading; `layered-material.glsl`
+  gains `layeredGroundAlbedo` without changing ground output. Fragment uniform blocks are declared
+  in binding order (`LayeredMaterialUniform` binding 0 before `GrassFragment` binding 1) to match
+  SDL_gpu's uniform slot numbering; imported-base grass takes its base colour/factors from the
+  submesh material exactly like the ground batch so the sampled ground albedo is non-zero.
+- **Editing/state**: Enable/Disable/Remove grass are distinct undoable operations (Enable on a plain
+  imported/project surface creates a layered base with default grass and no added declarations;
+  Remove converts grass-only layered surfaces back to imported/texture while preserving paint);
+  constant scalar bindings remain valid layered content. Zone wind is a `SetWind` command with live
+  preview; global quality (`Low/Medium/High/Ultra`, default High) is runtime-only in `MiscPanel`.
+  Interactive paint patches come from the active stroke's latest brush and accumulated dirty texel
+  bounds transformed into world space through the target's world transform (translation, rotation
+  and non-uniform scale); current brush intersections rank ahead of retained pending brush work and
+  are ordered by distance from the latest world brush position, and pending work retains its brush
+  distance alongside interactive priority after the stroke is released until generated or no longer
+  desired.
+- **Benchmark mode**: `state/Benchmark.fs` + `Shell.fs` `--benchmark-early` / `--benchmark-final`
+  disable the 60 FPS limiter, set a 1920 x 1080 window (fullscreen on Wayland sessions via KWin,
+  and run with `SDL_VIDEO_DRIVER=x11` on XWayland because native Wayland present is refresh-paced), drive the fixed 10 s warm-up + 60 s camera
+  traversal (opening pose `(10, 1.7, 10)` facing +X, walk to `(90, 1.7, 10)`, turn, return), record
+  per-frame times, cold first-enable latency to the first populated visible patch set, directory
+  construction and patch root generation latency, resident bytes/evictions/draw counts and write
+  `benchmark-<preset>.txt`. `--benchmark-quality low|medium|high|ultra` overrides the final
+  preset's grass quality (writing `benchmark-<preset>-<quality>.txt`; High keeps
+  `benchmark-final.txt`). Every report prints the resolved `quality:` and the fixed `camera route:`
+  (opening position/facing, eye height, traversal endpoints and durations). Reports record the actual selected
+  GPU/driver queried from the SDL GPU device properties plus the OS. On the reference system
+  (Arch Linux, i5-1235U, MX550 driver 620.85.02) the early checkpoint measures the basic renderer
+  before appearance work; `--benchmark-final` is the SC-005 acceptance run (>=95% frames within
+  16.67 ms at High). Measurements are recorded by the run on that machine. Benchmark exit status
+  is 1 for an invalid sample; the final preset exits 0 for a passing SC-005 sample and 2 for a
+  valid sample that misses the SC-005 target; the early checkpoint has no acceptance target and
+  exits 0 for any valid sample, reporting `SC-005 acceptance: not applicable` alongside its
+  frame-time, cold first-enable, directory build and patch build latency measurements; a final
+  run at a non-High quality also exits 0 and reports `SC-005 acceptance: not applicable (quality
+  <label> is not the High reference)` because it records detail/range comparisons. GPU
+  creation/upload paths validate allocations and release partial buffers
+  on failure. Every measured traversal frame must render the gameplay scene at the 1920 x 1080
+  reference resolution; skipped frames, resized swapchains and interrupted runs invalidate the
+  benchmark (interrupted runs exit non-zero). The benchmark clock starts immediately after fixture
+  installation, so hardware identification, mesh creation and GPU upload are excluded from the
+  warm-up window and cold first-enable latency. Cold first-enable latency is only accepted while the
+  warm-up holds the opening camera pose, and the benchmark only counts as complete after its report
+  is written. Camera positioning, traversal eligibility and frame validation share the frame-start
+  timestamp, and each sampled frame records its own completed duration before the deadline check
+  finalises the run.
+
+### Grass performance measurements (spec 129)
+
+GPU optimisation pass after the first failed SC-005 run (all on the reference Arch Linux / i5-1235U /
+NVIDIA GeForce MX550 driver 620.85.2.0, Release build, 1920 x 1080 window, final preset, fixed route):
+
+- Blade template is a 3-row tapered strip (2 segments, 6 vertices, 4 triangles) with the curved
+  spine from root to tip kept. Measured alternatives on the reference GPU (X11 uncapped, final
+  preset): the original 4-row strip (8 vertices, 6 triangles) measured 12.6-13.2 ms average with
+  86.3-92.1% of frames within 16.67 ms (SC-005 miss); a single tapered triangle (3 vertices,
+  1 triangle) measured 9.0-10.3 ms with 99.5-99.8% (pass) but drops the curved spine; the 3-row
+  strip measures 10.5-11.5 ms with 99.2-99.6% of frames within 16.67 ms (SC-005 pass, exit 0).
+- Fragment stage uses the root coverage interpolated from the vertex stage (`vCoverage`) instead of
+  re-sampling the splat map per fragment, stops re-normalising the root normal, and only evaluates
+  the far-fade ground gamma blend once `vDistanceFactor < 0.45`.
+- Vertex stage reads feature flags from the previously unused `maxExtents` uniform: the paint map is
+  sampled only when at least one binding is Painted or the ground has an enabled texture layer
+  whose blended albedo reads coverage (`x`), the slope limit arrives as a
+  CPU-precomputed cosine (`y`, no per-vertex `acos`), and the metric basis is evaluated only when
+  the layered material needs metric UVs (`z`: project base or enabled layers).
+- An earlier fragment-only probe proved the per-fragment ground albedo texture fetch alone cost
+  ~1.3 ms of the ~13.6 ms frame.
+
+Measured `--benchmark-final` results (10 s warm-up + 60 s traversal, 100 x 100 m meadow at
+400 blades/m², High):
+
+| Environment | avg ms | p50 ms | p95 ms | p99 ms | <=16.67 ms | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| Uncapped before optimisation (nested virtual output) | 13.64 | 14.36 | 19.69 | 22.81 | 78.49% | valid, miss |
+| Uncapped after optimisation, single-triangle iteration (nested virtual output) | 10.26-10.86 | 10.63-11.43 | 18.69-19.63 | 21.08-22.29 | 87.2-89.4% | valid, miss (jitter-bound) |
+| Real KDE Wayland session after optimisation | 15.43 | 16.59 | 17.17 | 22.16 | 58.28% | valid, miss |
+
+- Cold first-enable latency ~1.4-1.7 s (directory build ~14-18 ms, patch build ~0.8-0.9 s), ~31 MB
+  resident, 160 evictions, 64-68 draw calls, 67-68 peak resident patches. Per-frame CPU work is
+  ~0.4-0.5 ms; the rest of each frame is GPU/present wait (`acquire`).
+- The real KDE Wayland session paces presentation at the 60 Hz compositor cadence: `acquire` holds
+  ~15.4 ms and frames are pinned to ~16.66 ms, so the `<=16.67 ms` fraction measures vblank jitter
+  rather than GPU capacity (p95 17.17 ms). The uncapped nested-output run shows the GPU work itself
+  at ~10.3-10.9 ms average with p95 ~18.7-19.6 ms dominated by occasional scheduling spikes from the
+  test environment. The uncapped X11/XWayland session recorded below resolved this and meets
+  SC-005 (99.2-99.6% within 16.67 ms, exit 0), so the Wayland and nested-output rows above remain
+  only as relative comparisons and no compute-generated/indirect-draw fallback was needed.
+- Early checkpoint baseline (`--benchmark-early`, nested virtual output, before optimisation):
+  avg 15.86 ms, p50 15.78 ms, p95 28.34 ms, within 16.67 ms 54.75%, cold first-enable 1968.97 ms,
+  directory build 15.35 ms, patch build 851.10 ms, resident 30.5 MB, 160 evictions, 66 draw calls,
+  66 peak resident patches; valid.
+
+
+**Uncapped session note (Wayland vs XWayland):** on KDE Wayland the native Wayland presentation path is
+paced by the compositor at the display refresh (frame times pin to ~16.66 ms with `acquire` waiting
+~15 ms), so the `<=16.67 ms` fraction measures vblank jitter rather than GPU capacity. Running the
+serialized benchmark with SDL's X11 backend on XWayland (`SDL_VIDEO_DRIVER=x11`) escapes that pacing:
+frames run uncapped and the measurement reflects the renderer. SC-005 final-preset runs in that
+configuration (Release build, 1920 x 1080 fullscreen, MX550):
+
+| Run (shipped 3-row curved blade strip) | avg ms | p50 ms | p95 ms | p99 ms | <=16.67 ms | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| X11 final run 1 | 10.54 | 11.02 | 13.20 | 15.37 | 99.56% | valid, SC-005 pass |
+| X11 final run 2 | 11.48 | 12.22 | 14.47 | 15.70 | 99.39% | valid, SC-005 pass |
+| X11 final run 3 | 11.52 | 11.94 | 14.97 | 16.41 | 99.17% | valid, SC-005 pass |
+| X11 early run | 14.15 | 12.75 | 23.78 | 27.88 | 66.70% | valid (no acceptance target; early preset has no distance thinning or prefix draw) |
+
+The earlier single-triangle template measured 9.01-10.26 ms / 99.52-99.82% in the same X11 session
+and was reverted in favour of the curved 3-row strip; the original 4-row strip measured 12.6-13.2 ms /
+86.3-92.1% and misses SC-005 on the reference GPU.
+
+Cold first-enable 1.15-1.52 s (directory build 13.9-16.0 ms, patch build 0.82-0.91 s), ~31 MB
+resident, 160 evictions, 64-66 draw calls, 66-67 peak resident patches. The earlier Wayland/X11
+present-pacing and virtual-output measurements above remain useful only as relative comparisons.
+
+**Quality sweep (final preset, X11 uncapped, 1920 x 1080, Release build, MX550):** the same fixed
+route at each grass quality via `--benchmark-quality low|medium|ultra` (plus a High rerun with the
+extended report; each run writes `benchmark-final-<quality>.txt` / `benchmark-final.txt` and prints
+`quality:` and `camera route:`):
+
+| Quality | avg ms | p50 ms | p95 ms | p99 ms | <=16.67 ms | dir build ms | patch build ms | cold ms | peak patches | draw calls | resident bytes | exit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Low | 3.19 | 3.22 | 3.54 | 3.95 | 99.99% | 15.0 | 543.9 | 797 | 21 | 20 | 9,776,000 | 0 |
+| Medium | 6.15 | 6.29 | 7.21 | 7.83 | 99.98% | 14.3 | 747.3 | 916 | 37 | 36 | 17,152,896 | 0 |
+| High (rerun) | 11.79 | 12.46 | 14.91 | 17.17 | 98.80% | 16.0 | 864.7 | 1512 | 67 | 64 | 30,984,576 | 0 (SC-005 pass) |
+| Ultra | 13.27 | 12.75 | 21.16 | 23.04 | 74.32% | 14.4 | 920.1 | 2408 | 98 | 98 | 42,742,912 | 0 (no acceptance target) |
+
+The quality table changes both density detail and visible range (Low 0.25x density / 30 m, Medium
+0.5x / 50 m, High 1.0x / 75 m, Ultra 1.0x / 110 m), so peak resident patches, draw calls,
+resident memory and frame time rise monotonically from Low to Ultra while all three levels render
+the same route deterministically. SC-005 acceptance (>=95% within 16.67 ms) belongs to the final
+preset at High only; the Ultra run also misses the 95% threshold on the reference MX550 (p95
+21.16 ms), which is why High is the reference quality rather than Ultra.
+
+### Editor acceptance walkthrough (spec 129)
+
+Manual walkthrough on the built Release engine (`bin/Release/net10.0/publish/Sugoi`, X11) on the
+reference system passed all six acceptance criteria (per-criterion evidence recorded in
+`specs/129-procedural-grass/quickstart.md`):
+
+- SC-001 meadow paint/erase on imported ground with next-frame feedback, undo/redo, disable/enable,
+  Enable without added declarations and Remove preserving paint - pass.
+- SC-002 shared-channel density/height endpoints (0.10-0.70 at 50% = 0.40 m, fixed roots), Blend
+  dirt replacing the meadow texture and removing grass, Independent height leaving the texture mix,
+  per-slot grass eligibility and 10 x 10 m density within 5% at 100/400 and zero at zero - pass.
+- SC-003 Surface/Tinted/Custom colour with one-frame ground-colour following, coherent slope
+  lighting and warm backlight, wind gusts/flutter/zero-response stillness, zone-scoped wind
+  direction/speed and zero strength - pass.
+- SC-004 repeat-route root stability, progressive thinning without abrupt bands, hide/unload/remove
+  leaving no detached grass and restoring identically, blade-width edits across uses, undo/redo and
+  reopen preserving paint, rejected invalid edits/reloads keeping prior state, quality cycling -
+  pass.
+- SC-005 benchmark acceptance recorded above (High final 98.80-99.56% within 16.67 ms, exit 0) and
+  the Low/Medium/Ultra sweep - pass.
+- SC-006 persistence/undo/rejection across unload/reload and project round-trip, damaged-paint Retry
+  Load/Reset Paint and unchanged non-grass projects - pass.
+
+Visual review found no floating roots, wind seams or abrupt distance bands; blade tapering,
+curvature, clumping, root/tip gradient, slope lighting and backlighting were accepted.

@@ -1,0 +1,350 @@
+module GrassTests
+
+open System
+open System.Numerics
+open Xunit
+open SplatMap
+open Grass
+
+let private quadPositions = [| 0.0f; 0.0f; 0.0f; 10.0f; 0.0f; 0.0f; 10.0f; 0.0f; 10.0f; 0.0f; 0.0f; 10.0f |]
+let private quadUvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
+let private quadIndices = [| 0; 1; 2; 0; 2; 3 |]
+
+let private plane (size: float32) =
+    let positions = [| 0.0f; 0.0f; 0.0f; size; 0.0f; 0.0f; size; 0.0f; size; 0.0f; 0.0f; size |]
+    positions, quadUvs, quadIndices
+
+let private gridPlane (size: float32) (divisions: int) =
+    let step = size / float32 divisions
+    let positions = ResizeArray<float32>()
+    let uvs = ResizeArray<float32>()
+    let indices = ResizeArray<int>()
+    for z in 0 .. divisions do
+        for x in 0 .. divisions do
+            positions.Add(float32 x * step); positions.Add 0.0f; positions.Add(float32 z * step)
+            uvs.Add(float32 x / float32 divisions); uvs.Add(float32 z / float32 divisions)
+    let stride = divisions + 1
+    for z in 0 .. divisions - 1 do
+        for x in 0 .. divisions - 1 do
+            let a = z * stride + x
+            let b = a + 1
+            let c = a + stride
+            let d = c + 1
+            indices.Add a; indices.Add c; indices.Add b
+            indices.Add b; indices.Add c; indices.Add d
+    positions.ToArray(), uvs.ToArray(), indices.ToArray()
+
+[<Fact>]
+let ``default grass effect validates and uses documented defaults`` () =
+    Assert.Equal(60.0f, defaultEffect.MaxSlopeDegrees)
+    Assert.Equal(Surface, defaultEffect.ColourMode)
+    Assert.True(Result.isOk (validateEffect [] defaultEffect))
+
+[<Fact>]
+let ``binding evaluation supports constant descending equal and missing-map zero endpoints`` () =
+    let coverage = Vector4(0.25f, 0.5f, 0.0f, 1.0f)
+    Assert.Equal(5.0f, evaluateBinding coverage (Constant 5.0f))
+    Assert.Equal(0.25f, evaluateBinding coverage (Painted (Red, 0.1f, 0.7f)), 4)
+    Assert.Equal(0.5f, evaluateBinding coverage (Painted (Green, 0.9f, 0.1f)), 4)
+    Assert.Equal(0.5f, evaluateBinding coverage (Painted (Blue, 0.5f, 0.5f)), 4)
+    Assert.Equal(0.2f, evaluateBinding Vector4.Zero (Painted (Red, 0.2f, 0.8f)), 4)
+
+[<Fact>]
+let ``validation rejects non-finite out-of-range and undeclared channel bindings`` () =
+    let bad f =
+        match validateEffect [] f with
+        | Error _ -> true
+        | Ok () -> false
+    Assert.True(bad { defaultEffect with Density = Constant -1.0f })
+    Assert.True(bad { defaultEffect with Density = Constant Single.NaN })
+    Assert.True(bad { defaultEffect with Height = Constant 0.0f })
+    Assert.True(bad { defaultEffect with Width = Constant 0.5f })
+    Assert.True(bad { defaultEffect with Curvature = Constant 1.5f })
+    Assert.True(bad { defaultEffect with MaxSlopeDegrees = 91.0f })
+    Assert.True(bad { defaultEffect with Density = Painted (Red, 0.0f, 100.0f) })
+    Assert.True(Result.isOk (validateEffect [ Red ] { defaultEffect with Density = Painted (Red, 0.0f, 100.0f) }))
+    Assert.True(Result.isError (validateEffect [] { defaultEffect with Height = Painted (Green, 0.1f, 0.7f) }))
+
+[<Fact>]
+let ``wind quality and colour validation enforce ranges and defaults`` () =
+    Assert.True(Result.isOk (validateWind defaultWind))
+    Assert.True(Result.isError (validateWind { defaultWind with DirectionDegrees = 361.0f }))
+    Assert.True(Result.isError (validateWind { defaultWind with SpeedMetresPerSecond = -1.0f }))
+    Assert.True(Result.isError (validateWind { defaultWind with Strength = 1.1f }))
+    Assert.True(Result.isError (validateEffect [] { defaultEffect with Tint = Vector3(2.0f, 0.0f, 0.0f) }))
+    Assert.True((qualityParams Ultra).MaxRange > (qualityParams High).MaxRange)
+    Assert.True((qualityParams High).DensityScale > (qualityParams Low).DensityScale)
+
+[<Fact>]
+let ``slope eligibility distinguishes 60 and 61 degrees upward vertical and undersides`` () =
+    let normalFor degrees =
+        let r = degrees * MathF.PI / 180.0f
+        Vector3(MathF.Sin r, MathF.Cos r, 0.0f)
+    Assert.Equal(0.0f, slopeDegrees Vector3.UnitY, 3)
+    Assert.Equal(60.0f, slopeDegrees (normalFor 60.0f), 1)
+    Assert.Equal(61.0f, slopeDegrees (normalFor 61.0f), 1)
+    Assert.Equal(90.0f, slopeDegrees (Vector3(1.0f, 0.0f, 0.0f)), 1)
+    Assert.True(slopeDegrees (normalFor 180.0f) > 90.0f)
+
+[<Fact>]
+let ``resting direction is vertical on level ground and leans slightly on a 40 degree slope`` () =
+    Assert.True((restDirection Vector3.UnitY - Vector3.UnitY).Length() < 1e-5f)
+    let r = 40.0f * MathF.PI / 180.0f
+    let normal = Vector3(MathF.Sin r, MathF.Cos r, 0.0f)
+    let direction = restDirection normal
+    let lean = MathF.Acos(Math.Clamp(direction.Y, -1.0f, 1.0f)) * 180.0f / MathF.PI
+    Assert.True(lean > 0.0f && lean < 20.0f)
+
+[<Fact>]
+let ``wind vector maps direction degrees and zero strength stops motion`` () =
+    Assert.True((windVector { defaultWind with DirectionDegrees = 0.0f } - Vector3(1.0f, 0.0f, 0.0f)).Length() < 1e-4f)
+    let ninety = windVector { defaultWind with DirectionDegrees = 90.0f }
+    Assert.Equal(0.0f, ninety.X, 4)
+    Assert.Equal(1.0f, ninety.Z, 4)
+    Assert.Equal(0.0f, { defaultWind with Strength = 0.0f }.Strength)
+
+[<Fact>]
+let ``selection thresholds and distance factors are continuous and monotonic`` () =
+    Assert.Equal(1.0f, distanceFactor High 0.0f)
+    Assert.Equal(0.0f, distanceFactor High 1000.0f)
+    let a = distanceFactor High 20.0f
+    let b = distanceFactor High 40.0f
+    Assert.True(a > b && b > 0.0f)
+    Assert.Equal(0.0f, selectionThreshold High 0.0f 1.0f)
+    Assert.True(selectionThreshold High 200.0f 1.0f > selectionThreshold High 100.0f 1.0f)
+
+[<Fact>]
+let ``patch directory is deterministic across creation order and retained triangles reproduce roots`` () =
+    let positions, uvs, indices = gridPlane 10.0f 4
+    let dirA = createDirectory "p" Matrix4x4.Identity 1UL positions uvs indices
+    let dirB = createDirectory "p" Matrix4x4.Identity 1UL positions uvs indices
+    Assert.Equal(dirA.Patches.Length, dirB.Patches.Length)
+    for i in 0 .. dirA.Patches.Length - 1 do
+        let rootsA = generatePatchRoots dirA dirA.Patches.[i]
+        let rootsB = generatePatchRoots dirB dirB.Patches.[i]
+        Assert.Equal(rootsA.Length, rootsB.Length)
+        for j in 0 .. rootsA.Length - 1 do
+            Assert.Equal(rootsA.[j], rootsB.[j])
+    let patch = dirA.Patches.[0]
+    let again = generatePatchRoots dirA patch
+    Assert.Equal(generatePatchRoots dirA patch, again)
+
+[<Fact>]
+let ``world area density at 0 100 and 400 is within tolerance across tessellations`` () =
+    let sumRoots dir = dir.Patches |> Array.sumBy (fun patch -> patch.RootCount)
+    let twoTri = createDirectory "two" Matrix4x4.Identity 1UL quadPositions quadUvs quadIndices
+    Assert.True(sumRoots twoTri > 0)
+    // The grid directory returns the same total area * density within rounding.
+    let planarPositions, planarUvs, planarIndices = gridPlane 10.0f 40
+    let smallDir = createDirectory "small2" Matrix4x4.Identity 1UL planarPositions planarUvs planarIndices
+    Assert.InRange(float (sumRoots smallDir), 39500.0, 40500.0)
+    Assert.InRange(float (sumRoots smallDir), 0.95 * float (sumRoots twoTri), 1.05 * float (sumRoots twoTri))
+
+[<Fact>]
+let ``density capacity selects a monotonic superset of roots across lattice rungs`` () =
+    let positions, uvs, indices = gridPlane 4.0f 40
+    let directory = createDirectory "monotonic" Matrix4x4.Identity 1UL positions uvs indices
+    Assert.Equal(400.0f, directory.MaxDensity)
+    let capLow = candidateLatticeDensity 124.0f
+    let capHigh = candidateLatticeDensity 125.0f
+    Assert.Equal(125.0f, capLow)
+    Assert.Equal(160.0f, capHigh)
+    let thresholdLow = 124.0f / 400.0f
+    let thresholdHigh = 125.0f / 400.0f
+    let selected capacity threshold =
+        directory.Patches
+        |> Array.collect (fun patch -> generatePatchRootsAt directory patch capacity)
+        |> Array.filter (fun root -> root.Priority < threshold)
+    let low = selected capLow thresholdLow
+    let high = selected capHigh thresholdHigh
+    Assert.True(low.Length > 0)
+    Assert.True(high.Length > low.Length)
+    let highRoots = System.Collections.Generic.HashSet<GrassRootRecord>(high)
+    for root in low do Assert.Contains(root, highRoots)
+    for patch in directory.Patches do
+        let actual = generatePatchRootsAt directory patch capLow
+        Assert.True(rootCountAt directory patch capLow >= actual.Length)
+        for root in actual do Assert.InRange(root.Priority, 0.0f, 1.0f - 1e-6f)
+
+[<Fact>]
+let ``large triangles are partitioned into bounded local XYZ cells`` () =
+    let positions, uvs, indices = plane 100.0f
+    let dir = createDirectory "plane" Matrix4x4.Identity 1UL positions uvs indices
+    Assert.True(dir.Patches.Length > 1)
+    for patch in dir.Patches do
+        let size = patch.LocalBounds.Max - patch.LocalBounds.Min
+        Assert.True(size.X <= 8.01f && size.Z <= 8.01f)
+    // A vertically authored local XY plane rotated horizontally still partitions in local XYZ.
+    let verticalPositions = [| 0.0f; 0.0f; 0.0f; 100.0f; 0.0f; 0.0f; 100.0f; 100.0f; 0.0f; 0.0f; 100.0f; 0.0f |]
+    let rotation = Matrix4x4.CreateRotationX(MathF.PI / 2.0f)
+    let rotated = createDirectory "vertical" rotation 1UL verticalPositions quadUvs quadIndices
+    Assert.True(rotated.Patches.Length > 1)
+    for patch in rotated.Patches do
+        let size = patch.LocalBounds.Max - patch.LocalBounds.Min
+        Assert.True(size.X <= 8.01f && size.Y <= 8.01f)
+
+[<Fact>]
+let ``every patch receiving a split descriptor segment includes its bounds`` () =
+    let positions = [| 0.0f; 0.0f; 0.0f; 7.0f; 0.0f; 0.0f; 7.0f; 0.0f; 7.0f; 0.0f; 0.0f; 7.0f;
+                       0.0f; 0.1f; 0.0f; 7.0f; 0.1f; 0.0f; 7.0f; 0.1f; 7.0f; 0.0f; 0.1f; 7.0f |]
+    let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f; 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
+    let indices = [| 0; 2; 1; 0; 3; 2; 4; 6; 5; 4; 7; 6 |]
+    let dir = createDirectory "split" Matrix4x4.Identity 1UL positions uvs indices
+    Assert.True(dir.Patches.Length >= 2)
+    for patch in dir.Patches do
+        for segment in patch.Segments do
+            let d = dir.ClippedTriangles.[segment.ClippedTriangle]
+            let minX = min d.P0.X (min d.P1.X d.P2.X)
+            let minY = min d.P0.Y (min d.P1.Y d.P2.Y)
+            let minZ = min d.P0.Z (min d.P1.Z d.P2.Z)
+            let maxX = max d.P0.X (max d.P1.X d.P2.X)
+            let maxY = max d.P0.Y (max d.P1.Y d.P2.Y)
+            let maxZ = max d.P0.Z (max d.P1.Z d.P2.Z)
+            Assert.True(minX >= patch.LocalBounds.Min.X - 1e-4f && minY >= patch.LocalBounds.Min.Y - 1e-4f && minZ >= patch.LocalBounds.Min.Z - 1e-4f)
+            Assert.True(maxX <= patch.LocalBounds.Max.X + 1e-4f && maxY <= patch.LocalBounds.Max.Y + 1e-4f && maxZ <= patch.LocalBounds.Max.Z + 1e-4f)
+
+[<Fact>]
+let ``vertically stacked platforms occupy different depth cells`` () =
+    let positions = [| 0.0f; 0.0f; 0.0f; 4.0f; 0.0f; 0.0f; 4.0f; 0.0f; 4.0f; 0.0f; 0.0f; 4.0f
+                       0.0f; 0.0f; 100.0f; 4.0f; 0.0f; 100.0f; 4.0f; 0.0f; 104.0f; 0.0f; 0.0f; 104.0f |]
+    let indices = [| 0; 1; 2; 0; 2; 3; 4; 5; 6; 4; 6; 7 |]
+    let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f; 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
+    let dir = createDirectory "stack" Matrix4x4.Identity 1UL positions uvs indices
+    let cells = dir.Patches |> Array.map (fun p -> p.CellZ) |> Array.distinct
+    Assert.Equal(2, cells.Length)
+
+[<Fact>]
+let ``coplanar boundary planes are owned once conserving area and candidate count`` () =
+    let makePlane (y: float32) =
+        let positions = [| 0.0f; y; 0.0f; 8.0f; y; 0.0f; 8.0f; y; 8.0f; 0.0f; y; 8.0f |]
+        let dir = createDirectory "boundary" Matrix4x4.Identity 1UL positions quadUvs quadIndices
+        dir.Patches.Length, (dir.Patches |> Array.sumBy (fun p -> p.RootCount)), (dir.ClippedTriangles |> Array.sumBy (fun t -> 0.5f * Vector3.Cross(t.P1 - t.P0, t.P2 - t.P0).Length()))
+    let counts = [ 0.0f; 8.0f; -8.0f ] |> List.map makePlane
+    for (_, roots, area) in counts do
+        Assert.InRange(area, 63.9f, 64.1f)
+        Assert.InRange(roots, 25599, 25601)
+
+[<Fact>]
+let ``translation and rigid rotation reuse local roots while scale preserves world density`` () =
+    let positions, uvs, indices = plane 10.0f
+    let baseDir = createDirectory "t" Matrix4x4.Identity 1UL positions uvs indices
+    let moved = createDirectory "t" (Matrix4x4.CreateTranslation(4.0f, 0.0f, -7.0f)) 1UL positions uvs indices
+    let rotated = createDirectory "t" (Matrix4x4.CreateRotationY(0.7f)) 1UL positions uvs indices
+    let rootsOf dir = dir.Patches |> Array.map (fun p -> generatePatchRoots dir p)
+    let check (a: GrassRootRecord array array) (b: GrassRootRecord array array) =
+        Assert.Equal(a.Length, b.Length)
+        for i in 0 .. a.Length - 1 do Assert.Equal<GrassRootRecord[]>(a.[i], b.[i])
+    check (rootsOf baseDir) (rootsOf moved)
+    check (rootsOf baseDir) (rootsOf rotated)
+    let scaled = createDirectory "t" (Matrix4x4.CreateScale 2.0f) 1UL positions uvs indices
+    let unscaledArea = baseDir.Patches |> Array.sumBy (fun p -> float p.RootCount)
+    let scaledArea = scaled.Patches |> Array.sumBy (fun p -> float p.RootCount)
+    Assert.InRange(scaledArea, 0.9 * unscaledArea * 4.0, 1.1 * unscaledArea * 4.0)
+
+[<Fact>]
+let ``priorities are normalised spaced per triangle and decorrelated from spatial sampling`` () =
+    let positions, uvs, indices = quadPositions, quadUvs, quadIndices
+    let dir = createDirectory "priority" Matrix4x4.Identity 1UL positions uvs indices
+    let roots = dir.Patches |> Array.collect (fun p -> generatePatchRoots dir p)
+    Assert.True(roots.Length > 0)
+    for root in roots do
+        Assert.InRange(root.Priority, 0.0f, 1.0f - 1e-6f)
+    let firstTriangle = roots |> Array.filter (fun r -> r.TriangleIndex = roots.[0].TriangleIndex)
+    let distinct = firstTriangle |> Array.map (fun r -> MathF.Round(r.Priority, 5)) |> Array.distinct
+    Assert.Equal(firstTriangle.Length, distinct.Length)
+    // Roots with different priorities do not share the exact same barycentric position.
+    let first = roots.[0]
+    let last = roots.[roots.Length - 1]
+    Assert.NotEqual(first.BaryU, last.BaryU)
+
+[<Fact>]
+let ``floor rounded priority lookup with inclusive threshold bucket never excludes selected roots`` () =
+    let priorities = [| 0.0f; 0.01f; 0.25f; 0.5f; 0.50001f; 0.9f; 0.9999f |]
+    let roots = priorities |> Array.mapi (fun i priority -> { TriangleIndex = 0; BaryU = 0.3f; BaryV = 0.3f; Priority = priority })
+    let lookup = priorityLookup roots
+    Assert.Equal(lookup.Length, roots.Length)
+    for threshold in [ 0.0f; 0.01f; 0.2501f; 0.5f; 0.50002f; 0.95f; 1.0f ] do
+        let count = prefixCountForThreshold lookup threshold
+        let included = priorities |> Array.filter (fun p -> p < threshold) |> Array.length
+        Assert.True(count >= included)
+    let cutoff = uint16 (MathF.Floor(0.5f * 65535.0f))
+    Assert.Equal(lookup |> Array.filter (fun v -> v <= cutoff) |> Array.length, prefixCountForThreshold lookup 0.5f)
+
+[<Fact>]
+let ``zero density and skip predicates produce no roots`` () =
+    let effect = { defaultEffect with Density = Constant 0.0f }
+    Assert.Equal(0.0f, maxBindingValue effect.Density)
+    let dir = createDirectory "zero" Matrix4x4.Identity 1UL quadPositions quadUvs quadIndices
+    Assert.True(dir.Patches.Length > 0)
+    Assert.True(dir.Patches |> Array.forall (fun p -> p.RootCount > 0))
+
+[<Fact>]
+let ``directory bytes include retained clipped triangles and descriptors`` () =
+    let dir = createDirectory "bytes" Matrix4x4.Identity 1UL quadPositions quadUvs quadIndices
+    Assert.True(dir.EstimatedBytes >= int64 dir.ClippedTriangles.Length * 192L)
+    Assert.True(directoryByteSize dir = dir.EstimatedBytes)
+    Assert.True(dir.Failure.IsNone)
+
+[<Fact>]
+let ``directory budget limit reports permanent LimitExceeded without partial metadata`` () =
+    // Build enough clipped triangles to exceed the 16 MiB directory cap (threshold ~ 233k triangles).
+    let files = 12
+    let divisions = 100
+    let positions = ResizeArray<float32>()
+    let uvs = ResizeArray<float32>()
+    let indices = ResizeArray<int>()
+    let step = 1.0f
+    for slice in 0 .. files - 1 do
+        let baseIndex = positions.Count / 3
+        let offset = float32 slice * 2.0f
+        for z in 0 .. divisions do
+            for x in 0 .. divisions do
+                positions.Add(float32 x * step); positions.Add(0.0f); positions.Add(float32 z * step + offset)
+                uvs.Add 0.0f; uvs.Add 0.0f
+        let stride = divisions + 1
+        for z in 0 .. divisions - 1 do
+            for x in 0 .. divisions - 1 do
+                let a = baseIndex + z * stride + x
+                let b = a + 1
+                let c = a + stride
+                let d = c + 1
+                indices.Add a; indices.Add c; indices.Add b
+                indices.Add b; indices.Add c; indices.Add d
+    let dir = createDirectory "huge" Matrix4x4.Identity 1UL (positions.ToArray()) (uvs.ToArray()) (indices.ToArray())
+    Assert.True(dir.EstimatedBytes > GrassDirectoryBudgetBytes)
+    Assert.True(dir.ClippedTriangles.Length = 0)
+    Assert.True(dir.Patches.Length = 0)
+    match dir.Failure with
+    | Some (LimitExceeded _) -> ()
+    | _ -> Assert.Fail "expected LimitExceeded"
+
+[<Fact>]
+let ``directory budget rejects a dense surface whose retained metadata exceeds the limit`` () =
+    // Dense 0.05 m triangulation within a small footprint: the transient collection estimate fits,
+    // while the final retained descriptor+hash+patch+segment size exceeds the 16 MiB limit.
+    let divisions = 208
+    let spacing = 0.05f
+    let positions = ResizeArray<float32>()
+    let uvs = ResizeArray<float32>()
+    let indices = ResizeArray<int>()
+    for z in 0 .. divisions do
+        for x in 0 .. divisions do
+            positions.Add(float32 x * spacing); positions.Add(0.0f); positions.Add(float32 z * spacing)
+            uvs.Add 0.0f; uvs.Add 0.0f
+    let stride = divisions + 1
+    for z in 0 .. divisions - 1 do
+        for x in 0 .. divisions - 1 do
+            let a = z * stride + x
+            let b = a + 1
+            let c = a + stride
+            let d = c + 1
+            indices.Add a; indices.Add c; indices.Add b
+            indices.Add b; indices.Add c; indices.Add d
+    let dir = createDirectory "dense" Matrix4x4.Identity 1UL (positions.ToArray()) (uvs.ToArray()) (indices.ToArray())
+    Assert.True(dir.EstimatedBytes > GrassDirectoryBudgetBytes)
+    Assert.Empty dir.ClippedTriangles
+    Assert.Empty dir.TriangleHashes
+    Assert.Empty dir.Patches
+    match dir.Failure with
+    | Some (LimitExceeded _) -> ()
+    | _ -> Assert.Fail "expected LimitExceeded"

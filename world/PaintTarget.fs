@@ -28,7 +28,8 @@ type SlotSummary =
       Roles : ChannelRoles
       Labels : Map<PaintChannel, string>
       Roughness : ScalarBinding option
-      Metallic : ScalarBinding option }
+      Metallic : ScalarBinding option
+      Grass : Grass.GrassEffect option }
 
 type PaintTarget =
     { Key : string
@@ -105,7 +106,8 @@ let private slotData (library: ShaderLibrary.ShaderLibrary) (slice: ResolvedEntr
                           Roles = roles
                           Labels = labels
                           Roughness = layered.Roughness
-                          Metallic = layered.Metallic }
+                          Metallic = layered.Metallic
+                          Grass = layered.Grass }
                       Layered = layered
                       Lighting = definition.Composition.Lighting }
             | _ -> ()

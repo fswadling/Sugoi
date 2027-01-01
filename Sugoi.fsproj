@@ -16,6 +16,7 @@
     <Compile Include="core/Gltf.fs" />
     <!-- Splat map model/math (spec 127): pure RGBA8 coverage, mapping, brush math and payloads. -->
     <Compile Include="core/SplatMap.fs" />
+    <Compile Include="core/Grass.fs" />
     <Compile Include="core/Input.fs" />
     <!-- Spline geometry (spec 054): a curve through points and a turn through rotations, sampled at a
          global parameter. Pure and device-free (positions/rotations only), so it sits in `core` and is
@@ -36,6 +37,7 @@
     <Compile Include="render/Mesh.fs" />
     <Compile Include="render/StaticMesh.fs" />
     <Compile Include="render/InstanceBuffer.fs" />
+    <Compile Include="render/Grass.fs" />
     <Compile Include="render/ImGui.fs" />
     <Compile Include="render/ImGuiSdl3.fs" />
     <Compile Include="render/Camera.fs" />
@@ -111,6 +113,7 @@
     <Compile Include="world/SurfaceResolver.fs" />
     <Compile Include="world/PaintTarget.fs" />
     <Compile Include="world/EnvironmentBatch.fs" />
+    <Compile Include="world/GrassBatch.fs" />
     <!-- The record of a registered zone (spec 034): listed before `Zone.fs`, because the loader there
          takes one as its argument. -->
     <Compile Include="world/ZoneTemplate.fs" />
@@ -143,6 +146,7 @@
          MiscPanel, GameplayScreen and Shell. -->
     <Compile Include="state/FrameStats.fs" />
     <Compile Include="state/EditorState.fs" />
+    <Compile Include="state/Benchmark.fs" />
     <Compile Include="state/GameplayState.fs" />
     <!-- The one undo history (spec 048). Listed right after the gameplay state: a zone step adds,
          removes and switches a zone, so the runners need `GameplayState` — and nothing below it.

@@ -83,6 +83,12 @@ type GameplayState =
       mutable PinnedZone : string
       mutable PinnedRevision : uint64
       mutable PinnedSources : string array
+      // Global runtime grass quality (spec 129; session-only, default High, not persisted).
+      mutable GrassQuality : Grass.Quality
+      // Runtime wind clock advanced every frame (editing and playback) for shared zone gust motion.
+      mutable GrassWindTime : float32
+      // Active benchmark preset (spec 129; runtime only): selects early/final grass feature switches.
+      mutable GrassBenchmark : Benchmark.Preset option
       // Last-completed-frame culling statistics (spec 113); counts written by renderScene, timing by Shell.
       mutable FrameStats : FrameStats.FrameStats }
 
@@ -122,6 +128,9 @@ let create (debugDraw: DebugDraw.DebugDraw) (gizmoDraw: DebugDraw.DebugDraw) (ui
       PinnedZone = ""
       PinnedRevision = System.UInt64.MaxValue
       PinnedSources = [||]
+      GrassQuality = Grass.High
+      GrassWindTime = 0.0f
+      GrassBenchmark = Option<Benchmark.Preset>.None
       FrameStats = FrameStats.empty }
 
 // The active zone (one dictionary lookup).
@@ -687,6 +696,7 @@ let private applyStaging (scenario: string option) (shared: SharedState.SharedSt
 
     zone.Light <- staging.Light
     zone.Skydome <- staging.Skydome
+    zone.Wind <- staging.Wind
     do Zone.reconcileSky name zone shared.Assets
 
     for prop in staging.Props do

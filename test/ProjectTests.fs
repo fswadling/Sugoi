@@ -48,6 +48,7 @@ let private standardSettings : LayerSettings = { TestSupport.testLayerSettings w
 let private authoredZone () : ScenarioZone =
     { Staging =
         { Layers = [||]
+          Wind = Grass.defaultWind
           Light = { Pitch = 30.0f; Yaw = 45.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
           Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
@@ -173,6 +174,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Scale = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Enabled = true; Visible = true; Selectable = true; Draggable = true }
     let staging : Project.StagingDto =
         { Layers = Some [||]
+          Wind = None
           Environment = None
           Light = { Pitch = 0.0f; Yaw = 0.0f; Color = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Ambient = 0.1f }
           Skydome = { Enabled = false; Zenith = { X = 0.0f; Y = 0.0f; Z = 1.0f }; Horizon = { X = 1.0f; Y = 1.0f; Z = 1.0f }; Mode = None; Panorama = None; Rotation = None; Brightness = None }
@@ -183,7 +185,7 @@ let ``an actor record without a physics field decodes as dynamic`` () =
           Waypoints = [||]
           Triggers = [||] }
     let project : Project.Project =
-        { Version = 11
+        { Version = 12
           Textures = None
           Shaders = [| { Name = "Cel"; Composition = { Lighting = Project.Cel; Surface = Project.Imported }; ActorSettings = Some { FaceLighting = None; Outlines = None } } |]
           DefaultActorShader = None
@@ -623,6 +625,7 @@ let private layeredZone () : ScenarioZone =
         { Name = "Edited"; AssetId = "twin"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editedPart |]; PartMotions = Map.empty }
     { Staging =
         { Layers = [| linked; editable |]
+          Wind = Grass.defaultWind
           Light = { Pitch = 31.0f; Yaw = 47.0f; Color = Vector3(1.0f, 0.5f, 0.25f); Ambient = 0.2f }
           Skydome = { Mode = Skydome.Procedural; Zenith = Vector3(0.1f, 0.2f, 0.3f); Horizon = Vector3(0.4f, 0.5f, 0.6f); Panorama = None; Rotation = 0.0f; Brightness = 1.0f }
           Props = [| { Base = entity "crate"; AssetId = Some "crate"; SubmeshIndex = 0; SubmeshCount = 0; Surfaces = { Whole = Some (Surface.shaderOnly "Standard"); Slots = [||] }; Paint = None } |] }
@@ -718,7 +721,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 11]", upgraded)
+    Assert.Contains("[Version 12]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -768,7 +771,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 11]", upgraded)
+    Assert.Contains("[Version 12]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -805,7 +808,7 @@ let private mixedStreamingZone () : ScenarioZone =
               Parts = if i % 3 = 0 then [| { Base = entity (sprintf "part-%d" i); AssetId = None; SubmeshIndex = 0; SubmeshCount = 1; Surfaces = Surface.emptyAssignments; Paint = None } |] else [||]
               PartMotions = Map.empty } ]
         |> Array.ofList
-    { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+    { Staging = { Layers = layers; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||]; Wind = Grass.defaultWind }
       Actors = [||]
       Waypoints = [||]
       Triggers = [||] }
@@ -1242,7 +1245,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
         { Name = name; Composition = composition; ActorSettings = settings }
     let imported : Project.CompositionDto = { Lighting = Project.Cel; Surface = Project.Imported }
     let omitted : Project.Project =
-        { Version = 11
+        { Version = 12
           Textures = None
           Shaders = [| definitionDto "Cel" imported None |]
           DefaultActorShader = None
@@ -1252,7 +1255,7 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.Equal(Some Surface.defaultActorSettings, (ShaderLibrary.tryFind "Cel" omittedReloaded.Shaders).Value.ActorSettings)
     let partialSettings : Project.ActorSettingsDto = { FaceLighting = None; Outlines = Some false }
     let partial : Project.Project =
-        { Version = 11
+        { Version = 12
           Textures = None
           Shaders = [| definitionDto "Cel" imported (Some partialSettings) |]
           DefaultActorShader = None
@@ -1265,11 +1268,11 @@ let ``omitted compatible actor settings decode enabled and incompatible definiti
     Assert.DoesNotContain("ActorSettings None", pbrText)
     let enabled : Project.ActorSettingsDto = { FaceLighting = Some true; Outlines = Some true }
     let pbrDto = definitionDto "Pbr" { Lighting = Project.Pbr; Surface = Project.Imported } (Some enabled)
-    let badPbr : Project.Project = { Version = 11; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badPbr : Project.Project = { Version = 12; Textures = None; Shaders = [| pbrDto |]; DefaultActorShader = None; Scenarios = [||] }
     let pbrFailure = decodeFailure (PrettyPrinter.prettyPrintValue badPbr PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", pbrFailure)
     let fadeDto = definitionDto "Fade" { Lighting = Project.Cel; Surface = Project.WindowFade (Project.Imported, { X = 0.0f; Y = 0.0f; Z = -1.0f }) } (Some enabled)
-    let badFade : Project.Project = { Version = 11; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
+    let badFade : Project.Project = { Version = 12; Textures = None; Shaders = [| fadeDto |]; DefaultActorShader = None; Scenarios = [||] }
     let fadeFailure = decodeFailure (PrettyPrinter.prettyPrintValue badFade PrettyPrinter.defaultPrinter)
     Assert.Contains("actor settings", fadeFailure)
 
@@ -1283,7 +1286,7 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 11", oldFailure)
+    Assert.Contains("expected 12", oldFailure)
     let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
     Assert.Contains("default actor shader", missingDefault)
     let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))
@@ -1544,7 +1547,7 @@ let ``format 11 round-trips layered declarations bindings and paint reference ro
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Independent
     let weights = [| 10uy; 20uy; 30uy; 40uy |]
     let textures, _, map, surface, text = spec128Fixture roles weights
-    Assert.Contains("[Version 11]", text)
+    Assert.Contains("[Version 12]", text)
     Assert.Contains("Channels", text)
     Assert.Contains("Roughness", text)
     Assert.Contains("Metallic", text)
@@ -1650,11 +1653,11 @@ let ``paint reference roles are required and invalid role budgets load as retain
     Assert.False(Project.hasDamagedPaint validSnapshot.Scenarios)
 
 [<Fact>]
-let ``format 10 projects are rejected and format 11 is required`` () =
+let ``format 11 projects are rejected and format 12 is required`` () =
     let roles = SplatMap.allBlendRoles
     let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
-    let old = text.Replace("[Version 11]", "[Version 10]")
+    let old = text.Replace("[Version 12]", "[Version 11]")
     Assert.NotEqual(text, old)
     let message = decodeFailure old
-    Assert.Contains("unsupported version 10", message)
-    Assert.Contains("expected 11", message)
+    Assert.Contains("unsupported version 11", message)
+    Assert.Contains("expected 12", message)

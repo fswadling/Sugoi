@@ -155,11 +155,22 @@ let tryCreate (name: string) (composition: Surface.Composition) (library: Shader
     | Error reason -> Error reason
     | Ok () -> tryAddDefinition { Name = trimmed; Composition = composition; ActorSettings = actorSettingsFor composition } library
 
-let tryEdit (name: string) (composition: Surface.Composition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
+let private tryEditCore (allowGrassRemoval: bool) (name: string) (composition: Surface.Composition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
     let trimmed = trimName name
     match Map.tryFind trimmed library with
     | None -> Error (sprintf "unknown shader definition '%s'" trimmed)
     | Some existing ->
+    let configuredGrass =
+        match existing.Composition.Surface with
+        | Surface.Layered layered -> layered.Grass.IsSome
+        | _ -> false
+    let stillLayered =
+        match composition.Surface with
+        | Surface.Layered _ -> true
+        | _ -> false
+    if configuredGrass && not stillLayered && not allowGrassRemoval then
+        Error (sprintf "shader definition '%s': grass is configured; remove grass before switching away from a layered surface" trimmed)
+    else
     let settings =
         if Surface.isActorEligible composition then
             if Surface.isActorEligible existing.Composition then existing.ActorSettings else actorSettingsFor composition
@@ -170,6 +181,14 @@ let tryEdit (name: string) (composition: Surface.Composition) (library: ShaderLi
     | Ok () ->
     if updated = existing then Ok library
     else Ok (Map.add trimmed updated library)
+
+let tryEdit (name: string) (composition: Surface.Composition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
+    tryEditCore false name composition library
+
+/// Explicit Remove-grass edit: allows the grass-only layered surface to convert back to its
+/// equivalent imported/texture expression. Every other validation still applies.
+let tryEditRemovingGrass (name: string) (composition: Surface.Composition) (library: ShaderLibrary) : Result<ShaderLibrary, string> =
+    tryEditCore true name composition library
 
 /// Change the actor face-lighting/outline choices on a compatible definition.
 let trySetActorSettings (name: string) (settings: ActorSettings) (library: ShaderLibrary) : Result<ShaderLibrary, string> =

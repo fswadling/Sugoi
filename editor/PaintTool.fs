@@ -43,6 +43,84 @@ let private targetScope (target: PaintTarget) : Zone.PaintTargetScope =
     | PropScope ref -> Zone.PropPaintTarget ref
     | PartScope (layerId, name, submeshIndex, submeshCount) -> Zone.PartPaintTarget (layerId, name, submeshIndex, submeshCount)
 
+/// Upper bound on the brush's world radius expressed in the target's local XZ units.
+let private localBrushRadius (world: Matrix4x4) (radius: float32) : float32 =
+    let a = world.M11
+    let b = world.M31
+    let c = world.M13
+    let d = world.M33
+    let det = a * d - b * c
+    if abs det < 1e-8f then
+        radius / max 1e-6f (Vector3.TransformNormal(Vector3.UnitX, world).Length())
+    else radius * sqrt (a * a + b * b + c * c + d * d) / abs det
+
+/// Local XZ rectangle of a texel index range expanded by one texel on each side: grass coverage
+/// inspection includes that margin for bilinear filtering, so an edit's dirty texels also affect a
+/// neighbouring patch's coverage and both invalidation and brush priority must cover it.
+let private texelRegion (layout: SplatMap.MapLayout) (minIx: int) (minIz: int) (maxIx: int) (maxIz: int) : struct (float32 * float32 * float32 * float32) =
+    let texelX = layout.ExtentX / float32 (max 1 layout.Width)
+    let texelZ = layout.ExtentZ / float32 (max 1 layout.Height)
+    struct (
+        layout.OriginX + float32 (minIx - 1) * texelX,
+        layout.OriginZ + float32 (minIz - 1) * texelZ,
+        layout.OriginX + float32 (maxIx + 2) * texelX,
+        layout.OriginZ + float32 (maxIz + 2) * texelZ)
+
+/// The active brush's target key, local paint-space region and latest world brush position
+/// (spec 129): patches whose local footprint intersects the stroke region rank in the interactive
+/// generation tier ahead of background streaming, ordered by distance from the brush. The region
+/// covers the latest brush and the accumulated painted texel rectangle in the paint map's local XZ
+/// (the same frame as patch local bounds, so tilt and local height never hide an intersection);
+/// before the first hit the whole target is marked interactive.
+let activeStrokeRegion (state: GameplayState.GameplayState) : (string * Grass.GrassBounds * Vector3 option) option =
+    match state.Editor.PaintStroke with
+    | None -> None
+    | Some stroke ->
+    let full : Grass.GrassBounds = { Min = Vector3(-1.0e9f); Max = Vector3(1.0e9f) }
+    let resolved = resolveTarget state
+    match resolved with
+    | Error _ -> Some (stroke.Key, full, None)
+    | Ok target when target.Key <> stroke.Key -> Some (stroke.Key, full, None)
+    | Ok target ->
+    let world = target.WorldTransform
+    let radius = localBrushRadius world (max 0.001f stroke.Brush.Radius)
+    let mutable minX = Single.MaxValue
+    let mutable maxX = Single.MinValue
+    let mutable minZ = Single.MaxValue
+    let mutable maxZ = Single.MinValue
+    let mutable any = false
+    let mutable brushCenter : Vector3 option = None
+    match stroke.LastHit with
+    | Some hit ->
+        minX <- min minX (hit.X - radius)
+        maxX <- max maxX (hit.X + radius)
+        minZ <- min minZ (hit.Z - radius)
+        maxZ <- max maxZ (hit.Z + radius)
+        brushCenter <- Some (Vector3.Transform(hit, world))
+        any <- true
+    | None -> ()
+    match stroke.Plan with
+    | Some plan when stroke.DirtyMaxX >= stroke.DirtyMinX && stroke.DirtyMaxZ >= stroke.DirtyMinZ ->
+        let layout : SplatMap.MapLayout =
+            { OriginX = plan.OriginX
+              OriginZ = plan.OriginZ
+              ExtentX = plan.ExtentX
+              ExtentZ = plan.ExtentZ
+              Width = plan.Width
+              Height = plan.Height }
+        let struct (lx0, lz0, lx1, lz1) = texelRegion layout stroke.DirtyMinX stroke.DirtyMinZ stroke.DirtyMaxX stroke.DirtyMaxZ
+        minX <- min minX lx0
+        maxX <- max maxX lx1
+        minZ <- min minZ lz0
+        maxZ <- max maxZ lz1
+        any <- true
+    | _ -> ()
+    if not any then Some (stroke.Key, full, brushCenter)
+    else
+    // Painting projects onto local XZ, so the stroke region stays vertically unbounded; grass
+    // patches in the same source stacked vertically are all affected by the painted texels.
+    Some (stroke.Key, { Min = Vector3(minX, -1.0e9f, minZ); Max = Vector3(maxX, 1.0e9f, maxZ) }, brushCenter)
+
 /// The selected target's stored paint scope and value, independent of visibility, residency or
 /// current shader eligibility (Reset Paint and Retry Load use this).
 let selectedPaint (state: GameplayState.GameplayState) : Result<Zone.PaintTargetScope * Paint option, string> =
@@ -139,11 +217,17 @@ let applyHitToStroke (zone: Zone.Zone) (target: PaintTarget) (stroke: PaintStrok
         | None -> failwith "paint stroke has no planned footprint"
         | Some plan ->
         let baseMap = SplatMap.createMapWithRoles plan stroke.Roles
-        let draft =
+        let draft, copiedFrom =
             match stroke.StartMap with
             | Some startMap when startMap.Weights.Length = baseMap.Weights.Length ->
-                { baseMap with Weights = Array.copy startMap.Weights; Roles = stroke.Roles }
-            | _ -> baseMap
+                { baseMap with Weights = Array.copy startMap.Weights; Roles = stroke.Roles }, Some startMap
+            | _ -> baseMap, Option.None
+        match copiedFrom with
+        | Some startMap when not (obj.ReferenceEquals(startMap, draft)) ->
+            // The draft copies the committed map's weights, so cached grass coverage carries over
+            // and only the region edited by this stroke is invalidated afterwards.
+            do Zone.noteGrassPaintCopy zone startMap draft
+        | _ -> ()
         stroke.Draft <- Some draft
         attachDraft zone target draft
         draft
@@ -171,17 +255,8 @@ let applyHitToStroke (zone: Zone.Zone) (target: PaintTarget) (stroke: PaintStrok
     // Cover the full transformed local-XZ basis, including non-orthogonal axes from a rotated
     // part inside a non-uniformly scaled layer: an upper bound on |A^-1| maps the world radius
     // to a conservative local bound.
-    let a = world.M11
-    let b = world.M31
-    let c = world.M13
-    let d = world.M33
-    let det = a * d - b * c
-    let localRadius =
-        if abs det < 1e-8f then
-            radius / max 1e-6f (Vector3.TransformNormal(Vector3.UnitX, world).Length())
-        else radius * sqrt (a * a + b * b + c * c + d * d) / abs det
-    let localRadiusX = localRadius
-    let localRadiusZ = localRadius
+    let localRadiusX = localBrushRadius world radius
+    let localRadiusZ = localRadiusX
     let centerWorld = toWorldXZ world hit.X hit.Z
     let segmentStart =
         match stroke.LastHit with
@@ -228,7 +303,25 @@ let applyHitToStroke (zone: Zone.Zone) (target: PaintTarget) (stroke: PaintStrok
                         stroke.PendingMaxX <- max stroke.PendingMaxX ix
                         stroke.PendingMinZ <- min stroke.PendingMinZ iz
                         stroke.PendingMaxZ <- max stroke.PendingMaxZ iz
-    if changed then stroke.Changed <- true
+    if changed then
+        stroke.Changed <- true
+        // A live stroke mutates the draft map in place. Blend painting also re-scales every other
+        // Blend-role channel's weight, while erase and Independent painting touch only the painted
+        // byte, so the invalidation marks exactly the channels whose weights could have changed.
+        let blendMask =
+            (if stroke.Roles.Red = SplatMap.Blend then 1 else 0)
+            ||| (if stroke.Roles.Green = SplatMap.Blend then 2 else 0)
+            ||| (if stroke.Roles.Blue = SplatMap.Blend then 4 else 0)
+            ||| (if stroke.Roles.Alpha = SplatMap.Blend then 8 else 0)
+        let channelMask =
+            if brush.Erase || SplatMap.roleOf brush.Channel stroke.Roles = SplatMap.Independent then
+                1 <<< SplatMap.channelIndex brush.Channel
+            else blendMask
+        // The dirty texel rectangle is already in the paint map's local XZ space, matching the patch
+        // local bounds, so tilted placements need no world-space height assumption. It is expanded
+        // by one texel for the bilinear filtering margin the coverage inspector uses.
+        let struct (lx0, lz0, lx1, lz1) = texelRegion (SplatMap.layoutOf layout) minIx minIz maxIx maxIz
+        do Zone.noteGrassPaintChange zone channelMask target.Key lx0 lz0 lx1 lz1
     // Keep interpolation anchored on the valid hit whether or not this frame changed coverage.
     stroke.LastHit <- Some hit
 

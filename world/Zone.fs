@@ -58,6 +58,8 @@ type Zone =
       // The zone's authored sky (spec 092, spec 112): mode, panorama/reference and procedural colours,
       // drawn behind the scene. A zone-level setting beside the light, and part of the zone's staging.
       mutable Skydome : Skydome.Settings
+      // The zone's authored grass wind (spec 129): direction, travel speed and strength.
+      mutable Wind : Grass.WindSettings
       // Residency of this zone's active panoramic sky (spec 112): the shared loader reference held
       // for its panorama while Mode = Panoramic. Unloaded when the sky is not panoramic.
       mutable SkyResidency : Skydome.Residency
@@ -65,6 +67,15 @@ type Zone =
       Waypoints : SlotMap<Waypoint>
       Triggers : SlotMap<Trigger>
       Batch : EnvironmentBatch.EnvironmentBatch
+      // Bounded procedural grass patch residency (spec 129).
+      Grass : GrassBatch.GrassBatch
+      // Reusable per-frame grass source staging and cached placement/source keys (no steady-state
+      // allocation).
+      GrassSources : ResizeArray<GrassBatch.GrassSource>
+      GrassBaseKeys : Dictionary<struct (uint32 * uint32 * uint32 * uint32), string>
+      GrassSourceKeys : Dictionary<struct (string * int), string>
+      // Source keys whose grass the editor just added/enabled; consumed by the next gather.
+      GrassActivations : ResizeArray<string>
       BodyToEntity : Dictionary<Physics.BodyId, EntityRef>
       // The zone's player designation: which of its actors is the avatar. Only the
       // active zone's designation is live. `ValueNone` means it drives no character.
@@ -107,11 +118,17 @@ let private makeZone (instance: uint64) : Zone =
       Active = true
       Light = Texture.defaultLight
       Skydome = Skydome.defaultSettings
+      Wind = Grass.defaultWind
       SkyResidency = Skydome.Unloaded
       Props = SlotMap<Prop>(PropsCapacity)
       Waypoints = SlotMap<Waypoint>(WaypointsCapacity)
       Triggers = SlotMap<Trigger>(TriggersCapacity)
       Batch = EnvironmentBatch.create ()
+      Grass = GrassBatch.create ()
+      GrassSources = ResizeArray()
+      GrassBaseKeys = Dictionary()
+      GrassSourceKeys = Dictionary()
+      GrassActivations = ResizeArray()
       BodyToEntity = Dictionary<Physics.BodyId, EntityRef>()
       Player = ValueNone
       TriggerPlayer = ValueNone
@@ -178,6 +195,153 @@ let releaseSky (zone: Zone) (assets: Assets.AssetManager) : unit =
 // Gather this zone's static scene through its own batch. The one place that binds a
 // zone to its batch (the batch itself does not reference `Zone`). Created without a
 // device; the buffer is allocated on first gather. True when the batch rebuilt (dirty).
+// ── procedural grass (spec 129) ──
+
+/// Collect every grass-bearing placement/submesh into the caller's reusable buffer: resident,
+/// visible, active layers only; resolved grass effect must be configured and enabled and the slice
+/// opaque/non-diagnostic.
+let private sourceKeyFor (zone: Zone) (baseKey: string) (si: int) : string =
+    let key = struct (baseKey, si)
+    let mutable existing : string = null
+    if zone.GrassSourceKeys.TryGetValue(key, &existing) then existing
+    else
+        let created = sprintf "%s|%d" baseKey si
+        zone.GrassSourceKeys.[key] <- created
+        created
+
+/// Record sources whose grass becomes enabled between two shader libraries so an explicit editor
+/// enablement enters interactive generation even when the source is newly created.
+let private markGrassActivations
+    (zone: Zone)
+    (baseKey: string)
+    (previous: ShaderLibrary.ShaderLibrary)
+    (next: ShaderLibrary.ShaderLibrary)
+    (previousRenderer: EnvironmentRender.EnvironmentRender)
+    (nextRenderer: EnvironmentRender.EnvironmentRender) : unit =
+    let mutable si = max 0 previousRenderer.SubmeshIndex
+    let last = previousRenderer.SubmeshIndex + previousRenderer.SubmeshCount - 1
+    while si <= last do
+        let wasEnabled = (SurfaceResolver.grassEffectOf previous (SurfaceResolver.entryAt previousRenderer si)).IsSome
+        let nowEnabled = (SurfaceResolver.grassEffectOf next (SurfaceResolver.entryAt nextRenderer si)).IsSome
+        if not wasEnabled && nowEnabled then zone.GrassActivations.Add(sourceKeyFor zone baseKey si)
+        si <- si + 1
+
+let private addGrassPlacement
+    (zone: Zone)
+    (collected: ResizeArray<GrassBatch.GrassSource>)
+    (baseKey: string)
+    (transform: Matrix4x4)
+    (paintMap: SplatMap.Map option)
+    (renderer: EnvironmentRender.EnvironmentRender) : unit =
+    if EnvironmentAsset.isResident renderer.Asset then
+        let subs = EnvironmentAsset.submeshes renderer.Asset
+        let revision = EnvironmentAsset.revision renderer.Asset
+        let last = min (subs.Length - 1) (renderer.SubmeshIndex + renderer.SubmeshCount - 1)
+        for si in max 0 renderer.SubmeshIndex .. last do
+            let entry = SurfaceResolver.entryAt renderer si
+            match SurfaceResolver.grassEffectIncludingDisabled zone.Library entry with
+            | ValueNone -> ()
+            | ValueSome effect ->
+                collected.Add
+                    { Key = sourceKeyFor zone baseKey si
+                      Transform = transform
+                      GeometryRevision = revision
+                      Submesh = subs.[si]
+                      Technique = entry.Technique
+                      LayeredKey = entry.LayeredKey
+                      PaintKey = entry.PaintKey
+                      Effect = effect
+                      Footprint = entry.InstanceData.Data0
+                      PaintMap = paintMap }
+
+let collectGrassSources (zone: Zone) (collected: ResizeArray<GrassBatch.GrassSource>) : unit =
+    collected.Clear()
+    let propSlots = zone.Props.Slots
+    for i in 0 .. propSlots.Length - 1 do
+        let slot = &propSlots.[i]
+        if slot.Alive && slot.Value.State.Base.Visible then
+            let r = slot.Value.Renderer
+            let identity = struct (0u, uint32 i, slot.Generation, 0u)
+            let mutable baseKey : string = null
+            if not (zone.GrassBaseKeys.TryGetValue(identity, &baseKey)) then
+                let created = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope (Entity.propRef (uint32 i) slot.Generation))
+                zone.GrassBaseKeys.[identity] <- created
+                baseKey <- created
+            let transform = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform slot.Value)) r Matrix4x4.Identity
+            let paint =
+                match slot.Value.State.Paint with
+                | Some (SplatMap.Painted map) -> Some map
+                | _ -> None
+            addGrassPlacement zone collected baseKey transform paint r
+    for li in 0 .. zone.LayerCount - 1 do
+        let layer = zone.Layers.[li]
+        if layer.State = Active && layer.Settings.Visible then
+            let placement = EnvironmentLayer.placementMatrix layer
+            let slots = layer.Parts.Slots
+            for i in 0 .. slots.Length - 1 do
+                let slot = &slots.[i]
+                if slot.Alive then
+                    let part = &layer.Parts.Get { Index = uint32 i; Generation = slot.Generation }
+                    if part.State.Base.Visible then
+                        let r = part.Renderer
+                        let state = part.State
+                        let identity = struct (1u, layer.Id, uint32 i, slot.Generation)
+                        let mutable baseKey : string = null
+                        if not (zone.GrassBaseKeys.TryGetValue(identity, &baseKey)) then
+                            let created = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, state.Base.Name, state.SubmeshIndex, state.SubmeshCount))
+                            zone.GrassBaseKeys.[identity] <- created
+                            baseKey <- created
+                        let paint =
+                            match EnvironmentLayer.findPartPaint layer.Settings.PartPaints state.Base.Name state.SubmeshIndex state.SubmeshCount with
+                            | ValueSome entry -> (match entry.Paint with Some (SplatMap.Painted map) -> Some map | _ -> None)
+                            | ValueNone -> (match state.Paint with Some (SplatMap.Painted map) -> Some map | _ -> None)
+                        let transform = EnvironmentRender.worldMatrix (Entity.modelMatrix (Entity.effectiveTransform part)) r placement
+                        addGrassPlacement zone collected baseKey transform paint r
+
+/// Record an in-place paint edit (local XZ region and affected-channel mask) so cached grass paint
+/// coverage for the affected region is refreshed.
+let noteGrassPaintChange (zone: Zone) (channelMask: int) (targetKey: string) (minX: float32) (minZ: float32) (maxX: float32) (maxZ: float32) : unit =
+    GrassBatch.notePaintChange zone.Grass channelMask targetKey minX minZ maxX maxZ
+
+/// Record that a new paint draft copies `previous`'s weights so cached grass coverage carries over.
+let noteGrassPaintCopy (zone: Zone) (previous: SplatMap.Map) (copy: SplatMap.Map) : unit =
+    GrassBatch.notePaintCopy zone.Grass previous copy
+
+/// Gather grass patches for the frame (directories, desired-set residency, budgeted builds).
+let gatherGrass
+    (device: Gpu.Device)
+    (zone: Zone)
+    (frustum: Camera.Frustum voption)
+    (cameraPos: Vector3)
+    (quality: Grass.Quality)
+    (wind: Grass.WindSettings)
+    (interactiveSource: string option)
+    (interactiveBounds: Grass.GrassBounds option)
+    (interactiveBrush: Vector3 option) : unit =
+    collectGrassSources zone zone.GrassSources
+    let mutable activationIndex = 0
+    while activationIndex < zone.GrassActivations.Count do
+        GrassBatch.activateSource zone.Grass zone.GrassActivations.[activationIndex]
+        activationIndex <- activationIndex + 1
+    zone.GrassActivations.Clear()
+    GrassBatch.syncWithBrush device zone.Grass zone.GrassSources cameraPos frustum quality wind interactiveSource interactiveBounds interactiveBrush
+
+let drawGrass
+    (zone: Zone)
+    (renderPass: Gpu.RenderPass)
+    (cmd: Gpu.CommandBuffer)
+    (pipelines: Gpu.GrassPipelineSet)
+    (template: GrassRender.BladeTemplate)
+    (layered: PaintStore.LayeredBindingView)
+    (viewProjection: Matrix4x4)
+    (light: Texture.Light)
+    (cameraPos: Vector3)
+    (parameters: Grass.QualityParams)
+    (usePrefix: bool)
+    (wind: Grass.WindSettings)
+    (windTime: float32) : unit =
+    GrassBatch.draw zone.Grass renderPass cmd pipelines template layered viewProjection light cameraPos parameters usePrefix wind windTime
+
 let gatherStatic (device: Gpu.Device) (zone: Zone) (frustum: Camera.Frustum voption) (cameraPos: Vector3) : bool =
     EnvironmentBatch.gather device zone.Batch zone.Props zone.Layers zone.LayerCount frustum cameraPos
 
@@ -1942,7 +2106,11 @@ let refreshSurfacesChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) 
                     if affected then
                         let renderer = p.Renderer
                         let paintKey = partPaintKey zone layer.Id p.State.Base.Name p.State.SubmeshIndex p.State.SubmeshCount
-                        p.Renderer <- { renderer with Slice = SurfaceResolver.partSliceWithKey zone.Library layer lookup p.State renderer paintKey }
+                        let nextSlice = SurfaceResolver.partSliceWithKey zone.Library layer lookup p.State renderer paintKey
+                        let nextRenderer = { renderer with Slice = nextSlice }
+                        let baseKey = PaintTarget.targetKey zone.Instance (PaintTarget.PartScope (layer.Id, p.State.Base.Name, p.State.SubmeshIndex, p.State.SubmeshCount))
+                        markGrassActivations zone baseKey previous next renderer nextRenderer
+                        p.Renderer <- nextRenderer
                         dirty <- true
     let propSlots = zone.Props.Slots
     for k in 0 .. propSlots.Length - 1 do
@@ -1956,7 +2124,11 @@ let refreshSurfacesChanged (zone: Zone) (previous: ShaderLibrary.ShaderLibrary) 
             if affected then
                 let renderer = p.Renderer
                 let ref = propRef (uint32 k) slot.Generation
-                p.Renderer <- { renderer with Slice = SurfaceResolver.propSliceWithKey zone.Library p.State renderer (propPaintKey zone ref) }
+                let nextSlice = SurfaceResolver.propSliceWithKey zone.Library p.State renderer (propPaintKey zone ref)
+                let nextRenderer = { renderer with Slice = nextSlice }
+                let baseKey = PaintTarget.targetKey zone.Instance (PaintTarget.PropScope ref)
+                markGrassActivations zone baseKey previous next renderer nextRenderer
+                p.Renderer <- nextRenderer
                 dirty <- true
     if dirty then do EnvironmentBatch.markDirty zone.Batch
 
@@ -2124,6 +2296,7 @@ type ZoneContents =
       Layers : EnvironmentLayer array
       Light : Texture.LightSettings
       Skydome : Skydome.Settings
+      Wind : Grass.WindSettings
       Player : Handle voption }
 
 /// Take a zone's contents. Authored state only: the same maps the per-kind `capture*` readers above answer from.
@@ -2144,6 +2317,7 @@ let captureZone (zone: Zone) : ZoneContents =
       Layers = captureLayers zone
       Light = zone.Light
       Skydome = zone.Skydome
+      Wind = zone.Wind
       Player = zone.Player }
 
 /// Put recorded contents into a zone, through the same calls an entity create makes, so a restored zone is built by
@@ -2172,6 +2346,7 @@ let private occupyZoneWith (context: EnvironmentLayer.DiagnosticContext) (zone: 
     for ref, trigger in contents.Triggers do occupyTrigger zone ref trigger
     zone.Light <- contents.Light
     zone.Skydome <- contents.Skydome
+    zone.Wind <- contents.Wind
     zone.Player <- contents.Player
     zone.TriggerPlayer <- ValueNone
     do ensurePlayerDynamic zone physics assets
@@ -2187,7 +2362,7 @@ let occupyZoneNamed (zoneName: string) (zone: Zone) (physics: Physics.World) (as
 let emptyContents : ZoneContents =
     { Instance = 0UL
       Actors = []; Props = []; Waypoints = []; Triggers = []
-      Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Player = ValueNone }
+      Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Wind = Grass.defaultWind; Player = ValueNone }
 
 // ── Zone-level physics lifecycle ──
 //
@@ -2263,6 +2438,8 @@ let release (zone: Zone) (world: Physics.World) (device: Gpu.Device) : unit =
 
     do EnvironmentBatch.reset zone.Batch
     do EnvironmentBatch.release device zone.Batch
+    do GrassBatch.release device zone.Grass
+    do zone.GrassActivations.Clear()
     do zone.BodyToEntity.Clear()
 
 // ── paint operations (spec 127) ──

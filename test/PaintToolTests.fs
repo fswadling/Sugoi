@@ -13,7 +13,7 @@ let private layeredLibrary () : ShaderLibrary.ShaderLibrary =
     let texture : Surface.LayeredTexture = { Resource = "grass"; TileMetres = 1.0f }
     let composition : Surface.Composition =
         { Lighting = Surface.Pbr
-          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = Some texture; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None } }
+          Surface = Surface.Layered { Base = Surface.ImportedBase; Red = Some texture; Green = Some texture; Blue = None; Alpha = None; Channels = [||]; Roughness = None; Metallic = None; Grass = None } }
     match ShaderLibrary.tryCreate "LayeredGrass" composition testShaderLibrary with
     | Ok library -> library
     | Error reason -> failwith reason
@@ -1287,3 +1287,87 @@ let ``proposed-state requirements collect no-map bindings for candidate librarie
     Assert.Single(painted.Targets) |> ignore
     Assert.Equal(key, painted.Targets.[0].Key)
     Assert.Contains(struct ("L", key), painted.Pairs)
+
+[<Fact>]
+let ``active stroke region is local paint space on a tilted translated and scaled placement`` () =
+    let _, initial, zone, ref = rig ()
+    let mutable state = initial
+    let placed : Entity.Transform =
+        { Position = Vector3(120.0f, 0.0f, 140.0f)
+          Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, System.MathF.PI / 6.0f)
+          Scale = Vector3(2.0f, 1.0f, 0.5f) }
+    let prop = &zone.Props.Get(Entity.handleOf ref)
+    let current = prop.State
+    prop <- { prop with State = { current with Base = { current.Base with Transform = placed } } }
+    state.Editor <- { state.Editor with PaintBrush = { brush Red with Radius = 12.0f } }
+    do startTarget &state
+    let resolved = target state
+    let stroke = state.Editor.PaintStroke.Value
+    let localHit = Vector3(0.5f, 0.5f, 0.5f)
+    do PaintTool.applyHitToStroke zone resolved stroke (Some localHit)
+    match PaintTool.activeStrokeRegion state with
+    | None -> Assert.Fail "expected an active stroke region"
+    | Some (key, bounds, brush) ->
+        Assert.Equal(resolved.Key, key)
+        let worldHit = Vector3.Transform(localHit, resolved.WorldTransform)
+        Assert.Equal(Some worldHit, brush)
+        // The stroke region is in the paint map's local XZ, matching patch local bounds.
+        Assert.True(bounds.Min.X <= localHit.X && bounds.Max.X >= localHit.X)
+        Assert.True(bounds.Min.Z <= localHit.Z && bounds.Max.Z >= localHit.Z)
+        // World coordinates must not be mistaken for local paint coordinates.
+        Assert.False(bounds.Min.X <= worldHit.X && bounds.Max.X >= worldHit.X)
+        Assert.False(bounds.Min.Z <= worldHit.Z && bounds.Max.Z >= worldHit.Z)
+        let size = 16.0f
+        let positions = [| 0.0f; 0.0f; 0.0f; size; 0.0f; 0.0f; size; 0.0f; size; 0.0f; 0.0f; size |]
+        let uvs = [| 0.0f; 0.0f; 1.0f; 0.0f; 1.0f; 1.0f; 0.0f; 1.0f |]
+        let indices = [| 0; 1; 2; 0; 2; 3 |]
+        let grassSource : GrassBatch.GrassSource =
+            { Key = resolved.Key + "|0"
+              Transform = resolved.WorldTransform
+              GeometryRevision = 1UL
+              Submesh = { Positions = positions; Normals = Array.zeroCreate positions.Length; Uvs = uvs; Indices = indices; MaterialIndex = 0; Mesh = Unchecked.defaultof<StaticMesh.StaticMesh>; Material = Unchecked.defaultof<Texture.Material>; Bounds = { Min = Vector3.Zero; Max = Vector3(size, 0.0f, size) } }
+              Technique = Surface.StaticLayeredPbr
+              LayeredKey = "GrassShader"
+              PaintKey = ""
+              Effect = { Grass.defaultEffect with Density = Grass.Constant 400.0f }
+              Footprint = Vector4(0.0f, 0.0f, size, size)
+              PaintMap = None }
+        let batch = GrassBatch.create ()
+        let camera = worldHit + Vector3(0.0f, 5.0f, -20.0f)
+        GrassBatch.sync System.IntPtr.Zero batch [| grassSource |] camera ValueNone Grass.High Grass.defaultWind (Some resolved.Key) (Some bounds)
+        let interactive = batch.Candidates |> Seq.filter (fun candidate -> candidate.Interactive) |> Seq.length
+        Assert.True(interactive > 0)
+        Assert.True(batch.PatchesBuilt > 1)
+        PaintTool.cancelStroke &state
+
+[<Fact>]
+let ``stroke region and invalidation cover the one-texel filtering margin`` () =
+    let _, initial, zone, ref = rig ()
+    let mutable state = initial
+    state.Editor <- { state.Editor with PaintBrush = { brush Red with Radius = 0.03f } }
+    do startTarget &state
+    let resolved = target state
+    let stroke = state.Editor.PaintStroke.Value
+    do PaintTool.applyHitToStroke zone resolved stroke (Some (Vector3(0.5f, 0.5f, 0.5f)))
+    let plan = stroke.Plan.Value
+    let texelX = plan.ExtentX / float32 (max 1 plan.Width)
+    let texelZ = plan.ExtentZ / float32 (max 1 plan.Height)
+    let dirtyMinX = plan.OriginX + float32 stroke.DirtyMinX * texelX
+    let dirtyMaxX = plan.OriginX + float32 (stroke.DirtyMaxX + 1) * texelX
+    let dirtyMinZ = plan.OriginZ + float32 stroke.DirtyMinZ * texelZ
+    let dirtyMaxZ = plan.OriginZ + float32 (stroke.DirtyMaxZ + 1) * texelZ
+    match PaintTool.activeStrokeRegion state with
+    | None -> Assert.Fail "expected an active stroke region"
+    | Some (_, bounds, _) ->
+        Assert.True(bounds.Min.X < dirtyMinX)
+        Assert.True(bounds.Max.X > dirtyMaxX)
+        Assert.True(bounds.Min.Z < dirtyMinZ)
+        Assert.True(bounds.Max.Z > dirtyMaxZ)
+    let invalidations = zone.Grass.PaintInvalidations
+    Assert.True(invalidations.Count > 0)
+    let invalidation = invalidations.[invalidations.Count - 1]
+    Assert.True(invalidation.MinX < dirtyMinX)
+    Assert.True(invalidation.MaxX > dirtyMaxX)
+    Assert.True(invalidation.MinZ < dirtyMinZ)
+    Assert.True(invalidation.MaxZ > dirtyMaxZ)
+    PaintTool.cancelStroke &state

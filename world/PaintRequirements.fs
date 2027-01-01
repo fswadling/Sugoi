@@ -43,7 +43,7 @@ let private addTargetPairs (key: string) (slice: ResolvedEntry array) (pairs: Ha
 /// definition carries an active parameter binding; its paint key is the empty zero-coverage key.
 let private addNoMapPairs (slice: ResolvedEntry array) (pairs: HashSet<struct (string * string)>) : unit =
     for entry in slice do
-        if entry.Technique = Surface.StaticLayeredPbr && entry.LayeredKey <> "" && entry.PaintKey = "" then
+        if (entry.Technique = Surface.StaticLayeredPbr || entry.Technique = Surface.StaticLayeredCel) && entry.LayeredKey <> "" && entry.PaintKey = "" then
             pairs.Add(struct (entry.LayeredKey, "")) |> ignore
 
 let private partPaintFor (resolution: PartResolution) (settings: LayerSettings) (state: PropState) : SplatMap.Paint option =

@@ -26,11 +26,12 @@ type ZoneStaging =
     { Layers : LayerTemplate array
       Light : Texture.LightSettings
       Skydome : Skydome.Settings
+      Wind : Grass.WindSettings
       Props : PropState array }
 
 /// The staging of a zone with no layers: default light and sky, no props.
 let empty : ZoneStaging =
-    { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+    { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Wind = Grass.defaultWind; Props = [||] }
 
 /// Capture one layer as a template: Linked emits only link/placement/settings; Editable captures
 /// its live authored part states in slot order.

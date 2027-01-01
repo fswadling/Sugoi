@@ -76,7 +76,7 @@ let ``presentZone makes an absent place present with its template and leaves the
         { Name = "room"; AssetId = "room"; Placement = transformIdentity
           Settings = TestSupport.testLayerSettings; Link = Editable; Parts = [| part |]; PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
-        { Layers = [| layerTemplate |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+        { Layers = [| layerTemplate |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||]; Wind = Grass.defaultWind }
 
     GameplayState.presentZone shared &state atriumPlace staging
 
@@ -115,7 +115,7 @@ let ``identical unresolved props in separate zones report distinct diagnostics w
           Surfaces = assignments
           Paint = None }
     let staging : ZoneTemplate.ZoneStaging =
-        { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
+        { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |]; Wind = Grass.defaultWind }
 
     GameplayState.presentZone shared &state classroomPlace staging
     do GameplayState.stageZone shared &state mainPlace staging
@@ -1744,7 +1744,7 @@ let ``presenting and restaging a zone requests and pins only loaded layers and n
           Parts = [||]
           PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
-        { Layers = [| live; parked |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+        { Layers = [| live; parked |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||]; Wind = Grass.defaultWind }
     GameplayState.presentZone shared &state atriumPlace staging
     let zone = state.Zones.[atriumPlace]
     Assert.Equal(2, zone.LayerCount)
@@ -2150,7 +2150,7 @@ let ``active-zone proximity install and staging evaluate freshly without request
         { Name = "far"; AssetId = "dormant"; Placement = transformIdentity
           Settings = proximitySettings 2.0f 5.0f 2.0f; Link = Linked; Parts = [||]; PartMotions = Map.empty }
     let staging : ZoneTemplate.ZoneStaging =
-        { Layers = [| far; near |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||] }
+        { Layers = [| far; near |]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [||]; Wind = Grass.defaultWind }
     GameplayState.stageZone shared &state mainPlace staging
     let stagedFar = zone.Layers.[0]
     let stagedNear = zone.Layers.[1]
@@ -3234,3 +3234,10 @@ let ``editable scenario layer rejects stored parts missing from the asset part t
     match GameplayState.validateExternalReloadWith state.Textures library None registry assets state with
     | Ok () -> Assert.Fail "stored part range must resolve in the asset part table"
     | Error reason -> Assert.Contains("material-membership-unavailable", reason)
+
+[<Fact>]
+let ``global grass quality defaults to High and is runtime-only state`` () =
+    let state = newState ()
+    Assert.Equal(Grass.High, state.GrassQuality)
+    Assert.Equal(0.0f, state.GrassWindTime)
+    Assert.True(state.GrassBenchmark.IsNone)

@@ -1,7 +1,13 @@
-[[Version 11]
+[[Version 12]
  [Textures
   [Some
-   [[[Name grass]
+   [[[Name "Worn earth"]
+     [Albedo "textures/dirt/albedo.jpg"]
+     [Normal [Some "textures/dirt/nor_gl.jpg"]]
+     [Roughness [Some "textures/dirt/rough.jpg"]]
+     [Metallic None]
+     [Emissive None]]
+    [[Name grass]
      [Albedo "textures/leafy_grass/albedo.jpg"]
      [Normal [Some "textures/leafy_grass/nor_gl.jpg"]]
      [Roughness [Some "textures/leafy_grass/rough.jpg"]]
@@ -21,17 +27,32 @@
       [Surface
        [Layered
         [[Base ImportedBase]
-         [Red
-          [Some
-           [[Resource grass] [TileMetres 1]]]]
+         [Red None]
          [Green None]
-         [Blue None]
+         [Blue
+          [Some
+           [[Resource "Worn earth"] [TileMetres 2]]]]
          [Alpha None]
          [Channels
-          [[[Channel Green] [Name Green] [Role Independent]]]]
-         [Roughness
-          [Some [Painted Green OriginalMaterial 0.1]]]
-         [Metallic None]]]]]]]
+          [[[Channel Red] [Name "Lawn density"] [Role Independent]]
+           [[Channel Green] [Name "Blade height"] [Role Independent]]]]
+         [Roughness None]
+         [Metallic None]
+         [Grass
+          [Some
+           [[Enabled True]
+            [Density [Painted Red 0 285]]
+            [Height [Painted Green 0.055 0.39]]
+            [Width [Constant 0.032]]
+            [Curvature [Constant 0.32]]
+            [Variation [Constant 0.62]]
+            [WindResponse [Constant 0.85]]
+            [MaxSlopeDegrees 60]
+            [ColourMode Surface]
+            [Tint
+             [[X 1] [Y 1] [Z 1]]]
+            [Custom
+             [[X 0.25] [Y 0.55] [Z 0.15]]]]]]]]]]]]
    [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]
@@ -70,7 +91,17 @@
                      [Overrides
                       [[Inside None]]]]]
                    [PartSurfaces
-                    [[[Name "door02_win4_1.001"]
+                    [[[Name Lawn]
+                      [SubmeshIndex 133]
+                      [SubmeshCount 1]
+                      [Assignments
+                       [[Whole
+                         [Some
+                          [[Shader [Some Grass]]
+                           [Overrides
+                            [[Inside None]]]]]]
+                        [Slots []]]]]
+                     [[Name "door02_win4_1.001"]
                       [SubmeshIndex 204]
                       [SubmeshCount 2]
                       [Assignments
@@ -2002,7 +2033,21 @@
                               [Some
                                [[X 0] [Y -1] [Z 0]]]]]]]]]
                         [Slots []]]]]]]
-                   [PartPaints []]]]
+                   [PartPaints
+                    [[[Name Lawn]
+                      [SubmeshIndex 133]
+                      [SubmeshCount 1]
+                      [Paint
+                       [Some
+                        [[Hash eb3554716e4a7f06e089042886c7097a472518102607e62792ffe0a51531db29]
+                         [OriginX -57.5]
+                         [OriginZ -45]
+                         [ExtentX 115]
+                         [ExtentZ 90]
+                         [Width 944]
+                         [Height 944]
+                         [Roles
+                          [[Red Independent] [Green Independent] [Blue Blend] [Alpha Blend]]]]]]]]]]]
                  [Link Linked]
                  [Parts []]
                  [PartMotions
@@ -2733,6 +2778,9 @@
                [Panorama None]
                [Rotation [Some 0]]
                [Brightness [Some 1]]]]
+             [Wind
+              [Some
+               [[DirectionDegrees 28] [SpeedMetresPerSecond 1.8] [Strength 0.32]]]]
              [Props []]]]
            [Actors []]
            [Waypoints []]

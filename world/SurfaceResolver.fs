@@ -23,11 +23,13 @@ let private textureTechnique (lighting: Surface.Lighting) : Surface.Technique =
     | Surface.Pbr -> Surface.StaticTexturePbr
     | Surface.Cel -> Surface.StaticTextureCel
 
-/// Layered PBR definitions carrying any active roughness/metallic binding must stay on the
-/// layered technique even before a paint map exists (empty paint key / shared zero sampler).
+/// Layered definitions carrying any active roughness/metallic binding or a grass effect must
+/// stay on the layered technique even before a paint map exists (empty paint key/shared zero
+/// sampler).
 let hasActiveParameterBinding (composition: Surface.Composition) : bool =
     match composition.Lighting, composition.Surface with
-    | Surface.Pbr, Surface.Layered layered -> layered.Roughness.IsSome || layered.Metallic.IsSome
+    | Surface.Pbr, Surface.Layered layered -> layered.Roughness.IsSome || layered.Metallic.IsSome || layered.Grass.IsSome
+    | Surface.Cel, Surface.Layered layered -> layered.Grass.IsSome
     | _ -> false
 
 let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.Bounds) (sub: LoadedSubmesh) (paint: SplatMap.Paint option) (paintKey: string) : ResolvedEntry =
@@ -47,7 +49,7 @@ let private layeredEntry (resolved: ShaderLibrary.ResolvedShader) (bounds: Gltf.
         | None ->
             if hasActiveParameterBinding composition then
                 { Surface.emptyResolved with
-                    Technique = Surface.StaticLayeredPbr
+                    Technique = Surface.staticTechnique composition
                     LayeredKey = layeredKey }
             else
             match layered.Base with
@@ -667,6 +669,30 @@ let unresolvedPartSurfaces (library: ShaderLibrary.ShaderLibrary) (layer: Enviro
     issues.ToArray()
 
 /// The resolved entry for one submesh index of a renderer; defaults to the diagnostic entry when absent.
+/// The configured grass effect carried by a resolved slice entry, including a disabled effect, so
+/// residency can observe explicit enable/disable transitions. Damaged paint or diagnostic slices
+/// resolve to `StaticDiagnostic` and are never eligible.
+let grassEffectIncludingDisabled (library: ShaderLibrary.ShaderLibrary) (entry: ResolvedEntry) : Grass.GrassEffect voption =
+    if entry.Technique = Surface.StaticDiagnostic || String.IsNullOrEmpty entry.LayeredKey || not (Map.containsKey entry.LayeredKey library) then ValueNone else
+    let definition = library.[entry.LayeredKey]
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        match layered.Grass with
+        | Some grass -> ValueSome grass
+        | None -> ValueNone
+    | _ -> ValueNone
+
+/// The enabled grass effect carried by a resolved slice entry, when it draws grass:
+/// layered (PBR/cel) opaque non-diagnostic entry with configured + enabled grass. Damaged paint
+/// or diagnostic slices resolve to `StaticDiagnostic` and are never eligible.
+let grassEffectOf (library: ShaderLibrary.ShaderLibrary) (entry: ResolvedEntry) : Grass.GrassEffect voption =
+    match grassEffectIncludingDisabled library entry with
+    | ValueSome grass when grass.Enabled -> ValueSome grass
+    | _ -> ValueNone
+
+let grassEligible (library: ShaderLibrary.ShaderLibrary) (entry: ResolvedEntry) : bool =
+    (grassEffectOf library entry).IsSome
+
 let entryAt (r: EnvironmentRender) (submeshIndex: int) : ResolvedEntry =
     let offset = submeshIndex - r.SubmeshIndex
     if offset >= 0 && offset < r.Slice.Length then r.Slice.[offset]

@@ -112,6 +112,9 @@ let update (shared: SharedState.SharedState) (frame: Frame) (state: byref<Gamepl
     for KeyValue (name, zone) in state.Zones do
         do Zone.reconcileSky name zone shared.Assets
 
+    // Shared grass wind clock advances in both editing and playback (spec 129).
+    state.GrassWindTime <- state.GrassWindTime + frame.Dt
+
     // Persist the scenario library if it changed (spec 095 FR-005): one reference comparison, so a write happens
     // only on an author action — an add, clear, register or delete, or the undo/redo of one. A failed write is
     // retried at a bounded interval rather than once per frame (spec 098 FR-003).
@@ -299,6 +302,28 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
           FrameTimeMs = 0.0f
           Fps = 0.0f }
 
+    // Grass patch residency: always uses the true camera frustum (never the editor debug toggle)
+    // and the global runtime quality, gathering before the scene pass.
+    let grassFrustum = Camera.frustum viewProjection
+    let benchmarkConfig : Benchmark.PresetConfig =
+        match state.GrassBenchmark with
+        | Some preset -> Benchmark.configOf preset state.GrassQuality
+        | _ ->
+            { GrassQuality = state.GrassQuality
+              UsesWind = true
+              UsesDistanceLod = true
+              UsesPriorityPrefix = true
+              UsesQualityUi = true
+              QualityParams = Grass.qualityParams state.GrassQuality }
+    let grassWind =
+        if benchmarkConfig.UsesWind then zone.Wind
+        else { zone.Wind with Strength = 0.0f }
+    let interactiveSource, interactiveBounds, interactiveBrush =
+        match PaintTool.activeStrokeRegion state with
+        | Some (key, bounds, brush) -> Some key, Some bounds, brush
+        | _ -> (Option<string>.None), (Option<Grass.GrassBounds>.None), (Option<Vector3>.None)
+    do Zone.gatherGrass shared.Gpu.Device zone (ValueSome grassFrustum) state.Camera.Position benchmarkConfig.GrassQuality grassWind interactiveSource interactiveBounds interactiveBrush
+
     // Upload each retained actor's bone palette (copy pass) before the render pass.
     for i in 0 .. actorSlots.Length - 1 do
         let slot = &actorSlots.[i]
@@ -340,6 +365,19 @@ let renderScene (shared: SharedState.SharedState) (state: byref<GameplayState.Ga
             let a = &slot.Value
             let model = Entity.modelMatrix a.State.Base.Transform
             do ActorRender.draw a.Renderer scenePass pass.Cmd actorPipelines viewProjection model light
+
+    // Procedural grass after opaque environment/props and actors, before transparent geometry. The
+    // shared blade template is built only when a patch will draw, and a failed allocation/upload
+    // skips grass with a diagnostic instead of terminating the frame loop.
+    if zone.Grass.DrawList.Length > 0 then
+        let template =
+            try Ok(GrassRender.templateFor shared.Gpu.Device)
+            with ex -> Error ex.Message
+        match template with
+        | Error message ->
+            do Diagnostics.reportf "grass: blade template unavailable (%s); grass skipped" message
+        | Ok template ->
+            do Zone.drawGrass zone scenePass pass.Cmd shared.Gpu.GrassPipelines template layeredView viewProjection light cameraPos benchmarkConfig.QualityParams benchmarkConfig.UsesPriorityPrefix grassWind state.GrassWindTime
 
     // Blended static geometry after all opaque geometry and actors: depth-tested against opaque
     // depth, no depth write, sorted back-to-front by EnvironmentBatch.

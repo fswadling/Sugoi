@@ -138,6 +138,22 @@ vec3 baseEmissive(vec2 uv) {
     return mat.uBaseMode.y > 0.5 ? texture(uBaseEmissive, uv).rgb * mat.uEmissive.rgb : mat.uEmissive.rgb;
 }
 
+// Blended ground albedo at a sample before lighting: base weight plus texture-layer weights
+// (spec 129). Used by grass to follow the supporting ground colour without changing ground output.
+vec3 layeredGroundAlbedo(vec2 importedUV, vec2 metric, vec4 coverage) {
+    vec4 w = splatWeights(coverage);
+    float baseWeight = max(0.0, 1.0 - (w.r + w.g + w.b + w.a));
+    vec2 bUV = baseUV(importedUV, metric);
+    vec3 albedo = baseWeight * baseAlbedo(bUV);
+    for (int c = 0; c < 4; c++) {
+        float weight = (c == 0) ? w.r : (c == 1) ? w.g : (c == 2) ? w.b : w.a;
+        if (mat.uLayerTile[c].y < 0.5) continue;
+        vec2 uv = layerUV(c, metric);
+        albedo += weight * texture(uLayerAlbedo, vec3(uv, float(c))).rgb;
+    }
+    return albedo;
+}
+
 #ifndef LAYERED_CEL
 float baseRoughness(vec2 uv) {
     if (mat.uBaseInfo.x > 0.5) {

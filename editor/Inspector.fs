@@ -747,6 +747,27 @@ let private drawSkydome (shared: SharedState.SharedState) (state: byref<Gameplay
             do Selection.commitSkydomeGesture shared &state
         state.Editor <- { state.Editor with HorizonColorEditing = live }
 
+// The active zone's grass wind (spec 129): direction/speed/strength beside Lighting and Sky.
+// Dragging previews live; releasing commits one `SetWind` step; invalid edits are rejected.
+let private drawWind (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (zone: Zone.Zone) : unit =
+    if not (ImGui.collapsingHeader("Wind", 0)) then () else
+    let mutable direction = zone.Wind.DirectionDegrees
+    if ImGui.dragFloat("Direction (degrees)", &direction, 1.0f, 0.0f, 360.0f, "%.0f", 0) then
+        do Selection.previewWind &state (fun wind -> { wind with DirectionDegrees = direction })
+    if ImGui.isItemDeactivatedAfterEdit() then
+        do Selection.commitWindGesture shared &state
+    let mutable speed = zone.Wind.SpeedMetresPerSecond
+    if ImGui.dragFloat("Speed (m/s)", &speed, 0.05f, 0.0f, 20.0f, "%.2f", 0) then
+        do Selection.previewWind &state (fun wind -> { wind with SpeedMetresPerSecond = speed })
+    if ImGui.isItemDeactivatedAfterEdit() then
+        do Selection.commitWindGesture shared &state
+    let mutable strengthPercent = zone.Wind.Strength * 100.0f
+    if ImGui.dragFloat("Strength (%)", &strengthPercent, 0.5f, 0.0f, 100.0f, "%.0f", 0) then
+        do Selection.previewWind &state (fun wind -> { wind with Strength = strengthPercent / 100.0f })
+    if ImGui.isItemDeactivatedAfterEdit() then
+        do Selection.commitWindGesture shared &state
+    if zone.Wind.Strength <= 0.0f then do ImGui.textUnformatted "No wind motion (strength 0)"
+
 // The selected waypoint's chain: its next (any other live waypoint, or no next) and an add-next menu. The
 // chain is a property of the waypoint, so it lives in the Inspector; the Outliner only creates and lists.
 let private drawWaypointChain
@@ -1326,12 +1347,14 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
                         do ImGui.textUnformatted (sprintf "    Slot %d texture '%s'" slot resource)
                     | PaintRoles.ScalarSetting (slot, setting, zero, full) ->
                         do ImGui.textUnformatted (sprintf "    Slot %d %s zero %s full %.2f (range %s)" slot setting (paintEndpointText zero) full (scalarSettingRange setting))
+                    | PaintRoles.GrassSetting (slot, setting, zero, full) ->
+                        do ImGui.textUnformatted (sprintf "    Slot %d grass %s zero %.3f full %.3f" slot setting zero full)
         let selectedChannel = state.Editor.PaintBrush.Channel
         for slot in target.Slots do
             let consumers =
                 target.ChannelSummaries
                 |> Array.tryFind (fun summary -> summary.Channel = selectedChannel)
-                |> Option.map (fun summary -> summary.Consumers |> List.filter (function | PaintRoles.TextureLayer (s, _) | PaintRoles.ScalarSetting (s, _, _, _) -> s = slot.SubmeshIndex))
+                |> Option.map (fun summary -> summary.Consumers |> List.filter (function | PaintRoles.TextureLayer (s, _) | PaintRoles.ScalarSetting (s, _, _, _) | PaintRoles.GrassSetting (s, _, _, _) -> s = slot.SubmeshIndex))
                 |> Option.defaultValue []
             let uses =
                 match consumers with
@@ -1340,7 +1363,8 @@ let private drawPaintSection (shared: SharedState.SharedState) (state: byref<Gam
                     values
                     |> List.map (function
                         | PaintRoles.TextureLayer (_, resource) -> sprintf "texture '%s'" resource
-                        | PaintRoles.ScalarSetting (_, setting, zero, full) -> sprintf "%s %s..%.2f" setting (paintEndpointText zero) full)
+                        | PaintRoles.ScalarSetting (_, setting, zero, full) -> sprintf "%s %s..%.2f" setting (paintEndpointText zero) full
+                        | PaintRoles.GrassSetting (_, setting, zero, full) -> sprintf "grass %s %.3f..%.3f" setting zero full)
                     |> String.concat ", "
             do ImGui.textUnformatted (sprintf "  Slot %d [%s]: %s" slot.SubmeshIndex slot.Definition uses)
         match target.Paint with
@@ -1645,6 +1669,7 @@ let private drawWindow (shared: SharedState.SharedState) (state: byref<GameplayS
                 do drawEnvironment state.ActiveZone zone
                 do drawLighting shared &state zone
                 do drawSkydome shared &state state.ActiveZone zone
+                do drawWind shared &state zone
 
         do afterContents ()
     do ImGui.endWindow()

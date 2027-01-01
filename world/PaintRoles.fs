@@ -11,6 +11,7 @@ open Surface
 type ChannelConsumer =
     | TextureLayer of Slot : int * Resource : string
     | ScalarSetting of Slot : int * Setting : string * Zero : ScalarEndpoint * Full : float32
+    | GrassSetting of Slot : int * Setting : string * Zero : float32 * Full : float32
 
 type TargetChannel =
     { Channel : PaintChannel
@@ -181,7 +182,15 @@ let consumersOfWithLighting (lighting: Surface.Lighting) (slot: int) (layered: L
               | Some (ScalarBinding.Painted (channel, zero, full)) ->
                   yield channel, ScalarSetting (slot, name, zero, full)
               | _ -> () ]
-    textures @ settings
+    let grass =
+        match layered.Grass with
+        | None -> []
+        | Some effect ->
+            [ for name, binding in [ "Density", effect.Density; "Height", effect.Height; "Width", effect.Width; "Curvature", effect.Curvature; "Variation", effect.Variation; "WindResponse", effect.WindResponse ] do
+                  match binding with
+                  | Grass.Painted (channel, zero, full) -> yield channel, GrassSetting (slot, name, zero, full)
+                  | Grass.Constant _ -> () ]
+    textures @ settings @ grass
 
 let consumersOf (slot: int) (layered: LayeredSurface) : (PaintChannel * ChannelConsumer) list =
     consumersOfWithLighting Surface.Pbr slot layered

@@ -28,6 +28,20 @@ let draw (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayS
         let mutable culling = state.Editor.FrustumCulling
         if ImGui.checkbox("Frustum culling", &culling) then
             state.Editor <- { state.Editor with FrustumCulling = culling }
+
+        // Global grass quality (spec 129): session/runtime direct write (no Command/Undo/persist);
+        // changing it updates all zones/shaders next frame, returning restores roots and settings.
+        let qualityName (quality: Grass.Quality) =
+            match quality with
+            | Grass.Low -> "Low"
+            | Grass.Medium -> "Medium"
+            | Grass.High -> "High"
+            | Grass.Ultra -> "Ultra"
+        if ImGui.beginCombo("Grass quality", qualityName state.GrassQuality, 0) then
+            for candidate in [ Grass.Low; Grass.Medium; Grass.High; Grass.Ultra ] do
+                if ImGui.selectable (qualityName candidate) (candidate = state.GrassQuality) then
+                    if candidate <> state.GrassQuality then state.GrassQuality <- candidate
+            do ImGui.endCombo()
         if state.Editor.FrameStatsCache <> state.FrameStats || state.Editor.FrameStatsLines.Length = 0 then
             let lines = FrameStats.formatLines state.FrameStats
             state.Editor <- { state.Editor with FrameStatsCache = state.FrameStats; FrameStatsLines = lines }

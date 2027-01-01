@@ -480,6 +480,46 @@ let commitSkydomeGesture (shared: SharedState.SharedState) (state: byref<Gamepla
         state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
         do Zone.reconcileSky zoneName zone shared.Assets
 
+// Apply `change` to the active zone's grass wind as one undoable step (spec 129), the pendant
+// of `setSkydome`: validated through core/Grass and recording nothing when unchanged.
+let setWind (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (change: Grass.WindSettings -> Grass.WindSettings) : unit =
+    let zone = GameplayState.activeZone state
+    let before = zone.Wind
+    let after = change before
+    if after = before then () else
+    match Grass.validateWind after with
+    | Error reason -> do Diagnostics.reportf "zone '%s': %s" state.ActiveZone reason
+    | Ok () ->
+        state.Editor <- { state.Editor with WindGesture = None }
+        let cmd = SetWind (state.ActiveZone, before, after)
+        do Undo.commit shared &state cmd
+
+let previewWind (state: byref<GameplayState.GameplayState>) (change: Grass.WindSettings -> Grass.WindSettings) : unit =
+    let zone = GameplayState.activeZone state
+    let before = zone.Wind
+    let after = change before
+    if after = before then () else
+    match Grass.validateWind after with
+    | Error _ -> ()
+    | Ok () ->
+        match state.Editor.WindGesture with
+        | Some (zoneName, _) when zoneName = state.ActiveZone -> ()
+        | _ -> state.Editor <- { state.Editor with WindGesture = Some (state.ActiveZone, before) }
+        zone.Wind <- after
+
+let commitWindGesture (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) : unit =
+    match state.Editor.WindGesture with
+    | None -> ()
+    | Some (zoneName, before) ->
+    state.Editor <- { state.Editor with WindGesture = None }
+    match state.Zones.TryGetValue zoneName with
+    | false, _ -> ()
+    | true, zone ->
+    let after = zone.Wind
+    if after <> before then
+        let cmd = SetWind (zoneName, before, after)
+        state.Editor <- { state.Editor with Undo = UndoStack.push state.Editor.Undo cmd }
+
 // Bind `ref`'s actor as the active zone's player as one undoable step (spec 045). The ref is checked
 // before any command exists — `playerHandleOf` fails loudly for a non-actor — and binding the actor who
 // already is the player records nothing, so the control can be pressed twice without an empty step.
@@ -891,9 +931,12 @@ let createShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamep
         commitLibraryCandidate shared &state next
 
 /// Edit a definition's composition, refusing as a whole when live or registered uses would be invalidated.
-let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
+let private editShaderDefinitionCore (allowGrassRemoval: bool) (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
     if state.Editor.PaintStroke.IsSome then GameplayState.cancelPaintStroke &state
-    match ShaderLibrary.tryEdit name composition state.Shaders with
+    let edited =
+        if allowGrassRemoval then ShaderLibrary.tryEditRemovingGrass name composition state.Shaders
+        else ShaderLibrary.tryEdit name composition state.Shaders
+    match edited with
     | Error reason ->
         do Diagnostics.reportf "shader library: %s" reason
         false
@@ -910,6 +953,14 @@ let editShaderDefinition (shared: SharedState.SharedState) (state: byref<Gamepla
         do Diagnostics.reportf "shader library: %s" reason
         false
     | Ok () -> commitLibraryCandidate shared &state next
+
+let editShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
+    editShaderDefinitionCore false shared &state name composition
+
+/// Explicit Remove-grass edit: the only path that may convert a grass-configured layered
+/// definition back to imported/texture (one undoable shared edit).
+let editShaderDefinitionRemovingGrass (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (composition: Surface.Composition) : bool =
+    editShaderDefinitionCore true shared &state name composition
 
 /// Duplicate a definition under a new unique name (no placements).
 let duplicateShaderDefinition (shared: SharedState.SharedState) (state: byref<GameplayState.GameplayState>) (name: string) (newName: string) : bool =

@@ -109,6 +109,31 @@ type ScalarBindingDto =
     | Painted of PaintChannel : SplatMap.PaintChannel * Zero : ScalarEndpointDto * Full : float32
 
 [<SymbolicExpansion>]
+type GrassBindingDto =
+    | Constant of Value : float32
+    | Painted of Channel : SplatMap.PaintChannel * Zero : float32 * Full : float32
+
+[<SymbolicExpansion>]
+type GrassColourModeDto =
+    | Surface
+    | Tinted
+    | Custom
+
+[<SymbolicExpansion>]
+type GrassDto =
+    { Enabled : bool
+      Density : GrassBindingDto
+      Height : GrassBindingDto
+      Width : GrassBindingDto
+      Curvature : GrassBindingDto
+      Variation : GrassBindingDto
+      WindResponse : GrassBindingDto
+      MaxSlopeDegrees : float32
+      ColourMode : GrassColourModeDto
+      Tint : Vec3Dto
+      Custom : Vec3Dto }
+
+[<SymbolicExpansion>]
 type LayeredSurfaceDto =
     { Base : LayeredBaseDto
       Red : LayeredTextureDto option
@@ -117,7 +142,8 @@ type LayeredSurfaceDto =
       Alpha : LayeredTextureDto option
       Channels : ChannelDeclarationDto array
       Roughness : ScalarBindingDto option
-      Metallic : ScalarBindingDto option }
+      Metallic : ScalarBindingDto option
+      Grass : GrassDto option }
 
 [<SymbolicExpansion>]
 type ExpressionDto =
@@ -270,11 +296,18 @@ type LayerDto =
       PartMotions : Map<string, PartMotionDto> option }
 
 [<SymbolicExpansion>]
+type WindDto =
+    { DirectionDegrees : float32
+      SpeedMetresPerSecond : float32
+      Strength : float32 }
+
+[<SymbolicExpansion>]
 type StagingDto =
     { Layers : LayerDto array option
       Environment : TemplateDto option
       Light : LightDto
       Skydome : SkydomeDto
+      Wind : WindDto option
       Props : PropDto array }
 
 [<SymbolicExpansion>]
@@ -302,7 +335,7 @@ let projectPath = "project.manifest"
 
 /// The current format version (FR-010; spec 125 actor shader integration).
 [<Literal>]
-let projectVersion = 11
+let projectVersion = 12
 
 // ── the boundary conversions ──
 
@@ -413,6 +446,68 @@ let private ofScalarBindingDto (binding: ScalarBindingDto) : Surface.ScalarBindi
     | ScalarBindingDto.Constant value -> Surface.Constant value
     | ScalarBindingDto.Painted (channel, zero, full) -> Surface.Painted (channel, ofScalarEndpointDto zero, full)
 
+let private toGrassBindingDto (binding: Grass.GrassBinding) : GrassBindingDto =
+    match binding with
+    | Grass.Constant value -> GrassBindingDto.Constant value
+    | Grass.Painted (channel, zero, full) -> GrassBindingDto.Painted (channel, zero, full)
+
+let private ofGrassBindingDto (binding: GrassBindingDto) : Grass.GrassBinding =
+    match binding with
+    | GrassBindingDto.Constant value -> Grass.Constant value
+    | GrassBindingDto.Painted (channel, zero, full) -> Grass.Painted (channel, zero, full)
+
+let private toGrassColourModeDto (mode: Grass.GrassColourMode) : GrassColourModeDto =
+    match mode with
+    | Grass.Surface -> GrassColourModeDto.Surface
+    | Grass.Tinted -> GrassColourModeDto.Tinted
+    | Grass.Custom -> GrassColourModeDto.Custom
+
+let private ofGrassColourModeDto (mode: GrassColourModeDto) : Grass.GrassColourMode =
+    match mode with
+    | GrassColourModeDto.Surface -> Grass.Surface
+    | GrassColourModeDto.Tinted -> Grass.Tinted
+    | GrassColourModeDto.Custom -> Grass.Custom
+
+let private toGrassDto (grass: Grass.GrassEffect) : GrassDto =
+    { Enabled = grass.Enabled
+      Density = toGrassBindingDto grass.Density
+      Height = toGrassBindingDto grass.Height
+      Width = toGrassBindingDto grass.Width
+      Curvature = toGrassBindingDto grass.Curvature
+      Variation = toGrassBindingDto grass.Variation
+      WindResponse = toGrassBindingDto grass.WindResponse
+      MaxSlopeDegrees = grass.MaxSlopeDegrees
+      ColourMode = toGrassColourModeDto grass.ColourMode
+      Tint = toVec3 grass.Tint
+      Custom = toVec3 grass.Custom }
+
+let private ofGrassDto (grass: GrassDto) : Grass.GrassEffect =
+    { Enabled = grass.Enabled
+      Density = ofGrassBindingDto grass.Density
+      Height = ofGrassBindingDto grass.Height
+      Width = ofGrassBindingDto grass.Width
+      Curvature = ofGrassBindingDto grass.Curvature
+      Variation = ofGrassBindingDto grass.Variation
+      WindResponse = ofGrassBindingDto grass.WindResponse
+      MaxSlopeDegrees = grass.MaxSlopeDegrees
+      ColourMode = ofGrassColourModeDto grass.ColourMode
+      Tint = ofVec3 grass.Tint
+      Custom = ofVec3 grass.Custom }
+
+let private toWindDto (wind: Grass.WindSettings) : WindDto =
+    { DirectionDegrees = wind.DirectionDegrees
+      SpeedMetresPerSecond = wind.SpeedMetresPerSecond
+      Strength = wind.Strength }
+
+let private ofWindDto (wind: WindDto) : Grass.WindSettings =
+    let value : Grass.WindSettings =
+        { DirectionDegrees = wind.DirectionDegrees
+          SpeedMetresPerSecond = wind.SpeedMetresPerSecond
+          Strength = wind.Strength }
+    match Grass.validateWind value with
+    | Ok () -> value
+    | Error reason -> invalidArg "Wind" reason
+
 let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfaceDto =
     let orderedChannels =
         [ for channel in [| SplatMap.Red; SplatMap.Green; SplatMap.Blue; SplatMap.Alpha |] do
@@ -427,7 +522,8 @@ let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfa
       Alpha = Option.map toLayeredTextureDto layered.Alpha
       Channels = orderedChannels
       Roughness = Option.map toScalarBindingDto layered.Roughness
-      Metallic = Option.map toScalarBindingDto layered.Metallic }
+      Metallic = Option.map toScalarBindingDto layered.Metallic
+      Grass = Option.map toGrassDto layered.Grass }
 
 let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
     let value : Surface.LayeredSurface =
@@ -438,7 +534,8 @@ let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSu
           Alpha = Option.map ofLayeredTextureDto layered.Alpha
           Channels = layered.Channels |> Array.map ofChannelDeclarationDto
           Roughness = Option.map ofScalarBindingDto layered.Roughness
-          Metallic = Option.map ofScalarBindingDto layered.Metallic }
+          Metallic = Option.map ofScalarBindingDto layered.Metallic
+          Grass = Option.map ofGrassDto layered.Grass }
     match Surface.validateLayeredSurface value with
     | Ok () -> value
     | Error reason -> invalidArg "LayeredSurface" reason
@@ -777,6 +874,7 @@ let private toStagingDto (s: ZoneStaging) : StagingDto =
       Environment = None
       Light = toLightDto s.Light
       Skydome = toSkydomeDto s.Skydome
+      Wind = if s.Wind = Grass.defaultWind then None else Some (toWindDto s.Wind)
       Props = Array.map toPropDto s.Props }
 
 let private ofStagingDto (s: StagingDto) : ZoneStaging =
@@ -787,6 +885,7 @@ let private ofStagingDto (s: StagingDto) : ZoneStaging =
     { Layers = layers
       Light = ofLightDto s.Light
       Skydome = ofSkydomeDto s.Skydome
+      Wind = match s.Wind with | Some wind -> ofWindDto wind | None -> Grass.defaultWind
       Props = Array.map ofPropDto s.Props }
 
 let private toActorDto (a: ActorState) : ActorDto =
@@ -1356,7 +1455,7 @@ let rec private symbolItems (node: Symbol) : Symbol list =
 
 let private symbolAtomName (node: Symbol) : string option =
     match node with
-    | Symbol.Atom (name, _) | Symbol.Text (name, _) -> Some name
+    | Symbol.Atom (name, _) | Symbol.Text (name, _) | Symbol.Number (name, _) -> Some name
     | _ -> None
 
 let private symbolIsArray (node: Symbol) : bool =
@@ -1364,8 +1463,93 @@ let private symbolIsArray (node: Symbol) : bool =
     | Symbol.Symbols _ | Symbol.Quote _ -> true
     | _ -> false
 
+let private grassNumber (label: string) (minimum: float32) (maximum: float32) (node: Symbol) : unit =
+    match symbolAtomName node with
+    | None -> failwithf "grass: %s must be a number" label
+    | Some text ->
+    match Double.TryParse (text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+    | true, value when not (Double.IsNaN value) && not (Double.IsInfinity value) && value >= float minimum && value <= float maximum -> ()
+    | true, _ -> failwithf "grass: %s %.4f must be finite and within %.3f..%.3f" label (Double.Parse (text, Globalization.CultureInfo.InvariantCulture)) minimum maximum
+    | false, _ -> failwithf "grass: %s must be a number" label
+
+let private validateGrassBindingSymbol (label: string) (minimum: float32) (maximum: float32) (node: Symbol) : unit =
+    match node with
+    | Symbol.Symbols (Symbol.Atom ("Constant", _) :: [ value ], _) -> grassNumber label minimum maximum value
+    | Symbol.Symbols (Symbol.Atom ("Painted", _) :: [ channel; zero; full ], _) ->
+        let validChannels = Set.ofList [ "Red"; "Green"; "Blue"; "Alpha" ]
+        match symbolAtomName channel with
+        | Some name when validChannels.Contains name -> ()
+        | Some name -> failwithf "grass: %s references undeclared or unknown channel '%s'" label name
+        | None -> failwithf "grass: %s channel must be a name" label
+        grassNumber (label + " zero endpoint") minimum maximum zero
+        grassNumber (label + " full endpoint") minimum maximum full
+    | _ -> failwithf "grass: %s must be Constant or Painted" label
+
+let private validateGrassFields (fields: Symbol list) : unit =
+    let allowed = Set.ofList [ "Enabled"; "Density"; "Height"; "Width"; "Curvature"; "Variation"; "WindResponse"; "MaxSlopeDegrees"; "ColourMode"; "Tint"; "Custom" ]
+    let seen = System.Collections.Generic.HashSet<string>()
+    for field in fields do
+        match symbolFieldName field with
+        | None -> failwith "grass: malformed field"
+        | Some name ->
+            if not (allowed.Contains name) then failwithf "grass: unknown field '%s'" name
+            if not (seen.Add name) then failwithf "grass: duplicate field '%s'" name
+    for required in allowed do
+        if not (seen.Contains required) then failwithf "grass: missing required field '%s'" required
+    let get name = fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload
+    match get "Density" with
+    | Some value -> validateGrassBindingSymbol "density" 0.0f 400.0f value
+    | None -> failwith "grass: Density is missing its value"
+    match get "Height" with
+    | Some value -> validateGrassBindingSymbol "height" 0.02f 2.0f value
+    | None -> failwith "grass: Height is missing its value"
+    match get "Width" with
+    | Some value -> validateGrassBindingSymbol "width" 0.005f 0.25f value
+    | None -> failwith "grass: Width is missing its value"
+    match get "Curvature" with
+    | Some value -> validateGrassBindingSymbol "curvature" 0.0f 1.0f value
+    | None -> failwith "grass: Curvature is missing its value"
+    match get "Variation" with
+    | Some value -> validateGrassBindingSymbol "variation" 0.0f 1.0f value
+    | None -> failwith "grass: Variation is missing its value"
+    match get "WindResponse" with
+    | Some value -> validateGrassBindingSymbol "wind response" 0.0f 1.0f value
+    | None -> failwith "grass: WindResponse is missing its value"
+    match get "MaxSlopeDegrees" with
+    | Some value -> grassNumber "max slope" 0.0f 90.0f value
+    | None -> failwith "grass: MaxSlopeDegrees is missing its value"
+    match get "ColourMode" with
+    | Some value ->
+        match symbolAtomName value with
+        | Some name when name = "Surface" || name = "Tinted" || name = "Custom" -> ()
+        | Some name -> failwithf "grass: unknown colour mode '%s'" name
+        | None -> failwith "grass: malformed ColourMode"
+    | None -> failwith "grass: ColourMode is missing its value"
+    for colour in [ "Tint"; "Custom" ] do
+        match get colour with
+        | Some value ->
+            let components = symbolItems value |> List.choose symbolFieldName |> List.sort
+            if components <> [ "X"; "Y"; "Z" ] then failwithf "grass: %s must be an XYZ colour" colour
+            for component in symbolItems value do
+                match symbolFieldPayload component with
+                | Some number -> grassNumber (sprintf "%s component" colour) 0.0f 1.0f number
+                | None -> failwithf "grass: %s component is missing its value" colour
+        | None -> failwithf "grass: %s is missing its value" colour
+
+let private validateGrassField (field: Symbol) : unit =
+    match symbolFieldPayload field with
+    | None -> failwith "grass: option is missing its value"
+    | Some value ->
+    match value with
+    | Symbol.Atom ("None", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) ->
+        match inner with
+        | Symbol.Symbols (fields, _) -> validateGrassFields fields
+        | _ -> failwith "grass: malformed fields"
+    | _ -> failwith "grass: option must be None or Some"
+
 let private validateLayeredFields (fields: Symbol list) : unit =
-    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha"; "Channels"; "Roughness"; "Metallic" ]
+    let allowed = Set.ofList [ "Base"; "Red"; "Green"; "Blue"; "Alpha"; "Channels"; "Roughness"; "Metallic"; "Grass" ]
     let seen = System.Collections.Generic.HashSet<string>()
     for field in fields do
         match symbolFieldName field with
@@ -1426,6 +1610,45 @@ let private validateLayeredFields (fields: Symbol list) : unit =
                 | Some key when validRoles.Contains key -> ()
                 | Some key -> failwithf "layered surface: unknown channel role '%s'" key
                 | None -> failwith "layered surface: malformed Channels Role"
+    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Grass") with
+    | None -> ()
+    | Some grassField -> validateGrassField grassField
+
+let private validateWindField (field: Symbol) : unit =
+    match symbolFieldPayload field with
+    | None -> failwith "wind: option is missing its value"
+    | Some value ->
+    match value with
+    | Symbol.Atom ("None", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) ->
+        match inner with
+        | Symbol.Symbols (fields, _) ->
+            let allowed = Set.ofList [ "DirectionDegrees"; "SpeedMetresPerSecond"; "Strength" ]
+            let seen = System.Collections.Generic.HashSet<string>()
+            for field in fields do
+                match symbolFieldName field with
+                | Some name when allowed.Contains name ->
+                    if not (seen.Add name) then failwithf "wind: duplicate field '%s'" name
+                | Some name -> failwithf "wind: unknown field '%s'" name
+                | None -> failwith "wind: malformed field"
+            for required in allowed do
+                if not (seen.Contains required) then failwithf "wind: missing required field '%s'" required
+            let get name = fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload
+            match get "DirectionDegrees" with Some v -> grassNumber "direction" 0.0f 360.0f v | None -> failwith "wind: DirectionDegrees is missing its value"
+            match get "SpeedMetresPerSecond" with Some v -> grassNumber "speed" 0.0f 20.0f v | None -> failwith "wind: SpeedMetresPerSecond is missing its value"
+            match get "Strength" with Some v -> grassNumber "strength" 0.0f 1.0f v | None -> failwith "wind: Strength is missing its value"
+        | _ -> failwith "wind: malformed fields"
+    | _ -> failwith "wind: option must be None or Some"
+
+let rec private validateWindNodes (node: Symbol) : unit =
+    match node with
+    | Symbol.Symbols (items, _) ->
+        for item in items do
+            match symbolFieldName item with
+            | Some "Wind" -> validateWindField item
+            | _ -> validateWindNodes item
+    | Symbol.Quote (inner, _) -> validateWindNodes inner
+    | _ -> ()
 
 let rec private validateLayeredSymbolNode (node: Symbol) : unit =
     match node with
@@ -1485,6 +1708,7 @@ let decodeWithLoader (loader: SplatMap.Reference -> Result<byte[], string>) (tex
     withDecodeContext text (fun () ->
         let symbol = scvalue<Symbol> text
         validateLayeredShaders symbol
+        validateWindNodes symbol
         withPaintLoader loader (fun () ->
             let textures, library, defaultActorShader, registry = scvalue<Project> text |> ofProject
             { Textures = textures; Shaders = library; DefaultActorShader = defaultActorShader; Scenarios = registry }))

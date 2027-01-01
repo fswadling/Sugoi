@@ -66,6 +66,7 @@ let private layerTemplate () : LayerTemplate =
 
 let private staging () : ZoneStaging =
     { Layers = [| layerTemplate () |]
+      Wind = Grass.defaultWind
       Light = light
       Skydome = sky
       Props = [||] }
@@ -665,7 +666,7 @@ let ``forking an absent zone materializes ordered linked and editable layers exa
     let editable : LayerTemplate =
         { Name = "edited"; AssetId = "room"; Placement = p2; Settings = s2; Link = Editable; Parts = [| editablePart "edited wall" 3.0f |]; PartMotions = Map.empty }
     let zoneStaging : ZoneStaging =
-        { Layers = [| linked; editable |]; Light = light; Skydome = sky; Props = [||] }
+        { Layers = [| linked; editable |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
 
     let commands = ScenarioFork.materialise shared &state c |> requireSome
@@ -706,7 +707,7 @@ let ``part motion definitions survive scenario capture fork restage and zone del
     let definitions = Map.ofList [ "wall", Entity.Slide(Vector3(0.0f, 0.0f, 1.0f)) ]
     let motionLayer : LayerTemplate =
         { Name = "motion"; AssetId = "room"; Placement = transformIdentity; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = definitions }
-    let motionStaging : ZoneStaging = { Layers = [| motionLayer |]; Light = light; Skydome = sky; Props = [||] }
+    let motionStaging : ZoneStaging = { Layers = [| motionLayer |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
 
     // Restage into the present active zone: the definition applies to the resident wall and is captured.
     let mutable state = newState ()
@@ -828,7 +829,7 @@ let ``forking into a present zone replaces its layers once and undo restores the
     let p2 = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
     let linked : LayerTemplate =
         { Name = "restaged"; AssetId = "twin"; Placement = p2; Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
-    let newStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
+    let newStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
 
     let commands = ScenarioFork.materialise shared &state c |> requireSome
@@ -867,7 +868,7 @@ let ``invalid staging placement is refused before clearing the existing layers a
     let invalid : LayerTemplate =
         { Name = "broken"; AssetId = "room"; Placement = { transformIdentity with Scale = Vector3(1.0f, 2.0f, 1.0f) }
           Settings = TestSupport.testLayerSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
-    let badStaging : ZoneStaging = { Layers = [| invalid |]; Light = light; Skydome = sky; Props = [||] }
+    let badStaging : ZoneStaging = { Layers = [| invalid |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = badStaging } ] Cue.Fin
 
     Assert.True((ScenarioFork.materialise shared &state c).IsNone)
@@ -943,7 +944,7 @@ let ``forking a zone with an unloaded layer installs it unloaded and never reque
           Link = Editable
           Parts = [| editablePart "saved wall" 1.0f |]
           PartMotions = Map.empty }
-    let zoneStaging : ZoneStaging = { Layers = [| live; parked |]; Light = light; Skydome = sky; Props = [||] }
+    let zoneStaging : ZoneStaging = { Layers = [| live; parked |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
 
     let commands = ScenarioFork.materialise shared &state c |> requireSome
@@ -987,7 +988,7 @@ let ``restaging a present zone installs an unloaded layer without requesting it 
     let off = { TestSupport.testLayerSettings with Streaming = Manual false }
     let parked : LayerTemplate =
         { Name = "parked"; AssetId = "dormant"; Placement = transformIdentity; Settings = off; Link = Linked; Parts = [||]; PartMotions = Map.empty }
-    let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||] }
+    let newStaging : ZoneStaging = { Layers = [| parked |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = newStaging } ] Cue.Fin
 
     let commands = ScenarioFork.materialise shared &state c |> requireSome
@@ -1064,7 +1065,7 @@ let ``forking restaging deleting and undoing a zone preserve mixed streaming mod
            { Name = "proximity"; AssetId = "room"; Placement = { transformIdentity with Position = Vector3(4.0f, 0.0f, 0.0f) }
              Settings = { TestSupport.testLayerSettings with Streaming = Proximity proximity; Visible = false; Collision = false }
              Link = Editable; Parts = [| editablePart "saved" 1.0f |]; PartMotions = Map.empty } |]
-    let zoneStaging : ZoneStaging = { Layers = layers; Light = light; Skydome = sky; Props = [||] }
+    let zoneStaging : ZoneStaging = { Layers = layers; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ "Moon", { emptyZone with Staging = zoneStaging } ] Cue.Fin
     ScenarioFork.materialise shared &state c |> requireSome |> ignore
     let moon = state.Zones.["Moon"]
@@ -1123,7 +1124,7 @@ let ``pane selections and inside directions survive fork restage undo delete res
     let paneSettings = { TestSupport.testLayerSettings with PartSurfaces = surfaces }
     let linked : LayerTemplate =
         { Name = "linked"; AssetId = "room"; Placement = transformIdentity; Settings = paneSettings; Link = Linked; Parts = [||]; PartMotions = Map.empty }
-    let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||] }
+    let zoneStaging : ZoneStaging = { Layers = [| linked |]; Light = light; Skydome = sky; Props = [||]; Wind = Grass.defaultWind }
     let c = contents [ GameplayState.startZone, { emptyZone with Staging = zoneStaging } ] Cue.Fin
     do register shared &state c
 
@@ -1203,7 +1204,7 @@ let ``identical unresolved props in the same zone across scenarios report distin
               SubmeshCount = 0
               Surfaces = assignments
               Paint = None }
-        { Staging = { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |] }
+        { Staging = { Layers = [||]; Light = Texture.defaultLight; Skydome = Skydome.defaultSettings; Props = [| prop |]; Wind = Grass.defaultWind }
           Actors = [||]
           Waypoints = [||]
           Triggers = [||] }

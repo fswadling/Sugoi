@@ -295,7 +295,8 @@ let layeredSurface
       Alpha = Map.tryFind SplatMap.Alpha textures
       Channels = declarations
       Roughness = roughness
-      Metallic = metallic }
+      Metallic = metallic
+      Grass = None }
 
 /// A texture-free layered surface over an imported base with the given declarations/bindings.
 let noTextureLayered
@@ -828,3 +829,22 @@ let mixedAsset () =
         Model = Actor.createModel {emptyModel () with Anims = correctiveClips}
         Bounds = {Min = Vector3.Zero; Max = Vector3.One}
         Morphs = Some morphs }
+
+// ── spec 129 grass fixtures ──
+
+let grassEffect (density: float32) (height: float32) : Grass.GrassEffect =
+    { Grass.defaultEffect with Density = Grass.Constant density; Height = Grass.Constant height }
+
+let grassSurface
+    (base': Surface.LayeredBase)
+    (declarations: Surface.ChannelDeclaration array)
+    (effect: Grass.GrassEffect) : Surface.LayeredSurface =
+    { Base = base'
+      Red = None
+      Green = None
+      Blue = None
+      Alpha = None
+      Channels = declarations
+      Roughness = None
+      Metallic = None
+      Grass = Some effect }
