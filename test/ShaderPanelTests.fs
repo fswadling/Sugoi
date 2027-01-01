@@ -493,6 +493,88 @@ let ``idle Inspector and Shaders frames preserve assignments undo depth and pers
             do ImGui.destroyContext context)
 
 [<Fact>]
+let ``the grass contrast rows draw in idle shader frames without recording history`` () =
+    withTempDir (fun _ ->
+        let shared = headlessShared ()
+        let zone = TestSupport.newZone ()
+        let mutable state = stateWithZone zone
+        let layered = TestSupport.grassSurface Surface.ImportedBase [||] { Grass.defaultEffect with Enabled = false }
+        Assert.True(Selection.createShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+        state.Editor <- { state.Editor with SelectedShader = Some "Grass" }
+        do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
+        do File.Delete Project.projectPath
+        let shaders = state.Shaders
+        let depth = state.Editor.Undo.Applied.Length
+        let context = ImGui.createContext(nativeint 0)
+        try
+            do ImGui.enableDocking()
+            let io = ImGui.getIO()
+            Marshal.WriteInt32(io + nativeint 4, 1 <<< 4)
+            Marshal.WriteInt32(io + nativeint 8, System.BitConverter.SingleToInt32Bits 800.0f)
+            Marshal.WriteInt32(io + nativeint 12, System.BitConverter.SingleToInt32Bits 600.0f)
+            Marshal.WriteInt32(io + nativeint 24, System.BitConverter.SingleToInt32Bits (1.0f / 60.0f))
+            for _ in 1 .. 4 do
+                ImGui.newFrame()
+                ShaderPanel.draw shared &state
+                ImGui.render()
+                do Project.persistFrame state.Project 0.0 state.Shaders state.DefaultActorShader state.Scenarios
+            Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+            Assert.True((obj.ReferenceEquals(shaders, state.Shaders)), "expected drawing the contrast rows to leave the library untouched")
+            Assert.False((File.Exists Project.projectPath), "expected drawing the contrast rows not to rewrite the manifest")
+        finally
+            do ImGui.destroyContext context)
+
+[<Fact>]
+let ``a grass colour picker accumulates a drag and commits once on release`` () =
+    withNativeImGui (fun io ->
+        // The panel re-seeds a picker's buffer from the committed colour while it is idle; a drag or an
+        // open popup must therefore stay live across frames or every frame would discard its progress.
+        let buffer = Array.zeroCreate<float32> 3
+        let authored = Vector3(0.5f, 0.5f, 0.5f)
+        let mutable editing = false
+        let mutable committedFrames = 0
+        let mutable liveFrames = 0
+        let mutable rect = struct (ImGui.ImVec2(0.0f, 0.0f), ImGui.ImVec2(0.0f, 0.0f))
+        let frame () =
+            do ImGui.newFrame()
+            if ImGui.beginWindow("Grass colour probe##grass_colour_probe", nativeint 0, 0) then
+                do ImGui.textUnformatted (System.String('.', 120))
+                let committed, live = SurfaceEditor.grassColourPicker "##probe" buffer editing authored
+                rect <- struct (ImGui.getItemRectMin(), ImGui.getItemRectMax())
+                if committed then committedFrames <- committedFrames + 1
+                if live then liveFrames <- liveFrames + 1
+                editing <- live
+            do ImGui.endWindow()
+            ImGui.render()
+        frame ()
+        frame ()
+        let struct (minRect, maxRect) = rect
+        Assert.Equal(authored.X, buffer.[0], 4)
+        Assert.True(maxRect.x - minRect.x > 120.0f, sprintf "expected a usable picker width, got %.1f" (maxRect.x - minRect.x))
+        let y = (minRect.y + maxRect.y) * 0.5f
+        let x = minRect.x + 6.0f
+        do NativeCimgui.addMousePos(io, x, y)
+        frame ()
+        do NativeCimgui.addMouseButton(io, 0, true)
+        frame ()
+        for step in 1 .. 4 do
+            do NativeCimgui.addMousePos(io, x + float32 (step * 12), y)
+            frame ()
+        let dragged = [| buffer.[0]; buffer.[1]; buffer.[2] |]
+        Assert.True(liveFrames > 0, "expected the colour drag to stay live while held")
+        Assert.True(abs (dragged.[0] - authored.X) > 0.01f, sprintf "expected the drag to change the component, got %.4f" dragged.[0])
+        Assert.Equal(0, committedFrames)
+        do NativeCimgui.addMouseButton(io, 0, false)
+        frame ()
+        Assert.Equal(1, committedFrames)
+        Assert.False editing
+        Assert.Equal<float32 array>(dragged, buffer)
+        // Once idle again the buffer follows the authored colour.
+        frame ()
+        Assert.Equal(1, committedFrames)
+        Assert.Equal(authored.X, buffer.[0], 4))
+
+[<Fact>]
 let ``duplicating during a native shader drag does not commit the cancelled gesture`` () =
     let shared, initial, zone, ref, assignments = glassPropRig Vector3.UnitZ
     let mutable state = initial

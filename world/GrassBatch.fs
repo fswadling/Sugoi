@@ -532,6 +532,31 @@ let private mixGrassBinding (h: uint64) (binding: Grass.GrassBinding) : uint64 =
         h <- mixHashFloat h zero
         mixHashFloat h full
 
+// The authored contrast reaches the screen through the per-draw uniform push, so it belongs in the
+// snapshot hash: a contrast edit must refresh resident patch effects without rebuilding any patch.
+let private mixGrassContrast (h: uint64) (contrast: Grass.GrassContrast) : uint64 =
+    let shading = contrast.Shading
+    let mutable h = mixHashFloat h contrast.ClumpBrightness
+    h <- mixHashFloat h contrast.ClumpContrast
+    h <- mixHashFloat h contrast.ColourGrouping
+    h <- mixHashFloat h contrast.ColourPatchScale
+    h <- mixHashFloat h contrast.WarmTint.X
+    h <- mixHashFloat h contrast.WarmTint.Y
+    h <- mixHashFloat h contrast.WarmTint.Z
+    h <- mixHashFloat h shading.RootShadeSparse
+    h <- mixHashFloat h shading.RootShadeDense
+    h <- mixHashFloat h shading.TipLighten
+    h <- mixHashFloat h shading.Transmission
+    h <- mixHashFloat h shading.LeafGain
+    h <- mixHashFloat h shading.PerBladeLean
+    h <- mixHashFloat h shading.CurvatureLean
+    h <- mixHashFloat h shading.ClumpLean
+    h <- mixHashFloat h shading.BandLow
+    h <- mixHashFloat h shading.BandHigh
+    h <- mixHashFloat h shading.BandSoftness
+    h <- mixHashFloat h shading.DiffuseFloor
+    mixHashFloat h shading.SlopeBias
+
 let private mixGrassEffect (h: uint64) (effect: Grass.GrassEffect) : uint64 =
     let mutable h = mixHash64 h (uint64 (if effect.Enabled then 1 else 0))
     h <- mixGrassBinding h effect.Density
@@ -552,7 +577,8 @@ let private mixGrassEffect (h: uint64) (effect: Grass.GrassEffect) : uint64 =
     h <- mixHashFloat h effect.Tint.Z
     h <- mixHashFloat h effect.Custom.X
     h <- mixHashFloat h effect.Custom.Y
-    mixHashFloat h effect.Custom.Z
+    h <- mixHashFloat h effect.Custom.Z
+    mixGrassContrast h effect.Contrast
 
 let private sourceHash (sources: IReadOnlyList<GrassSource>) : uint64 =
     let mutable h = 14695981039346656037UL

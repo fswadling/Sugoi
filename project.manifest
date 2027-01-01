@@ -1,4 +1,4 @@
-[[Version 12]
+[[Version 13]
  [Textures
   [Some
    [[[Name "Worn earth"]
@@ -36,12 +36,13 @@
          [Channels
           [[[Channel Red] [Name "Lawn density"] [Role Independent]]
            [[Channel Green] [Name "Blade height"] [Role Independent]]]]
-         [Roughness None]
+         [Roughness
+          [Some [Constant 1]]]
          [Metallic None]
          [Grass
           [Some
            [[Enabled True]
-            [Density [Painted Red 0 285]]
+            [Density [Painted Red 0 250]]
             [Height [Painted Green 0.055 0.39]]
             [Width [Constant 0.032]]
             [Curvature [Constant 0.32]]
@@ -52,7 +53,17 @@
             [Tint
              [[X 1] [Y 1] [Z 1]]]
             [Custom
-             [[X 0.25] [Y 0.55] [Z 0.15]]]]]]]]]]]]
+             [[X 0.25] [Y 0.55] [Z 0.15]]]
+            [Contrast
+             [Some
+              [[ClumpBrightness 1]
+               [ClumpContrast 0.075]
+               [ColourGrouping 0.6]
+               [ColourPatchScale 0.18]
+               [WarmTint
+                [[X 1] [Y 0.85] [Z 0.6]]]
+               [Shading
+                [[RootShadeSparse 0.9] [RootShadeDense 0.78] [TipLighten 1.06] [Transmission 0.4] [LeafGain 1.6] [PerBladeLean 0.1] [CurvatureLean 0.45] [ClumpLean 0.45] [BandLow 0.58] [BandHigh 0.78] [BandSoftness 0.06] [DiffuseFloor 0.15] [SlopeBias 3]]]]]]]]]]]]]]]
    [[Name SchoolGlass]
     [Composition
      [[Lighting Pbr]

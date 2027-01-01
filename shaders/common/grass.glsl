@@ -57,9 +57,12 @@ vec3 grassRestDirection(vec3 worldNormal) {
 }
 
 // Deterministic world-space gust field: coherent travelling gusts plus irregular local movement.
+// Slow noise warps the travelling wave's phase so its crests bend and break up instead of forming
+// parallel bands, while the pattern still travels along `direction` at `speed`.
 float grassGust(vec2 worldXZ, vec2 direction, float speed, float time, float offset) {
+    float warp = grassFbm(worldXZ * 0.09 + vec2(offset * 2.3 + 1.7, offset * 1.1 - 4.2), 11.0) - 0.5;
     // The spatial frequency scales the broad gust so it travels at `speed` metres per second.
-    float phase = (dot(worldXZ, direction) - speed * time) * 0.16 + offset;
+    float phase = (dot(worldXZ, direction) - speed * time) * 0.16 + offset + warp * 2.4;
     float broad = 0.55 + 0.45 * sin(phase);
     vec2 localPos = worldXZ * 0.34 - direction * (time * (1.1 + speed * 0.25)) + vec2(offset * 7.3 + 3.1, offset * 4.7 - 1.9);
     float local = grassFbm(localPos, 23.0);
@@ -68,13 +71,14 @@ float grassGust(vec2 worldXZ, vec2 direction, float speed, float time, float off
 
 // Low-frequency placement-relative clump fields (0..1): neighbouring roots share the same value,
 // so variation groups into coherent clumps while fBm avoids regular sine-wave banding. Colour uses
-// a separate field/frequency so it is only partially correlated with blade orientation (spec 130).
+// a separate field at an authored patch scale so it is only partially correlated with blade
+// orientation (spec 130/131).
 float grassClump(vec2 worldXZ) {
     return grassFbm(worldXZ * 0.21, 1.0);
 }
 
-float grassColourClump(vec2 worldXZ) {
-    return grassFbm(worldXZ * 0.18 + vec2(23.7, 11.3), 19.0);
+float grassColourClump(vec2 worldXZ, float scale) {
+    return grassFbm(worldXZ * scale + vec2(23.7, 11.3), 19.0);
 }
 
 // Warm transmission seen through the blades when the view ray points toward the sun; independent

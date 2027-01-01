@@ -120,6 +120,31 @@ type GrassColourModeDto =
     | Custom
 
 [<SymbolicExpansion>]
+type GrassShadingDto =
+    { RootShadeSparse : float32
+      RootShadeDense : float32
+      TipLighten : float32
+      Transmission : float32
+      LeafGain : float32
+      PerBladeLean : float32
+      CurvatureLean : float32
+      ClumpLean : float32
+      BandLow : float32
+      BandHigh : float32
+      BandSoftness : float32
+      DiffuseFloor : float32
+      SlopeBias : float32 }
+
+[<SymbolicExpansion>]
+type GrassContrastDto =
+    { ClumpBrightness : float32
+      ClumpContrast : float32
+      ColourGrouping : float32
+      ColourPatchScale : float32
+      WarmTint : Vec3Dto
+      Shading : GrassShadingDto }
+
+[<SymbolicExpansion>]
 type GrassDto =
     { Enabled : bool
       Density : GrassBindingDto
@@ -131,7 +156,8 @@ type GrassDto =
       MaxSlopeDegrees : float32
       ColourMode : GrassColourModeDto
       Tint : Vec3Dto
-      Custom : Vec3Dto }
+      Custom : Vec3Dto
+      Contrast : GrassContrastDto option }
 
 [<SymbolicExpansion>]
 type LayeredSurfaceDto =
@@ -333,9 +359,13 @@ type Project = { Version : int; Textures : TextureResourceDto array option; Shad
 [<Literal>]
 let projectPath = "project.manifest"
 
-/// The current format version (FR-010; spec 125 actor shader integration).
+/// The current format version (FR-010; spec 131 grass colour contrast).
 [<Literal>]
-let projectVersion = 12
+let projectVersion = 13
+
+/// The previous format still loads: it has no grass contrast block, so the defaults apply.
+[<Literal>]
+let previousProjectVersion = 12
 
 // ── the boundary conversions ──
 
@@ -468,6 +498,52 @@ let private ofGrassColourModeDto (mode: GrassColourModeDto) : Grass.GrassColourM
     | GrassColourModeDto.Tinted -> Grass.Tinted
     | GrassColourModeDto.Custom -> Grass.Custom
 
+let private toGrassShadingDto (shading: Grass.GrassShading) : GrassShadingDto =
+    { RootShadeSparse = shading.RootShadeSparse
+      RootShadeDense = shading.RootShadeDense
+      TipLighten = shading.TipLighten
+      Transmission = shading.Transmission
+      LeafGain = shading.LeafGain
+      PerBladeLean = shading.PerBladeLean
+      CurvatureLean = shading.CurvatureLean
+      ClumpLean = shading.ClumpLean
+      BandLow = shading.BandLow
+      BandHigh = shading.BandHigh
+      BandSoftness = shading.BandSoftness
+      DiffuseFloor = shading.DiffuseFloor
+      SlopeBias = shading.SlopeBias }
+
+let private ofGrassShadingDto (shading: GrassShadingDto) : Grass.GrassShading =
+    { RootShadeSparse = shading.RootShadeSparse
+      RootShadeDense = shading.RootShadeDense
+      TipLighten = shading.TipLighten
+      Transmission = shading.Transmission
+      LeafGain = shading.LeafGain
+      PerBladeLean = shading.PerBladeLean
+      CurvatureLean = shading.CurvatureLean
+      ClumpLean = shading.ClumpLean
+      BandLow = shading.BandLow
+      BandHigh = shading.BandHigh
+      BandSoftness = shading.BandSoftness
+      DiffuseFloor = shading.DiffuseFloor
+      SlopeBias = shading.SlopeBias }
+
+let private toGrassContrastDto (contrast: Grass.GrassContrast) : GrassContrastDto =
+    { ClumpBrightness = contrast.ClumpBrightness
+      ClumpContrast = contrast.ClumpContrast
+      ColourGrouping = contrast.ColourGrouping
+      ColourPatchScale = contrast.ColourPatchScale
+      WarmTint = toVec3 contrast.WarmTint
+      Shading = toGrassShadingDto contrast.Shading }
+
+let private ofGrassContrastDto (contrast: GrassContrastDto) : Grass.GrassContrast =
+    { ClumpBrightness = contrast.ClumpBrightness
+      ClumpContrast = contrast.ClumpContrast
+      ColourGrouping = contrast.ColourGrouping
+      ColourPatchScale = contrast.ColourPatchScale
+      WarmTint = ofVec3 contrast.WarmTint
+      Shading = ofGrassShadingDto contrast.Shading }
+
 let private toGrassDto (grass: Grass.GrassEffect) : GrassDto =
     { Enabled = grass.Enabled
       Density = toGrassBindingDto grass.Density
@@ -479,9 +555,15 @@ let private toGrassDto (grass: Grass.GrassEffect) : GrassDto =
       MaxSlopeDegrees = grass.MaxSlopeDegrees
       ColourMode = toGrassColourModeDto grass.ColourMode
       Tint = toVec3 grass.Tint
-      Custom = toVec3 grass.Custom }
+      Custom = toVec3 grass.Custom
+      Contrast = Some (toGrassContrastDto grass.Contrast) }
 
-let private ofGrassDto (grass: GrassDto) : Grass.GrassEffect =
+let private ofGrassDto (version: int) (grass: GrassDto) : Grass.GrassEffect =
+    let contrast =
+        match grass.Contrast with
+        | None when version >= projectVersion -> invalidArg "Grass.Contrast" "grass contrast is required in this format"
+        | None -> Grass.defaultContrast
+        | Some dto -> ofGrassContrastDto dto
     { Enabled = grass.Enabled
       Density = ofGrassBindingDto grass.Density
       Height = ofGrassBindingDto grass.Height
@@ -492,7 +574,8 @@ let private ofGrassDto (grass: GrassDto) : Grass.GrassEffect =
       MaxSlopeDegrees = grass.MaxSlopeDegrees
       ColourMode = ofGrassColourModeDto grass.ColourMode
       Tint = ofVec3 grass.Tint
-      Custom = ofVec3 grass.Custom }
+      Custom = ofVec3 grass.Custom
+      Contrast = contrast }
 
 let private toWindDto (wind: Grass.WindSettings) : WindDto =
     { DirectionDegrees = wind.DirectionDegrees
@@ -525,7 +608,7 @@ let private toLayeredSurfaceDto (layered: Surface.LayeredSurface) : LayeredSurfa
       Metallic = Option.map toScalarBindingDto layered.Metallic
       Grass = Option.map toGrassDto layered.Grass }
 
-let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
+let private ofLayeredSurfaceDto (version: int) (layered: LayeredSurfaceDto) : Surface.LayeredSurface =
     let value : Surface.LayeredSurface =
         { Base = ofLayeredBaseDto layered.Base
           Red = Option.map ofLayeredTextureDto layered.Red
@@ -535,7 +618,7 @@ let private ofLayeredSurfaceDto (layered: LayeredSurfaceDto) : Surface.LayeredSu
           Channels = layered.Channels |> Array.map ofChannelDeclarationDto
           Roughness = Option.map ofScalarBindingDto layered.Roughness
           Metallic = Option.map ofScalarBindingDto layered.Metallic
-          Grass = Option.map ofGrassDto layered.Grass }
+          Grass = Option.map (ofGrassDto version) layered.Grass }
     match Surface.validateLayeredSurface value with
     | Ok () -> value
     | Error reason -> invalidArg "LayeredSurface" reason
@@ -547,12 +630,12 @@ let rec private toExpressionDto (expression: Surface.Expression) : ExpressionDto
     | Surface.Texture (resource, tileMetres) -> ExpressionDto.Texture (resource, tileMetres)
     | Surface.Layered layered -> ExpressionDto.Layered (toLayeredSurfaceDto layered)
 
-let rec private ofExpressionDto (expression: ExpressionDto) : Surface.Expression =
+let rec private ofExpressionDto (version: int) (expression: ExpressionDto) : Surface.Expression =
     match expression with
     | ExpressionDto.Imported -> Surface.Imported
-    | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto input, ofVec3 inside)
+    | ExpressionDto.WindowFade (input, inside) -> Surface.WindowFade (ofExpressionDto version input, ofVec3 inside)
     | ExpressionDto.Texture (resource, tileMetres) -> Surface.Texture (resource.Trim(), tileMetres)
-    | ExpressionDto.Layered layered -> Surface.Layered (ofLayeredSurfaceDto layered)
+    | ExpressionDto.Layered layered -> Surface.Layered (ofLayeredSurfaceDto version layered)
 
 let private toTextureResourceDto (resource: TextureLibrary.TextureResource) : TextureResourceDto =
     { Name = resource.Name; Albedo = resource.Albedo; Normal = resource.Normal; Roughness = resource.Roughness; Metallic = resource.Metallic; Emissive = resource.Emissive }
@@ -564,9 +647,9 @@ let private toCompositionDto (composition: Surface.Composition) : CompositionDto
     { Lighting = toLightingDto composition.Lighting
       Surface = toExpressionDto composition.Surface }
 
-let private ofCompositionDto (composition: CompositionDto) : Surface.Composition =
+let private ofCompositionDto (version: int) (composition: CompositionDto) : Surface.Composition =
     { Lighting = ofLightingDto composition.Lighting
-      Surface = ofExpressionDto composition.Surface }
+      Surface = ofExpressionDto version composition.Surface }
 
 let private toActorSettingsDto (settings: Surface.ActorSettings) : ActorSettingsDto =
     { FaceLighting = Some settings.FaceLighting
@@ -577,9 +660,9 @@ let private toShaderDefinitionDto (definition: ShaderLibrary.ShaderDefinition) :
       Composition = toCompositionDto definition.Composition
       ActorSettings = Option.map toActorSettingsDto definition.ActorSettings }
 
-let private ofShaderDefinitionDto (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
+let private ofShaderDefinitionDto (version: int) (definition: ShaderDefinitionDto) : ShaderLibrary.ShaderDefinition =
     let composition =
-        try ofCompositionDto definition.Composition
+        try ofCompositionDto version definition.Composition
         with ex -> invalidArg (sprintf "shader definition '%s'" (definition.Name.Trim())) ex.Message
     let actorSettings =
         if Surface.isActorEligible composition then
@@ -1185,7 +1268,7 @@ let validateProject (library: ShaderLibrary.ShaderLibrary) (defaultActorShader: 
     validateProjectWith TextureLibrary.empty library defaultActorShader registry
 
 let private ofProject (project: Project) : TextureLibrary.TextureLibrary * ShaderLibrary.ShaderLibrary * string option * Registry =
-    if project.Version <> projectVersion then
+    if project.Version <> projectVersion && project.Version <> previousProjectVersion then
         failwithf "project: unsupported version %d (expected %d)" project.Version projectVersion
     else
     let texturesResult =
@@ -1197,7 +1280,7 @@ let private ofProject (project: Project) : TextureLibrary.TextureLibrary * Shade
     match texturesResult with
     | Error reason -> failwithf "project: %s" reason
     | Ok textures ->
-    let library = project.Shaders |> Array.toList |> List.map ofShaderDefinitionDto |> ShaderLibrary.ofList
+    let library = project.Shaders |> Array.toList |> List.map (ofShaderDefinitionDto project.Version) |> ShaderLibrary.ofList
     match library with
     | Error reason -> failwithf "project: %s" reason
     | Ok library ->
@@ -1320,18 +1403,18 @@ let private enclosingZone (text: string) (index: int) : string option =
     match zoneNode with
     | None -> None
     | Some start ->
-        let mutable found = None
-        let mutable current = Some (start, matchingBracket text start)
-        let mutable searching = true
-        while searching do
-            match current with
-            | None -> searching <- false
-            | Some (s, e) when s <> start && nodeToken text s e <> "" ->
-                found <- Some (nodeToken text s e)
-                searching <- false
-            | Some (s, e) ->
-                current <- childNodes text s e |> Array.tryFind (fun (cs, ce) -> cs < index && index < ce)
-        found
+    let mutable found = None
+    let mutable current = Some (start, matchingBracket text start)
+    let mutable searching = true
+    while searching do
+        match current with
+        | None -> searching <- false
+        | Some (s, e) when s <> start && nodeToken text s e <> "" ->
+            found <- Some (nodeToken text s e)
+            searching <- false
+        | Some (s, e) ->
+            current <- childNodes text s e |> Array.tryFind (fun (cs, ce) -> cs < index && index < ce)
+    found
 
 /// Build a readable location for a decode failure from the offending conversion source and the
 /// enclosing S-expression field path (scenario/zone/owner when recognisable).
@@ -1485,8 +1568,69 @@ let private validateGrassBindingSymbol (label: string) (minimum: float32) (maxim
         grassNumber (label + " full endpoint") minimum maximum full
     | _ -> failwithf "grass: %s must be Constant or Painted" label
 
+/// Prime's decoder ignores unknown fields, takes the last of a duplicate and defaults a missing
+/// number to zero, so each authored grass group checks its own fields before conversion.
+let private validateGrassGroup (context: string) (required: string list) (fields: Symbol list) : unit =
+    let seen = System.Collections.Generic.HashSet<string>()
+    for field in fields do
+        match symbolFieldName field with
+        | None -> failwithf "grass: %s has a malformed field" context
+        | Some name ->
+        if not (List.contains name required) then failwithf "grass: %s has unknown field '%s'" context name
+        if not (seen.Add name) then failwithf "grass: %s has duplicate field '%s'" context name
+    for name in required do
+        if not (seen.Contains name) then failwithf "grass: %s is missing required field '%s'" context name
+
+let private grassFiniteNumber (label: string) (node: Symbol) : unit =
+    match symbolAtomName node with
+    | None -> failwithf "grass: %s must be a number" label
+    | Some text ->
+    match Double.TryParse (text, Globalization.NumberStyles.Float, Globalization.CultureInfo.InvariantCulture) with
+    | true, value when Double.IsFinite value -> ()
+    | true, _ -> failwithf "grass: %s must be finite" label
+    | false, _ -> failwithf "grass: %s must be a number" label
+
+let private validateGrassContrastFields (fields: Symbol list) : unit =
+    let numeric = [ "ClumpBrightness"; "ClumpContrast"; "ColourGrouping"; "ColourPatchScale" ]
+    let shadingRequired =
+        [ "RootShadeSparse"; "RootShadeDense"; "TipLighten"; "Transmission"; "LeafGain"; "PerBladeLean"
+          "CurvatureLean"; "ClumpLean"; "BandLow"; "BandHigh"; "BandSoftness"; "DiffuseFloor"; "SlopeBias" ]
+    validateGrassGroup "contrast" (numeric @ [ "WarmTint"; "Shading" ]) fields
+    let value name =
+        match fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload with
+        | Some payload -> payload
+        | None -> failwithf "grass: contrast %s is missing its value" name
+    for name in numeric do
+        grassFiniteNumber ("contrast " + name) (value name)
+    let tint = value "WarmTint"
+    let components = symbolItems tint |> List.choose symbolFieldName |> List.sort
+    if components <> [ "X"; "Y"; "Z" ] then failwith "grass: contrast WarmTint must be an XYZ colour"
+    for component in symbolItems tint do
+        match symbolFieldPayload component with
+        | Some number -> grassNumber "contrast WarmTint component" 0.0f 1.0f number
+        | None -> failwith "grass: contrast WarmTint component is missing its value"
+    match value "Shading" with
+    | Symbol.Symbols (entries, _) ->
+        validateGrassGroup "shading" shadingRequired entries
+        let shadingValue name =
+            match entries |> List.find (fun entry -> symbolFieldName entry = Some name) |> symbolFieldPayload with
+            | Some payload -> payload
+            | None -> failwithf "grass: shading %s is missing its value" name
+        for name in shadingRequired do
+            grassFiniteNumber ("shading " + name) (shadingValue name)
+    | _ -> failwith "grass: contrast Shading must be a record"
+
+let private validateGrassContrastValue (value: Symbol) : unit =
+    match value with
+    | Symbol.Atom ("None", _) -> ()
+    | Symbol.Symbols (Symbol.Atom ("Some", _) :: [ inner ], _) ->
+        match inner with
+        | Symbol.Symbols (fields, _) -> validateGrassContrastFields fields
+        | _ -> failwith "grass: contrast has malformed fields"
+    | _ -> failwith "grass: contrast must be None or Some"
+
 let private validateGrassFields (fields: Symbol list) : unit =
-    let allowed = Set.ofList [ "Enabled"; "Density"; "Height"; "Width"; "Curvature"; "Variation"; "WindResponse"; "MaxSlopeDegrees"; "ColourMode"; "Tint"; "Custom" ]
+    let allowed = Set.ofList [ "Enabled"; "Density"; "Height"; "Width"; "Curvature"; "Variation"; "WindResponse"; "MaxSlopeDegrees"; "ColourMode"; "Tint"; "Custom"; "Contrast" ]
     let seen = System.Collections.Generic.HashSet<string>()
     for field in fields do
         match symbolFieldName field with
@@ -1495,7 +1639,7 @@ let private validateGrassFields (fields: Symbol list) : unit =
             if not (allowed.Contains name) then failwithf "grass: unknown field '%s'" name
             if not (seen.Add name) then failwithf "grass: duplicate field '%s'" name
     for required in allowed do
-        if not (seen.Contains required) then failwithf "grass: missing required field '%s'" required
+        if required <> "Contrast" && not (seen.Contains required) then failwithf "grass: missing required field '%s'" required
     let get name = fields |> List.find (fun field -> symbolFieldName field = Some name) |> symbolFieldPayload
     match get "Density" with
     | Some value -> validateGrassBindingSymbol "density" 0.0f 400.0f value
@@ -1535,6 +1679,13 @@ let private validateGrassFields (fields: Symbol list) : unit =
                 | Some number -> grassNumber (sprintf "%s component" colour) 0.0f 1.0f number
                 | None -> failwithf "grass: %s component is missing its value" colour
         | None -> failwithf "grass: %s is missing its value" colour
+    // Absent in format 12; when present it is validated here, and its absence is refused at decode.
+    match fields |> List.tryFind (fun field -> symbolFieldName field = Some "Contrast") with
+    | None -> ()
+    | Some field ->
+    match symbolFieldPayload field with
+    | Some value -> validateGrassContrastValue value
+    | None -> failwith "grass: Contrast is missing its value"
 
 let private validateGrassField (field: Symbol) : unit =
     match symbolFieldPayload field with
@@ -1673,12 +1824,18 @@ let private validateLayeredShaders (root: Symbol) : unit =
     | None -> ()
     | Some shaders ->
         for definition in symbolItems shaders do
+            let name =
+                match symbolFieldValue "Name" definition with
+                | Some node -> symbolAtomName node |> Option.defaultValue "?"
+                | None -> "?"
             match symbolFieldValue "Composition" definition with
             | None -> ()
             | Some composition ->
-                match symbolFieldValue "Surface" composition with
-                | None -> ()
-                | Some surface -> validateLayeredSymbolNode surface
+            match symbolFieldValue "Surface" composition with
+            | None -> ()
+            | Some surface ->
+            try validateLayeredSymbolNode surface
+            with ex -> failwithf "shader definition '%s': %s" name ex.Message
 
 /// One decoded project document: the shared texture and shader libraries, default actor shader and scenario library.
 [<Struct>]
@@ -1781,12 +1938,12 @@ let loadFromWith (loader: SplatMap.Reference -> Result<byte[], string>) (path: s
     match readText path with
     | None -> emptySnapshot ()
     | Some text ->
-        let snapshot = decodeStartupWith loader path text
-        match damagedPaintInRegistry snapshot.Scenarios with
-        | Some detail ->
-            do Diagnostics.reportf "project: '%s' contains damaged paint (%s); recover or reset it before registering" path detail
-        | None -> ()
-        snapshot
+    let snapshot = decodeStartupWith loader path text
+    match damagedPaintInRegistry snapshot.Scenarios with
+    | Some detail ->
+        do Diagnostics.reportf "project: '%s' contains damaged paint (%s); recover or reset it before registering" path detail
+    | None -> ()
+    snapshot
 
 /// Read a project file rooted at its own directory. A missing file is the empty project; a file
 /// that cannot be read/parsed or whose version is unsupported is reported and yields the empty

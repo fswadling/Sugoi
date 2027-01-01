@@ -652,7 +652,7 @@ bindings and per-paint-reference retained roles; format 10 is rejected.
 
 ## Procedural grass (spec 129)
 
-A shared layered PBR/cel surface carries an optional grass effect (`Grass Some`, format 12); zone
+A shared layered PBR/cel surface carries an optional grass effect (`Grass Some`, format 13); zone
 wind lives in staging (`Wind`). Grass is a separate opaque double-sided depth-tested/depth-written
 pass drawn after opaque environment/props and actors, before transparent geometry.
 
@@ -704,7 +704,9 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   gains `layeredGroundAlbedo` without changing ground output. Placement-relative clump variation
   and the smaller wind movement use deterministic value-noise fBm (rotated lattice octaves) rather
   than regular sine fields; colour variation uses a separate noise field/frequency so it is only
-  partially correlated with blade orientation, while the broad travelling gust remains coherent. Fragment uniform blocks are declared
+  partially correlated with blade orientation; the broad travelling gust is a coherent wave whose
+  phase is warped by slow fBm so its crests bend and break up instead of forming parallel bands,
+  while it still travels along the wind direction at the authored speed. Fragment uniform blocks are declared
   in binding order (`LayeredMaterialUniform` binding 0 before `GrassFragment` binding 1) to match
   SDL_gpu's uniform slot numbering; imported-base grass takes its base colour/factors from the
   submesh material exactly like the ground batch so the sampled ground albedo is non-zero.
@@ -723,12 +725,42 @@ pass drawn after opaque environment/props and actors, before transparent geometr
   distance, drives darker roots; PBR uses `DiffuseFloor + (1 - DiffuseFloor) * ndl` and cel uses
   three softened bands at 0.58/0.78; tip-weighted warm transmission
   `Transmission * toward² * t² * (2 - ndl)` is the only view-dependent term (stronger backlit at
-  low sun). `render/Grass.fs` pushes a 400-byte vertex uniform (`densityScale = (1/candidate,
+  low sun). The PBR sun term (diffuse plus warm transmission) is divided by π like the layered PBR
+  ground's `pbrLighting`, so blades at nominal shading are as bright as the ground they grow from
+  instead of ~3× brighter; the cel path already shares the cel ground's `ambient + lightColor *
+  band` units. The bundled `project.manifest` authors gentler contrast than the defaults (roots
+  0.78–0.90, tips 1.06, clump brightness 1.0 ± 0.0375, transmission 0.40) so the meadow blends into
+  its floor. `render/Grass.fs` pushes a 400-byte vertex uniform (`densityScale = (1/candidate,
   1/400, SlopeBias, 0)`, new `lean = (CurvatureLean, ClumpLean, LeafGain, PerBladeLean)`) and an
-  80-byte fragment uniform (`shading`, `banding`). Reference math (`lightingVector`,
+  80-byte fragment uniform (`shading`, `banding`); spec 131 grows these to 416 and 96 bytes (below). Reference math (`lightingVector`,
   `lightingNormal`, `pbrDiffuse`, `celBand`, `transmission`, `rootShading`, `bladeShading`) is
   mirrored in `core/Grass.fs`; SC-006 performance acceptance is PBR-scoped using the existing
   `Benchmark.fs` PBR fixture.
+- **Colour contrast (spec 131)**: the grass colour-clump constants and the 13 `GrassShading`
+  lighting values are authored data, not shader literals. `GrassEffect.Contrast : GrassContrast`
+  (struct record in `core/Grass.fs`) holds ClumpBrightness 1.00 (the average multiplier), ClumpContrast 0.24,
+  ColourGrouping 0.6, ColourPatchScale 0.18, WarmTint (1.00, 0.85, 0.60) and `Shading`
+  (`defaultShading`, unchanged values); ranges live beside it and `validateContrast` (called by
+  `validateEffect`) enforces finiteness, per-field ranges and the ordering invariants with a
+  module-init fail-fast guard on the defaults. `shaders/common/grass.glsl` `grassColourClump` takes
+  the authored patch scale (offset/tint seed fixed), `grass.vert` computes
+  `vClump = brightness + contrast * (mix(clump, colourField, grouping) - 0.5)` (mirrored headlessly
+  as `Grass.clumpColour`) — centred on the noise midpoint, so brightness is the average multiplier,
+  contrast widens the spread symmetrically and neither depends on blade variation — and both
+  fragment stages read `warm = grassParams.warmTint.rgb` instead of the literal. The vertex uniform grows to 416 bytes
+  with the new `colourClump` lane at byte 400 and the fragment uniform to 96 bytes with `warmTint`
+  at byte 80; the existing `densityScale`, `lean`, `shading` and `banding` lanes now read
+  `effect.Contrast.Shading`. The contrast values are part of the grass batch's per-frame sync
+  snapshot hash (`world/GrassBatch.fs`), so an edit refreshes each resident patch's effect (the
+  uniform push) by the next frame while the directory, patch and root identity stay unchanged — no
+  rebuild. Manifest format 13 stores the block (format 12 loads with the defaults,
+  format 13 requires it); the Shaders panel's Grass section edits every value as drag rows (plus
+  the backlight colour picker) with live preview, one undo step per release and a
+  reset-to-defaults button. Geometry, wind, selection, distance blend and colour-space conversion
+  are untouched. The SC-002 contrast ratios are measured through the fragment stage's 2.2 gamma; at
+  the noise field's extremes the defaults give 0.88..1.12 and maximum contrast 0.625..1.375
+  (visible ratio 1.43), while a realistic neighbouring-clump spread (0.3..0.7) gives ~1.04 at the
+  defaults and ~1.15 at maximum contrast.
 - **Editing/state**: Enable/Disable/Remove grass are distinct undoable operations (Enable on a plain
   imported/project surface creates a layered base with default grass and no added declarations;
   Remove converts grass-only layered surfaces back to imported/texture while preserving paint);

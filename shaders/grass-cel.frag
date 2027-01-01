@@ -29,6 +29,7 @@ layout(set = 3, binding = 1) uniform GrassFragment {
     vec4 custom;
     vec4 shading;
     vec4 banding;
+    vec4 warmTint;
 } grassParams;
 
 void main() {
@@ -52,7 +53,7 @@ void main() {
 
     float toward = clamp(dot(-V, L), 0.0, 1.0);
     float transmission = grassParams.shading.z * toward * toward * t * t * (2.0 - ndl);
-    vec3 warm = vec3(1.0, 0.85, 0.6);
+    vec3 warm = grassParams.warmTint.rgb;
     vec3 light = mat.uAmbient.rgb + mat.uLightColor.rgb * (diffuse + warm * transmission);
     vec3 colour = base * shadeFactor * light;
     colour = pow(max(colour, vec3(0.0)), vec3(1.0 / 2.2));

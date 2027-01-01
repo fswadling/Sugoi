@@ -492,6 +492,17 @@ let private drawGrassBindingRow
             do previewGrass &state name composition layered nextFull
     do ImGui.popId()
 
+/// One grass colour picker over a reused buffer (spec 129/131): seeded from the authored colour
+/// while the picker is not live, so a drag or open picker popup is never overwritten mid-gesture.
+/// Returns `(committed, live)` for the caller's own commit, preview and state write.
+let grassColourPicker (label: string) (buffer: float32 array) (live: bool) (colour: Vector3) : bool * bool =
+    if not live then
+        buffer.[0] <- colour.X
+        buffer.[1] <- colour.Y
+        buffer.[2] <- colour.Z
+    do ImGui.colorEdit3(label, buffer, 0) |> ignore
+    ImGui.isItemDeactivatedAfterEdit(), ImGui.isItemActive()
+
 let private drawGrassColour
     (shared: SharedState.SharedState)
     (state: byref<GameplayState.GameplayState>)
@@ -516,23 +527,117 @@ let private drawGrassColour
     match effect.ColourMode with
     | Grass.Surface -> ()
     | Grass.Tinted ->
-        let mutable components = [| effect.Tint.X; effect.Tint.Y; effect.Tint.Z |]
-        let changed = ImGui.colorEdit3("Tint colour##grass_tint", components, 0)
-        let next = { effect with Tint = Vector3(components.[0], components.[1], components.[2]) }
-        if ImGui.isItemDeactivatedAfterEdit() then
+        let committed, live = grassColourPicker "Tint colour##grass_tint" state.Editor.GrassTintColorBuffer state.Editor.GrassTintColorEditing effect.Tint
+        let buffer = state.Editor.GrassTintColorBuffer
+        let next = { effect with Tint = Vector3(buffer.[0], buffer.[1], buffer.[2]) }
+        if committed then
             do previewComposition &state name None
             do commitGrass shared &state name composition layered next
-        elif changed then
+        elif live then
             do previewGrass &state name composition layered next
+        state.Editor <- { state.Editor with GrassTintColorEditing = live }
     | Grass.Custom ->
-        let mutable components = [| effect.Custom.X; effect.Custom.Y; effect.Custom.Z |]
-        let changed = ImGui.colorEdit3("Custom colour##grass_custom", components, 0)
-        let next = { effect with Custom = Vector3(components.[0], components.[1], components.[2]) }
-        if ImGui.isItemDeactivatedAfterEdit() then
+        let committed, live = grassColourPicker "Custom colour##grass_custom" state.Editor.GrassCustomColorBuffer state.Editor.GrassCustomColorEditing effect.Custom
+        let buffer = state.Editor.GrassCustomColorBuffer
+        let next = { effect with Custom = Vector3(buffer.[0], buffer.[1], buffer.[2]) }
+        if committed then
             do previewComposition &state name None
             do commitGrass shared &state name composition layered next
-        elif changed then
+        elif live then
             do previewGrass &state name composition layered next
+        state.Editor <- { state.Editor with GrassCustomColorEditing = live }
+
+/// One authored contrast row: dragging previews the draft composition and release commits one
+/// shared-definition undo step, exactly like the binding drags above.
+let private drawContrastRow
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (composition: Surface.Composition)
+    (layered: Surface.LayeredSurface)
+    (effect: Grass.GrassEffect)
+    (key: string)
+    (label: string)
+    (value: float32)
+    ((minimum, maximum): float32 * float32)
+    (set: float32 -> Grass.GrassContrast -> Grass.GrassContrast) : unit =
+    do ImGui.pushId ("grass_contrast_" + key)
+    let text = sprintf "%s (%.3g\u2013%.3g)##grass_contrast" label minimum maximum
+    let struct (working, draftActive, released) =
+        dragBindingValue &state (sprintf "%s#GrassContrast#%s" name key) text value 0.005f minimum maximum
+    let next = { effect with Contrast = set working effect.Contrast }
+    if released then
+        do previewComposition &state name None
+        do commitGrass shared &state name composition layered next
+    elif draftActive then
+        do previewGrass &state name composition layered next
+    do ImGui.popId()
+
+/// The contrast field a row edits, selected by its record field name.
+let private withContrastField (field: string) (value: float32) (contrast: Grass.GrassContrast) : Grass.GrassContrast =
+    match field with
+    | "ClumpBrightness" -> { contrast with ClumpBrightness = value }
+    | "ClumpContrast" -> { contrast with ClumpContrast = value }
+    | "ColourGrouping" -> { contrast with ColourGrouping = value }
+    | "ColourPatchScale" -> { contrast with ColourPatchScale = value }
+    | "RootShadeSparse" -> { contrast with Shading = { contrast.Shading with RootShadeSparse = value } }
+    | "RootShadeDense" -> { contrast with Shading = { contrast.Shading with RootShadeDense = value } }
+    | "TipLighten" -> { contrast with Shading = { contrast.Shading with TipLighten = value } }
+    | "Transmission" -> { contrast with Shading = { contrast.Shading with Transmission = value } }
+    | "DiffuseFloor" -> { contrast with Shading = { contrast.Shading with DiffuseFloor = value } }
+    | "BandLow" -> { contrast with Shading = { contrast.Shading with BandLow = value } }
+    | "BandHigh" -> { contrast with Shading = { contrast.Shading with BandHigh = value } }
+    | "BandSoftness" -> { contrast with Shading = { contrast.Shading with BandSoftness = value } }
+    | "CurvatureLean" -> { contrast with Shading = { contrast.Shading with CurvatureLean = value } }
+    | "ClumpLean" -> { contrast with Shading = { contrast.Shading with ClumpLean = value } }
+    | "LeafGain" -> { contrast with Shading = { contrast.Shading with LeafGain = value } }
+    | "PerBladeLean" -> { contrast with Shading = { contrast.Shading with PerBladeLean = value } }
+    | _ -> { contrast with Shading = { contrast.Shading with SlopeBias = value } }
+
+let private drawGrassContrast
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (composition: Surface.Composition)
+    (layered: Surface.LayeredSurface)
+    (effect: Grass.GrassEffect) : unit =
+    let contrast = effect.Contrast
+    let shading = contrast.Shading
+    do ImGui.separator()
+    do ImGui.textUnformatted "Colour contrast"
+    do drawContrastRow shared &state name composition layered effect "brightness" "Average brightness" contrast.ClumpBrightness Grass.clumpBrightnessRange (withContrastField "ClumpBrightness")
+    do drawContrastRow shared &state name composition layered effect "contrast" "Clump colour contrast" contrast.ClumpContrast Grass.clumpContrastRange (withContrastField "ClumpContrast")
+    do drawContrastRow shared &state name composition layered effect "patch_scale" "Colour patch scale" contrast.ColourPatchScale Grass.colourPatchScaleRange (withContrastField "ColourPatchScale")
+    do drawContrastRow shared &state name composition layered effect "grouping" "Shape grouping" contrast.ColourGrouping Grass.colourGroupingRange (withContrastField "ColourGrouping")
+    do ImGui.separator()
+    do ImGui.textUnformatted "Shading contrast"
+    do drawContrastRow shared &state name composition layered effect "root_sparse" "Sparse root shade" shading.RootShadeSparse Grass.rootShadeRange (withContrastField "RootShadeSparse")
+    do drawContrastRow shared &state name composition layered effect "root_dense" "Dense root shade" shading.RootShadeDense Grass.rootShadeRange (withContrastField "RootShadeDense")
+    do drawContrastRow shared &state name composition layered effect "tip_lighten" "Tip lighten" shading.TipLighten Grass.tipLightenRange (withContrastField "TipLighten")
+    do drawContrastRow shared &state name composition layered effect "transmission" "Transmission" shading.Transmission Grass.transmissionRange (withContrastField "Transmission")
+    let committed, live = grassColourPicker "Backlight colour (0\u20131)##grass_contrast_backlight" state.Editor.GrassBacklightColorBuffer state.Editor.GrassBacklightColorEditing contrast.WarmTint
+    let warmBuffer = state.Editor.GrassBacklightColorBuffer
+    let nextWarm = { effect with Contrast = { contrast with WarmTint = Vector3(warmBuffer.[0], warmBuffer.[1], warmBuffer.[2]) } }
+    if committed then
+        do previewComposition &state name None
+        do commitGrass shared &state name composition layered nextWarm
+    elif live then
+        do previewGrass &state name composition layered nextWarm
+    state.Editor <- { state.Editor with GrassBacklightColorEditing = live }
+    do drawContrastRow shared &state name composition layered effect "diffuse_floor" "Minimum direct light" shading.DiffuseFloor Grass.diffuseFloorRange (withContrastField "DiffuseFloor")
+    do drawContrastRow shared &state name composition layered effect "band_low" "Band low" shading.BandLow Grass.bandThresholdRange (withContrastField "BandLow")
+    do drawContrastRow shared &state name composition layered effect "band_high" "Band high" shading.BandHigh Grass.bandThresholdRange (withContrastField "BandHigh")
+    let softnessRange = Grass.bandSoftnessMinimum, Grass.bandSoftnessMaximum shading
+    do drawContrastRow shared &state name composition layered effect "band_softness" "Band softness" shading.BandSoftness softnessRange (withContrastField "BandSoftness")
+    do ImGui.separator()
+    do ImGui.textUnformatted "Lighting shaping"
+    do drawContrastRow shared &state name composition layered effect "curvature_lean" "Curvature lean" shading.CurvatureLean Grass.leanRange (withContrastField "CurvatureLean")
+    do drawContrastRow shared &state name composition layered effect "clump_lean" "Clump lean" shading.ClumpLean Grass.leanRange (withContrastField "ClumpLean")
+    do drawContrastRow shared &state name composition layered effect "leaf_gain" "Leaf gain" shading.LeafGain Grass.leafGainRange (withContrastField "LeafGain")
+    do drawContrastRow shared &state name composition layered effect "per_blade_lean" "Per-blade lean" shading.PerBladeLean Grass.perBladeLeanRange (withContrastField "PerBladeLean")
+    do drawContrastRow shared &state name composition layered effect "slope_bias" "Slope bias" shading.SlopeBias Grass.slopeBiasRange (withContrastField "SlopeBias")
+    if ImGui.button("Reset contrast to defaults##grass_contrast_reset", ImGui.ImVec2(0.0f, 0.0f)) && contrast <> Grass.defaultContrast then
+        do commitGrass shared &state name composition layered { effect with Contrast = Grass.defaultContrast }
 
 let private drawGrass
     (shared: SharedState.SharedState)
@@ -571,6 +676,7 @@ let private drawGrass
         elif slopeDraft then
             do previewGrass &state name composition layered nextSlope
         do drawGrassColour shared &state name composition layered effect
+        do drawGrassContrast shared &state name composition layered effect
 
 let private drawLayered
     (shared: SharedState.SharedState)

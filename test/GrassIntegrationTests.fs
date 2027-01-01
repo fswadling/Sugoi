@@ -140,6 +140,118 @@ let ``unknown grass fields and out-of-range wind are rejected on decode`` () =
     Assert.NotEqual(text, badWind)
     Assert.ThrowsAny<Exception>(fun () -> Project.decode badWind |> ignore) |> ignore
 
+// ── format 13 grass contrast persistence (spec 131) ──
+
+let private contrastProject (effect: Grass.GrassEffect) : string =
+    let layered = grassSurfaceWith effect [||]
+    let library = TestSupport.addLayeredDefinition "Grass" (TestSupport.layeredComposition Surface.Pbr layered) ShaderLibrary.empty
+    Project.encode library None (ScenarioRegistry.create ())
+
+let private decodeFailure (text: string) : string =
+    let mutable message = None
+    try Project.decode text |> ignore with ex -> message <- Some ex.Message
+    match message with
+    | Some value -> value
+    | None -> failwith "expected project decode to fail"
+
+let private grassEffectOf (snapshot: Project.Snapshot) (name: string) : Grass.GrassEffect =
+    let definition = (ShaderLibrary.tryFind name snapshot.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        match layered.Grass with
+        | Some effect -> effect
+        | None -> failwith "grass effect expected"
+    | _ -> failwith "layered surface expected"
+
+[<Fact>]
+let ``format 13 round-trips edited contrast and shading values`` () =
+    let contrast =
+        { Grass.defaultContrast with
+            ClumpBrightness = 1.1f
+            ClumpContrast = 0.5f
+            ColourGrouping = 0.3f
+            ColourPatchScale = 0.4f
+            WarmTint = Vector3(0.9f, 0.7f, 0.4f)
+            Shading =
+                { Grass.defaultShading with
+                    RootShadeSparse = 0.9f
+                    RootShadeDense = 0.3f
+                    TipLighten = 1.5f
+                    Transmission = 1.2f
+                    LeafGain = 3.0f
+                    PerBladeLean = 0.3f
+                    CurvatureLean = 1.0f
+                    ClumpLean = 1.1f
+                    BandLow = 0.4f
+                    BandHigh = 0.85f
+                    BandSoftness = 0.1f
+                    DiffuseFloor = 0.2f
+                    SlopeBias = 5.0f } }
+    let effect = { Grass.defaultEffect with Contrast = contrast }
+    let text = contrastProject effect
+    Assert.Contains("[Version 13]", text)
+    Assert.Contains("[Contrast", text)
+    let snapshot = Project.decode text
+    Assert.Equal(effect, grassEffectOf snapshot "Grass")
+    Assert.Equal(contrast, (grassEffectOf snapshot "Grass").Contrast)
+
+[<Fact>]
+let ``a format 12 project loads grass contrast defaults and format 13 writes them`` () =
+    let legacy = (contrastProject Grass.defaultEffect).Replace("[Version 13]", "[Version 12]")
+    Assert.Contains("[Version 12]", legacy)
+    let snapshot = Project.decode legacy
+    Assert.Equal(Grass.defaultContrast, (grassEffectOf snapshot "Grass").Contrast)
+    Assert.Contains("[Version 13]", Project.encode snapshot.Shaders snapshot.DefaultActorShader snapshot.Scenarios)
+
+[<Fact>]
+let ``a format 13 project missing the contrast block is refused naming the definition`` () =
+    let text = contrastProject Grass.defaultEffect
+    let start = text.IndexOf("[Contrast", StringComparison.Ordinal)
+    Assert.True(start > 0, "the encoded project must contain the contrast block")
+    let mutable depth = 0
+    let mutable i = start
+    let mutable finish = start
+    while finish = start && i < text.Length do
+        match text.[i] with
+        | '[' -> depth <- depth + 1
+        | ']' ->
+            depth <- depth - 1
+            if depth = 0 then finish <- i
+        | _ -> ()
+        i <- i + 1
+    let missing = if finish > start then text.Remove(start, finish - start + 1) else text
+    Assert.NotEqual(text, missing)
+    let message = decodeFailure missing
+    Assert.Contains("Grass", message)
+    Assert.Contains("contrast", message, StringComparison.OrdinalIgnoreCase)
+
+[<Fact>]
+let ``a contrast or shading record missing a field is refused naming the definition and setting`` () =
+    let text = contrastProject Grass.defaultEffect
+    let cases =
+        [ "contrast field", text.Replace("[ClumpContrast 0.24]", ""), "ClumpContrast"
+          "shading field", text.Replace("[BandLow 0.58]", ""), "BandLow"
+          "unknown contrast field", text.Replace("[ClumpContrast 0.24]", "[ClumpContrast 0.24] [Bogus 1]"), "Bogus" ]
+    for label, candidate, setting in cases do
+        Assert.NotEqual(text, candidate)
+        let message = decodeFailure candidate
+        Assert.Contains("Grass", message)
+        Assert.Contains(setting, message)
+
+[<Fact>]
+let ``an out-of-range contrast or shading value is refused naming the definition and setting`` () =
+    let text = contrastProject Grass.defaultEffect
+    let cases =
+        [ "contrast value", text.Replace("[ClumpContrast 0.24]", "[ClumpContrast 0.9]"), "ClumpContrast"
+          "contrast brightness", text.Replace("[ClumpBrightness 1]", "[ClumpBrightness 2]"), "ClumpBrightness"
+          "shading value", text.Replace("[TipLighten 1.18]", "[TipLighten 4]"), "TipLighten"
+          "shading ordering", text.Replace("[BandLow 0.58]", "[BandLow 0.9]"), "BandLow" ]
+    for label, candidate, setting in cases do
+        Assert.NotEqual(text, candidate)
+        let message = decodeFailure candidate
+        Assert.Contains("Grass", message)
+        Assert.Contains(setting, message)
+
 [<Fact>]
 let ``SetWind applies and undoes on the zone and preserves other wind values`` () =
     let zone = Zone.create ()

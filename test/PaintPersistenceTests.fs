@@ -36,7 +36,7 @@ let private layeredText (library: ShaderLibrary.ShaderLibrary) : string =
 let ``format 11 round-trips a layered surface and writes the version`` () =
     let library = layeredLibrary ()
     let text = layeredText library
-    Assert.Contains("[Version 12]", text)
+    Assert.Contains("[Version 13]", text)
     Assert.Contains("LayeredGrass", text)
     let snapshot = Project.decode text
     match ShaderLibrary.tryFind "LayeredGrass" snapshot.Shaders with
@@ -291,7 +291,7 @@ let ``format 11 round-trips dormant retained roles for prop and part paint`` () 
         { Zones = Map.ofList [ "start", zone ]; Cue = Cue.Cue.Fin }
     let registry = ScenarioRegistry.setContents "Intro" (Some contents) (ScenarioRegistry.create ())
     let text = Project.encodeWith (grassTextures ()) library None registry
-    Assert.Contains("[Version 12]", text)
+    Assert.Contains("[Version 13]", text)
     let snapshot = Project.decodeWithLoader (fun (_: SplatMap.Reference) -> Ok map.Weights) text
     Assert.True(Map.containsKey "LayeredGrass" snapshot.Shaders)
     let decoded = (ScenarioRegistry.tryContents "Intro" snapshot.Scenarios).Value

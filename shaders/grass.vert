@@ -55,6 +55,7 @@ layout(set = 1, binding = 0) uniform GrassDraw {
     vec4 maxExtents;
     vec4 densityScale; // x = 1 / candidate density, y = 1 / MaxSupportedDensity, z = SlopeBias
     vec4 lean;          // x CurvatureLean, y ClumpLean, z LeafGain, w PerBladeLean
+    vec4 colourClump;   // x ClumpBrightness, y ClumpContrast, z ColourGrouping, w ColourPatchScale
 } draw;
 
 #include "common/grass.glsl"
@@ -150,7 +151,8 @@ void main() {
     float identity2 = grassHash(localPos * 53.3 + vec3(priority * 11.0, float(descriptorIndex) * 7.0, 3.0));
     // Placement-relative clump coordinates so the pattern travels with the surface; wind stays world-space.
     float clump = grassClump(localPos.xz);
-    float colourClump = mix(clump, grassColourClump(localPos.xz), 0.6);
+    float colourField = grassColourClump(localPos.xz, draw.colourClump.w);
+    float colourClump = mix(clump, colourField, draw.colourClump.z);
     float clumpHeight = mix(identity, clump, 0.65);
     float clumpWidth = mix(identity2, clump, 0.65);
     float heightScale = mix(1.0, 0.6 + clumpHeight * 0.8, variation);
@@ -210,7 +212,9 @@ void main() {
     vBladeT = t;
     vDistanceFactor = distanceFactor;
     vCoverage = coverage;
-    vClump = mix(1.0, 0.88 + 0.24 * colourClump, variation);
+    // Colour contrast is centred on the noise midpoint and independent of blade variation, so average
+    // brightness and contrast are adjusted without touching the blade shapes.
+    vClump = draw.colourClump.x + draw.colourClump.y * (colourClump - 0.5);
     vDensity = clamp(density * draw.densityScale.y, 0.0, 1.0);
     gl_Position = draw.viewProj * vec4(bladePos, 1.0);
 }

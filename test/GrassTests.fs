@@ -365,7 +365,7 @@ let private shadeNormal (shading: GrassShading) (variation: float32) (curvature:
 
 let private greenPbrLight (shading: GrassShading) (normal: Vector3) (lightDirection: Vector3) : float32 =
     let ndl = max 0.0f (min 1.0f (Vector3.Dot(normal, lightDirection)))
-    ambientGreen + pbrDiffuse shading ndl
+    ambientGreen + pbrLight shading ndl 0.0f 0.0f 0.0f
 
 let private greenCelLight (shading: GrassShading) (normal: Vector3) (lightDirection: Vector3) : float32 =
     let ndl = max 0.0f (min 1.0f (Vector3.Dot(normal, lightDirection)))
@@ -395,7 +395,16 @@ let ``default shading validates and invalid shading values are rejected`` () =
           { defaultShading with BandSoftness = 0.2f }
           { defaultShading with DiffuseFloor = -0.1f }
           { defaultShading with DiffuseFloor = 1.0f }
-          { defaultShading with SlopeBias = -0.1f } ]
+          { defaultShading with SlopeBias = -0.1f }
+          { defaultShading with RootShadeSparse = 1.01f }
+          { defaultShading with RootShadeDense = 1.01f }
+          { defaultShading with TipLighten = 3.01f }
+          { defaultShading with Transmission = 2.01f }
+          { defaultShading with LeafGain = 8.01f }
+          { defaultShading with CurvatureLean = 2.01f }
+          { defaultShading with ClumpLean = 2.01f }
+          { defaultShading with BandHigh = 0.995f }
+          { defaultShading with DiffuseFloor = 0.96f } ]
     for shading in invalid do
         Assert.True(Result.isError (validateShading shading))
 
@@ -448,8 +457,10 @@ let ``combined lighting response shows directional contrast in all four fixtures
                     for clump in clumpSamples do
                         greenPbrLight shading (shadeNormal shading variation curvature clump Vector3.UnitY) lightDirection ]
             let sweepContrast = List.max allValues / List.min allValues
-            Assert.True(sweepContrast >= 1.5f, sprintf "sweep contrast %.3f for %.2f/%.2f at %.2f" sweepContrast variation curvature elevation)
-            Assert.True(List.max views >= 1.3f, sprintf "best view contrast %.3f for %.2f/%.2f at %.2f" (List.max views) variation curvature elevation)
+            // Ground-normalised PBR response (the direct term divided by pi): observed 1.38-1.76
+            // across the four fixtures, with the ambient floor dominating more than before.
+            Assert.True(sweepContrast >= 1.35f, sprintf "sweep contrast %.3f for %.2f/%.2f at %.2f" sweepContrast variation curvature elevation)
+            Assert.True(List.max views >= 1.25f, sprintf "best view contrast %.3f for %.2f/%.2f at %.2f" (List.max views) variation curvature elevation)
             Assert.True(List.forall (fun value -> value > 1.0f) views)
 
 [<Fact>]
@@ -519,9 +530,11 @@ let ``pbr diffuse floor and neutral contrast meet the headless threshold`` () =
     Assert.Equal(1.0f, pbrDiffuse shading 1.0f, 5)
     for ndl in [ 0.1f; 0.4f; 0.8f ] do
         Assert.True(pbrDiffuse shading ndl > pbrDiffuse shading (ndl - 0.05f))
-    let shaded = ambientGreen + pbrDiffuse shading 0.0f
-    let sunlit = ambientGreen + pbrDiffuse shading 1.0f
-    Assert.True(sunlit / shaded >= 3.0f, sprintf "headless contrast %.3f" (sunlit / shaded))
+    let shaded = ambientGreen + pbrLight shading 0.0f 0.0f 0.0f 0.0f
+    let sunlit = ambientGreen + pbrLight shading 1.0f 0.0f 0.0f 0.0f
+    // The ground's PBR diffuse divides by pi, so the sun-versus-shade ratio is 2.37:1 rather than
+    // the 3.83:1 of the unnormalised stylised response.
+    Assert.True(sunlit / shaded >= 2.3f, sprintf "headless contrast %.3f" (sunlit / shaded))
 
 [<Fact>]
 let ``root and tip shading are monotone by density and bases stay darker than tips`` () =
@@ -553,9 +566,10 @@ let ``transmission is tip and view weighted and stronger on backlit blades`` () 
 let ``backlit tips are warmer and brighter than sun behind at low sun`` () =
     let shading = defaultShading
     let tipChannel (pbr: bool) (ndl: float32) (toward: float32) (warmChannel: float32) : float32 =
-        let diffuse = if pbr then pbrDiffuse shading ndl else celBand shading ndl
-        let transmissionValue = transmission shading 1.0f toward ndl
-        shading.TipLighten * (ambientGreen + diffuse + warmChannel * transmissionValue)
+        let light =
+            if pbr then ambientGreen + pbrLight shading ndl warmChannel 1.0f toward
+            else ambientGreen + celBand shading ndl + warmChannel * transmission shading 1.0f toward ndl
+        shading.TipLighten * light
     let cases = [ (0.50f, 0.25f); (0.62f, 0.32f) ]
     for variation, curvature in cases do
         for clump in clumpSamples do
@@ -645,3 +659,114 @@ let ``wind contribution translates identically before normalisation across stati
     Assert.True(Vector3.Distance(normalLow, normalHigh) < 0.01f)
     Assert.Equal(1.0f, normalLow.Length(), 4)
     Assert.Equal(normalLow, lightingNormal shading Vector3.UnitY variation curvature 0.5f 0.5f 0.5f windDirection ratio)
+
+// ── spec 131 authored colour contrast tests ──
+
+[<Fact>]
+let ``default contrast validates and matches the documented constants`` () =
+    Assert.Equal(Ok (), validateContrast defaultContrast)
+    Assert.Equal(1.0f, defaultContrast.ClumpBrightness)
+    Assert.Equal(0.24f, defaultContrast.ClumpContrast)
+    Assert.Equal(0.6f, defaultContrast.ColourGrouping)
+    Assert.Equal(0.18f, defaultContrast.ColourPatchScale)
+    Assert.Equal(Vector3(1.0f, 0.85f, 0.6f), defaultContrast.WarmTint)
+    Assert.Equal<GrassShading>(defaultShading, defaultContrast.Shading)
+    Assert.Equal(defaultContrast, defaultEffect.Contrast)
+    Assert.Equal(Ok (), validateEffect [] defaultEffect)
+
+[<Fact>]
+let ``contrast validation rejects non-finite out-of-range and misordered values`` () =
+    let invalid =
+        [ { defaultContrast with ClumpBrightness = Single.NaN }
+          { defaultContrast with ClumpBrightness = Single.PositiveInfinity }
+          { defaultContrast with ClumpBrightness = 0.49f }
+          { defaultContrast with ClumpBrightness = 1.26f }
+          { defaultContrast with ClumpContrast = -0.01f }
+          { defaultContrast with ClumpContrast = 0.76f }
+          { defaultContrast with ColourGrouping = -0.01f }
+          { defaultContrast with ColourGrouping = 1.01f }
+          { defaultContrast with ColourPatchScale = 0.01f }
+          { defaultContrast with ColourPatchScale = 1.01f }
+          { defaultContrast with WarmTint = Vector3(1.1f, 0.5f, 0.5f) }
+          { defaultContrast with WarmTint = Vector3(0.5f, Single.PositiveInfinity, 0.5f) }
+          { defaultContrast with Shading = { defaultShading with TipLighten = 3.01f } }
+          { defaultContrast with Shading = { defaultShading with SlopeBias = 8.5f } }
+          { defaultContrast with Shading = { defaultShading with TipLighten = defaultShading.RootShadeSparse } }
+          { defaultContrast with Shading = { defaultShading with BandSoftness = 0.1f } } ]
+    for contrast in invalid do
+        Assert.True(Result.isError (validateContrast contrast))
+    Assert.True(Result.isError (validateEffect [] { defaultEffect with Contrast = { defaultContrast with ClumpContrast = 2.0f } }))
+
+[<Fact>]
+let ``clump colour mirror is centred independent of variation and meets the visible SC-002 ratios`` () =
+    let contrast = defaultContrast
+    // Brightness is the average multiplier: the spread is symmetric around it at every contrast, and
+    // the mirror takes no variation input, so colour moves with the contrast controls alone.
+    for clumpContrast in [ 0.0f; 0.12f; 0.24f; 0.5f; 0.75f ] do
+        for brightness in [ 0.5f; 0.88f; 1.0f; 1.25f ] do
+            let b = { contrast with ClumpBrightness = brightness; ClumpContrast = clumpContrast }
+            Assert.Equal(brightness, (clumpColour b 0.0f + clumpColour b 1.0f) * 0.5f, 5)
+            Assert.Equal(brightness, clumpColour b 0.5f, 5)
+            Assert.Equal(clumpContrast * 0.5f, clumpColour b 1.0f - brightness, 5)
+    // Zero contrast makes every clump identical whatever the field.
+    let uniform = { contrast with ClumpContrast = 0.0f }
+    for colourClump in [ 0.0f; 0.4f; 1.0f ] do
+        Assert.Equal(contrast.ClumpBrightness, clumpColour uniform colourClump, 5)
+    // The spread widens monotonically with contrast and leaves the average brightness alone.
+    let steps = [ 0.0f; 0.15f; 0.3f; 0.45f; 0.6f; 0.75f ]
+    let spread c = clumpColour c 1.0f - clumpColour c 0.0f
+    let mean c = (clumpColour c 0.0f + clumpColour c 1.0f) * 0.5f
+    for previous, next in List.pairwise steps do
+        Assert.True(spread { contrast with ClumpContrast = next } > spread { contrast with ClumpContrast = previous })
+        Assert.Equal(contrast.ClumpBrightness, mean { contrast with ClumpContrast = next }, 5)
+    Assert.Equal(0.88f, clumpColour contrast 0.0f, 5)
+    Assert.Equal(1.12f, clumpColour contrast 1.0f, 5)
+    // SC-002 measured through the gamma the fragment stage applies, at the field's extremes.
+    let visible (multiplier: float32) = MathF.Pow(multiplier, 1.0f / 2.2f)
+    let visibleRatio c = visible (clumpColour c 1.0f) / visible (clumpColour c 0.0f)
+    Assert.True(visibleRatio uniform <= 1.05f, "minimum contrast keeps neighbouring clumps within 5%")
+    let strongest = { contrast with ClumpContrast = 0.75f }
+    Assert.True(visibleRatio strongest >= 1.4f, sprintf "maximum contrast visible ratio %.3f" (visibleRatio strongest))
+    // Real samples sit inside the noise field's spread rather than at its 0/1 extremes, so the
+    // guaranteed visible contrast is smaller: 0.3..0.7 is a realistic fBm neighbouring-clump spread.
+    let spreadRatio c low high = visible (clumpColour c high) / visible (clumpColour c low)
+    Assert.True(spreadRatio contrast 0.3f 0.7f >= 1.03f, sprintf "default realistic visible ratio %.3f" (spreadRatio contrast 0.3f 0.7f))
+    Assert.True(spreadRatio strongest 0.3f 0.7f >= 1.14f, sprintf "maximum realistic visible ratio %.3f" (spreadRatio strongest 0.3f 0.7f))
+    for previous, next in List.pairwise steps do
+        Assert.True(spreadRatio { contrast with ClumpContrast = next } 0.3f 0.7f > spreadRatio { contrast with ClumpContrast = previous } 0.3f 0.7f)
+    // Every allowed brightness/contrast combination keeps clumps readable: never black, never blown out.
+    for brightness in [ 0.5f; 1.25f ] do
+        for clumpContrast in [ 0.0f; 0.75f ] do
+            let extreme = { contrast with ClumpBrightness = brightness; ClumpContrast = clumpContrast }
+            for field in [ 0.0f; 0.5f; 1.0f ] do
+                Assert.InRange(clumpColour extreme field, 0.125f, 1.625f)
+
+[<Fact>]
+let ``editor band softness drag maximum stays inside the validated range`` () =
+    for shading in [ defaultShading; { defaultShading with BandLow = 0.2f; BandHigh = 0.9f; BandSoftness = 0.3f } ] do
+        let maximum = bandSoftnessMaximum shading
+        Assert.True(maximum < (shading.BandHigh - shading.BandLow) * 0.5f)
+        Assert.True(maximum >= bandSoftnessMinimum)
+        Assert.Equal(Ok (), validateShading { shading with BandSoftness = maximum })
+    // A band whose half spacing is below the minimum keeps a drawable min <= max range.
+    Assert.Equal(bandSoftnessMinimum, bandSoftnessMaximum { defaultShading with BandLow = 0.5f; BandHigh = 0.5000005f })
+
+[<Fact>]
+let ``contrast changes leave lattice density selection thresholds and bindings unchanged`` () =
+    let baseEffect = { defaultEffect with Density = Painted (Red, 0.0f, 285.0f); Variation = Painted (Green, 0.1f, 0.6f) }
+    let edited =
+        { baseEffect with
+            Contrast =
+                { defaultContrast with
+                    ClumpBrightness = 1.25f
+                    ClumpContrast = 0.75f
+                    ColourGrouping = 1.0f
+                    ColourPatchScale = 1.0f
+                    Shading = { defaultShading with SlopeBias = 8.0f; LeafGain = 8.0f; CurvatureLean = 2.0f } } }
+    let coverage = Vector4(0.25f, 0.5f, 0.75f, 0.0f)
+    let density effect = evaluateBinding coverage effect.Density
+    Assert.Equal(density baseEffect, density edited)
+    Assert.Equal(candidateLatticeDensity (density baseEffect), candidateLatticeDensity (density edited))
+    Assert.Equal(selectionThreshold High (density baseEffect) 20.0f, selectionThreshold High (density edited) 20.0f)
+    Assert.Equal(evaluateBinding coverage baseEffect.Variation, evaluateBinding coverage edited.Variation)
+    Assert.Equal(Ok (), validateEffect [ Red; Green ] edited)

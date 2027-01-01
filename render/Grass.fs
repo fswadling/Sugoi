@@ -142,8 +142,8 @@ let releaseBuffer (device: Device) (buffer: Buffer) : unit =
 
 // ── per-draw uniforms ──
 
-let private vertexStaging = Array.zeroCreate<byte> 400
-let private fragmentStaging = Array.zeroCreate<byte> 80
+let private vertexStaging = Array.zeroCreate<byte> 416
+let private fragmentStaging = Array.zeroCreate<byte> 96
 let private scratch = Array.zeroCreate<SDL.GPUTextureSamplerBinding> 11
 let private vertexBindings = Array.zeroCreate<SDL.GPUBufferBinding> 2
 let private vertexSplat = Array.zeroCreate<SDL.GPUTextureSamplerBinding> 1
@@ -215,20 +215,23 @@ let pushUniforms
     do writeVector4 bytes 320 (Vector4(quality.NearRadius, quality.MaxRange, quality.DensityScale, effect.MaxSlopeDegrees))
     do writeVector4 bytes 336 mapFootprint
     do writeVector4 bytes 352 (featureFlags effect binding)
-    // Spec 130 shading parameters: vertex lanes normalise local density, bias slopes and feed the
-    // coherent lighting normal; fragment lanes carry root/tip shading, transmission, bands and the
-    // PBR diffuse floor.
-    let shading = Grass.defaultShading
+    // Spec 131 authored contrast: vertex lanes normalise local density, bias slopes and feed the
+    // coherent lighting normal; fragment lanes carry root/tip shading, transmission, bands, the
+    // PBR diffuse floor and the backlight tint.
+    let contrast = effect.Contrast
+    let shading = contrast.Shading
     do writeVector4 bytes 368 (Vector4(1.0f / max 1e-6f candidateDensity, 1.0f / Grass.MaxSupportedDensity, shading.SlopeBias, 0.0f))
     do writeVector4 bytes 384 (Vector4(shading.CurvatureLean, shading.ClumpLean, shading.LeafGain, shading.PerBladeLean))
-    do SDL.PushGPUVertexUniformData(cmd, 0u, bytes, 400u)
+    do writeVector4 bytes 400 (Vector4(contrast.ClumpBrightness, contrast.ClumpContrast, contrast.ColourGrouping, contrast.ColourPatchScale))
+    do SDL.PushGPUVertexUniformData(cmd, 0u, bytes, 416u)
     let fragment = fragmentStaging
     do writeVector4 fragment 0 (Vector4(colourModeCode effect.ColourMode, 0.0f, 0.0f, 0.0f))
     do writeVector4 fragment 16 (Vector4(effect.Tint, 0.0f))
     do writeVector4 fragment 32 (Vector4(effect.Custom, 0.0f))
     do writeVector4 fragment 48 (Vector4(shading.RootShadeSparse, shading.RootShadeDense, shading.Transmission, shading.TipLighten))
     do writeVector4 fragment 64 (Vector4(shading.BandLow, shading.BandHigh, shading.BandSoftness, shading.DiffuseFloor))
-    do SDL.PushGPUFragmentUniformData(cmd, 1u, fragment, 80u)
+    do writeVector4 fragment 80 (Vector4(contrast.WarmTint, 0.0f))
+    do SDL.PushGPUFragmentUniformData(cmd, 1u, fragment, 96u)
 
 /// Draw one grass patch: its sorted root prefix as instances of the shared blade template,
 /// reusing the layered ground material binding and paint splat (vertex sampler 0).

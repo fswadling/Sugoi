@@ -721,7 +721,7 @@ let ``part surfaces with fade directions round-trip through scenario contents an
         Assert.Equal<Surface.PartSurface array>(surfaces, layers.[1].Settings.PartSurfaces)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 12]", upgraded)
+    Assert.Contains("[Version 13]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -771,7 +771,7 @@ let ``part motion definitions round-trip through scenario contents and the proje
             Assert.Equal<Map<string, PartMotionDefinition>>(motions, layer.PartMotions)
     let registry = setContents "Intro" (Some contents) (create ())
     let upgraded = enc registry
-    Assert.Contains("[Version 12]", upgraded)
+    Assert.Contains("[Version 13]", upgraded)
     let reloadedRegistry = dec upgraded
     Assert.Equal(Some contents, tryContents "Intro" reloadedRegistry)
 
@@ -1286,7 +1286,7 @@ let ``format 7 and invalid defaults or saved actor references are rejected whole
           Scenarios = [||] }
     let oldFailure = decodeFailure (PrettyPrinter.prettyPrintValue old PrettyPrinter.defaultPrinter)
     Assert.Contains("unsupported version 7", oldFailure)
-    Assert.Contains("expected 12", oldFailure)
+    Assert.Contains("expected 13", oldFailure)
     let missingDefault = decodeFailure (Project.encode testLibrary (Some "Missing") (create ()))
     Assert.Contains("default actor shader", missingDefault)
     let incompatibleDefault = decodeFailure (Project.encode testLibrary (Some "Standard") (create ()))
@@ -1547,7 +1547,7 @@ let ``format 11 round-trips layered declarations bindings and paint reference ro
     let roles = TestSupport.rolesOf SplatMap.Blend SplatMap.Independent SplatMap.Blend SplatMap.Independent
     let weights = [| 10uy; 20uy; 30uy; 40uy |]
     let textures, _, map, surface, text = spec128Fixture roles weights
-    Assert.Contains("[Version 12]", text)
+    Assert.Contains("[Version 13]", text)
     Assert.Contains("Channels", text)
     Assert.Contains("Roughness", text)
     Assert.Contains("Metallic", text)
@@ -1653,11 +1653,11 @@ let ``paint reference roles are required and invalid role budgets load as retain
     Assert.False(Project.hasDamagedPaint validSnapshot.Scenarios)
 
 [<Fact>]
-let ``format 11 projects are rejected and format 12 is required`` () =
+let ``format 11 projects are rejected and format 13 is written`` () =
     let roles = SplatMap.allBlendRoles
     let _, _, _, _, text = spec128Fixture roles [| 10uy; 20uy; 30uy; 40uy |]
-    let old = text.Replace("[Version 12]", "[Version 11]")
+    let old = text.Replace("[Version 13]", "[Version 11]")
     Assert.NotEqual(text, old)
     let message = decodeFailure old
     Assert.Contains("unsupported version 11", message)
-    Assert.Contains("expected 12", message)
+    Assert.Contains("expected 13", message)

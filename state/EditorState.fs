@@ -282,6 +282,15 @@ type EditorState =
       ZenithColorEditing : bool
       HorizonColorBuffer : float32 array
       HorizonColorEditing : bool
+      // The Shaders panel's grass colour pickers (spec 129/131): a reused `float[3]` per colour (tint,
+      // custom and backlight), seeded from the definition's colour while its picker is not live, so a
+      // drag or open popup is never overwritten mid-gesture.
+      GrassTintColorBuffer : float32 array
+      GrassTintColorEditing : bool
+      GrassCustomColorBuffer : float32 array
+      GrassCustomColorEditing : bool
+      GrassBacklightColorBuffer : float32 array
+      GrassBacklightColorEditing : bool
       // The Inspector's sky picker (spec 112): the zone whose sky controls were drawn (to reset transient
       // state on a zone change), the last rejected panorama selection's reason, and whether Panoramic
       // was chosen without a reference and is awaiting a valid image pick. Not persisted, not undoable.
@@ -425,6 +434,12 @@ let create () : EditorState =
       ZenithColorEditing = false
       HorizonColorBuffer = Array.zeroCreate lightColorChannels
       HorizonColorEditing = false
+      GrassTintColorBuffer = Array.zeroCreate lightColorChannels
+      GrassTintColorEditing = false
+      GrassCustomColorBuffer = Array.zeroCreate lightColorChannels
+      GrassCustomColorEditing = false
+      GrassBacklightColorBuffer = Array.zeroCreate lightColorChannels
+      GrassBacklightColorEditing = false
       SkyUiZone = None
       SkyPickError = None
       SkyPendingPanoramic = false

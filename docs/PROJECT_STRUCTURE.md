@@ -130,7 +130,7 @@ Sugoi/
 │   ├── SplatMap.fs             #   paint channels, RGBA8 splat maps, footprint planning, brush math and payload codecs (spec 127)
 │   ├── Input.fs                #   keyboard/mouse snapshot
 │   ├── Maths.fs                #   spline geometry: curves through points, turns through rotations (spec 054)
-│   ├── Grass.fs                #   grass effect/wind/quality model, validation, binding evaluation and deterministic bounded patch planner (spec 129)
+│   ├── Grass.fs                #   grass effect/wind/quality/contrast model, validation, binding evaluation and deterministic bounded patch planner (specs 129/131)
 │   ├── Surface.fs              #   composable surfaces: expression validation, reference-based assignments and technique tags (specs 123/124)
 │   └── ShaderLibrary.fs        #   the project shader library: definitions, resolution chain, pruning, rewriting and required programs (spec 124)
 ├── physics/                    # Jolt Physics (NuGet `JoltPhysicsSharp`)
@@ -198,7 +198,7 @@ Sugoi/
 │   ├── Cue.fs                  #   the cue: one type, the vocabulary, its run and forkInto (spec 046/058)
 │   ├── Systems.fs              #   named play-mode systems
 │   ├── GrassBatch.fs           #   per-zone bounded grass patch directory/residency, budgets, deterministic eviction and draw (spec 129)
-│   ├── Project.fs              #   the project file: the texture/shader libraries, default actor shader and scenario library as s-syntax (`project.manifest`, format 12 with texture resources, layered surfaces (including optional grass), paint references, part paints and zone wind; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125/126/127); its reference `Store` owns the watch state (spec 105)
+│   ├── Project.fs              #   the project file: the texture/shader libraries, default actor shader and scenario library as s-syntax (`project.manifest`, format 13 with texture resources, layered surfaces (including optional grass with its authored colour contrast), paint references, part paints and zone wind; atomic validated external reload) at the launch working directory (specs 095/114/122/123/124/125/126/127/131); its reference `Store` owns the watch state (spec 105)
 ├── state/                      # app/screen state, the editor-command model, and the engines over the gameplay state
 │   ├── Screen.fs               #   kind/transition/input types
 │   ├── SharedState.fs          #   engine/any-screen state: GPU context, assets, advents

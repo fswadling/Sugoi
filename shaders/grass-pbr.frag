@@ -21,6 +21,7 @@ layout(location = 0) out vec4 outColor;
 // Uniform blocks are declared in binding order: SDL_gpu maps binding 0 to uniform slot 0 and
 // binding 1 to slot 1, so the layered material precedes the grass parameters.
 #include "common/layered-material.glsl"
+#include "common/pbr.glsl"
 #include "common/grass.glsl"
 
 layout(set = 3, binding = 1) uniform GrassFragment {
@@ -29,6 +30,7 @@ layout(set = 3, binding = 1) uniform GrassFragment {
     vec4 custom;
     vec4 shading;    // x root sparse, y root dense, z transmission, w tip lighten
     vec4 banding;    // x band low, y band high, z band softness, w diffuse floor
+    vec4 warmTint;   // rgb backlight transmission colour
 } grassParams;
 
 void main() {
@@ -53,8 +55,10 @@ void main() {
     // Warm transmission is the only view-dependent term and is weighted toward backlit blades.
     float toward = clamp(dot(-V, L), 0.0, 1.0);
     float transmission = grassParams.shading.z * toward * toward * t * t * (2.0 - ndl);
-    vec3 warm = vec3(1.0, 0.85, 0.6);
-    vec3 light = mat.uAmbient.rgb + mat.uLightColor.rgb * (diffuse + warm * transmission);
+    vec3 warm = grassParams.warmTint.rgb;
+    // The layered PBR ground divides its direct light by PI (pbrLighting); scaling the grass sun
+    // term the same way makes blades at nominal shading as bright as the ground they grow from.
+    vec3 light = mat.uAmbient.rgb + mat.uLightColor.rgb * (diffuse + warm * transmission) / PI;
     vec3 colour = base * shadeFactor * light;
     colour = pow(max(colour, vec3(0.0)), vec3(1.0 / 2.2));
 

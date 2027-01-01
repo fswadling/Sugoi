@@ -2414,3 +2414,133 @@ let ``unloaded layer role edits use stored metadata and reject unresolved candid
     match Selection.editShaderDefinition shared2 &state2 "Ind" (roleWithLabelAndEndpoint state2 "Ind") with
     | false -> Assert.Fail (Diagnostics.lastMessage ())
     | true -> ()
+
+// ── spec 131 grass contrast shared-definition edits ──
+
+let private grassRig () : SharedState.SharedState * GameplayState.GameplayState =
+    let shared = headlessShared ()
+    let mutable state = stateWithZone (TestSupport.newZone ())
+    let layered = TestSupport.grassSurface Surface.ImportedBase [||] Grass.defaultEffect
+    Assert.True(Selection.createShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+    shared, state
+
+let private grassEffectOf (state: GameplayState.GameplayState) (name: string) : Grass.GrassEffect =
+    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        match layered.Grass with
+        | Some effect -> effect
+        | None -> failwith "expected a grass effect"
+    | _ -> failwith "expected a layered surface"
+
+let private editGrass
+    (shared: SharedState.SharedState)
+    (state: byref<GameplayState.GameplayState>)
+    (name: string)
+    (change: Grass.GrassEffect -> Grass.GrassEffect) : bool =
+    let definition = (ShaderLibrary.tryFind name state.Shaders).Value
+    match definition.Composition.Surface with
+    | Surface.Layered layered ->
+        let next = { layered with Grass = layered.Grass |> Option.map change }
+        Selection.editShaderDefinition shared &state name { definition.Composition with Surface = Surface.Layered next }
+    | _ -> failwith "expected a layered surface"
+
+[<Fact>]
+let ``a grass contrast edit is one undo step and undo and redo restore it`` () =
+    let shared, initial = grassRig ()
+    let mutable state = initial
+    let before = grassEffectOf state "Grass"
+    let depth = state.Editor.Undo.Applied.Length
+    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = 0.5f; Shading = { effect.Contrast.Shading with LeafGain = 4.0f } } }))
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    let edited = grassEffectOf state "Grass"
+    Assert.Equal(0.5f, edited.Contrast.ClumpContrast)
+    Assert.Equal(4.0f, edited.Contrast.Shading.LeafGain)
+    do Undo.undoHistory shared &state
+    Assert.Equal(before, grassEffectOf state "Grass")
+    do Undo.redoHistory shared &state
+    Assert.Equal(edited, grassEffectOf state "Grass")
+
+[<Fact>]
+let ``a contrast-violating grass edit is refused naming the definition and setting`` () =
+    let shared, initial = grassRig ()
+    let mutable state = initial
+    let library = state.Shaders
+    let depth = state.Editor.Undo.Applied.Length
+    do Diagnostics.clear ()
+    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with ClumpContrast = 0.9f } }))
+    let message = Diagnostics.lastMessage ()
+    Assert.Contains("Grass", message)
+    Assert.Contains("ClumpContrast", message)
+    Assert.True(obj.ReferenceEquals(library, state.Shaders))
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    do Diagnostics.clear ()
+    Assert.False(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = { effect.Contrast with Shading = { effect.Contrast.Shading with TipLighten = 0.7f } } }))
+    let ordering = Diagnostics.lastMessage ()
+    Assert.Contains("Grass", ordering)
+    Assert.Contains("TipLighten", ordering)
+    Assert.True(obj.ReferenceEquals(library, state.Shaders))
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``committing an unchanged contrast value records no history and changes no text`` () =
+    let shared, initial = grassRig ()
+    let mutable state = initial
+    let composition = (ShaderLibrary.tryFind "Grass" state.Shaders).Value.Composition
+    let text = Project.encode state.Shaders state.DefaultActorShader state.Scenarios
+    let depth = state.Editor.Undo.Applied.Length
+    Assert.True(Selection.editShaderDefinition shared &state "Grass" composition)
+    Assert.Equal(depth, state.Editor.Undo.Applied.Length)
+    Assert.Equal(text, Project.encode state.Shaders state.DefaultActorShader state.Scenarios)
+
+[<Fact>]
+let ``contrast reset restores defaults in one step and is a no-op at defaults`` () =
+    let shared, initial = grassRig ()
+    let mutable state = initial
+    let customised =
+        { Grass.defaultEffect with
+            Enabled = false
+            Density = Grass.Constant 300.0f
+            MaxSlopeDegrees = 65.0f
+            ColourMode = Grass.Tinted
+            Tint = Vector3(0.9f, 0.8f, 0.7f)
+            Custom = Vector3(0.2f, 0.4f, 0.6f)
+            Contrast =
+                { Grass.defaultContrast with
+                    ClumpBrightness = 1.1f
+                    ClumpContrast = 0.5f
+                    ColourPatchScale = 0.4f
+                    WarmTint = Vector3(0.9f, 0.7f, 0.4f)
+                    Shading = { Grass.defaultShading with LeafGain = 4.0f; SlopeBias = 6.0f } } }
+    let layered = TestSupport.grassSurface Surface.ImportedBase [||] customised
+    Assert.True(Selection.editShaderDefinition shared &state "Grass" (TestSupport.layeredComposition Surface.Pbr layered))
+    Assert.Equal(customised, grassEffectOf state "Grass")
+    let depth = state.Editor.Undo.Applied.Length
+    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = Grass.defaultContrast }))
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+    Assert.Equal({ customised with Contrast = Grass.defaultContrast }, grassEffectOf state "Grass")
+    // Resetting again at the defaults records nothing and leaves the library reference alone.
+    let before = state.Shaders
+    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = Grass.defaultContrast }))
+    Assert.True(obj.ReferenceEquals(before, state.Shaders))
+    Assert.Equal(depth + 1, state.Editor.Undo.Applied.Length)
+
+[<Fact>]
+let ``duplicating a definition carries its contrast and renaming preserves it`` () =
+    let shared, initial = grassRig ()
+    let mutable state = initial
+    let contrast =
+        { Grass.defaultContrast with
+            ClumpBrightness = 1.15f
+            ClumpContrast = 0.6f
+            Shading = { Grass.defaultShading with SlopeBias = 5.0f; TipLighten = 1.6f } }
+    Assert.True(editGrass shared &state "Grass" (fun effect -> { effect with Contrast = contrast }))
+    Assert.True(Selection.duplicateShaderDefinition shared &state "Grass" "Grass copy")
+    Assert.Equal(contrast, (grassEffectOf state "Grass copy").Contrast)
+    Assert.Equal(contrast, (grassEffectOf state "Grass").Contrast)
+    // Editing the copy leaves the original untouched.
+    Assert.True(editGrass shared &state "Grass copy" (fun effect -> { effect with Contrast = { contrast with ClumpContrast = 0.1f } }))
+    Assert.Equal(contrast, (grassEffectOf state "Grass").Contrast)
+    Assert.Equal(0.1f, (grassEffectOf state "Grass copy").Contrast.ClumpContrast)
+    Assert.True(Selection.renameShaderDefinition shared &state "Grass copy" "Grass renamed")
+    Assert.Equal(0.1f, (grassEffectOf state "Grass renamed").Contrast.ClumpContrast)

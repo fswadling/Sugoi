@@ -182,6 +182,34 @@ let ``translation and rotation refresh resident model matrix and world bounds wi
         Assert.Equal<uint16 array>(snd rootsBefore.[i], snd rootsAfter.[i])
 
 [<Fact>]
+let ``a contrast edit refreshes resident patch effects without rebuilding roots`` () =
+    let batch = GrassBatch.create ()
+    let effect = { defaultEffect with Density = Constant 400.0f }
+    let src = source "p" Matrix4x4.Identity effect
+    for _ in 1 .. 5 do
+        GrassBatch.sync IntPtr.Zero batch [| src |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
+    Assert.True batch.Settled
+    Assert.True(batch.ResidentPatches > 0)
+    let built = batch.PatchesBuilt
+    let rootsBefore = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
+    let contrast =
+        { defaultContrast with
+            ClumpContrast = 0.5f
+            WarmTint = Vector3(0.9f, 0.7f, 0.4f)
+            Shading = { defaultShading with LeafGain = 4.0f; SlopeBias = 6.0f } }
+    let edited = { src with Effect = { effect with Contrast = contrast } }
+    GrassBatch.sync IntPtr.Zero batch [| edited |] (Vector3(0.0f, 5.0f, 0.0f)) ValueNone High defaultWind None None
+    Assert.Equal(built, batch.PatchesBuilt)
+    Assert.True(batch.ResidentPatches > 0)
+    for patch in batch.Residents.Values do
+        Assert.Equal(contrast, patch.Effect.Contrast)
+    let rootsAfter = batch.Residents.Values |> Seq.map (fun p -> p.Key, p.Lookup) |> Seq.sortBy fst |> Seq.toArray
+    Assert.Equal(rootsBefore.Length, rootsAfter.Length)
+    for i in 0 .. rootsBefore.Length - 1 do
+        Assert.Equal<string>(fst rootsBefore.[i], fst rootsAfter.[i])
+        Assert.Equal<uint16 array>(snd rootsBefore.[i], snd rootsAfter.[i])
+
+[<Fact>]
 let ``patch world bounds cover the maximum varied, curved and wind-driven blade reach`` () =
     let batch = GrassBatch.create ()
     let effect =

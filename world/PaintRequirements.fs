@@ -160,22 +160,20 @@ let private requirementCaches = ConditionalWeakTable<Zone.Zone, RequirementsCach
 let cached (zone: Zone.Zone) : Requirements =
     let cache =
         let mutable existing = Unchecked.defaultof<RequirementsCache>
-        if requirementCaches.TryGetValue(zone, &existing) then existing
-        else
-            let created =
-                { Fingerprint = 0UL
-                  Valid = false
-                  Requirements = { Targets = Array.empty; Pairs = Array.empty } }
-            requirementCaches.Add(zone, created)
-            created
+        if requirementCaches.TryGetValue(zone, &existing) then existing else
+        let created =
+            { Fingerprint = 0UL
+              Valid = false
+              Requirements = { Targets = Array.empty; Pairs = Array.empty } }
+        requirementCaches.Add(zone, created)
+        created
     let value = fingerprint zone
-    if cache.Valid && cache.Fingerprint = value then cache.Requirements
-    else
-        let requirements = collect zone
-        cache.Fingerprint <- value
-        cache.Requirements <- requirements
-        cache.Valid <- true
-        requirements
+    if cache.Valid && cache.Fingerprint = value then cache.Requirements else
+    let requirements = collect zone
+    cache.Fingerprint <- value
+    cache.Requirements <- requirements
+    cache.Valid <- true
+    requirements
 
 /// Side-effect-free proposed-state requirements over a candidate shader library plus proposed prop
 /// assignments/paints and layer settings. Current stored maps/state are used where no override is

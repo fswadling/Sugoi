@@ -18,6 +18,58 @@ type GrassColourMode =
     | Tinted
     | Custom
 
+// Lighting contrast and shaping parameters (spec 130 lighting, spec 131 authored on the contrast).
+[<Struct>]
+type GrassShading =
+    { RootShadeSparse : float32
+      RootShadeDense : float32
+      TipLighten : float32
+      Transmission : float32
+      LeafGain : float32
+      PerBladeLean : float32
+      CurvatureLean : float32
+      ClumpLean : float32
+      BandLow : float32
+      BandHigh : float32
+      BandSoftness : float32
+      DiffuseFloor : float32
+      SlopeBias : float32 }
+
+let defaultShading : GrassShading =
+    { RootShadeSparse = 0.78f
+      RootShadeDense = 0.40f
+      TipLighten = 1.18f
+      Transmission = 0.55f
+      LeafGain = 1.60f
+      PerBladeLean = 0.10f
+      CurvatureLean = 0.45f
+      ClumpLean = 0.45f
+      BandLow = 0.58f
+      BandHigh = 0.78f
+      BandSoftness = 0.06f
+      DiffuseFloor = 0.15f
+      SlopeBias = 3.00f }
+
+// Colour contrast (spec 131): clump brightness/contrast, colour patch scale and grouping, warm tint.
+// Brightness is the average multiplier; contrast is the peak-to-peak spread around it, so the two
+// are independent of each other and of blade variation.
+[<Struct>]
+type GrassContrast =
+    { ClumpBrightness : float32
+      ClumpContrast : float32
+      ColourGrouping : float32
+      ColourPatchScale : float32
+      WarmTint : Vector3
+      Shading : GrassShading }
+
+let defaultContrast : GrassContrast =
+    { ClumpBrightness = 1.0f
+      ClumpContrast = 0.24f
+      ColourGrouping = 0.6f
+      ColourPatchScale = 0.18f
+      WarmTint = Vector3(1.0f, 0.85f, 0.6f)
+      Shading = defaultShading }
+
 type GrassEffect =
     { Enabled : bool
       Density : GrassBinding
@@ -29,7 +81,8 @@ type GrassEffect =
       MaxSlopeDegrees : float32
       ColourMode : GrassColourMode
       Tint : Vector3
-      Custom : Vector3 }
+      Custom : Vector3
+      Contrast : GrassContrast }
 
 type WindSettings =
     { DirectionDegrees : float32
@@ -56,6 +109,26 @@ let maxSlopeRange = 0.0f, 90.0f
 let windDirectionRange = 0.0f, 360.0f
 let windSpeedRange = 0.0f, 20.0f
 let windStrengthRange = 0.0f, 1.0f
+let clumpBrightnessRange = 0.5f, 1.25f
+let clumpContrastRange = 0.0f, 0.75f
+let colourGroupingRange = 0.0f, 1.0f
+let colourPatchScaleRange = 0.02f, 1.0f
+let warmTintRange = 0.0f, 1.0f
+let rootShadeRange = 0.01f, 1.0f
+let tipLightenRange = 1.01f, 3.0f
+let transmissionRange = 0.0f, 2.0f
+let leafGainRange = 0.01f, 8.0f
+let perBladeLeanRange = 0.0f, 0.5f
+let leanRange = 0.0f, 2.0f
+let bandThresholdRange = 0.01f, 0.99f
+let bandSoftnessMinimum = 0.001f
+let diffuseFloorRange = 0.0f, 0.95f
+let slopeBiasRange = 0.0f, 8.0f
+
+/// Editor drag maximum for band softness: validation requires softness strictly below half the band
+/// spacing, so the maximum keeps a margin and never drops below the minimum on a tight band.
+let bandSoftnessMaximum (shading: GrassShading) : float32 =
+    max bandSoftnessMinimum ((shading.BandHigh - shading.BandLow) * 0.5f * 0.999f)
 
 [<Literal>]
 let MaxSupportedDensity = 400.0f
@@ -127,7 +200,8 @@ let defaultEffect : GrassEffect =
       MaxSlopeDegrees = 60.0f
       ColourMode = Surface
       Tint = Vector3(1.0f, 1.0f, 1.0f)
-      Custom = Vector3(0.25f, 0.55f, 0.15f) }
+      Custom = Vector3(0.25f, 0.55f, 0.15f)
+      Contrast = defaultContrast }
 
 let qualityParams (quality: Quality) : QualityParams =
     match quality with
@@ -178,6 +252,52 @@ let private validateColour (label: string) (value: Vector3) : Result<unit, strin
     if isUnit value.X && isUnit value.Y && isUnit value.Z then Ok ()
     else Error (sprintf "%s colour must be finite RGB within 0..1" label)
 
+let validateShading (shading: GrassShading) : Result<unit, string> =
+    let failures =
+        [ not (inRange rootShadeRange shading.RootShadeSparse), "grass shading RootShadeSparse must be finite and within 0.01..1"
+          not (inRange rootShadeRange shading.RootShadeDense), "grass shading RootShadeDense must be finite and within 0.01..1"
+          not (inRange tipLightenRange shading.TipLighten), "grass shading TipLighten must be finite and within 1.01..3"
+          not (inRange transmissionRange shading.Transmission), "grass shading Transmission must be finite and within 0..2"
+          not (inRange leafGainRange shading.LeafGain), "grass shading LeafGain must be finite and within 0.01..8"
+          not (inRange perBladeLeanRange shading.PerBladeLean), "grass shading PerBladeLean must be finite and within 0..0.5"
+          not (inRange leanRange shading.CurvatureLean), "grass shading CurvatureLean must be finite and within 0..2"
+          not (inRange leanRange shading.ClumpLean), "grass shading ClumpLean must be finite and within 0..2"
+          not (inRange bandThresholdRange shading.BandLow), "grass shading BandLow must be finite and within 0.01..0.99"
+          not (inRange bandThresholdRange shading.BandHigh), "grass shading BandHigh must be finite and within 0.01..0.99"
+          not (finite shading.BandSoftness) || shading.BandSoftness < bandSoftnessMinimum, "grass shading BandSoftness must be finite and at least 0.001"
+          not (inRange diffuseFloorRange shading.DiffuseFloor), "grass shading DiffuseFloor must be finite and within 0..0.95"
+          not (inRange slopeBiasRange shading.SlopeBias), "grass shading SlopeBias must be finite and within 0..8"
+          shading.RootShadeSparse <= shading.RootShadeDense, "grass shading RootShadeSparse must be greater than RootShadeDense"
+          shading.TipLighten <= shading.RootShadeSparse, "grass shading TipLighten must be greater than RootShadeSparse"
+          shading.BandLow >= shading.BandHigh, "grass shading BandLow must be less than BandHigh"
+          shading.BandSoftness >= (shading.BandHigh - shading.BandLow) * 0.5f, "grass shading BandSoftness must be less than half the band spacing" ]
+    match failures |> List.tryFind fst with
+    | Some (_, message) -> Error message
+    | None -> Ok ()
+
+let validateContrast (contrast: GrassContrast) : Result<unit, string> =
+    let tintInRange =
+        inRange warmTintRange contrast.WarmTint.X
+        && inRange warmTintRange contrast.WarmTint.Y
+        && inRange warmTintRange contrast.WarmTint.Z
+    let failures =
+        [ not (inRange clumpBrightnessRange contrast.ClumpBrightness), "grass contrast ClumpBrightness must be finite and within 0.5..1.25"
+          not (inRange clumpContrastRange contrast.ClumpContrast), "grass contrast ClumpContrast must be finite and within 0..0.75"
+          not (inRange colourGroupingRange contrast.ColourGrouping), "grass contrast ColourGrouping must be finite and within 0..1"
+          not (inRange colourPatchScaleRange contrast.ColourPatchScale), "grass contrast ColourPatchScale must be finite and within 0.02..1"
+          not tintInRange, "grass contrast WarmTint must be finite RGB within 0..1" ]
+    match failures |> List.tryFind fst with
+    | Some (_, message) -> Error message
+    | None -> validateShading contrast.Shading
+
+do match validateShading defaultShading with
+    | Ok () -> ()
+    | Error message -> failwith message
+
+do match validateContrast defaultContrast with
+    | Ok () -> ()
+    | Error message -> failwith message
+
 let validateEffect
     (declaredChannels: PaintChannel list)
     (effect: GrassEffect) : Result<unit, string> =
@@ -209,77 +329,10 @@ let validateEffect
     else
     match validateColour "grass tint" effect.Tint with
     | Error reason -> Error reason
-    | Ok () -> validateColour "grass custom" effect.Custom
-
-// ── lighting shading parameters (spec 130, runtime-only) ──
-
-[<Struct>]
-type GrassShading =
-    { RootShadeSparse : float32
-      RootShadeDense : float32
-      TipLighten : float32
-      Transmission : float32
-      LeafGain : float32
-      PerBladeLean : float32
-      CurvatureLean : float32
-      ClumpLean : float32
-      BandLow : float32
-      BandHigh : float32
-      BandSoftness : float32
-      DiffuseFloor : float32
-      SlopeBias : float32 }
-
-let defaultShading : GrassShading =
-    { RootShadeSparse = 0.78f
-      RootShadeDense = 0.40f
-      TipLighten = 1.18f
-      Transmission = 0.55f
-      LeafGain = 1.60f
-      PerBladeLean = 0.10f
-      CurvatureLean = 0.45f
-      ClumpLean = 0.45f
-      BandLow = 0.58f
-      BandHigh = 0.78f
-      BandSoftness = 0.06f
-      DiffuseFloor = 0.15f
-      SlopeBias = 3.00f }
-
-let validateShading (shading: GrassShading) : Result<unit, string> =
-    let failures =
-        [ not (finite shading.RootShadeSparse), "grass shading RootShadeSparse must be finite"
-          not (finite shading.RootShadeDense), "grass shading RootShadeDense must be finite"
-          not (finite shading.TipLighten), "grass shading TipLighten must be finite"
-          not (finite shading.Transmission), "grass shading Transmission must be finite"
-          not (finite shading.LeafGain), "grass shading LeafGain must be finite"
-          not (finite shading.PerBladeLean), "grass shading PerBladeLean must be finite"
-          not (finite shading.CurvatureLean), "grass shading CurvatureLean must be finite"
-          not (finite shading.ClumpLean), "grass shading ClumpLean must be finite"
-          not (finite shading.BandLow), "grass shading BandLow must be finite"
-          not (finite shading.BandHigh), "grass shading BandHigh must be finite"
-          not (finite shading.BandSoftness), "grass shading BandSoftness must be finite"
-          not (finite shading.DiffuseFloor), "grass shading DiffuseFloor must be finite"
-          not (finite shading.SlopeBias), "grass shading SlopeBias must be finite"
-          shading.RootShadeSparse <= 0.0f, "grass shading RootShadeSparse must be greater than 0"
-          shading.RootShadeDense <= 0.0f, "grass shading RootShadeDense must be greater than 0"
-          shading.RootShadeSparse <= shading.RootShadeDense, "grass shading RootShadeSparse must be greater than RootShadeDense"
-          shading.TipLighten <= 1.0f, "grass shading TipLighten must be greater than 1"
-          shading.TipLighten <= shading.RootShadeSparse, "grass shading TipLighten must be greater than RootShadeSparse"
-          shading.Transmission < 0.0f, "grass shading Transmission must be non-negative"
-          shading.LeafGain <= 0.0f, "grass shading LeafGain must be greater than 0"
-          shading.PerBladeLean < 0.0f || shading.PerBladeLean > 0.5f, "grass shading PerBladeLean must be within 0..0.5"
-          shading.CurvatureLean < 0.0f, "grass shading CurvatureLean must be non-negative"
-          shading.ClumpLean < 0.0f, "grass shading ClumpLean must be non-negative"
-          shading.BandLow <= 0.0f || shading.BandLow >= shading.BandHigh || shading.BandHigh >= 1.0f, "grass shading BandLow must be greater than 0 and less than BandHigh, and BandHigh less than 1"
-          shading.BandSoftness <= 0.0f || shading.BandSoftness >= (shading.BandHigh - shading.BandLow) * 0.5f, "grass shading BandSoftness must be positive and less than half the band spacing"
-          shading.DiffuseFloor < 0.0f || shading.DiffuseFloor >= 1.0f, "grass shading DiffuseFloor must be within 0..1"
-          shading.SlopeBias < 0.0f, "grass shading SlopeBias must be non-negative" ]
-    match failures |> List.tryFind fst with
-    | Some (_, message) -> Error message
-    | None -> Ok ()
-
-do match validateShading defaultShading with
-    | Ok () -> ()
-    | Error message -> failwith message
+    | Ok () ->
+    match validateColour "grass custom" effect.Custom with
+    | Error reason -> Error reason
+    | Ok () -> validateContrast effect.Contrast
 
 // ── evaluation / math ──
 
@@ -356,6 +409,13 @@ let transmission (shading: GrassShading) (bladeT: float32) (toward: float32) (nd
     let n = max 0.0f (min 1.0f ndl)
     shading.Transmission * view * view * t * t * (2.0f - n)
 
+/// Per-clump colour multiplier (spec 131): `brightness + contrast * (field - 0.5)`, centred on the
+/// noise midpoint so the average multiplier is the authored brightness, raising contrast widens the
+/// spread symmetrically, and neither depends on blade variation.
+let clumpColour (contrast: GrassContrast) (colourClump: float32) : float32 =
+    let field = max 0.0f (min 1.0f colourClump)
+    contrast.ClumpBrightness + contrast.ClumpContrast * (field - 0.5f)
+
 let private smoothstep (edge0: float32) (edge1: float32) (x: float32) : float32 =
     if edge1 <= edge0 then
         if x < edge0 then 0.0f else 1.0f
@@ -373,6 +433,12 @@ let celBand (shading: GrassShading) (ndl: float32) : float32 =
 let pbrDiffuse (shading: GrassShading) (ndl: float32) : float32 =
     let n = max 0.0f (min 1.0f ndl)
     shading.DiffuseFloor + (1.0f - shading.DiffuseFloor) * n
+
+/// Direct PBR sun response in the layered ground's units: the ground divides its direct diffuse by
+/// pi (`shaders/common/pbr.glsl`), so the grass diffuse and warm transmission sum is scaled the same
+/// way and blades at nominal shading are as bright as the ground they grow from.
+let pbrLight (shading: GrassShading) (ndl: float32) (warm: float32) (bladeT: float32) (toward: float32) : float32 =
+    (pbrDiffuse shading ndl + warm * transmission shading bladeT toward ndl) / MathF.PI
 
 let lightingVector
     (shading: GrassShading)
